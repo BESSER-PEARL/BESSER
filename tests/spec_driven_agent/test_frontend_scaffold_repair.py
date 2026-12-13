@@ -522,7 +522,7 @@ def test_frontend_dockerfile_builds_on_node_22(tmp_path):
 # The API address of an agent-written frontend: every shape the rewrite can convert
 # reads VITE_API_URL, which BESSER sets to the backend's root address everywhere it
 # builds the frontend (compose: http://localhost:8000, Render: the backend's URL, the
-# test link: /api, which its proxy strips). A path after the port is the backend's own
+# test URL: /api, which its proxy strips). A path after the port is the backend's own
 # route prefix, so it stays after the variable's value.
 @pytest.mark.parametrize("source, expected", [
     # A module-level constant with a TypeScript type, as BESSER's own generated client declares it.

@@ -1,4 +1,4 @@
-"""Test links: a project's web app deployed to the app host, with no account and no stored state.
+"""Test URLs: a project's web app deployed to the app host, with no account and no stored state.
 
 ``FakeAppHost`` answers as the app host's deploy service does, through
 ``httpx.MockTransport``; the real web-app generator runs on a small project, and
@@ -206,7 +206,7 @@ def test_without_url_or_token_test_links_are_off(client, fake, route_settings, m
     responses = [_deploy(client), client.put(f"{APPS}/abcdefabcdef", json=_project()),
                  client.get(f"{APPS}/abcdefabcdef"), client.delete(f"{APPS}/abcdefabcdef")]
     assert [r.status_code for r in responses] == [503] * 4
-    assert responses[0].json()["detail"] == "Test links are not configured on this server."
+    assert responses[0].json()["detail"] == "Test URLs are not configured on this server."
     assert fake.requests == []
 
 
@@ -528,7 +528,7 @@ def test_without_url_or_token_run_deploys_are_off(client, fake, route_settings, 
     responses = [_from_run(client), client.put(f"{APPS}/abcdefabcdef/from-run/{RUN_ID}")]
 
     assert [r.status_code for r in responses] == [503, 503]
-    assert responses[0].json()["detail"] == "Test links are not configured on this server."
+    assert responses[0].json()["detail"] == "Test URLs are not configured on this server."
     assert fake.requests == []
 
 
@@ -567,7 +567,7 @@ def test_a_run_larger_than_the_app_host_accepts_is_refused_before_it_is_copied(
     response = _from_run(client)
 
     assert response.status_code == 400
-    assert "too large for a test link" in response.json()["detail"]
+    assert "too large for a test URL" in response.json()["detail"]
     assert reason in response.json()["detail"]
     assert copies == [] and fake.requests == []
 
@@ -632,9 +632,9 @@ def test_a_backend_at_the_runs_root_is_uploaded_without_the_frontend_and_the_age
     assert after["frontend/src/App.tsx"] != before["frontend/src/App.tsx"]
 
 
-# The test link builds the frontend with VITE_API_URL=/api, its proxy strips /api and passes
+# The test URL builds the frontend with VITE_API_URL=/api, its proxy strips /api and passes
 # the rest to the backend (besser-app-host: host/build/build.sh, host/apphost). A page that
-# calls http://localhost:8000 calls the visitor's own computer: test link 8n7j23palr8n's bundle
+# calls http://localhost:8000 calls the visitor's own computer: test URL 8n7j23palr8n's bundle
 # held ``const rS="http://localhost:8000"`` and showed no data. The upload's copy is converted.
 @pytest.mark.parametrize("source, expected, address", [
     ('export const API = "http://localhost:8000";\n',
@@ -655,7 +655,7 @@ def test_a_frontend_that_calls_localhost_is_uploaded_reading_the_test_links_back
 
     assert [first.status_code, again.status_code] == [200, 200]
     assert first.json()["warnings"] == again.json()["warnings"] == [
-        f"The app's pages called {address}; on the test link they use the app's own backend instead."]
+        f"The app's pages called {address}; on the test URL they use the app's own backend instead."]
     assert _files(fake.uploads[first.json()["name"]])["frontend/src/api.ts"] == expected.encode()
     # Only the upload: the run's files are left as the agent wrote them.
     with open(os.path.join(run_dir, "frontend", "src", "api.ts"), encoding="utf-8", newline="") as fh:
@@ -674,7 +674,7 @@ def test_a_frontend_that_never_reads_the_api_address_and_cannot_be_converted_kee
     assert response.status_code == 200
     warnings = response.json()["warnings"]
     assert len(warnings) == 1
-    assert "may not reach its backend on the test link" in warnings[0] and "VITE_API_URL" in warnings[0]
+    assert "may not reach its backend on the test URL" in warnings[0] and "VITE_API_URL" in warnings[0]
     assert "once live" not in warnings[0]
     assert _files(fake.uploads[response.json()["name"]])["frontend/src/api.ts"] == source.encode()
 
@@ -689,7 +689,7 @@ def test_a_typescript_frontend_without_vite_types_is_left_as_written_with_the_wa
     response = _from_run(client)
 
     warnings = response.json()["warnings"]
-    assert len(warnings) == 1 and "may not reach its backend on the test link" in warnings[0]
+    assert len(warnings) == 1 and "may not reach its backend on the test URL" in warnings[0]
     assert _files(fake.uploads[response.json()["name"]])["frontend/src/api.ts"] == source.encode()
 
 
@@ -701,9 +701,9 @@ def test_a_call_left_on_localhost_beside_a_converted_base_is_still_reported(clie
     _register(run_dir)
 
     assert _from_run(client).json()["warnings"] == [
-        "The app's pages called http://localhost:8000; on the test link they use the app's own backend instead.",
+        "The app's pages called http://localhost:8000; on the test URL they use the app's own backend instead.",
         "Some of the app's pages call http://localhost:8000 directly, so they may not reach its backend on the "
-        "test link. Ask the agent to read the API address from VITE_API_URL.",
+        "test URL. Ask the agent to read the API address from VITE_API_URL.",
     ]
 
 

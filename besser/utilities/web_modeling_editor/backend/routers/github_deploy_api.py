@@ -2170,7 +2170,7 @@ async def _pull_request_body(github, owner: str, repo: str, base: str, head: str
 class AppCapabilitiesResponse(ResponseModel):
     """Server features the editor switches on; read once per page load."""
     go_live: bool
-    # Test links on the app host (``routers/app_host_router.py``).
+    # Test URLs on the app host (``routers/app_host_router.py``).
     app_host: bool
 
 

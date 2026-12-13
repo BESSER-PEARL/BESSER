@@ -184,13 +184,13 @@ class SimulationLimitsResponse(ResponseModel):
 
 
 class AppHostDeployResponse(ResponseModel):
-    """A test-link deploy the app host accepted; the editor keeps ``name`` and ``key`` with the project."""
+    """A test-URL deploy the app host accepted; the editor keeps ``name`` and ``key`` with the project."""
     name: str
     key: str
     url: str
     status: Literal["deploying"]
     lifetime_hours: int
-    # What may not work behind the test link (e.g. an agent left out); the app is deployed anyway.
+    # What may not work behind the test URL (e.g. an agent left out); the app is deployed anyway.
     warnings: List[str] = Field(default_factory=list)
 
 

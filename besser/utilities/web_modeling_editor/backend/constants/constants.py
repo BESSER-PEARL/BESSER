@@ -245,7 +245,7 @@ AGENT_SIMULATOR_WS_OPEN_TIMEOUT_SECONDS = 15
 AGENT_SIMULATOR_WS_AUTH_TIMEOUT_SECONDS = 10
 
 # ---------------------------------------------------------------------------
-# Test links on the app host (/besser_api/app-host/*)
+# Test URLs on the app host (/besser_api/app-host/*)
 # ---------------------------------------------------------------------------
 # Header carrying an app's key; a header keeps it out of URLs and access logs.
 APP_HOST_KEY_HEADER = "X-App-Key"

@@ -1,4 +1,4 @@
-"""Test links: deploy a project's web app to the BESSER app host.
+"""Test URLs: deploy a project's web app to the BESSER app host.
 
 The app is the one the web-app generator makes from the project, or the one a
 Spec-Driven Agent run wrote (``/from-run/{run_id}``). These live here, not under
@@ -44,7 +44,7 @@ RUN_FILES_GONE = (
 
 def _require_configured(settings: BackendSettings) -> None:
     if not app_host.is_configured(settings):
-        raise HTTPException(status_code=503, detail="Test links are not configured on this server.")
+        raise HTTPException(status_code=503, detail="Test URLs are not configured on this server.")
 
 
 def _require_key(name: str, key: Optional[str], settings: BackendSettings) -> None:
@@ -87,7 +87,7 @@ async def deploy_test_app(project: ProjectInput, request: Request, limiter: AppH
                           settings: SettingsDep):
     """Deploy the project's web app under a new name; the answer carries its ``key``.
 
-    ``warnings`` says what may not work behind the test link: an agent the web app uses is left
+    ``warnings`` says what may not work behind the test URL: an agent the web app uses is left
     out, since test apps have no internet access.
     """
     _require_configured(settings)
@@ -115,7 +115,7 @@ async def deploy_test_app_from_run(run_id: RunId, request: Request, limiter: App
                                    settings: SettingsDep, runtime: SpecDrivenRuntimeDep):
     """Deploy the app a Spec-Driven Agent run wrote under a new name; answers as ``POST /apps``.
 
-    ``warnings`` says what may not work behind the test link; the app is deployed anyway.
+    ``warnings`` says what may not work behind the test URL; the app is deployed anyway.
     Whoever holds the run id may deploy the run, as they may download it or push it to GitHub.
     """
     _require_configured(settings)

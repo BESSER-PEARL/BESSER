@@ -118,7 +118,7 @@ ROWS = [
      lambda: _sim_env_bool("BESSER_ENABLE_DOCKER_DEPLOY", None), lambda s: s.docker_deploy_enabled),
     ("ocl_evaluation_enabled", "BESSER_ENABLE_OCL_EVALUATION", False,
      lambda: _env_bool("BESSER_ENABLE_OCL_EVALUATION", False), lambda s: s.ocl_evaluation_enabled),
-    # Test links (new with the settings class): the url and token as given, a
+    # Test URLs (new with the settings class): the url and token as given, a
     # lifetime that is not a positive whole number gives the default.
     ("app_host_url", "BESSER_APP_HOST_URL", "",
      lambda: _get("BESSER_APP_HOST_URL", ""), lambda s: s.app_host_url),

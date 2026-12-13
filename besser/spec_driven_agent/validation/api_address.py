@@ -1,6 +1,6 @@
 """A delivered Vite frontend must not call a fixed local backend address.
 
-Once the app is deployed (its Docker image, a test link, Render), a page that calls
+Once the app is deployed (its Docker image, a test URL, Render), a page that calls
 ``http://localhost:8000`` calls the visitor's own machine and gets no data. The
 screen check cannot see it: it starts the backend on the ports the bundle names.
 The deterministic rewrite (``scaffold_repair.rewrite_api_base``) converts a declared
@@ -39,7 +39,7 @@ def collect_api_address_issues(output_dir: str) -> list[str]:
             issues.append(
                 f"{API_ADDRESS_PREFIX} {path}:{first_line} calls the backend at {address} "
                 f"({_lines([line for line, _ in calls])}), a fixed local address: once the app is deployed "
-                "(its Docker image, a test link, Render) the page calls the visitor's own computer and gets no "
+                "(its Docker image, a test URL, Render) the page calls the visitor's own computer and gets no "
                 "data. Declare the API address once, as const API_BASE = import.meta.env.VITE_API_URL || "
                 "\"http://localhost:8000\", and build every request URL from API_BASE."
                 + (_TYPESCRIPT_HINT if path.endswith((".ts", ".tsx")) else "")

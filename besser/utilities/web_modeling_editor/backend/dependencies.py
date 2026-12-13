@@ -60,7 +60,7 @@ def get_sdmx_import_slots(connection: HTTPConnection) -> threading.BoundedSemaph
 
 
 def get_app_host_deploys(request: Request) -> SlidingWindowRateLimiter:
-    """The per-address limit on test-link deploys, on ``app.state.app_host_deploys``."""
+    """The per-address limit on test-URL deploys, on ``app.state.app_host_deploys``."""
     return request.app.state.app_host_deploys
 def get_semantic_check_slots(connection: HTTPConnection) -> threading.BoundedSemaphore:
     """The cap on concurrent semantic checks, on ``app.state.semantic_check_slots``."""

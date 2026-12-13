@@ -695,7 +695,7 @@ def _env_api_base(quote: str, url: str) -> str:
     """The expression that reads the backend address from ``VITE_API_URL``, falling back to ``url``.
 
     ``VITE_API_URL`` is the backend's root address wherever BESSER builds the frontend
-    (compose, Render, the test link's ``/api``), so a path after the port is the
+    (compose, Render, the test URL's ``/api``), so a path after the port is the
     backend's own route prefix and stays after the variable's value.
     """
     literal = f"{quote}{url}{quote}"

@@ -1,9 +1,9 @@
 """A delivered Vite frontend that calls a fixed local backend address is a blocker.
 
-Once the app is deployed (its Docker image, a test link, Render) a page that calls
+Once the app is deployed (its Docker image, a test URL, Render) a page that calls
 ``http://localhost:8000`` calls the visitor's own machine and shows no data. The
 screen check cannot see it: it starts the backend on the ports the bundle names.
-Run 8n7j23palr8n delivered such a frontend and its test link showed no data, so a
+Run 8n7j23palr8n delivered such a frontend and its test URL showed no data, so a
 literal the deterministic rewrite (``scaffold_repair``) cannot convert must reach
 the fix loop. Everything it converts, or that already reads ``VITE_API_URL``, is fine.
 """

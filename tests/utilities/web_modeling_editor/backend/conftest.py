@@ -46,7 +46,7 @@ def app_state(tmp_path_factory):
 
     GitHub sign-in stores in a directory of their own (tests list ``tmp_path``),
     the agent simulator's limiter and sessions, the KG consistency, SDMX
-    import and semantic check slots, and the test-link deploy limiter.
+    import and semantic check slots, and the test-URL deploy limiter.
     """
     state = app.state
     stores = tmp_path_factory.mktemp("github_sessions")

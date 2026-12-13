@@ -1,4 +1,4 @@
-"""Test links: a project's web app, deployed to the BESSER app host.
+"""Test URLs: a project's web app, deployed to the BESSER app host.
 
 The app is either generated from the project by the web-app generator or the one a
 Spec-Driven Agent run wrote. The app host is a separate server, deployed from its own
@@ -72,34 +72,34 @@ _AGENT_LEFT_OUT = (
 # Where the web-app generator puts agents: beside backend/ and frontend/, at the root or under web_app/.
 _AGENTS_DIR = "agents"
 _AGENTS_PARENTS = ("", "web_app")
-# ``render_blueprint.detect_layout``'s refusals (worded for Go live), worded for a test link.
+# ``render_blueprint.detect_layout``'s refusals (worded for Go live), worded for a test URL.
 _RUN_LAYOUT_REFUSALS = {
     "no_requirements": "{} has no requirements.txt beside it, which BESSER needs to recognize the app's "
                        "backend. Ask the agent to add one, then deploy again.",
-    "not_fastapi": "Test links run apps with a FastAPI backend; this run holds a {} app.",
+    "not_fastapi": "Test URLs run apps with a FastAPI backend; this run holds a {} app.",
     "no_backend": "This run has no FastAPI backend (a main_api.py next to a requirements.txt), "
-                  "so there is nothing to run behind a test link.",
+                  "so there is nothing to run behind a test URL.",
     "several_backends": "This run holds more than one backend ({}), so it is unclear which one to run "
-                        "behind a test link. Ask the agent to remove the ones the app does not use.",
+                        "behind a test URL. Ask the agent to remove the ones the app does not use.",
     "several_frontends": "This run holds more than one frontend ({}), so it is unclear which one to run "
-                         "behind a test link. Ask the agent to remove the ones the app does not use.",
+                         "behind a test URL. Ask the agent to remove the ones the app does not use.",
     # An agents folder anywhere else than beside the backend and frontend (see _leave_out_agents).
     "agents": "This run's app includes agents that BESSER cannot leave out: an agents folder belongs beside "
               "the backend and frontend folders. Test apps run without agents, because they have no internet "
               "access and an agent needs to reach its LLM provider.",
     "no_fastapi_app": "{} does not create a FastAPI app, so there is nothing for the app host to start.",
 }
-# ``detect_layout``'s warning for a frontend that never reads VITE_API_URL, worded for a test link
+# ``detect_layout``'s warning for a frontend that never reads VITE_API_URL, worded for a test URL
 # (its other warning, no frontend, cannot reach one: a run without a frontend is refused).
 _API_URL_WARNING = (
-    "The app's pages may not reach its backend on the test link, because the frontend never reads "
+    "The app's pages may not reach its backend on the test URL, because the frontend never reads "
     "VITE_API_URL. Ask the agent to read the API address from VITE_API_URL."
 )
 # The upload's copy of the frontend read a fixed local address that the rewrite converted.
-_API_URL_REWRITTEN = "The app's pages called {}; on the test link they use the app's own backend instead."
+_API_URL_REWRITTEN = "The app's pages called {}; on the test URL they use the app's own backend instead."
 # Addresses the rewrite cannot convert (inside a request URL) in a frontend that reads VITE_API_URL elsewhere.
 _API_URL_LEFT = (
-    "Some of the app's pages call {} directly, so they may not reach its backend on the test link. "
+    "Some of the app's pages call {} directly, so they may not reach its backend on the test URL. "
     "Ask the agent to read the API address from VITE_API_URL."
 )
 # What a run's upload leaves out: what a push leaves out, and the agent's trace.
@@ -108,7 +108,7 @@ _RUN_UPLOAD_EXCLUDED = (*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES, ".agent-tra
 _FRONTEND_OUT_DIRS = ("build", "dist")
 _MIB = 1024 * 1024
 _RUN_TOO_LARGE = (
-    "This run's app is too large for a test link: it holds more than {}. Ask the agent to remove "
+    "This run's app is too large for a test URL: it holds more than {}. Ask the agent to remove "
     "files the app does not need (dependencies and build output do not count)."
 )
 _UPLOAD_TOO_LARGE = (
@@ -122,7 +122,7 @@ class RunFilesGone(Exception):
 
 class AppArchive(NamedTuple):
     content: bytes
-    warnings: list[str]  # what may not work behind the test link; the app is deployed anyway
+    warnings: list[str]  # what may not work behind the test URL; the app is deployed anyway
 
 
 def is_configured(settings: BackendSettings) -> bool:
@@ -152,7 +152,7 @@ def deploy_rate_limiter() -> SlidingWindowRateLimiter:
         window_seconds=3600,
         max_requests=APP_HOST_DEPLOYS_PER_HOUR,
         max_keys=APP_HOST_RATE_LIMIT_MAX_KEYS,
-        message=f"At most {APP_HOST_DEPLOYS_PER_HOUR} test-link deploys per hour are allowed. "
+        message=f"At most {APP_HOST_DEPLOYS_PER_HOUR} test-URL deploys per hour are allowed. "
                 "Please try again later.",
     )
 
@@ -169,7 +169,7 @@ def web_app_archive(generated_zip: io.BytesIO) -> AppArchive:
         top_folders = {name.split("/", 1)[0] for name in source.namelist() if "/" in name}
         if not set(_APP_FOLDERS) <= top_folders:
             raise ValidationError(
-                "A test link runs one web app; this project generates several personalized versions."
+                "A test URL runs one web app; this project generates several personalized versions."
             )
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
@@ -182,7 +182,7 @@ def web_app_archive(generated_zip: io.BytesIO) -> AppArchive:
                     archive.addfile(info, content)
     warnings = []
     if _AGENTS_DIR in top_folders:
-        logger.warning("Test link: the web app's agents are left out of the upload")
+        logger.warning("Test URL: the web app's agents are left out of the upload")
         warnings.append(_AGENT_LEFT_OUT)
     return AppArchive(buffer.getvalue(), warnings)
 
@@ -204,11 +204,11 @@ def run_archive(run_dir: str) -> AppArchive:
             _refuse_if_too_large(run_dir)
             copytree_plain(run_dir, app_dir, _RUN_UPLOAD_EXCLUDED)
         except (FileNotFoundError, shutil.Error) as error:
-            logger.warning("Test link: the run folder %s went away while it was copied: %s", run_dir, error)
+            logger.warning("Test URL: the run folder %s went away while it was copied: %s", run_dir, error)
             raise RunFilesGone(run_dir) from error
         scrubbed = scrub_secret_files(app_dir).removed_files
         if scrubbed:
-            logger.info("Test link: left out %d secret env file(s) of the run: %s", len(scrubbed), scrubbed)
+            logger.info("Test URL: left out %d secret env file(s) of the run: %s", len(scrubbed), scrubbed)
         agents_left_out = _leave_out_agents(app_dir)
         try:
             layout = detect_layout(app_dir)
@@ -216,7 +216,7 @@ def run_archive(run_dir: str) -> AppArchive:
             raise ValidationError(_RUN_LAYOUT_REFUSALS[refused.reason].format(refused.detail)) from refused
         if layout.frontend_dir is None:
             raise ValidationError(
-                "This run's app has no frontend (a package.json next to a vite.config file). A test link "
+                "This run's app has no frontend (a package.json next to a vite.config file). A test URL "
                 "serves the app's pages, so it needs one: ask the agent to add a Vite frontend."
             )
         if layout.backend_app != _APP_INSTANCE:
@@ -227,7 +227,7 @@ def run_archive(run_dir: str) -> AppArchive:
             )
         if layout.frontend_out not in _FRONTEND_OUT_DIRS:
             raise ValidationError(
-                f"{layout.frontend_dir}/vite.config sets a custom outDir, but a test link publishes only a "
+                f"{layout.frontend_dir}/vite.config sets a custom outDir, but a test URL publishes only a "
                 "frontend that Vite builds to dist (its default) or build. Ask the agent to remove the outDir "
                 "setting."
             )
@@ -248,7 +248,7 @@ def run_archive(run_dir: str) -> AppArchive:
     warnings = [warning for warning in layout.warnings if "VITE_API_URL" not in warning]
     warnings.extend(api_warnings)
     if agents_left_out:
-        logger.warning("Test link: the run's agents are left out of the upload: %s", agents_left_out)
+        logger.warning("Test URL: the run's agents are left out of the upload: %s", agents_left_out)
         warnings.insert(0, _AGENT_LEFT_OUT)
     return AppArchive(content, warnings)
 
@@ -266,7 +266,7 @@ def _read_api_address_from_env(frontend_dir: str, reads_api_url: bool) -> list[s
     addresses = sorted({address for found in converted.values() for address in found})
     warnings = []
     if addresses:
-        logger.warning("Test link: the frontend's API address now reads VITE_API_URL in %s", sorted(converted))
+        logger.warning("Test URL: the frontend's API address now reads VITE_API_URL in %s", sorted(converted))
         warnings.append(_API_URL_REWRITTEN.format(" and ".join(addresses)))
     left = sorted({_origin(address) for calls in unconverted_api_addresses(frontend_dir).values()
                    for _, address in calls})
@@ -332,7 +332,7 @@ async def deploy_web_app(project: ProjectInput, name: str, settings: BackendSett
 
     ``before_upload`` runs once the app is packed and accepted, just before it is sent.
     Returns the app host's answer, ``{"slug", "status": "deploying", "url"}``, plus ``warnings``:
-    what may not work behind the test link (an agent left out).
+    what may not work behind the test URL (an agent left out).
     """
     web_app = project.model_copy(update={"settings": {**(project.settings or {}), "generator": "web_app"}})
     packed = await asyncio.to_thread(web_app_archive, (await generate_from_project(web_app)).output.content)

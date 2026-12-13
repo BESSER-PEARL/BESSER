@@ -225,7 +225,7 @@ finding names the file, the line and the change to make:
 
 A Vite frontend reads its backend's address from ``VITE_API_URL``, which every
 BESSER deploy sets to the backend's root address (the compose file
-``http://localhost:8000``, Render the backend's URL, a test link ``/api``). The
+``http://localhost:8000``, Render the backend's URL, a test URL ``/api``). The
 scaffold repair converts a declared base, ``const API = "http://localhost:8000"``
 (with a TypeScript type, or the literal on the next line) or an axios
 ``baseURL``, to ``import.meta.env.VITE_API_URL || "http://localhost:8000"``; a

@@ -129,6 +129,8 @@ examples:
   besser model add-card Overview "Paid" sum:Invoice.total --where "paid == true"
   besser model add-chart Overview "Invoices by status" count:Invoice --by status
   besser model remove-card Overview "Paid"      (also remove-chart, remove-link; remove-page Overview)
+  besser model set-title Overview "Sales overview"              (a page's title; its name and route stay)
+  besser model set-main Overview                (the page the app opens on)
   besser model batch - <<'EOF'                  (several changes, one write)
   besser model set-attribute Book.pages :int?=0 (type, ? and default in place; = drops the default)
   besser model set-multiplicity book_authors.authors "[*]"   (also Class.end)
@@ -240,6 +242,13 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("label",), {"help": "the link's text"}),
     ],
     "remove-page": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
+    ],
+    "set-title": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
+        (("title",), {"help": "its new title, also its heading"}),
+    ],
+    "set-main": [
         (("screen",), {"help": "the screen: its name, title or route"}),
     ],
     "set-enum": [
@@ -600,12 +609,42 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# The arguments of the operations that are a text, of several words when it is quoted.
+_TEXT_ARGUMENTS = ("title", "label")
+
+
+def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: List[str], words: List[str]) -> str:
+    """What to say of the words ``unknown``, left over when ``words`` were parsed as ``args``. To an operation
+    that takes a title or a label, they are most often the rest of one written without quotes: a session read
+    the bare message as "a title is one word" and wrote Sales_overview. The message then shows the title
+    quoted (nothing is joined on the caller's behalf: the words may be something else)."""
+    message = f"unrecognized arguments: {' '.join(unknown)}"
+    arguments = _MODEL_OPERATION_ARGUMENTS.get(operation or "", [])
+    if any(word.startswith("-") for word in unknown):
+        return message
+    for option in (argument[0] for argument, _ in arguments if argument[0].lstrip("-") in _TEXT_ARGUMENTS):
+        if option.startswith("--") and option in words:  # --title Price tags: the words after the option
+            text = words[words.index(option) + 1:][:len(unknown) + 1]
+            if len(text) == len(unknown) + 1 and not any(word.startswith("-") for word in text):
+                return (f"{message}; a {option[2:]} of several words is quoted: "
+                        f"{option} {shlex.quote(' '.join(text))}")
+    names = [argument[0] for argument, _ in arguments if not argument[0].startswith("-")]
+    text = next((name for name in names if name in _TEXT_ARGUMENTS), None)
+    if text is None or any("nargs" in options for argument, options in arguments if argument[0] in names):
+        return message
+    # The arguments in the order given: those before the title, the title's words, those after it.
+    given = [str(getattr(args, name)) for name in names] + unknown
+    first, last = names.index(text), len(given) - (len(names) - names.index(text) - 1)
+    corrected = [operation, *given[:first], " ".join(given[first:last]), *given[last:]]
+    return f"{message}; a {text} of several words is quoted: {shlex.join(corrected)}"
+
+
 def _parse(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespace:
     """``argv`` parsed; an unknown option is reported by the parser of the command it was given to."""
     args, unknown = parser.parse_known_args(argv)
     if unknown:
         command_parser = _subparsers(parser).choices.get(args.command, parser)
-        command_parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+        command_parser.error(_unrecognized(getattr(args, "operation", None), args, unknown, argv))
     return args
 
 
@@ -722,7 +761,9 @@ def _model(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Result:
             if "-h" in words or "--help" in words:  # argparse would print the help and apply nothing
                 raise _UsageError(f"{where}: a batch line takes no -h ('{PROG} model {words[0]} --help')", "model")
             try:
-                parsed = operation_parsers[words[0]].parse_args(words[1:])
+                parsed, unknown = operation_parsers[words[0]].parse_known_args(words[1:])
+                if unknown:
+                    operation_parsers[words[0]].error(_unrecognized(words[0], parsed, unknown, words))
             except _UsageError as exc:
                 raise _UsageError(f"{where}: {exc}", "model") from None
             whole_batch = sorted(option for option in _BATCH_OPTIONS if option in vars(parsed))

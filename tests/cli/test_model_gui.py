@@ -943,7 +943,7 @@ def test_a_page_is_removed_with_what_it_shows_and_its_link_in_the_menu(overview,
     # The page of a class goes the same way, and the class stays; the main page is another one then.
     assert change("remove-page", "Authors") == (
         "model.py: removed page Authors (/Authors) with table author_table (class Author keeps no page: "
-        "add-screen Author); Books is the main page now")
+        "add-screen Author); Books is the main page now (set-main SCREEN chooses another)")
     assert "class Author: name:str, email:str" in besser("info", "model.py").stdout
     pages, routes, _ = app()
     assert list(pages) == ["Books"] and '<Navigate to="/Books" replace />' in routes
@@ -1147,3 +1147,97 @@ def test_a_title_is_changed_on_a_page_opened_by_a_button_and_on_a_hand_written_o
         "model.py: set the title of screen Home to 'Welcome' (was 'Home'; its name and route /Home stay)")
     assert 'Screen(name="Home", description="Welcome", is_main_page=True' in (starter.read_text(encoding="utf-8"))
 
+
+def test_set_main_makes_an_existing_screen_the_main_page(starter, change, besser, app):
+    # Before: no command made a screen that exists the main page ("invalid choice: 'set-main'"); add-page
+    # --main made a new one only.
+    change("add-menu")
+    assert change("set-main", "Books") == "model.py: screen Books is the main page now (was Authors)"
+    text = starter.read_text(encoding="utf-8")
+    assert text.count("is_main_page=True") == 1 and text.count("is_main_page=False") == 1
+    pages, routes, _ = app()
+    assert '<Route path="/" element={<Navigate to="/Books" replace />} />' in routes
+    assert sorted(pages) == ["Authors", "Books"]
+    # Named by its route or its title too, whatever the case, as for set-title.
+    assert change("set-main", "/authors") == "model.py: screen Authors is the main page now (was Books)"
+    change("add-page", "Sales overview", "--route", "/sales")
+    assert change("set-main", "sales overview") == "model.py: screen SalesOverview is the main page now (was Authors)"
+    _, routes, _ = app()
+    assert '<Route path="/" element={<Navigate to="/sales" replace />} />' in routes
+    refused = besser("model", "set-main", "/nowhere")
+    assert refused.returncode == 2 and "LibraryApp has no screen '/nowhere'" in refused.stderr
+    assert "  set-main         make a screen the main page, in place of the one that was: SCREEN" in besser(
+        "model", "--help").stdout
+
+
+def test_set_main_on_the_main_page_changes_nothing(starter, change):
+    before = starter.read_text(encoding="utf-8")
+    assert change("set-main", "Authors") == "model.py: screen Authors is the main page already (no change)"
+    assert starter.read_text(encoding="utf-8") == before
+
+
+def test_set_main_without_a_menu_gives_the_screen_a_button_to_the_others(starter, change, app):
+    # The generated app navigates with buttons when there is no menu: the new main page opens the others.
+    change("add-page", "Sales overview", "--route", "/sales")
+    assert change("set-main", "Books") == (
+        "model.py: screen Books is the main page now (was Authors), with a button to Authors, SalesOverview")
+    pages, routes, _ = app()
+    assert '<Route path="/" element={<Navigate to="/Books" replace />} />' in routes
+    assert 'navigate("/Authors")' in pages["Books"] and 'navigate("/sales")' in pages["Books"]
+    # Back and forth: the buttons are there already.
+    assert change("set-main", "Authors") == "model.py: screen Authors is the main page now (was Books)"
+    assert change("set-main", "Books") == "model.py: screen Books is the main page now (was Authors)"
+
+
+def test_set_main_on_screens_written_inline(write, change, app, tmp_path):
+    write("model.py", HAND_WRITTEN)
+    assert change("set-main", "Customers") == "model.py: screen Customers is the main page now (was Home)"
+    text = (tmp_path / "model.py").read_text(encoding="utf-8")
+    assert 'Screen(name="Home", description="Home", is_main_page=False' in text
+    assert re.search(r'description="Customers",\s+view_elements=\{everyone\},\s+is_main_page=True\)', text)
+    _, routes, _ = app()
+    assert '<Route path="/" element={<Navigate to="/Customers" replace />} />' in routes
+
+
+def test_add_page_main_on_a_route_that_a_screen_has_names_set_main(starter, besser):
+    # Before: "is at /Books already: give another --route (set-title /Books 'Catalogue' changes its title)",
+    # which a session answered with add-page again, some 150 times: the screen was to be the main page.
+    before = starter.read_text(encoding="utf-8")
+
+    def refused(*args):
+        result = besser("model", *args)
+        assert result.returncode == 2
+        return result.stderr
+
+    assert ("screen Books of LibraryApp is at /Books already: give another --route (set-title /Books "
+            "'Catalogue' changes its title; set-main Books makes it the main page)") in refused(
+        "add-page", "Catalogue", "--route", "/Books", "--main")
+    assert ("LibraryApp has a screen named 'Books' already: give another --title (set-main Books makes it the "
+            "main page)") in refused("add-page", "Books", "--main")
+    # Not for the screen that is the main page, nor without --main.
+    assert refused("add-page", "Writers", "--route", "/Authors", "--main").startswith(
+        "error: add-page Writers /Authors --main: screen Authors of LibraryApp is at /Authors already: give "
+        "another --route (set-title /Authors 'Writers' changes its title) (")
+    assert "set-main" not in refused("add-page", "Catalogue", "--route", "/Books")
+    assert starter.read_text(encoding="utf-8") == before
+
+
+def test_removing_the_main_page_names_set_main(starter, change):
+    # Before: "...; Authors is the main page now", and no word on how another screen becomes it.
+    change("batch", stdin="add-menu\nadd-page 'Sales overview' --route /sales --main\n")
+    assert change("remove-page", "SalesOverview") == (
+        "model.py: removed page SalesOverview (/sales); Authors is the main page now (set-main SCREEN chooses "
+        "another)")
+    # A page that is not the main page goes without it.
+    change("add-page", "Sales overview", "--route", "/sales")
+    assert change("remove-page", "/sales") == "model.py: removed page SalesOverview (/sales)"
+
+
+def test_batch_accepts_set_main(starter, change, app):
+    assert change("batch", stdin="add-menu\nadd-page 'Sales overview' --route /sales\nset-main /sales\n"
+                                 "set-main SalesOverview\n") == (
+        "model.py: added menu menu to Authors, Books; it replaces the button to Books; added page SalesOverview "
+        "at /sales (in menu menu); screen SalesOverview is the main page now (was Authors); screen SalesOverview "
+        "is the main page already (no change)")
+    _, routes, _ = app()
+    assert '<Route path="/" element={<Navigate to="/sales" replace />} />' in routes

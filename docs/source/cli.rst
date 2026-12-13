@@ -859,6 +859,12 @@ name one of each).
        The React page file is named after the title and follows it, as does
        the page's key in ``pageSections`` of ``src/extensions.tsx``. A title
        of several words is quoted.
+   * - ``set-main SCREEN``
+     - Makes a screen (named by its name, title or route) the main page, the
+       one the application opens on, in place of the one that was; the line
+       names that one. Without a menu the screen gets a button to each other
+       screen it does not open yet. ``add-page --main`` on a route that a
+       screen has, and ``remove-page`` of the main page, name this command.
    * - ``set-enum NAME LITERAL...``
      - Creates the enumeration, or makes these its literals. A literal that
        is an attribute's default, or that a

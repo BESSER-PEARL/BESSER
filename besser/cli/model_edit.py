@@ -2673,10 +2673,11 @@ def _screen_name(title: str) -> str:
 
 
 def _new_screen(editor: ModelEditor, title: str, route: str | None,
-                retitle: bool = False) -> tuple[Any, list[Screen], str, str, ast.AST]:
+                retitle: bool = False, main: bool = False) -> tuple[Any, list[Screen], str, str, ast.AST]:
     """What a new screen titled ``title`` needs: the GUI model, its screens, the new screen's name and
     route (the one asked for, or its name in lower case), and the literal that lists the screens.
-    ``retitle``: a route asked for and taken may be that of the screen whose title was meant to change."""
+    ``retitle``: a route asked for and taken may be that of the screen whose title was meant to change.
+    ``main``: the new screen was to be the main page, which the screen in its place may have been meant to be."""
     gui = _gui_model(editor)
     screens = _screens(gui)
     name = _screen_name(title)
@@ -2685,11 +2686,16 @@ def _new_screen(editor: ModelEditor, title: str, route: str | None,
     if not _ROUTE.match(route):
         raise EditError(f"'{route}' is not a route: write /name or /group/name (letters, digits, - and _)")
     clash = _clashing_screen(screens, name, title, route=route)
+    notes = [f"set-main {clash.name} makes it the main page"] \
+        if main and clash is not None and not clash.is_main_page else []
     if clash is not None and clash.name.lower() != name.lower() and clash.route_path.lower() == route.lower():
+        if retitle:
+            notes.insert(0, f"set-title {clash.route_path} '{title}' changes its title")
         raise EditError(f"screen {clash.name} of {gui.name} is at {clash.route_path} already: give another --route"
-                        + (f" (set-title {clash.route_path} '{title}' changes its title)" if retitle else ""))
+                        + (f" ({'; '.join(notes)})" if notes else ""))
     if clash is not None:
-        raise EditError(f"{gui.name} has a screen named '{clash.name}' already: give another --title")
+        raise EditError(f"{gui.name} has a screen named '{clash.name}' already: give another --title"
+                        + (f" ({notes[0]})" if notes else ""))
     module = min(gui.modules, key=lambda m: m.name, default=None)
     literal = editor.collection(module, "screens") if module is not None else None
     if literal is None:
@@ -2942,7 +2948,7 @@ def _set_rows(editor: ModelEditor, cls: Class, rows: int) -> Edited:
 
 
 def add_page(editor: ModelEditor, title: str, route: str | None, main: bool) -> Edited:
-    _, screens, screen_name, route, literal = _new_screen(editor, title, route, retitle=True)
+    _, screens, screen_name, route, literal = _new_screen(editor, title, route, retitle=True, main=main)
     anchor = editor.src.top_statement(literal)
     base = _snake(screen_name)
     screen_var, heading = editor.free_name(f"{base}_screen"), editor.free_name(f"{base}_heading")
@@ -3641,6 +3647,8 @@ def remove_page(editor: ModelEditor, screen: str) -> Edited:
         still = any(other.name == target.name for found in guis for other in _screens(found))
         return f"screen {target.name} is still there" if still else None
 
+    if main_pages:
+        main_pages += " (set-main SCREEN chooses another)"
     return Edited(editor.finish(), summary + main_pages, lambda model: None, editor.warnings, gui_check=gui_check)
 
 
@@ -3697,6 +3705,60 @@ def set_title(editor: ModelEditor, screen: str, title: str) -> Edited:
 
     return Edited(editor.finish(), f"set the title of screen {target.name} to '{title}' (was '{old}'; {followed}"
                                    f"its name and route {target.route_path} stay)",
+                  lambda model: None, editor.warnings, gui_check=gui_check)
+
+
+def set_main(editor: ModelEditor, screen: str) -> Edited:
+    """Make a screen the main page, the one the app opens on, in place of the one that was. Without a menu
+    it gets a button to each other screen it does not open yet, as the main page that follows a removed one."""
+    target = _find_screen(editor, screen)
+    if target.is_main_page:  # nothing to do: an error would undo the batch this line is part of
+        return Edited(editor.finish(), f"screen {target.name} is the main page already (no change)",
+                      lambda model: None)
+    gui = next(gui for gui in editor.gui_models() if target in _screens(gui))
+    screens = _screens(gui)
+    was = [other for other in screens if other.is_main_page]
+    for other in was:
+        _unmake_main_page(editor, other)
+    var = editor.var_of(target)
+    flags = [statement for statement in (editor.src.attribute_statements(var, "is_main_page") if var else [])
+             if isinstance(statement, ast.Assign)]
+    if flags:  # a statement after its definition says it is not: that one decides
+        editor.src.replace(editor.src.start(flags[-1].value), editor.src.end(flags[-1].value), "True")
+    else:
+        _make_main_page(editor, target)
+    buttons = []
+    if not _navigation_menus(editor, screens):  # the generated app navigates with buttons only
+        module = next(module for module in gui.modules if target in module.screens)
+        literal = editor.collection(module, "screens")
+        if literal is None:
+            raise EditError(f"cannot find where the screens of {gui.name} are written in {editor.path.name}; "
+                            "edit it by hand")
+        anchor = editor.src.top_statement(literal)
+        opened = {item.targetScreen for item in _contents(target) if isinstance(item, Button)}
+        code = ""
+        for other in screens:
+            if other is target or other in opened:
+                continue
+            other_var = editor.var_of(other)
+            if other_var is None:
+                editor.warnings.append(f"no button on {target.name} opens screen {other.name}: it has no variable "
+                                       "to refer to it by; give it one and add the button")
+                continue
+            code += _navigation_button(editor, target, anchor, editor.free_name(f"to_{_snake(other.name)}"),
+                                       other_var, other.name, other.description or other.name)
+            buttons.append(other.name)
+        if code:
+            editor.src.insert_before(anchor, code, separate=True)
+
+    def gui_check(guis: list[Any]) -> str | None:
+        mains = [other.name for found in guis if found.name == gui.name for other in _screens(found)
+                 if other.is_main_page]
+        return None if mains == [target.name] else f"screen {target.name} is not the main page"
+
+    return Edited(editor.finish(), f"screen {target.name} is the main page now (was "
+                                   f"{', '.join(other.name for other in was) or 'none'})"
+                                   + (f", with a button to {', '.join(buttons)}" if buttons else ""),
                   lambda model: None, editor.warnings, gui_check=gui_check)
 
 
@@ -3767,6 +3829,7 @@ OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "remove-link": ("remove a link from a screen: SCREEN LABEL", remove_link),
     "remove-page": ("remove a screen with what it shows (a class it shows stays): SCREEN", remove_page),
     "set-title": ("change a screen's title in place (its name and route stay): SCREEN TITLE", set_title),
+    "set-main": ("make a screen the main page, in place of the one that was: SCREEN", set_main),
     "set-enum": ("create an enumeration or set its literals: NAME LITERAL...", set_enum),
     "rename": ("rename a class, enumeration, member, literal, association or constraint: PATH NEW_NAME "
                "[--keep-pages]", rename),

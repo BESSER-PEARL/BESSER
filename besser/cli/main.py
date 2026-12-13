@@ -130,6 +130,7 @@ examples:
   besser model add-chart Overview "Invoices by status" count:Invoice --by status
   besser model remove-card Overview "Paid"      (also remove-chart, remove-link; remove-page Overview)
   besser model set-title Overview "Sales overview"              (a page's title; its name and route stay)
+  besser model set-main Overview                (the page the app opens on)
   besser model batch - <<'EOF'                  (several changes, one write)
   besser model set-attribute Book.pages :int?=0 (type, ? and default in place; = drops the default)
   besser model set-multiplicity book_authors.authors "[*]"   (also Class.end)
@@ -246,6 +247,9 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "set-title": [
         (("screen",), {"help": "the screen: its name, title or route"}),
         (("title",), {"help": "its new title, also its heading"}),
+    ],
+    "set-main": [
+        (("screen",), {"help": "the screen: its name, title or route"}),
     ],
     "set-enum": [
         (("name",), {"help": "the enumeration (created if missing)"}),

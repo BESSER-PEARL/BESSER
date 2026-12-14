@@ -76,6 +76,12 @@ Dynamic data tables with:
 - Add/Edit modals with form validation; an empty field of an ``is_optional``
   attribute (``"nullable": true`` in ``formColumns``) is saved as ``null``, not
   ``""`` or ``0``
+- The value range of an ``int`` or ``float`` attribute (``"minValue"`` and
+  ``"maxValue"`` in ``formColumns``, present only for the bounds the model sets
+  on a stored, single-valued attribute)
+  becomes ``min`` and ``max`` on the number input, and a value outside it is
+  refused by the dialog ("Age must be between 0 and 130") before the request
+  is sent
 - A confirmation prompt before a row's delete icon removes the record
 - Backend validation error display (keeps modal open on error)
 - Support for all relationship types (1:1, 1:N, N:M)
@@ -438,7 +444,8 @@ backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` outpu
 
 ``src/extensions.runtime.tsx`` (generated) declares the ``Extensions`` type and reads the file with
 ``import.meta.glob``, which matches it when it is there and nothing when it is not. Type each export
-with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check its shape.
+with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check its shape, which
+``besser apply`` runs with ``vite build`` before the tests (see :doc:`../cli`).
 
 A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
 the GUI model, after its own items (``to`` is a route of the app or a full URL); the key of
@@ -452,6 +459,8 @@ an export of the wrong shape is ignored. Each is reported in the browser's conso
    Projects generated before this file existed had their custom UI in edited pages. Their next
    ``regenerate`` rewrites the first line of every frontend file (it now names this file) and the last
    line of every page: an edit on one of those two lines is reported as a conflict to resolve once.
+   The search rules ``besser init`` writes (``.ignore``) do not list the file: Tailwind reads those
+   rules when it looks for the classes the pages use.
 
 Trace Links
 -----------

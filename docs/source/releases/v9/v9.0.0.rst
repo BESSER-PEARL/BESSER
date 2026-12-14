@@ -196,6 +196,34 @@ More in this release
 .. admonition:: Generators and generated apps
    :collapsible:
 
+   * **Value ranges on numeric attributes**
+     (`#883 <https://github.com/BESSER-PEARL/BESSER/issues/883>`_). An ``int``
+     or ``float`` attribute can declare an optional inclusive range with
+     ``Property.min_value`` and ``Property.max_value`` (``age`` in
+     ``[0..130]``) instead of an OCL invariant. Either bound can be set alone;
+     a range on any other type, a fractional bound on an ``int``, a
+     non-numeric bound or a minimum above the maximum raises ``ValueError``,
+     and so does changing the type of an attribute whose bounds the new type
+     cannot hold. ``Property.value_range_constraint()`` and
+     ``DomainModel.value_range_constraints()`` give the equivalent OCL
+     invariants, derived and not stored in ``DomainModel.constraints``; a
+     derived or multi-valued attribute has none, and ``validate()`` warns
+     about a default outside an enforced range. The editor's class diagram JSON
+     carries the bounds as the optional ``minValue`` and ``maxValue`` of a
+     ``ClassAttribute``, the B-UML code export writes them, and the
+     Spec-Driven Agent sees them in the model and in an edit run's list of
+     model changes. See :doc:`../../buml_language/model_types/structural`.
+   * **Value ranges are enforced.** The SQLAlchemy and SQL generators emit an
+     inclusive ``CHECK`` constraint for the range of an attribute (with the
+     ``ocl_check_constraints`` option, as for simple OCL invariants; negative
+     bounds included). The Pydantic and FastAPI backend generators validate it
+     in the create and update schemas (HTTP 422), the Django generator in the
+     model's ``clean()``, and the React table's Add/Edit dialog sets ``min``
+     and ``max`` on the number input and refuses an out-of-range value. An
+     optional attribute left empty (``null``) passes everywhere. See
+     :doc:`../../generators/sql`, :doc:`../../generators/alchemy`,
+     :doc:`../../generators/pydantic`, :doc:`../../generators/django`,
+     :doc:`../../generators/backend` and :doc:`../../generators/react`.
    * A ``TestCaseGenerator`` (*Python Test Cases* in the Generate menu), Django
      OCL validation through ``clean()`` and a Supabase generator.
    * New GUI input, alert and form components in the React generator; tables
@@ -239,6 +267,20 @@ More in this release
 .. admonition:: Editor, GitHub and running BESSER
    :collapsible:
 
+   * **Edit and see value ranges in the editor.** The class inspector shows
+     optional **Min** and **Max** fields on ``int`` and ``float`` attributes
+     only (whole numbers only on ``int``; an empty field clears the bound;
+     changing the type to a non-numeric one clears the range). The canvas
+     shows the range on the attribute row: ``age: int {0..130}``, ``{>= 0}`` /
+     ``{<= 130}`` with one bound, ``{id, 0..130}`` with id markers. The
+     traceability diff records a range change, and the assistant's
+     class-diagram converter and modifier copy ``minValue`` / ``maxValue``.
+     The modeling agent reads ranges in the model it is given and sets them
+     (``age must be at least 18``) instead of writing a simple bound as an OCL
+     invariant. The quality check compares an object diagram's values with
+     the ranges, with OCL evaluation on or off
+     (``BESSER_ENABLE_OCL_EVALUATION``), and so does ``besser validate
+     --ocl``. See :doc:`../../web_editor`.
    * **The whole editor in one container**: ``docker run -p 8080:80 -v
      besser-data:/data ghcr.io/besser-pearl/besser`` runs the editor, its
      backend and the modeling assistant behind one port
@@ -279,6 +321,11 @@ More in this release
      neural network with a sub-network generates in sequence; the agent
      simulator gates custom code under every action-row key; a class is keyed
      by its own external ids, never a subset.
+   * **Terraform keeps region names as written** in the deployment model:
+     ``us-east1`` was generated as ``us_east11`` (GCP) or ``us_east1-1``
+     (AWS). ``Region`` and ``Zone`` names may now contain hyphens, and the
+     AWS subnets use the model's region instead of ``eu-west-1``. Do not set
+     ``region`` in the AWS configuration file any more.
    * **Spec-Driven runs** find a GUI's class diagram by v4 element ids, close a
      blocked checklist item only when its files are written, keep the
      requirement ledger of a cancelled edit, install an edit run's requirements

@@ -281,14 +281,52 @@ def _collect_all_constraints(domain_model):
                 yield (f"[{cls.name}::{method.name} post {c.name}]", "postcondition", c)
 
 
+def _check_value_ranges(object_model) -> Tuple[list, list]:
+    """Check the slots of ``object_model`` against the value ranges of their attributes.
+
+    Returns ``(valid, invalid)``: one message per attribute that has a range
+    invariant (``Property.value_range_constraint``) and a numeric slot. A slot
+    is compared with ``min_value`` / ``max_value`` as numbers, not through the
+    invariant's OCL text: the B-OCL parser does not read a negative literal.
+    """
+    outside_by_attribute = {}
+    for obj in sorted(object_model.objects, key=lambda o: o.name):
+        for slot in obj.slots:
+            attribute, value = slot.attribute, slot.value.value
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or attribute.value_range_constraint() is None:
+                continue
+            outside = outside_by_attribute.setdefault(attribute, [])
+            if (attribute.min_value is not None and value < attribute.min_value) \
+                    or (attribute.max_value is not None and value > attribute.max_value):
+                outside.append(f"{obj.name}: {value!r}")
+    valid, invalid = [], []
+    for attribute, outside in sorted(outside_by_attribute.items(), key=lambda item: (item[0].owner.name, item[0].name)):
+        constraint = attribute.value_range_constraint()
+        entry = f"[{constraint.context.name} inv {constraint.name}] '{constraint.expression}'"
+        if outside:
+            invalid.append(ValidationIssue(
+                f"❌ {entry} - Constraint violation: {constraint.description} ({', '.join(outside)})",
+                attribute, constraint.context,
+            ))
+        else:
+            valid.append(ValidationIssue(
+                f"✅ {entry} - Evaluates to: True — {constraint.description}", attribute, constraint.context,
+            ))
+    return valid, invalid
+
+
 def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = True):
     """
     Check all OCL constraints in the domain model — class invariants plus
-    method preconditions and postconditions.
+    method preconditions and postconditions — and the value ranges of its
+    attributes (``min_value`` / ``max_value``).
 
     Invariants are evaluated against ``object_model`` only when ``evaluate``
     is true; otherwise every constraint is checked for syntax only, and the
-    invariants' entries say they were not evaluated.
+    invariants' entries say they were not evaluated. Value ranges are checked
+    whenever ``object_model`` is given, with or without ``evaluate``: a slot is
+    compared with the bounds as a number, and nothing is run.
 
     Returns a dict with ``success``, ``message``, ``valid_constraints``,
     ``invalid_constraints`` and ``warnings``. ``warnings`` lists invariants
@@ -298,7 +336,8 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
     """
     try:
         constraints = list(_collect_all_constraints(domain_model))
-        if not constraints:
+        range_valid, range_invalid = _check_value_ranges(object_model) if object_model is not None else ([], [])
+        if not constraints and not range_valid and not range_invalid:
             return {
                 "success": True,
                 "message": "",
@@ -434,6 +473,9 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                 invalid_constraints.append(about(
                     f"❌ {label} '{expression}' - Error: {str(e)}{explanation_suffix} \n"
                 ))
+
+        valid_constraints.extend(range_valid)
+        invalid_constraints.extend(range_invalid)
 
         return {
             "success": len(invalid_constraints) == 0,

@@ -106,6 +106,8 @@ on also evaluates each invariant on the objects with the
 checked for syntax only, each is listed as *Syntax valid; not evaluated against
 the object diagram: evaluation is disabled on this server*, and an object
 diagram gets a warning saying so (see :doc:`/web_editor_backend`).
+The :ref:`value ranges <buml-property-value-range>` of the attributes are
+compared with the objects' values in both cases.
 Preconditions and postconditions are only syntax-checked.
 
 The interpreter cannot yet evaluate the following constructs. They parse, but

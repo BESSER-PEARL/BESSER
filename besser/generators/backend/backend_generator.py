@@ -49,8 +49,10 @@ class BackendGenerator(GeneratorInterface):
                                 association class. Defaults to False: they answer that only when the class has a
                                 to-many end, else the bare object.
         tests (bool, optional): Also write ``tests/conftest.py`` (a ``client`` fixture: a TestClient on an
-                                empty temporary SQLite database) and ``tests/test_generated_api.py`` (a create, read,
-                                list, update and delete test of each class). Defaults to False.
+                                empty temporary SQLite database, and a ``make`` fixture), ``tests/test_generated_api.py``
+                                (a create, read, list, update and delete test of each class) and ``tests/samples.py``
+                                (``make(client, "<Class>", **values)``: a valid object with the objects it requires,
+                                for your own tests; run as a script, it fills a running backend). Defaults to False.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,

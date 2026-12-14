@@ -8,7 +8,7 @@ run's open items were built from the verification report's not-met and
 not-confirmed lists only, and the screen and authorization findings are in
 neither, so neither run was told about them.
 """
-from besser.spec_driven_agent.run_recap import agents_block, build_recap, next_run_notes
+from besser.spec_driven_agent.run_recap import build_recap, next_run_notes, records_index
 
 # Shortened from b06-a4's recipe (the seed of m06, m25 and m27).
 CRASH = ("screen warning: [frontend] route {route} (frontend/src/pages/{page}.jsx): an uncaught TypeError: Cannot "
@@ -47,7 +47,7 @@ def test_the_same_failure_on_several_screens_is_one_item():
 
 
 def test_the_user_reads_them_in_plain_words():
-    block = agents_block(build_recap(_recipe()))
+    block = records_index(build_recap(_recipe()))
     assert "Cannot destructure" not in block
     assert "password" in block
 

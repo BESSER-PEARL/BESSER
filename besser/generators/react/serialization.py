@@ -42,7 +42,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
-from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration
+from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -77,6 +77,18 @@ _PERSONALIZATION_FONT_STYLESHEETS = (
 def _enum_options(enumeration: Enumeration) -> List[str]:
     """The literal names of an enumeration, in model order."""
     return [literal.name for literal in sort_by_timestamp(enumeration.literals)]
+
+
+def _value_range_keys(attribute: Any) -> Dict[str, Any]:
+    """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set.
+
+    Empty for an attribute without a range invariant (derived or multi-valued), as in the backend,
+    and for a ``FieldColumn.field`` that is not a ``Property``.
+    """
+    if not isinstance(attribute, Property) or attribute.value_range_constraint() is None:
+        return {}
+    bounds = {"minValue": attribute.min_value, "maxValue": attribute.max_value}
+    return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
 class GuiSerializationMixin:
@@ -607,6 +619,7 @@ class GuiSerializationMixin:
                         column_dict["required"] = col.field.multiplicity.min > 0
                     else:
                         column_dict["required"] = False
+                    column_dict.update(_value_range_keys(col.field))
 
                 elif isinstance(col, LookupColumn):
                     column_dict["column_type"] = "lookup"
@@ -674,6 +687,7 @@ class GuiSerializationMixin:
                         if multiplicity and getattr(multiplicity, "min", 0) > 0:
                             column_dict["required"] = True
 
+                    column_dict.update(_value_range_keys(attr))
                     form_columns.append(column_dict)
 
                 # Display fields the user configured on the table's lookup columns:

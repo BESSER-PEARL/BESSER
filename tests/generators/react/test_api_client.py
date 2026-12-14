@@ -122,6 +122,12 @@ def _tsc():
     tsc = shutil.which("tsc")
     if not tsc or not shutil.which("node"):
         pytest.skip("needs Node.js and the TypeScript compiler (tsc) on PATH")
+    # The compiler options below are TypeScript 4.9/5's: TypeScript 6 and later refuse files on the command
+    # line next to a tsconfig.json, and TypeScript 7 removed ``--moduleResolution node``.
+    version = subprocess.run([tsc, "--version"], capture_output=True, text=True).stdout
+    match = re.search(r"(\d+)\.\d+", version)
+    if match and int(match.group(1)) >= 6:
+        pytest.skip(f"needs TypeScript 4.9 or 5 (found: {version.strip()})")
     return tsc
 
 

@@ -92,6 +92,17 @@ def test_a_value_that_is_not_a_number_is_outside_the_range():
     assert result["success"] is False and len(result["invalid_constraints"]) == 1
 
 
+def test_objects_whose_names_are_not_all_text_are_still_checked():
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    person = Class(name="Person", attributes={age})
+    objects = ObjectModel("objects", objects={
+        Object(5, person, slots=[AttributeLink(DataValue(IntegerType, 200), age)]),
+        Object("p", person, slots=[AttributeLink(DataValue(IntegerType, 30), age)]),
+    })
+    result = check_ocl_constraint(DomainModel(name="M", types={person}), objects, evaluate=False)
+    assert len(result["invalid_constraints"]) == 1 and "(5: 200)" in str(result["invalid_constraints"][0])
+
+
 def test_an_unset_slot_has_nothing_to_check():
     result = _check(Property(name="age", type=IntegerType, min_value=0), None)
     assert (result["success"], result["valid_constraints"], result["invalid_constraints"]) == (True, [], [])

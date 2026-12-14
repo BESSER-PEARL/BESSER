@@ -218,3 +218,9 @@ def test_a_default_of_a_derived_or_multi_valued_attribute_is_not_compared_with_i
     model = DomainModel(name="M", types={Class(name="Box", attributes={total, sizes})})
 
     assert [w for w in model.validate(raise_exception=False)["warnings"] if "default" in w] == []
+
+
+def test_a_default_that_is_not_a_number_value_is_outside_the_range():
+    ratio = Property(name="ratio", type=FloatType, min_value=0, max_value=1, default_value=float("nan"))
+    model = DomainModel(name="M", types={Class(name="K", attributes={ratio})})
+    assert len(model.validate()["warnings"]) == 1

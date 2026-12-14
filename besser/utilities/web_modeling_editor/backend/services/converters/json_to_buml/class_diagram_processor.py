@@ -306,6 +306,8 @@ def _process_classes(
     nodes_by_id = {node.get("id"): node for node in nodes}
 
     # Pass 1: class shells.
+    pending_classes: set[Class] = set()
+    known_names = {t.name for t in domain_model.types if not t.is_placeholder}
     for node in nodes:
         if node.get("type") != "class":
             continue
@@ -335,11 +337,19 @@ def _process_classes(
                 timestamp=parse_iso_timestamp(data.get("timestamp")),
                 id=node_id,
             )
-            domain_model.add_type(cls)
+            if not cls.is_placeholder:
+                if cls.name in known_names:
+                    raise ValueError(f"The model cannot have types with duplicate names: {cls.name}")
+                known_names.add(cls.name)
+            pending_classes.add(cls)
         except ValueError as e:
             raise ConversionError(str(e), element_ids=(node_id,))
         class_id_to_class[node_id] = cls
         layout_positions[type_layout_key(cls)] = _node_layout(node, nodes_by_id)
+
+    # Validate and rebuild model elements once for the whole batch.
+    if pending_classes:
+        domain_model.types = domain_model.types | pending_classes
 
     # Rebuild lookup so class-typed cross-references resolve in pass 2.
     type_lookup = _build_type_lookup(domain_model)
@@ -612,6 +622,7 @@ def _process_relationships(
     """Process associations, generalizations, and link edges."""
     association_class_candidates: dict[str, set[str]] = {}
     association_by_id: dict[str, BinaryAssociation] = {}
+    existing_assoc_names = {assoc.name for assoc in domain_model.associations}
 
     # Index nodes by id once for O(1) lookups.
     nodes_by_id = {n.get("id"): n for n in nodes if n.get("id")}
@@ -748,7 +759,6 @@ def _process_relationships(
             )
 
             association_name = edge_data.get("name") or f"{source_class.name}_{target_class.name}"
-            existing_assoc_names = {assoc.name for assoc in domain_model.associations}
             if association_name in existing_assoc_names:
                 counter = 1
                 while f"{association_name}_{counter}" in existing_assoc_names:
@@ -762,6 +772,7 @@ def _process_relationships(
                 id=rel_id,
             )
             domain_model.associations.add(association)
+            existing_assoc_names.add(association.name)
             association_by_id[rel_id] = association
 
             # "source_role" records the drawn orientation so BUML -> JSON puts

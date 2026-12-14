@@ -864,9 +864,13 @@ async def _generate_qiskit(json_data: dict, config: dict, temp_dir: str) -> Gene
     # Extract Qiskit config
     backend_type = config.get('backend', DEFAULT_QISKIT_BACKEND) if config else DEFAULT_QISKIT_BACKEND
     shots = config.get('shots', DEFAULT_QISKIT_SHOTS) if config else DEFAULT_QISKIT_SHOTS
+    provider = (config or {}).get("provider", "iqm")
+    if provider == "quobly" and backend_type == "ibm_quantum":
+        raise ValidationError("Quobly supports only simulator backends.")
+
 
     generator_instance = await _run_generator("qiskit", {"quantum": quantum_model}, temp_dir, {
-        "backend_type": backend_type, "shots": shots,
+        "backend_type": backend_type, "shots": shots,"provider": provider,
     })
 
     return Generation(file_output(temp_dir, "qiskit", [generator_instance]), (_read_of(json_data, quantum_model),))

@@ -24,14 +24,16 @@ class QiskitGenerator(GeneratorInterface):
     regenerable = True
 
     def __init__(self, model: QuantumCircuit, output_dir: str = None,
-                 backend_type: str = "aer_simulator", shots: int = 1024):
+                 backend_type: str = "aer_simulator", shots: int = 1024,  provider: str = "quobly"):
         super().__init__(model, output_dir)
+
         if backend_type not in VALID_BACKENDS:
             raise ValueError(
                 f"Invalid backend: '{backend_type}'. Valid backends are: {VALID_BACKENDS}"
             )
         self.backend_type = backend_type
         self.shots = shots
+        self.provider = provider
 
     def generate(self):
         """
@@ -63,6 +65,7 @@ class QiskitGenerator(GeneratorInterface):
             function_gates_code=function_gates_code,
             operations=self.model.operations,
             operations_code=operations_code,
+            provider=self.provider,
             backend_type=self.backend_type,
             shots=self.shots,
             helper_classes=helper_classes

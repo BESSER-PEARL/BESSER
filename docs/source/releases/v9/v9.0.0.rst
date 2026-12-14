@@ -246,7 +246,8 @@ More in this release
      (``age must be at least 18``) instead of writing a simple bound as an OCL
      invariant. The quality check compares an object diagram's values with
      the ranges, with OCL evaluation on or off
-     (``BESSER_ENABLE_OCL_EVALUATION``). See :doc:`../../web_editor`.
+     (``BESSER_ENABLE_OCL_EVALUATION``), and so does ``besser validate
+     --ocl``. See :doc:`../../web_editor`.
    * **The whole editor in one container**: ``docker run -p 8080:80 -v
      besser-data:/data ghcr.io/besser-pearl/besser`` runs the editor, its
      backend and the modeling assistant behind one port

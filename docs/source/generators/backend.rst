@@ -180,7 +180,7 @@ Extending the Generated Backend
 -------------------------------
 Every generated file starts with a line that says so, and regenerating rewrites it. Hand-written code goes
 in ``extensions.py`` beside ``main_api.py`` (or in a module of that name anywhere on ``PYTHONPATH``). No
-generation writes that file, ``regenerate()`` leaves it alone, and ``main_api.py``
+generation writes that file, ``besser build`` and ``besser regenerate`` leave it alone, and ``main_api.py``
 loads it when it is there and calls two optional functions:
 
 - ``before_routers(app)``, before the generated routers are added: a route added here wins over a generated
@@ -510,7 +510,8 @@ Without the option, adding a to-many end to a class moves the object its ``POST`
 and ``PUT`` answer from the top level to ``"x"``, so a client of the API breaks on
 an unrelated model edit; with it, the object is always at ``"x"`` and a new end only
 adds a key. The default is off because deployed apps and their clients read the
-historical shapes, and the
+historical shapes; ``besser init`` turns it on for a new project
+(``options = { uniform_responses = true }`` in its ``besser.toml``), and the
 :doc:`full_web_app` (``web_app``) takes the same option and passes it to the backend it
 writes (its React frontend reads only the status of a create or update, then the list).
 

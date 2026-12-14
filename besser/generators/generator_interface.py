@@ -3,9 +3,9 @@ import copy
 import functools
 import os
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Callable, Dict, Optional, Sequence, Set
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set
 
-from besser.BUML.metamodel.structural import DomainModel, Model
+from besser.BUML.metamodel.structural import Class, DomainModel, Model
 from besser.utilities.generation_trace import (
     FileTrace, TraceRegion, TraceSource, extract_trace_regions, prefixed_traces, trace_run,
 )
@@ -105,6 +105,46 @@ class GeneratorInterface(ABC):
     # generated API looks like. Markdown; ``{dir}`` is replaced by the output's folder. None: the
     # generator has nothing of its own to say.
     agent_guide = None
+
+    @classmethod
+    def check_model(cls, *models: Model, **options: Any) -> List[str]:
+        """What of ``models`` this generator cannot generate, one message per problem; empty when it
+        generates all of it, which is what a generator that does not override this answers.
+
+        ``besser model`` calls it on the model a change would leave, for a generator a project declares in
+        ``besser.toml`` (``[generator.NAME]``), and writes nothing when the change adds a problem: the
+        refusal comes with the command that causes it, not at the next build. A problem the model had
+        before the change does not stop it. A message names the element and says what to do instead.
+
+        Args:
+            *models: The models the constructor takes, in its order (the domain model, then the GUI model
+                of a generator that reads both).
+            **options: The options the constructor takes, as the project sets them for the output.
+
+        Returns:
+            list[str]: The problems; empty when there are none.
+        """
+        return []
+
+    @classmethod
+    def describe_class(cls, model: DomainModel, class_: Class, **options: Any) -> Optional[Dict[str, List[str]]]:
+        """What this generator writes for the class ``class_`` of ``model``, for ``besser info --class``:
+        lists of short texts by what they are, such as ``{"routes": ["GET /book/"], "code": ["models.Book"]}``
+        (``routes``, as ``"METHOD /path/"``, are printed with the methods of one path joined). None, which
+        is what a generator that does not override this answers: nothing of its own to say.
+
+        A project whose outputs are all written by generators that override it is described by them
+        alone: ``besser info`` then leaves out the routes and names of BESSER's own backend.
+
+        Args:
+            model: The domain model.
+            class_: One of its classes.
+            **options: The options the constructor takes, as the project sets them for the output.
+
+        Returns:
+            dict[str, list[str]] | None: The texts by label, in the order to print them.
+        """
+        return None
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

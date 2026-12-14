@@ -355,7 +355,7 @@ reason: the browser note, one of the two ``no time was left`` notes, or ``the
 time limit stopped the check before it opened a screen``. A check that was
 stopped before it opened a screen is always ``screens: not run``, never a
 warning, so it is tried again on the next validation round. ``timed out after
-N s`` is the stop from outside, which now needs the process itself to be too
+Ns`` (``timed out after 135s``) is the stop from outside, which now needs the process itself to be too
 slow to end in the 15 seconds after its time (fewer when the check had under
 20 seconds left at the launch): with twelve checks at a time on 0.08 CPU it
 ended 0 of 72 checks in three runs (63 of 72 in the same runs before the

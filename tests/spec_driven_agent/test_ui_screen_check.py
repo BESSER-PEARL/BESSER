@@ -534,7 +534,7 @@ def test_a_check_stopped_from_outside_leaves_no_process_behind(tmp_path, monkeyp
 def test_a_driver_whose_process_starts_late_reports_itself_before_the_check_stops_it(tmp_path, monkeypatch):
     # Measured on a server held to 0.08 CPU, 12 checks at once: the driver's process started 13 to 63 s
     # after its launch, counted its time from its own start, and was stopped from outside before it
-    # reported ("timed out after N s"). Here the start comes 5 s after the driver's time has ended, which
+    # reported ("timed out after Ns"). Here the start comes 5 s after the driver's time has ended, which
     # is 10 s before the outside stop, on a screen that never settles. (The lateness follows the time the
     # driver was given, so a slow preparation on a loaded machine does not eat those 10 s.)
     root = tmp_path / "workspace"
@@ -554,7 +554,7 @@ def test_a_driver_whose_process_starts_late_reports_itself_before_the_check_stop
     assert len(report["issues"]) == 1
     own = re.fullmatch(r"screens: not run \(\[frontend\] no time was left: the check's process started "
                        r"(\d+) s after it was launched\)", report["issues"][0])
-    assert own, report["issues"]  # the driver's own report, not the outside stop's "timed out after N s"
+    assert own, report["issues"]  # the driver's own report, not the outside stop's "timed out after Ns"
     [late] = lateness
     assert int(late) <= int(own.group(1)) <= late + 9
     assert report["seconds"] < 30
@@ -621,7 +621,7 @@ def test_the_drivers_time_ends_when_its_launcher_said_and_never_later_than_its_t
 def test_a_check_the_time_limit_stopped_before_any_screen_did_not_run(tmp_path, monkeypatch):
     # The driver's own stop with nothing opened read "not checked: the time limit stopped the check
     # after 0 screen(s)", a warning: kept as the tree's result and never tried again, unlike the same
-    # stop from outside ("screens: not run (... timed out after N s)").
+    # stop from outside ("screens: not run (... timed out after Ns)").
     report = _report_with(tmp_path, monkeypatch, [], timed_out=True, unvisited=["/"])
     assert report["issues"] == [
         "screens: not run ([frontend] the time limit stopped the check before it opened a screen)"]

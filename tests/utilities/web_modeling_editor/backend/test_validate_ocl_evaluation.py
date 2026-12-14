@@ -140,3 +140,21 @@ def test_value_expressions_are_evaluated(source, expected):
 def test_other_expressions_are_refused(source):
     with pytest.raises(ValueError):
         _evaluate_value_expression(source)
+
+
+@pytest.mark.parametrize("url", ["/besser_api/validate-diagram", "/besser_api/check-ocl"])
+def test_value_ranges_are_checked_by_default(validate, route_settings, url):
+    diagram = _object_diagram("x")
+    book = diagram["model"]["referenceDiagramData"]["nodes"][0]["data"]
+    book["attributes"].append({"id": "a2", "name": "pages", "attributeType": "int", "visibility": "public",
+                               "minValue": 1})
+    diagram["model"]["referenceDiagramData"]["nodes"].pop()  # no written constraint
+    diagram["model"]["nodes"][0]["data"]["attributes"].append(
+        {"id": "oa2", "name": "pages", "attributeType": "int", "value": "0"})
+
+    data = validate(diagram, url)
+
+    # Like a broken invariant: listed in invalid_constraints, not among the diagram's errors.
+    [entry] = data["invalid_constraints"]
+    assert entry.endswith("Constraint violation: pages must be at least 1. (b1: 0)")
+    assert OCL_SYNTAX_ONLY_WARNING not in data["warnings"]

@@ -26,6 +26,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from besser.utilities.workspace_fs import read_plain_text
 
@@ -56,10 +57,24 @@ def _with_id(element, entry: dict) -> dict:
 
 def _value_range(attr) -> str:
     """An attribute's value range as ``min..max`` (a side is empty when unbounded), or ``""``."""
-    low, high = getattr(attr, "min_value", None), getattr(attr, "max_value", None)
+    low, high = attr.min_value, attr.max_value
     if low is None and high is None:
         return ""
     return f"{'' if low is None else low}..{'' if high is None else high}"
+
+
+def _range_bounds(value_range) -> tuple:
+    """The two bounds of a ``_value_range`` text as numbers: ``0.0..5.0`` and ``0..5`` are one range.
+
+    A recipe is a file of the workspace: a range that is not two numbers is compared as written.
+    """
+    try:
+        bounds = tuple(Decimal(bound) if bound else None for bound in (value_range or "..").split(".."))
+    except (AttributeError, ArithmeticError):
+        return (value_range,)
+    if len(bounds) != 2 or any(bound is not None and not bound.is_finite() for bound in bounds):
+        return (value_range,)
+    return bounds
 
 
 def model_summary(domain_model) -> dict:
@@ -203,7 +218,7 @@ def _attribute_changes(old_cls: str, before: dict, new_cls: str, after: dict,
         if "optional" in b and "optional" in a and b["optional"] != a["optional"]:
             change = "required -> optional" if a["optional"] else "optional -> required"
             lines.append(f"{new_cls}.{new} {change}")
-        if b.get("range") != a.get("range"):
+        if _range_bounds(b.get("range")) != _range_bounds(a.get("range")):
             lines.append(f"{new_cls}.{new} value range {b.get('range') or 'none'} -> {a.get('range') or 'none'}")
     return lines
 

@@ -702,6 +702,16 @@ def _format_range_bound(bound: int | float) -> str:
     return text
 
 
+def _number_from_text(text: str) -> int | float | None:
+    """int | float | None: The number ``text`` reads as, or None when it is not a number."""
+    for read in (int, float):
+        try:
+            return read(text)
+        except ValueError:
+            continue
+    return None
+
+
 def _describe_range(min_value: int | float | None, max_value: int | float | None) -> str:
     """str: A plain-language description of a value range."""
     if min_value is not None and max_value is not None:
@@ -802,10 +812,12 @@ class Property(TypedElement):
             ValueError: if the property has a value range the new type cannot hold
                 (a type other than int or float, or int with a fractional bound).
         """
-        for bound in (self.__min_value, self.__max_value):
-            if bound is not None:
-                _check_range_bound(self.name, type, bound)
+        min_value, max_value = (
+            None if bound is None else _check_range_bound(self.name, type, bound)
+            for bound in (self.__min_value, self.__max_value)
+        )
         TypedElement.type.fset(self, type)
+        self.__min_value, self.__max_value = min_value, max_value
 
     @property
     def min_value(self) -> int | float | None:
@@ -863,9 +875,12 @@ class Property(TypedElement):
         The invariant is ``self.<attr> >= min and self.<attr> <= max`` on the owning class,
         with one side only when one bound is set. It is derived: the model does not store it
         in ``DomainModel.constraints``. Returns None when the property has no range or no
-        owning class.
+        owning class, and when it is derived or multi-valued: its range is then not enforced
+        (a derived value is computed, and the comparison does not apply to a collection).
         """
         if not self.has_value_range() or not isinstance(self.owner, Class):
+            return None
+        if self.is_derived or self.multiplicity.max > 1:
             return None
         parts = []
         if self.__min_value is not None:
@@ -2769,9 +2784,9 @@ class DomainModel(Model):
     def value_range_constraints(self) -> list[Constraint]:
         """list[Constraint]: The OCL invariants equivalent to the attributes' value ranges.
 
-        One invariant per attribute with a ``min_value`` or ``max_value``, ordered by class
-        and attribute name. They are derived from the attributes and not stored in
-        ``constraints``.
+        One invariant per stored, single-valued attribute with a ``min_value`` or ``max_value``,
+        ordered by class and attribute name. They are derived from the attributes and not stored
+        in ``constraints``.
         """
         result = []
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
@@ -2870,6 +2885,7 @@ class DomainModel(Model):
         self._validate_id_attributes(warnings)
         self._validate_empty_enumerations(warnings)
         self._validate_class_typed_attributes(warnings)
+        self._validate_range_defaults(warnings)
         self._validate_isolated_classes(warnings)
         self._validate_abstract_classes_without_concrete_subclass(warnings)
         self._validate_shared_composite_parts(warnings)
@@ -3151,6 +3167,28 @@ class DomainModel(Model):
                         f"Attribute '{attr.name}' of class '{cls.name}' has the default '{member}', which is not "
                         f"a literal of its enumeration '{attr.type.name}' ({', '.join(sorted(literals))})."
                     )
+
+    def _validate_range_defaults(self, warnings: list[str]):
+        """Warn about a numeric default that is outside the attribute's own value range.
+
+        The default may be a number or its text, as the editor's diagram holds it. An attribute
+        whose range is not enforced (``value_range_constraint()`` is None) is not checked.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                default = attr.default_value
+                if isinstance(default, str):
+                    default = _number_from_text(default)
+                if isinstance(default, bool) or not isinstance(default, (int, float)) \
+                        or attr.value_range_constraint() is None:
+                    continue
+                if (attr.min_value is not None and default < attr.min_value) \
+                        or (attr.max_value is not None and default > attr.max_value):
+                    warnings.append(ValidationIssue(
+                        f"Attribute '{attr.name}' of class '{cls.name}' has the default {default!r}, which is "
+                        f"outside its value range ({_describe_range(attr.min_value, attr.max_value)}).",
+                        attr, cls,
+                    ))
 
     def _validate_attribute_end_collisions(self, warnings: list[str]):
         """Warn about a class reaching an attribute and an association end of the same name.

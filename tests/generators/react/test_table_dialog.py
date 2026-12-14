@@ -2,8 +2,10 @@
 import json
 import re
 
+import pytest
+
 from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
-from besser.BUML.metamodel.gui.dashboard import Table
+from besser.BUML.metamodel.gui.dashboard import FieldColumn, Table
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, FloatType, IntegerType, Multiplicity, Property, StringType,
 )
@@ -29,10 +31,20 @@ def _submit_handler(table):
     return _flat(table[start:table.index("if (modalMode === 'add') {", start)])
 
 
-def _form_columns(generator):
+def _table_charts(generator):
     payload = json.loads(generator._build_generation_context()["components_json"])
-    tables = [node for page in payload["pages"] for node in page["components"] if "formColumns" in node.get("chart", {})]
-    return {column["field"]: column for column in tables[0]["chart"]["formColumns"]}
+    return [node["chart"] for page in payload["pages"] for node in page["components"]
+            if "formColumns" in node.get("chart", {})]
+
+
+def _form_columns(generator):
+    return {column["field"]: column for column in _table_charts(generator)[0]["formColumns"]}
+
+
+def _gui(table):
+    return GUIModel(name="App", package="", versionCode="1", versionName="1.0", description="App",
+                    modules={Module(name="M", screens={Screen(name="Main", description="Main",
+                                                              view_elements={table}, is_main_page=True)})})
 
 
 def test_only_an_optional_attribute_is_nullable():
@@ -129,6 +141,46 @@ def test_a_value_range_is_a_form_column_bound_only_when_set():
     assert (columns["age"]["minValue"], columns["age"]["maxValue"]) == (0, 130)
     assert columns["score"]["minValue"] == -1.5 and "maxValue" not in columns["score"]
     assert "minValue" not in columns["shoe"] and "maxValue" not in columns["shoe"]
+
+
+def test_a_value_range_is_a_table_column_bound():
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    shoe = Property(name="shoe", type=IntegerType)
+    person = Class(name="Person", attributes={age, shoe})
+    table = Table(name="PersonTable", title="People", action_buttons=True,
+                  columns=[FieldColumn(label="Age", field=age), FieldColumn(label="Shoe", field=shoe)],
+                  data_binding=DataBinding(name="person_binding", domain_concept=person))
+    generator = ReactGenerator(model=DomainModel(name="People", types={person}), gui_model=_gui(table))
+    columns = {column["field"]: column for column in _table_charts(generator)[0]["columns"]}
+
+    assert (columns["age"]["minValue"], columns["age"]["maxValue"]) == (0, 130)
+    assert "minValue" not in columns["shoe"] and "maxValue" not in columns["shoe"]
+
+
+def test_a_multi_valued_or_derived_attribute_has_no_bound_in_the_table():
+    sizes = Property(name="sizes", type=IntegerType, multiplicity=Multiplicity(0, "*"), min_value=0)
+    total = Property(name="total", type=IntegerType, is_derived=True, min_value=0, max_value=9)
+    box = Class(name="Box", attributes={sizes, total, Property(name="label", type=StringType)})
+    table = Table(name="BoxTable", title="Boxes", action_buttons=True,
+                  columns=[FieldColumn(label="Sizes", field=sizes), FieldColumn(label="Total", field=total)],
+                  data_binding=DataBinding(name="box_binding", domain_concept=box))
+    chart = _table_charts(ReactGenerator(model=DomainModel(name="Boxes", types={box}), gui_model=_gui(table)))[0]
+
+    assert {column["field"] for column in chart["columns"]} == {"sizes", "total"}
+    for column in [*chart["columns"], *chart["formColumns"]]:
+        assert "minValue" not in column and "maxValue" not in column, column
+
+
+@pytest.mark.parametrize("field", ["age", None])
+def test_a_column_whose_field_is_not_an_attribute_has_no_bound(field):
+    person = Class(name="Person", attributes={Property(name="age", type=IntegerType, min_value=0)})
+    table = Table(name="PersonTable", title="People", action_buttons=True,
+                  columns=[FieldColumn(label="Age", field=field)],
+                  data_binding=DataBinding(name="person_binding", domain_concept=person))
+    generator = ReactGenerator(model=DomainModel(name="People", types={person}), gui_model=_gui(table))
+
+    [column] = _table_charts(generator)[0]["columns"]
+    assert column["field"] == str(field) and "minValue" not in column and "maxValue" not in column
 
 
 def test_the_dialog_sets_min_and_max_and_rejects_an_out_of_range_value(build_app):

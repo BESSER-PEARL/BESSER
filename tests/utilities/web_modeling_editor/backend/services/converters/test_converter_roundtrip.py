@@ -694,6 +694,16 @@ class TestClassDiagramRoundtrip:
         result_pages = self._book_attribute(class_buml_to_json(domain_model), "pages")
         assert result_pages["minValue"] == 0.5 and "maxValue" not in result_pages
 
+    def test_a_default_outside_the_value_range_is_a_warning(self, minimal_class_diagram_json):
+        """The diagram holds ``defaultValue`` as text; it is still compared with the range."""
+        pages = self._book_attribute(minimal_class_diagram_json, "pages")
+        pages.update({"defaultValue": "200", "minValue": 0, "maxValue": 130})
+        warnings = process_class_diagram(minimal_class_diagram_json).validate(raise_exception=False)["warnings"]
+        assert [w for w in warnings if "default" in w] == [
+            "Attribute 'pages' of class 'Book' has the default 200, which is outside its value range "
+            "(between 0 and 130).",
+        ]
+
     @pytest.mark.parametrize("attr_name, patch, message", [
         ("title", {"minValue": 0}, "Only int and float"),
         ("pages", {"minValue": 1.5}, "integer bounds"),

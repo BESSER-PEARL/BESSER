@@ -298,3 +298,88 @@ def test_without_the_backend_packages_ocl_is_skipped_with_a_warning_saying_what_
                               "packages (missing module: 'deep_translator'); install them with: pip install -r ")
     assert warning.endswith("requirements.txt")
     assert besser_without(("deep_translator",), "validate", "books.py", "--ocl", "--strict").returncode == 1
+
+
+RANGE_MODEL = '''
+from besser.BUML.metamodel.object import AttributeLink, DataValue, Object, ObjectModel
+from besser.BUML.metamodel.structural import Class, Constraint, DomainModel, IntegerType, Property
+
+age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+person = Class(name="Person", attributes={age})
+people_model = DomainModel(name="People", types={person}, constraints={CONSTRAINTS})
+bob = Object(name="bob", classifier=person, slots=[
+    AttributeLink(attribute=age, value=DataValue(classifier=IntegerType, value=AGE)),
+])
+people = ObjectModel(name="People_objects", objects={bob})
+'''
+WRITTEN = ('{Constraint(name="named", context=person, language="OCL", '
+           'expression="context Person inv named: self.age <> 7")}')
+OUT_OF_RANGE = "Constraint violation: age must be between 0 and 130. (bob: 200)"
+
+
+def range_model(age: int, written: bool = False) -> str:
+    return RANGE_MODEL.replace("{CONSTRAINTS}", WRITTEN if written else "set()").replace("AGE", str(age))
+
+
+@needs_bocl
+@pytest.mark.parametrize("written, note", [
+    (False, "OCL: 1 constraint checked, invariants evaluated on 1 object model"),
+    (True, "OCL: 2 constraints checked, invariants evaluated on 1 object model"),
+])
+def test_a_value_outside_its_attributes_range_fails_with_or_without_a_written_constraint(besser, write, written, note):
+    run = besser("validate", write("people.py", range_model(200, written)), "--ocl", "--json")
+
+    assert run.returncode == 1, run.stdout
+    assert [error for error in run.json["errors"] if "Person_age_range" in error and OUT_OF_RANGE in error]
+    assert run.json["notes"] == [note]
+
+
+@needs_bocl
+def test_a_value_inside_its_attributes_range_passes(besser, write):
+    run = besser("validate", write("people.py", range_model(30)), "--ocl", "--json")
+
+    assert run.returncode == 0, run.stdout
+    assert run.json["notes"] == ["OCL: 1 constraint checked, invariants evaluated on 1 object model"]
+
+
+@needs_bocl
+@pytest.mark.parametrize("written, note", [
+    (False, "OCL: 1 constraint checked, invariants evaluated on 1 object model"),
+    (True, f"OCL: 2 constraints checked; invariants not evaluated on 1 object model {NOT_EVALUATED}"),
+])
+def test_value_ranges_of_editor_json_are_checked_without_exec_py(besser, write, written, note):
+    """A range is compared as numbers: nothing built from the model's values runs."""
+    source = write("people.py", range_model(200, written))
+    assert besser("convert", source, "-o", "people.json").returncode == 0
+
+    run = besser("validate", "people.json", "--ocl", "--json")
+
+    assert run.returncode == 1, run.stdout
+    assert [error for error in run.json["errors"] if "Person_age_range" in error and OUT_OF_RANGE in error]
+    assert run.json["notes"] == [note]
+
+
+@needs_bocl
+def test_checking_the_ranges_of_editor_json_does_not_run_its_values(besser, write, tmp_path):
+    marker = tmp_path / "ran.txt"
+    ranged = HOSTILE_VALUE_MODEL.replace("MARKER", json.dumps(str(marker))).replace(
+        "Property, StringType\n", "IntegerType, Property, StringType\n"
+    ).replace(
+        "book = Class(name=\"Book\", attributes={title})",
+        "pages = Property(name=\"pages\", type=IntegerType, min_value=1)\n"
+        "book = Class(name=\"Book\", attributes={title, pages})",
+    ).replace(
+        "value=hostile)),\n",
+        "value=hostile)),\n    AttributeLink(attribute=pages, value=DataValue(classifier=IntegerType, value=0)),\n",
+    )
+    assert "min_value=1" in ranged and "value=0" in ranged and "IntegerType, Property" in ranged
+    assert besser("convert", write("hostile.py", ranged), "-o", "hostile.json").returncode == 0
+
+    run = besser("validate", "hostile.json", "--ocl", "--json")
+
+    assert not marker.exists()
+    assert run.returncode == 1, run.stdout
+    assert [error for error in run.json["errors"] if "Constraint violation: pages must be at least 1." in error]
+    assert run.json["notes"] == [
+        f"OCL: 2 constraints checked; invariants not evaluated on 1 object model {NOT_EVALUATED}",
+    ]

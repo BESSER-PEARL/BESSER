@@ -578,3 +578,34 @@ class TestValueRanges:
             module.PersonCreate(**{**ok, "shoe": 5})
         with pytest.raises(ValidationError):
             module.PersonCreate(**{**ok, "age": 200})
+
+    def test_an_optional_ranged_attribute_accepts_null(self, tmpdir):
+        person = Class(name="Person", attributes={
+            Property(name="bonus", type=IntegerType, is_optional=True, min_value=0, max_value=10),
+            Property(name="rate", type=FloatType, is_optional=True, min_value=-0.5),
+        })
+        path, _ = generate(DomainModel(name="People", types={person}), tmpdir.mkdir("output"))
+        module = load_generated(path)
+        assert module.PersonCreate(bonus=None, rate=None).bonus is None
+        assert module.PersonCreate().rate is None
+        assert module.PersonCreate(bonus=10, rate=-0.5).bonus == 10
+        for bad in ({"bonus": 11}, {"bonus": -1}, {"rate": -0.6}):
+            with pytest.raises(ValidationError):
+                module.PersonCreate(**bad)
+
+    def test_a_written_invariant_on_an_optional_attribute_accepts_null(self, tmpdir):
+        person = Class(name="Person", attributes={Property(name="age", type=IntegerType, is_optional=True)})
+        model = DomainModel(name="People", types={person})
+        model.constraints = {make_constraint(person, "context Person inv: self.age >= 18", name="adult")}
+        path, _ = generate(model, tmpdir.mkdir("output"))
+        module = load_generated(path)
+        assert module.PersonCreate(age=None).age is None
+        with pytest.raises(ValidationError):
+            module.PersonCreate(age=17)
+
+    def test_a_multi_valued_or_derived_attribute_gets_no_range_validator(self):
+        box = Class(name="Box", attributes={
+            Property(name="sizes", type=IntegerType, multiplicity=Multiplicity(0, "*"), min_value=0),
+            Property(name="total", type=IntegerType, is_derived=True, min_value=0, max_value=9),
+        })
+        assert build_constraints_map(DomainModel(name="M", types={box})) == {}

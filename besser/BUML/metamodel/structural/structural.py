@@ -1687,9 +1687,9 @@ class Class(Type):
         method.owner = self
         self.methods.add(method)
 
-    def all_attributes(self) -> set[Property]:
+    def all_attributes(self, *, ancestors=None) -> set[Property]:
         """set[Property]: Get all attributes, including inherited ones."""
-        inherited_attributes: set[Property] = self.inherited_attributes()
+        inherited_attributes: set[Property] = self.inherited_attributes(ancestors=ancestors)
         return self.__attributes | inherited_attributes
 
     def add_attribute(self, attribute: Property):
@@ -1757,7 +1757,7 @@ class Class(Type):
         """Association: Add an association to the set of class associations."""
         self.__associations.add(association)
 
-    def _duplicate_end_names(self, extra_ends=()) -> set[str]:
+    def _duplicate_end_names(self, extra_ends=(), *, ancestors=None) -> set[str]:
         """set[str]: Get the names of more than one association end this class reaches.
 
         The ends counted are ``all_association_ends()`` -- the class's own and
@@ -1769,7 +1769,7 @@ class Class(Type):
         (``_validate_unique_end_names``) and ``DomainModel.validate()`` both
         read it.
         """
-        names = _Counter(end.name for end in self.all_association_ends().union(extra_ends))
+        names = _Counter(end.name for end in self.all_association_ends(ancestors=ancestors).union(extra_ends))
         return {name for name, count in names.items() if count > 1}
 
     def _validate_unique_end_names(self, ends):
@@ -1824,10 +1824,10 @@ class Class(Type):
         """Generalization: Remove a generalization to the set of class generalizations."""
         self.__generalizations.discard(generalization)
 
-    def inherited_attributes(self) -> set[Property]:
+    def inherited_attributes(self, *, ancestors=None) -> set[Property]:
         """set[Property]: Get the set of inherited attributes."""
         inherited_attributes = set()
-        for parent in self.all_parents():
+        for parent in self.all_parents() if ancestors is None else ancestors:
             inherited_attributes.update(parent.attributes)
         return inherited_attributes
 
@@ -1844,10 +1844,10 @@ class Class(Type):
                         ends.discard(end)
         return ends
 
-    def all_association_ends(self) -> set[Property]:
+    def all_association_ends(self, *, ancestors=None) -> set[Property]:
         """set[Property]: Get the set of direct and indirect association ends of the class."""
         all_ends = self.association_ends()
-        for parent in self.all_parents():
+        for parent in self.all_parents() if ancestors is None else ancestors:
             ends = parent.association_ends()
             all_ends.update(ends)
         return all_ends
@@ -2429,6 +2429,26 @@ class Model(NamedElement):
         else:
             self.__elements = set()
 
+class _ValidationHierarchy:
+    """Reuse direct parents during one validation, including for classes outside the model.
+
+    Each class stores incoming and outgoing generalizations together. Repeatedly
+    scanning a common parent's children for every sibling is quadratic. Cache
+    only direct neighbors so deep chains do not retain every transitive closure.
+    """
+
+    def __init__(self):
+        self._parents = {}
+
+    def parents(self, cls: Class) -> set[Class]:
+        if cls not in self._parents:
+            self._parents[cls] = cls.parents()
+        return self._parents[cls]
+
+    def ancestors(self, cls: Class) -> set[Class]:
+        return Class._closure([cls], self.parents) - {cls}
+
+
 class DomainModel(Model):
     """A domain model comprises a number of types, associations,
     generalizations, packages, constraints, and others.
@@ -2863,20 +2883,21 @@ class DomainModel(Model):
         errors: list[str] = []
         warnings: list[str] = []
 
+        hierarchy = _ValidationHierarchy()
         self._validate_generalizations(errors)
         self._validate_associations(errors)
         self._validate_multiplicities(errors)
         self._validate_constraints(errors)
         self._validate_circular_inheritance(errors)
-        self._validate_attribute_shadowing(errors)
-        self._validate_member_name_collisions(errors)
-        self._validate_unique_end_names(errors)
+        self._validate_attribute_shadowing(errors, hierarchy)
+        self._validate_member_name_collisions(errors, hierarchy)
+        self._validate_unique_end_names(errors, hierarchy)
         self._validate_identifier_names(errors)
         self._validate_attribute_types(errors)
         self._validate_enumeration_defaults(errors)
         self._validate_mandatory_cycles(warnings)
         self._validate_duplicate_associations(warnings)
-        self._validate_attribute_end_collisions(warnings)
+        self._validate_attribute_end_collisions(warnings, hierarchy)
         self._validate_python_keyword_names(warnings)
         self._validate_case_only_class_names(warnings)
         self._validate_case_only_attribute_names(warnings)
@@ -2898,14 +2919,15 @@ class DomainModel(Model):
 
     def _validate_generalizations(self, errors: list[str]):
         """Validate that generalizations reference types in the model."""
+        classes = self.get_classes()
         for generalization in self.__generalizations:
-            if generalization.general not in self.get_classes():
+            if generalization.general not in classes:
                 errors.append(ValidationIssue(
                     f"Generalization references general class '{generalization.general.name}' "
                     f"which is not in the domain model '{self.name}'.",
                     generalization, generalization.specific,
                 ))
-            if generalization.specific not in self.get_classes():
+            if generalization.specific not in classes:
                 errors.append(ValidationIssue(
                     f"Generalization references specific class '{generalization.specific.name}' "
                     f"which is not in the domain model '{self.name}'.",
@@ -3191,7 +3213,7 @@ class DomainModel(Model):
                         attr, cls,
                     ))
 
-    def _validate_attribute_end_collisions(self, warnings: list[str]):
+    def _validate_attribute_end_collisions(self, warnings: list[str], hierarchy: _ValidationHierarchy):
         """Warn about a class reaching an attribute and an association end of the same name.
 
         Generated code gives both the same member name. The Java generator's
@@ -3204,8 +3226,11 @@ class DomainModel(Model):
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             own_names = {attr.name for attr in cls.attributes} | {end.name for end in cls.association_ends()}
-            attributes = {attr.name: attr for attr in cls.all_attributes()}
-            ends = {end.name: end for end in cls.all_association_ends()}
+            if not own_names:
+                continue
+            ancestors = hierarchy.ancestors(cls)
+            attributes = {attr.name: attr for attr in cls.all_attributes(ancestors=ancestors)}
+            ends = {end.name: end for end in cls.all_association_ends(ancestors=ancestors)}
             for name in sorted((attributes.keys() & ends.keys()) & own_names):
                 if not ends[name].is_navigable:
                     outcome = ("the SQLAlchemy, Pydantic and FastAPI backend generators keep the attribute, "
@@ -3412,9 +3437,9 @@ class DomainModel(Model):
         and a form with no fields: nearly always a class left unfinished.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
-            if isinstance(cls, AssociationClass) or cls.methods or cls.all_attributes():
+            if isinstance(cls, AssociationClass) or cls.methods or cls.attributes:
                 continue
-            if cls.all_association_ends() or cls.parents() or cls.specializations():
+            if cls.parents() or cls.specializations() or cls.association_ends():
                 continue
             warnings.append(ValidationIssue(
                 f"Isolated class: '{cls.name}' has no attributes, methods, associations or generalizations, "
@@ -3567,10 +3592,12 @@ class DomainModel(Model):
                     cls,
                 ))
 
-    def _validate_attribute_shadowing(self, errors: list[str]):
+    def _validate_attribute_shadowing(self, errors: list[str], hierarchy: _ValidationHierarchy):
         """Validate that subclass attributes do not shadow inherited attributes."""
         for cls in self.get_classes():
-            inherited_names = {attr.name for attr in cls.inherited_attributes()}
+            if not cls.attributes:
+                continue
+            inherited_names = {attr.name for attr in cls.inherited_attributes(ancestors=hierarchy.ancestors(cls))}
             for attr in cls.attributes:
                 if attr.name in inherited_names:
                     errors.append(ValidationIssue(
@@ -3579,7 +3606,7 @@ class DomainModel(Model):
                         attr, cls,
                     ))
 
-    def _validate_member_name_collisions(self, errors: list[str]):
+    def _validate_member_name_collisions(self, errors: list[str], hierarchy: _ValidationHierarchy):
         """Validate that a method does not share its name with a feature of the class.
 
         Generated code reaches both through the same name, so one of them wins
@@ -3587,7 +3614,9 @@ class DomainModel(Model):
         self.check_in`` subtracts two methods instead of two dates.
         """
         for cls in self.get_classes():
-            feature_names = {attr.name for attr in cls.all_attributes()}
+            if not cls.methods:
+                continue
+            feature_names = {attr.name for attr in cls.all_attributes(ancestors=hierarchy.ancestors(cls))}
             feature_names |= {end.name for end in cls.association_ends()}
             for method in cls.methods:
                 if method.name in feature_names:
@@ -3598,14 +3627,14 @@ class DomainModel(Model):
                         method, cls,
                     ))
 
-    def _validate_unique_end_names(self, errors: list[str]):
+    def _validate_unique_end_names(self, errors: list[str], hierarchy: _ValidationHierarchy):
         """Validate that no class reaches two association ends with the same name.
 
         Construction checks this, but renaming an end (or a class, which
         propagates to role names) afterwards does not.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
-            for name in sorted(cls._duplicate_end_names()):
+            for name in sorted(cls._duplicate_end_names(ancestors=hierarchy.ancestors(cls))):
                 errors.append(ValidationIssue(
                     f"Class '{cls.name}' has more than one association end named '{name}'.",
                     cls,

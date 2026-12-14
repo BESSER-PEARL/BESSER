@@ -102,3 +102,26 @@ def test_classes_sorted_by_inheritance_keeps_its_order():
     model = DomainModel(name="M", types={root, mid_a, mid_b, leaf, other}, generalizations=generalizations)
 
     assert [c.name for c in model.classes_sorted_by_inheritance()] == ["Root", "Other", "MidB", "MidA", "Leaf"]
+
+
+def test_validation_reuses_direct_parents_only_within_one_run(monkeypatch):
+    from besser.BUML.metamodel.structural import StringType
+
+    root = Class("Root", attributes={Property("label", StringType)})
+    children = [Class(f"Item{i}", attributes={Property("label", StringType)}) for i in range(30)]
+    links = {Generalization(general=root, specific=child) for child in children}
+    domain = DomainModel("Tree", types={root, *children}, generalizations=links)
+    parents = Class.parents
+    calls = []
+
+    def counted(cls):
+        if cls is root:
+            calls.append(cls)
+        return parents(cls)
+
+    monkeypatch.setattr(Class, "parents", counted)
+    result = domain.validate(raise_exception=False)
+    assert len(result["errors"]) == len(children)
+    assert len(calls) < 5
+    domain.remove_generalization(next(iter(links)))
+    assert len(domain.validate(raise_exception=False)["errors"]) == len(children) - 1

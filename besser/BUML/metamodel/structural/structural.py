@@ -10,7 +10,7 @@ import logging
 import math as _math  # aliased: `from .structural import *` would re-export it
 import threading
 
-from . import _validation
+from . import _role_names, _validation
 
 if TYPE_CHECKING:
     from besser.BUML.metamodel.state_machine import StateMachine
@@ -1395,99 +1395,6 @@ class BehaviorDeclaration(NamedElement):
         return f'BehaviorDeclaration({self.name}, {self.implementations})'
 
 
-def _stem_candidates(role_name: str) -> list[tuple[str, str]]:
-    """All plausible ``(stem, suffix_tag)`` readings of ``role_name``, best guess first.
-
-    ``suffix_tag`` is ``"ies"``, ``"es"`` or ``"s"`` for a plural reading and
-    ``""`` for the name taken as-is (always the last candidate), so that
-    ``houses`` can still match ``House`` and ``status`` can match ``Status``.
-    """
-    if not role_name:
-        return [(role_name, "")]
-    lower = role_name.lower()
-    candidates = []
-    if lower.endswith("ies") and len(lower) > 3:
-        # categories -> category
-        candidates.append((role_name[:-3] + ("Y" if role_name[-3].isupper() else "y"), "ies"))
-    if lower.endswith("es") and len(lower) > 2 and lower[:-2].endswith(("s", "sh", "ch", "x", "z")):
-        candidates.append((role_name[:-2], "es"))
-    if lower.endswith("s") and not lower.endswith("ss") and len(lower) > 1:
-        candidates.append((role_name[:-1], "s"))
-    candidates.append((role_name, ""))
-    return candidates
-
-
-def _stem_role_name(role_name: str) -> tuple[str, str]:
-    """Strip a common English plural suffix from ``role_name``.
-
-    Returns the best-guess ``(stem, suffix_tag)`` from :func:`_stem_candidates`.
-    Only conservative English pluralisation rules are applied so that
-    intentional role names like ``"borrower"`` are not mistaken for plurals.
-    """
-    return _stem_candidates(role_name)[0]
-
-
-def _pluralize(word: str) -> str:
-    """Regular English plural of ``word`` (``box`` -> ``boxes``, ``city`` -> ``cities``)."""
-    lower = word.lower()
-    if lower.endswith("is") and len(word) > 2:
-        return word[:-2] + "es"  # analysis -> analyses
-    if lower.endswith("z") and len(word) > 1 and lower[-2] in "aeiou":
-        return word + "zes"  # quiz -> quizzes
-    if lower.endswith(("ss", "us", "as", "os", "sh", "ch", "x", "z")):
-        return word + "es"
-    if lower.endswith("s"):
-        # Already plural (``Settings``).
-        return word
-    if lower.endswith("y") and len(word) > 1 and lower[-2] not in "aeiou":
-        return word[:-1] + "ies"
-    return word + "s"
-
-
-def _pluralize_for_role(base: str, suffix_tag: str) -> str:
-    """Plural of ``base`` when ``suffix_tag`` marks a plural role, else ``base`` unchanged."""
-    return _pluralize(base) if suffix_tag else base
-
-
-def _match_role_case(template: str, candidate: str) -> str:
-    """Adapt ``candidate`` to mirror the casing convention of ``template``.
-
-    Heuristic:
-
-    - If ``template`` is all lowercase -> return ``candidate.lower()``.
-    - If ``template`` is all uppercase -> return ``candidate.upper()``.
-    - If ``template`` starts with a lowercase letter (camelCase-ish role
-      like ``borrowedBooks``) -> first char lowercase, rest as-is from
-      ``candidate``.
-    - Otherwise return ``candidate`` unchanged (preserves PascalCase).
-    """
-    if not template:
-        return candidate
-    if template.islower():
-        return candidate.lower()
-    if template.isupper():
-        return candidate.upper()
-    if template[0].islower() and candidate:
-        return candidate[0].lower() + candidate[1:]
-    return candidate
-
-
-def _role_name_matches_class(role_name: str, class_name: str) -> tuple[bool, str]:
-    """Return ``(matches, suffix_tag)`` if ``role_name`` is the (possibly
-    pluralised) lowercase form of ``class_name``.
-
-    The match is exact after stripping a recognised plural suffix and
-    case-folding -- intentionally non-fuzzy so that role names like
-    ``"borrower"`` (pointing to a ``Member`` class) are left alone.
-    """
-    for stem, suffix_tag in _stem_candidates(role_name):
-        if stem.lower() == class_name.lower():
-            return True, suffix_tag
-    if role_name.lower() == _pluralize(class_name).lower():
-        return True, "s"  # plurals the stems miss: quizzes, analyses
-    return False, ""
-
-
 class Class(Type):
     """Represents a class in a modeling context.
 
@@ -1546,10 +1453,8 @@ class Class(Type):
         class name. Role names that intentionally differ from the class name
         (e.g. ``"borrower"`` pointing to a ``Member`` class) are left alone.
 
-        See :func:`_role_name_matches_class` for the matching rule and
-        :func:`_pluralize_for_role` for the pluralisation policy. Renames
-        that would collide with an existing end name on the same class are
-        skipped to preserve metamodel invariants.
+        Skip renames that would conflict with another role on the owning
+        class or one of its subclasses.
         """
         # During ``__init__`` neither the name nor the associations exist yet,
         # so both getters raise AttributeError and getattr yields None.
@@ -1564,11 +1469,7 @@ class Class(Type):
             for end in association.ends:
                 if end.type is not self:
                     continue
-                matches, suffix_tag = _role_name_matches_class(end.name, old_name)
-                if not matches:
-                    continue
-                new_role = _pluralize_for_role(name, suffix_tag)
-                new_role = _match_role_case(end.name, new_role)
+                new_role = _role_names.renamed_role(end.name, old_name, name)
                 if new_role == end.name:
                     continue
                 # Renaming in place skips the uniqueness check done on ``ends``

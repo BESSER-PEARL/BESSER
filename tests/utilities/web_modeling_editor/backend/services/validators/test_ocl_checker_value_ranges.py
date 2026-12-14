@@ -103,6 +103,16 @@ def test_objects_whose_names_are_not_all_text_are_still_checked():
     assert len(result["invalid_constraints"]) == 1 and "(5: 200)" in str(result["invalid_constraints"][0])
 
 
+def test_objects_named_by_numbers_are_listed_in_numeric_order():
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    person = Class(name="Person", attributes={age})
+    objects = ObjectModel("objects", objects={
+        Object(name, person, slots=[AttributeLink(DataValue(IntegerType, value), age)])
+        for name, value in ((10, 200), (9, 300), (2, 500), ("p", 400))})
+    result = check_ocl_constraint(DomainModel(name="M", types={person}), objects, evaluate=False)
+    assert str(result["invalid_constraints"][0]).endswith("(2: 500, 9: 300, 10: 200, p: 400)")
+
+
 def test_an_unset_slot_has_nothing_to_check():
     result = _check(Property(name="age", type=IntegerType, min_value=0), None)
     assert (result["success"], result["valid_constraints"], result["invalid_constraints"]) == (True, [], [])

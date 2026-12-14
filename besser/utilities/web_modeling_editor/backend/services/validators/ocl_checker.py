@@ -281,6 +281,14 @@ def _collect_all_constraints(domain_model):
                 yield (f"[{cls.name}::{method.name} post {c.name}]", "postcondition", c)
 
 
+def _object_order(obj) -> tuple:
+    """Sort key of an object by its name: numbers in numeric order, then every other name as text."""
+    name = obj.name_
+    if isinstance(name, (int, float)) and not isinstance(name, bool):
+        return (0, name, "")
+    return (1, 0, str(name))
+
+
 def _check_value_ranges(object_model) -> Tuple[list, list]:
     """Check the slots of ``object_model`` against the value ranges of their attributes.
 
@@ -291,7 +299,7 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     """
     outside_by_attribute = {}
     # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.
-    for obj in sorted(object_model.objects, key=lambda o: str(o.name_)):
+    for obj in sorted(object_model.objects, key=_object_order):
         for slot in obj.slots:
             attribute, value = slot.attribute, slot.value.value
             if isinstance(value, bool) or not isinstance(value, (int, float)) \

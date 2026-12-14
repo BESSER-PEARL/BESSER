@@ -10,6 +10,8 @@ import logging
 import math as _math  # aliased: `from .structural import *` would re-export it
 import threading
 
+from . import _validation
+
 if TYPE_CHECKING:
     from besser.BUML.metamodel.state_machine import StateMachine
     from besser.BUML.metamodel.quantum import QuantumCircuit
@@ -525,9 +527,8 @@ class Enumeration(DataType):
         Raises:
             ValueError: if the enumeration literal name already exist.
         """
-        if self.literals is not None:
-            if literal.name in [literal.name for literal in self.literals]:
-                raise ValueError(f"An enumeration cannot have two literals with the same name: '{literal.name}'")
+        if any(existing.name == literal.name for existing in self.literals):
+            raise ValueError(f"An enumeration cannot have two literals with the same name: '{literal.name}'")
         literal.owner = self
         self.literals.add(literal)
 
@@ -768,7 +769,7 @@ class Property(TypedElement):
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
     """
 
-    def __init__(self, name: str, type: Type, owner: Type = None, multiplicity: Multiplicity = Multiplicity(1, 1),
+    def __init__(self, name: str, type: Type, owner: Type = None, multiplicity: Multiplicity | None = None,
                  visibility: str = 'public', is_composite: bool = False, is_navigable: bool = True,
                  is_id: bool = False, is_read_only: bool = False, is_optional: bool = False,
                  is_external_id: bool = False,
@@ -782,7 +783,7 @@ class Property(TypedElement):
         self.__max_value = None
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.owner: Type = owner
-        self.multiplicity: Multiplicity = multiplicity
+        self.multiplicity = multiplicity if multiplicity is not None else Multiplicity(1, 1)
         self.is_composite: bool = is_composite
         self.is_navigable: bool = is_navigable
 
@@ -1057,6 +1058,7 @@ class Parameter(TypedElement):
                  metadata: Metadata = None, is_derived: bool = False, uncertainty: float = 0.0, id: str = None):
         super().__init__(name, type, timestamp, metadata, is_derived=is_derived, uncertainty=uncertainty, id=id)
         self.default_value: Any = default_value
+        self.owner: Method | None = None
 
     @property
     def default_value(self) -> Any:
@@ -1131,7 +1133,8 @@ class Method(TypedElement):
                  pre: list["Constraint"] = None, post: list["Constraint"] = None, id: str = None):
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.is_abstract: bool = is_abstract
-        self.parameters: list[Parameter] = parameters if parameters is not None else []
+        self.__parameters: list[Parameter] = []
+        self.parameters = parameters
         self.owner: Type = owner
         self.code: str = code
         self.state_machine: "StateMachine" = state_machine
@@ -1165,44 +1168,39 @@ class Method(TypedElement):
 
     @property
     def parameters(self) -> list[Parameter]:
-        """list[Parameter]: Get the set of parameters of the method."""
+        """Return the parameters in declaration order."""
         return self.__parameters
 
     @parameters.setter
-    def parameters(self, parameters: list[Parameter]):
+    def parameters(self, parameters: list[Parameter] | None) -> None:
         """
         list[Parameter]: Set the parameters of the method.
 
         Raises:
             ValueError: if two parameters have the same name.
         """
-        if parameters is not None:
-            names_seen = set()
-            duplicates = set()
-
-            for parameter in parameters:
-                if parameter.name in names_seen:
-                    duplicates.add(parameter.name)
-                names_seen.add(parameter.name)
-                parameter.owner = self
-
-            if duplicates:
-                raise ValueError(f"A method cannot have parameters with duplicate names: {', '.join(duplicates)}")
-
-            self.__parameters = parameters
-        else:
-            self.__parameters = []
+        updated = list(parameters) if parameters is not None else []
+        for parameter in updated:
+            _validation.require_instance(parameter, Parameter)
+        _validation.require_unique_names((p.name for p in updated), "A method cannot have parameters")
+        for old in self.__parameters:
+            if old.owner is self:
+                old.owner = None
+        for parameter in updated:
+            parameter.owner = self
+        self.__parameters = updated
 
     def add_parameter(self, parameter: Parameter):
         """
-        Parameter: Add a parameter to the set of class parameters.
+        Append a parameter to this method.
 
         Raises:
-            ValueError: if the parameter name already exist.
+            ValueError: if the parameter name already exists.
         """
-        if self.parameters is not None:
-            if parameter.name in [parameter.name for parameter in self.parameters]:
-                raise ValueError(f"A method cannot have two parameters with the same name: '{parameter.name}'")
+        _validation.require_instance(parameter, Parameter)
+        if any(p.name == parameter.name for p in self.parameters):
+            raise ValueError(f"A method cannot have two parameters with the same name: '{parameter.name}'")
+        parameter.owner = self
         self.parameters.append(parameter)
 
     @property
@@ -1218,18 +1216,9 @@ class Method(TypedElement):
         Raises:
             ValueError: if two preconditions have the same name.
         """
-        if pre is None:
-            self.__pre = []
-            return
-        names_seen = set()
-        duplicates = set()
-        for c in pre:
-            if c.name in names_seen:
-                duplicates.add(c.name)
-            names_seen.add(c.name)
-        if duplicates:
-            raise ValueError(f"A method cannot have preconditions with duplicate names: {', '.join(sorted(duplicates))}")
-        self.__pre = list(pre)
+        conditions = list(pre) if pre is not None else []
+        _validation.require_unique_names((c.name for c in conditions), "A method cannot have preconditions")
+        self.__pre = conditions
 
     @property
     def post(self) -> list["Constraint"]:
@@ -1244,18 +1233,9 @@ class Method(TypedElement):
         Raises:
             ValueError: if two postconditions have the same name.
         """
-        if post is None:
-            self.__post = []
-            return
-        names_seen = set()
-        duplicates = set()
-        for c in post:
-            if c.name in names_seen:
-                duplicates.add(c.name)
-            names_seen.add(c.name)
-        if duplicates:
-            raise ValueError(f"A method cannot have postconditions with duplicate names: {', '.join(sorted(duplicates))}")
-        self.__post = list(post)
+        conditions = list(post) if post is not None else []
+        _validation.require_unique_names((c.name for c in conditions), "A method cannot have postconditions")
+        self.__post = conditions
 
     def add_pre(self, constraint: "Constraint"):
         """
@@ -1545,9 +1525,11 @@ class Class(Type):
         super().__init__(name, timestamp, metadata, is_derived=is_derived, uncertainty=uncertainty, id=id)
         self.is_abstract: bool = is_abstract
         self.is_read_only: bool = is_read_only
-        self.behaviors: set[BehaviorDeclaration] = behaviors if behaviors is not None else set()
-        self.attributes: set[Property] = attributes if attributes is not None else set()
-        self.methods: set[Method] = methods if methods is not None else set()
+        self.behaviors = behaviors
+        self.__attributes: set[Property] = set()
+        self.__methods: set[Method] = set()
+        self.attributes = attributes
+        self.methods = methods
         self.__associations: set[Association] = set()
         self.__generalizations: set[Generalization] = set()
 
@@ -1572,7 +1554,7 @@ class Class(Type):
         # During ``__init__`` neither the name nor the associations exist yet,
         # so both getters raise AttributeError and getattr yields None.
         old_name = getattr(self, "name", None)
-        super(Class, Class).name.fset(self, name)
+        NamedElement.name.fset(self, name)
         if old_name is None or old_name == name:
             return
         associations = getattr(self, "associations", None)
@@ -1608,7 +1590,7 @@ class Class(Type):
         return self.__attributes
 
     @attributes.setter
-    def attributes(self, attributes: set[Property]):
+    def attributes(self, attributes: set[Property] | None) -> None:
         """
         set[Property]: Set the attributes of the class.
 
@@ -1616,32 +1598,23 @@ class Class(Type):
             ValueError: if two attributes have the same name.
             ValueError: if two attributes are id.
         """
-        if attributes is not None:
-            names_seen = set()
-            duplicates = set()
-            id_counter = 0
+        # A caller can pass another class’s live set. Transfers remove members from that set.
+        attributes = _validation.checked_set(attributes, Property).copy()
+        _validation.require_unique_names((a.name for a in attributes), "A class cannot have attributes")
+        if sum(1 for attr in attributes if attr.is_id) > 1:
+            raise ValueError("A class cannot have more than one attribute marked as 'id'")
+        for retired in self.__attributes - attributes:
+            if retired.owner is self:
+                retired.owner = None
+        for attribute in attributes:
+            self._adopt_attribute(attribute)
+        self.__attributes = attributes
 
-            for attribute in attributes:
-                if attribute.name in names_seen:
-                    duplicates.add(attribute.name)
-                names_seen.add(attribute.name)
-
-                if attribute.is_id:
-                    id_counter += 1
-
-            if duplicates:
-                raise ValueError(f"A class cannot have attributes with duplicate names: {', '.join(duplicates)}")
-
-            if id_counter > 1:
-                raise ValueError("A class cannot have more than one attribute marked as 'id'")
-
-            for attribute in attributes:
-                if attribute.owner and attribute.owner != self:
-                    attribute.owner.attributes.discard(attribute)
-                attribute.owner = self
-            self.__attributes = attributes
-        else:
-            self.__attributes = set()
+    def _adopt_attribute(self, attribute: Property) -> None:
+        """Transfer ownership only after all proposed attributes have been validated."""
+        if isinstance(attribute.owner, Class) and attribute.owner is not self:
+            attribute.owner.attributes.discard(attribute)
+        attribute.owner = self
 
     @property
     def methods(self) -> set[Method]:
@@ -1649,41 +1622,32 @@ class Class(Type):
         return self.__methods
 
     @methods.setter
-    def methods(self, methods: set[Method]):
+    def methods(self, methods: set[Method] | None) -> None:
         """
         set[Method]: Set the methods of the class.
 
         Raises:
             ValueError: if two methods have the same name.
         """
-        if methods is not None:
-            names_seen = set()
-            duplicates = set()
-
-            for method in methods:
-                if method.name in names_seen:
-                    duplicates.add(method.name)
-                names_seen.add(method.name)
-
-            if duplicates:
-                raise ValueError(f"A class cannot have methods with duplicate names: {', '.join(duplicates)}")
-
-            for method in methods:
-                method.owner = self
-            self.__methods = methods
-        else:
-            self.__methods = set()
+        methods = _validation.checked_set(methods, Method)
+        _validation.require_unique_names((m.name for m in methods), "A class cannot have methods")
+        for retired in self.__methods - methods:
+            if retired.owner is self:
+                retired.owner = None
+        for method in methods:
+            method.owner = self
+        self.__methods = methods
 
     def add_method(self, method: Method):
         """
         Method: Add a method to the set of class methods.
 
         Raises:
-            ValueError: if the method name already exist.
+            ValueError: if the method name already exists.
         """
-        if self.methods is not None:
-            if method.name in [method.name for method in self.methods]:
-                raise ValueError(f"A class cannot have two methods with the same name: '{method.name}'")
+        _validation.require_instance(method, Method)
+        if any(existing.name == method.name for existing in self.methods):
+            raise ValueError(f"A class cannot have two methods with the same name: '{method.name}'")
         method.owner = self
         self.methods.add(method)
 
@@ -1697,14 +1661,14 @@ class Class(Type):
         Property: Add an attribute to the set of class attributes.
 
         Raises:
-            ValueError: if the attribute name already exist.
+            ValueError: if the attribute name already exists or a second identifier is added.
         """
-        if self.attributes is not None:
-            if attribute.name in [attribute.name for attribute in self.attributes]:
-                raise ValueError(f"A class cannot have two attributes with the same name: '{attribute.name}'")
-        if attribute.owner and attribute.owner != self:
-            attribute.owner.attributes.discard(attribute)
-        attribute.owner = self
+        _validation.require_instance(attribute, Property)
+        if any(existing.name == attribute.name for existing in self.attributes):
+            raise ValueError(f"A class cannot have two attributes with the same name: '{attribute.name}'")
+        if attribute.is_id and self.id_attribute() is not None:
+            raise ValueError("A class cannot have more than one attribute marked as 'id'")
+        self._adopt_attribute(attribute)
         self.attributes.add(attribute)
 
     @property
@@ -1963,24 +1927,37 @@ class Association(NamedElement):
             ValueError: if an association has less than two ends.
             TypeError: if any element in ends is not a Property instance.
         """
-        # Type checking: ensure all elements are Property instances
-        for end in ends:
-            if not isinstance(end, Property):
-                raise TypeError(f"Expected Property instance, but got {type(end).__name__} instance: {end}")
+        ends = _validation.checked_set(ends, Property)
+        self._validate_ends(ends)
 
-        if len(ends) <= 1:
-             raise ValueError("An association must have more than one end")
-        names = [e.name for e in ends]
-        if len(names) != len(set(names)):
-            raise ValueError("Association ends must have unique names")
-        if hasattr(self, "ends"):
-            for end in self.ends:
-                end.type._delete_association(association=self)
-        for end in ends:
-            end.type._validate_unique_end_names(ends={e for e in ends if e != end})
-            end.owner = self
-            end.type._add_association(association=self)
+        # Validate against the graph without the old ends, so replacing a
+        # role with another of the same name is legal. Do not publish any
+        # proposed end until every participant has accepted the change.
+        previous = {end.type for end in self.__ends if self in end.type.associations}
+        for participant in previous:
+            participant._delete_association(self)
+        try:
+            for end in ends:
+                end.type._validate_unique_end_names(ends=ends - {end})
+        except Exception:
+            for participant in previous:
+                participant._add_association(self)
+            raise
+
+        for retired in self.__ends - ends:
+            if retired.owner is self:
+                retired.owner = None
         self.__ends = ends
+        for end in ends:
+            end.owner = self
+            end.type._add_association(self)
+
+    def _validate_ends(self, ends: set[Property]) -> None:
+        """Check the proposed ends before changing any class references."""
+        if len(ends) < 2:
+            raise ValueError("An association must have more than one end")
+        if len({end.name for end in ends}) != len(ends):
+            raise ValueError("Association ends must have unique names")
 
     def __repr__(self):
         return f'Association({self.name}, {self.ends}, {self.timestamp}, {self.metadata}, is_derived={self.is_derived})'
@@ -2007,30 +1984,17 @@ class BinaryAssociation(Association):
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
     """
 
-    @Association.ends.setter
-    def ends(self, ends: set[Property]):
-        """set[Property]: Set the ends of the association.
-
-        Raises:
-            ValueError: if the association ends are not exactly two, or if both ends are tagged as aggregation, or
-            if both ends are tagged as composition, or if neither end is navigable, or if the non-composite end of
-            a composition is not navigable.
-            TypeError: if any element in ends is not a Property instance.
-        """
-        # Type checking: ensure all elements are Property instances (before any attribute access)
-        for end in ends:
-            if not isinstance(end, Property):
-                raise TypeError(f"Expected Property instance, but got {type(end).__name__} instance: {end}")
-
+    def _validate_ends(self, ends: set[Property]) -> None:
+        """Apply binary cardinality, composition and navigation rules."""
         if len(ends) != 2:
             raise ValueError("A binary association must have exactly two ends")
-        end_a, end_b = list(ends)
+        end_a, end_b = ends
         if end_a.is_composite is True and end_b.is_composite is True:
             raise ValueError("The composition attribute cannot be tagged at both ends")
         navigability_errors = self._navigability_errors(ends)
         if navigability_errors:
             raise ValueError(navigability_errors[0])
-        super(BinaryAssociation, BinaryAssociation).ends.fset(self, ends)
+        super()._validate_ends(ends)
 
     def _navigability_errors(self, ends: set[Property] = None) -> list[str]:
         """Return the navigability rule violations of a binary association.
@@ -2132,8 +2096,7 @@ class Generalization(Element):
     def __init__(self, general: Class, specific: Class, timestamp: datetime = None, is_derived: bool = False, uncertainty: float = 0.0,
                  id: str = None):
         super().__init__(timestamp, is_derived, uncertainty, id)
-        self.general: Class = general
-        self.specific: Class = specific
+        self._set_endpoints(general, specific)
 
     @property
     def general(self) -> Class:
@@ -2143,13 +2106,7 @@ class Generalization(Element):
     @general.setter
     def general(self, general: Class):
         """Class: Set the general (parent) class."""
-        if hasattr(self, "general"):
-            self.general._delete_generalization(generalization=self)
-        # Check unique end names before adding the generalization
-        if hasattr(self, "specific"):
-            self.specific._validate_unique_end_names(ends=general.all_association_ends())
-        general._add_generalization(generalization=self)
-        self.__general = general
+        self._set_endpoints(general, self.specific)
 
     @property
     def specific(self) -> Class:
@@ -2164,15 +2121,35 @@ class Generalization(Element):
         Raises:
             ValueError: if the general class is equal to the specific class
         """
-        if specific == self.general:
-            raise ValueError("A class cannot be a generalization of itself")
-        # Check unique end names before adding the generalization
-        specific._validate_unique_end_names(ends=self.general.all_association_ends())
+        self._set_endpoints(self.general, specific)
 
-        if hasattr(self, "specific"):
-            self.specific._delete_generalization(generalization=self)
-        specific._add_generalization(generalization=self)
+    def _set_endpoints(self, general: Class, specific: Class) -> None:
+        """Check construction and reassignment against the same inheritance rules."""
+        _validation.require_instance(general, Class)
+        _validation.require_instance(specific, Class)
+        if specific == general:
+            raise ValueError("A class cannot be a generalization of itself")
+
+        # Neither the old parent nor its inherited roles should participate
+        # in validation unless another inheritance path still reaches them.
+        previous = ()
+        if hasattr(self, "general"):
+            previous = tuple(
+                cls for cls in (self.general, self.specific) if self in cls.generalizations
+            )
+        for cls in previous:
+            cls._delete_generalization(self)
+        try:
+            specific._validate_unique_end_names(ends=general.all_association_ends())
+        except Exception:
+            for cls in previous:
+                cls._add_generalization(self)
+            raise
+
+        self.__general = general
         self.__specific = specific
+        general._add_generalization(self)
+        specific._add_generalization(self)
 
     def __repr__(self):
         return f'Generalization({self.general}, {self.specific}, {self.timestamp}, is_derived={self.is_derived})'
@@ -2465,20 +2442,21 @@ class DomainModel(Model):
         super().__init__(name, timestamp, metadata, is_derived=is_derived, elements=elements, uncertainty=uncertainty)
         # A flag to prevent premature `_update_elements` calls during initialization
         self.__initializing = True
-        self.types: set[Type] = types if types is not None else set()
-        self.packages: set[Package] = packages if packages is not None else set()
-        self.constraints: set[Constraint] = constraints if constraints is not None else set()
-        self.associations: set[Association] = associations if associations is not None else set()
-        self.generalizations: set[Generalization] = generalizations if generalizations is not None else set()
+        self.types = types
+        self.packages = packages
+        self.constraints = constraints
+        self.associations = associations
+        self.generalizations = generalizations
         # initialization is done, we update elements
         self.__initializing = False
         self._update_elements()
 
-    def _update_elements(self):
+    def _update_elements(self) -> None:
         """Recalculates the elements property by combining all relevant sets."""
         if not self.__initializing:
-            self.elements = set(self.types) | set(self.packages) | set(self.constraints) \
-                            | set(self.associations) | set(self.generalizations)
+            self.elements = set().union(
+                self.types, self.packages, self.constraints, self.associations, self.generalizations
+            )
 
     @property
     def types(self) -> set[Type]:
@@ -2486,7 +2464,7 @@ class DomainModel(Model):
         return self.__types
 
     @types.setter
-    def types(self, types: set[Type]):
+    def types(self, types: set[Type] | None) -> None:
         """
         set[Type]: Set the set of types in the domain model, including primitive data types.
 
@@ -2496,37 +2474,20 @@ class DomainModel(Model):
             ValueError: if there are two types with the same name.
             TypeError: if any element in types is not a Type instance.
         """
-        # Type checking: ensure all elements are Type instances
-        for type_ in types:
-            if not isinstance(type_, Type):
-                raise TypeError(f"Expected Type instance, but got {type(type_).__name__} instance: {type_}")
-
-        primitive_names = {'int', 'str', 'bool', 'float', 'datetime', 'date', 'time', 'timedelta', 'any'}
-        has_primitives = any(t.name in primitive_names for t in types)
-
-        if not has_primitives:
+        types = _validation.checked_set(types, Type)
+        primitive_names = {primitive.name for primitive in data_types}
+        if not any(t.name in primitive_names for t in types):
             types = types | data_types
 
-        names_seen = set()
-        duplicates = set()
-
-        for type_ in types:
-            if type_.is_placeholder:
-                continue
-            if type_.name in names_seen:
-                duplicates.add(type_.name)
-            names_seen.add(type_.name)
-
-        if duplicates:
-            raise ValueError(f"The model cannot have types with duplicate names: {', '.join(duplicates)}")
+        _validation.require_unique_names(
+            (t.name for t in types if not t.is_placeholder), "The model cannot have types"
+        )
         self.__types = types
         self._update_elements()
 
-    def get_type_by_name(self, type_name: str) -> Type:
-        """Type: Gets an Type by name."""
-        return next(
-            (type_element for type_element in self.types if type_element.name == type_name), None
-            )
+    def get_type_by_name(self, type_name: str) -> Type | None:
+        """Return the matching type, or None if the model has no such type."""
+        return next((item for item in self.types if item.name == type_name), None)
 
     def add_type(self, type_: Type):
         """Type: Add a type (Class or DataType) to the set of types of the model."""
@@ -2597,7 +2558,7 @@ class DomainModel(Model):
         return self.__associations
 
     @associations.setter
-    def associations(self, associations: set[Association]):
+    def associations(self, associations: set[Association] | None) -> None:
         """
         set[Association]: Set the set of associations in the domain model.
 
@@ -2605,27 +2566,9 @@ class DomainModel(Model):
             ValueError: if there are two associations with the same name.
             TypeError: if any element in associations is not an Association instance.
         """
-        if associations is not None:
-            # Type checking: ensure all elements are Association instances
-            for association in associations:
-                if not isinstance(association, Association):
-                    raise TypeError(f"Expected Association instance, but got {type(association).__name__} instance: {association}")
-
-            names_seen = set()
-            duplicates = set()
-
-            for association in associations:
-                if association.name in names_seen:
-                    duplicates.add(association.name)
-                names_seen.add(association.name)
-
-            if duplicates:
-                raise ValueError(f"The model cannot have associations with duplicate names: {', '.join(duplicates)}")
-
-            self.__associations = associations
-        else:
-            self.__associations = set()
-
+        associations = _validation.checked_set(associations, Association)
+        _validation.require_unique_names((item.name for item in associations), "The model cannot have associations")
+        self.__associations = associations
         self._update_elements()
 
     def add_association(self, association: Association):
@@ -2654,23 +2597,14 @@ class DomainModel(Model):
         return self.__generalizations
 
     @generalizations.setter
-    def generalizations(self, generalizations: set[Generalization]):
+    def generalizations(self, generalizations: set[Generalization] | None) -> None:
         """
         set[Generalization]: Set the set of generalizations in the domain model.
 
         Raises:
             TypeError: if any element in generalizations is not a Generalization instance.
         """
-        if generalizations is not None:
-            # Type checking: ensure all elements are Generalization instances
-            for generalization in generalizations:
-                if not isinstance(generalization, Generalization):
-                    raise TypeError(f"Expected Generalization instance, but got {type(generalization).__name__} instance: {generalization}")
-
-            self.__generalizations = generalizations
-        else:
-            self.__generalizations = set()
-
+        self.__generalizations = _validation.checked_set(generalizations, Generalization)
         self._update_elements()
 
     def add_generalization(self, generalization: Generalization):
@@ -2703,7 +2637,7 @@ class DomainModel(Model):
         return self.__packages
 
     @packages.setter
-    def packages(self, packages: set[Package]):
+    def packages(self, packages: set[Package] | None) -> None:
         """
         set[Package]: Set the set of packages in the domain model.
 
@@ -2711,27 +2645,9 @@ class DomainModel(Model):
             ValueError: if there are two packages with the same name.
             TypeError: if any element in packages is not a Package instance.
         """
-        if packages is not None:
-            # Type checking: ensure all elements are Package instances
-            for package in packages:
-                if not isinstance(package, Package):
-                    raise TypeError(f"Expected Package instance, but got {type(package).__name__} instance: {package}")
-
-            names_seen = set()
-            duplicates = set()
-
-            for package in packages:
-                if package.name in names_seen:
-                    duplicates.add(package.name)
-                names_seen.add(package.name)
-
-            if duplicates:
-                raise ValueError(f"The model cannot have packages with duplicate names: {', '.join(duplicates)}")
-
-            self.__packages = packages
-        else:
-            self.__packages = set()
-
+        packages = _validation.checked_set(packages, Package)
+        _validation.require_unique_names((item.name for item in packages), "The model cannot have packages")
+        self.__packages = packages
         self._update_elements()
 
     @property
@@ -2740,7 +2656,7 @@ class DomainModel(Model):
         return self.__constraints
 
     @constraints.setter
-    def constraints(self, constraints: set[Constraint]):
+    def constraints(self, constraints: set[Constraint] | None) -> None:
         """
         set[Constraint]: Set the set of constraints in the domain model.
 
@@ -2748,19 +2664,10 @@ class DomainModel(Model):
             ValueError: if there are two constraints with the same name.
             TypeError: if any element in constraints is not a Constraint instance.
         """
-        if constraints is not None:
-            # Type checking: ensure all elements are Constraint instances
-            for constraint in constraints:
-                if not isinstance(constraint, Constraint):
-                    raise TypeError(f"Expected Constraint instance, but got {type(constraint).__name__} instance: {constraint}")
-
-            names = [constraint.name for constraint in constraints]
-            if len(names) != len(set(names)):
-                raise ValueError("The model cannot have two constraints with the same name")
-            self.__constraints = constraints
-        else:
-            self.__constraints = set()
-
+        constraints = _validation.checked_set(constraints, Constraint)
+        if len({c.name for c in constraints}) != len(constraints):
+            raise ValueError("The model cannot have two constraints with the same name")
+        self.__constraints = constraints
         self._update_elements()
 
     def add_constraint(self, constraint: Constraint):

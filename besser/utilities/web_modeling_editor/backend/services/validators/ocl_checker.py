@@ -284,8 +284,8 @@ def _collect_all_constraints(domain_model):
 def _object_order(obj) -> tuple:
     """Sort key of an object by its name: numbers in numeric order, then every other name as text."""
     name = obj.name_
-    if isinstance(name, (int, float)) and not isinstance(name, bool):
-        return (0, name, "")
+    if isinstance(name, (int, float)) and not isinstance(name, bool) and name == name:  # NaN sorts as text
+        return (0, name, str(name))
     return (1, 0, str(name))
 
 

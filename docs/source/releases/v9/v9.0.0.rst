@@ -198,6 +198,11 @@ More in this release
    * Agent reply actions and an optional per-agent YAML configuration
      (``config_yaml`` of the BAF generator, ``configYaml`` from the editor).
    * OCL enumeration literals (``Enumeration::LITERAL``) parse.
+   * **Qiskit circuits on Quobly's emulator**: the Qiskit generator's new
+     ``provider`` option (``ibm`` by default, or ``quobly``) writes a script
+     that runs the circuit on Quobly's Pioneer P10 emulator, with or without
+     its noise model (``quobly-alloy``). The editor's Qiskit dialog offers the
+     provider. See :doc:`../../generators/qiskit`.
    * **Spring Boot projects come with real tests**: a JUnit 5 + MockMvc CRUD
      round trip per entity controller (#898). The *Python Test Cases*
      generator stays Python-only.

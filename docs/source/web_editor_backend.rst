@@ -1467,7 +1467,8 @@ request body:
    * - **JSON Schema**
      - ``mode`` (regular, smart_data)
    * - **Qiskit**
-     - ``backend`` (aer_simulator, fake_backend, ibm_quantum), ``shots``
+     - ``provider`` (ibm, default; quobly), ``backend`` (aer_simulator, fake_backend, ibm_quantum; quobly takes
+       the first two), ``shots``
    * - **Agent**
      - ``openai_api_key``, ``languages``, ``variations``, ``configurations``,
        ``personalizationMapping`` — see

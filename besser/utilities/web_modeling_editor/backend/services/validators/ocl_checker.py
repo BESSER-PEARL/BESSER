@@ -291,7 +291,7 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     """
     outside_by_attribute = {}
     # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.
-    for obj in sorted(object_model.objects, key=lambda o: o.name_):
+    for obj in sorted(object_model.objects, key=lambda o: str(o.name_)):
         for slot in obj.slots:
             attribute, value = slot.attribute, slot.value.value
             if isinstance(value, bool) or not isinstance(value, (int, float)) \

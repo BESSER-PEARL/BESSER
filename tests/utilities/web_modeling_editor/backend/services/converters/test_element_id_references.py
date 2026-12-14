@@ -406,3 +406,19 @@ def test_a_merge_does_not_guess_renames():
     rebuilt = _library(association_name="Author_Book")
     adopt_element_ids(rebuilt, _previous())
     assert _ids_by_name(rebuilt)[2] == {"Author_Book": None}
+
+
+def test_repeated_objects_resolve_stale_ids_by_name_without_sharing_values():
+    domain = process_class_diagram({"title": "Library", "model": _class_model()})
+    objects = _object_model(_class_model())
+    book = next(n for n in objects["nodes"] if n["id"] == "o-book")
+    other = copy.deepcopy(book)
+    other["id"] = "o-other"
+    other["data"].update(name="other", classId="old-book", className="Book")
+    other["data"]["attributes"][0].update(id="s-other", attributeId="old-title", value="Other")
+    objects["nodes"].append(other)
+
+    result = process_object_diagram({"title": "Objects", "model": objects}, domain)
+    titles = {obj.name: slot.value.value for obj in result.objects
+              for slot in obj.slots if slot.attribute.name == "title"}
+    assert titles == {"dune": "Dune", "other": "Other"}

@@ -19,7 +19,7 @@ from besser.BUML.metamodel.object import ObjectModel
 logger = logging.getLogger(__name__)
 from besser.BUML.metamodel.object.builder import ObjectBuilder
 from besser.BUML.metamodel.object import Link, LinkEnd
-from besser.BUML.metamodel.structural import Element, Metadata
+from besser.BUML.metamodel.structural import Class, Element, Metadata
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers import parse_attribute
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     node_data,
@@ -159,11 +159,14 @@ def _is_shared_domain_model(domain_model) -> bool:
     return domain_model is user_reference_domain_model
 
 
-def _find_by_id(elements, element_id):
-    """The element whose ``id`` (its class-diagram element id) is *element_id*, else None."""
-    if not element_id:
-        return None
-    return next((e for e in elements if getattr(e, "id", None) == element_id), None)
+def _index_elements(elements):
+    """Preserve the first match for each identifier and fallback name."""
+    by_id, by_name = {}, {}
+    for element in elements:
+        if element.id:
+            by_id.setdefault(element.id, element)
+        by_name.setdefault(element.name, element)
+    return by_id, by_name
 
 
 def _append_description(element, text):
@@ -228,6 +231,13 @@ def process_object_diagram(json_data, domain_model):
         edges = nested_model.get('edges') or []
         reference_data = nested_model.get('referenceDiagramData', reference_data)
 
+    # Keep lookups local to this import. A reference model can change between requests.
+    classes_by_id, classes_by_name = _index_elements(
+        t for t in domain_model.types if isinstance(t, Class)
+    )
+    attribute_indexes = {}
+    sorted_associations = None
+
     # Track objects by node id for link creation.
     objects_by_id = {}
     # Objects and links take the id of the editor element they are built from, so a
@@ -254,16 +264,16 @@ def process_object_diagram(json_data, domain_model):
 
         # By element id first (survives a rename), then by the class name in
         # the reference data or on the object.
-        class_obj = _find_by_id(domain_model.get_classes(), class_id)
+        class_obj = classes_by_id.get(class_id)
         class_name = None
         if not class_obj and class_id and reference_data:
             class_name = _reference_class_name(class_id, reference_data)
         if not class_obj and not class_name:
             class_name = data.get("className")
         if not class_obj and class_name:
-            class_obj = domain_model.get_class_by_name(class_name)
+            class_obj = classes_by_name.get(class_name)
         if not class_obj:
-            class_obj = domain_model.get_class_by_name(object_name)
+            class_obj = classes_by_name.get(object_name)
         if not class_obj:
             raise ConversionError(
                 f"Could not find class for object '{object_name}' with class ID '{class_id}'. "
@@ -334,10 +344,12 @@ def process_object_diagram(json_data, domain_model):
             if attr_name and value not in (None, ""):
                 # The class's (or an ancestor's) attribute: by attributeId
                 # first, then by name.
-                all_attrs = get_all_attributes(class_obj, domain_model)
-                property_obj = _find_by_id(all_attrs, attr.get("attributeId"))
+                if class_obj not in attribute_indexes:
+                    attribute_indexes[class_obj] = _index_elements(get_all_attributes(class_obj, domain_model))
+                attrs_by_id, attrs_by_name = attribute_indexes[class_obj]
+                property_obj = attrs_by_id.get(attr.get("attributeId"))
                 if property_obj is None:
-                    property_obj = next((prop for prop in all_attrs if prop.name == attr_name), None)
+                    property_obj = attrs_by_name.get(attr_name)
 
                 if property_obj:
                     converted_value = value
@@ -452,8 +464,10 @@ def process_object_diagram(json_data, domain_model):
 
             if not association_obj:
                 # Associations are a set: take them by name, so the same diagram always picks the same one.
+                if sorted_associations is None:
+                    sorted_associations = sorted(domain_model.associations, key=lambda a: a.name or "")
                 association_obj = next(
-                    (assoc for assoc in sorted(domain_model.associations, key=lambda a: a.name or "")
+                    (assoc for assoc in sorted_associations
                      if _link_end_pair(assoc, source_obj, target_obj, domain_model)),
                     None,
                 )

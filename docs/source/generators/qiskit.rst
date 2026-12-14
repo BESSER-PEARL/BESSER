@@ -12,6 +12,19 @@ The generator supports the following backends:
 * ``fake_backend``: Uses a fake backend for testing.
 * ``ibm_quantum``: Targets IBM Quantum hardware (requires credentials).
 
+Providers
+---------
+
+``provider`` says who runs the circuit:
+
+* ``ibm`` (default): the backends above.
+* ``quobly``: Quobly's Pioneer P10 emulator from the ``quobly-alloy`` package (``pip install quobly-alloy``).
+  ``aer_simulator`` runs it without noise and ``fake_backend`` with the noise model of the Pioneer P10.
+  Quobly has no hardware backend here: ``ibm_quantum`` with ``quobly`` raises ``ValueError`` (HTTP 400 from
+  the editor backend).
+
+In the web editor the Qiskit dialog offers the provider above the backend.
+
 Gate Mapping
 ------------
 
@@ -44,7 +57,8 @@ To use the Qiskit Generator, you need a populated ``QuantumCircuit`` model.
     generator = QiskitGenerator(
         model=quantum_circuit_model,
         backend_type="aer_simulator",
-        shots=1024
+        shots=1024,
+        provider="ibm",  # or "quobly"
     )
     generator.generate()
 

@@ -453,6 +453,13 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="qiskit",
         class_path="besser.generators.qiskit:QiskitGenerator",
         models=("quantum",),
+        extra_options={
+            "provider": {
+                "type": "string",
+                "enum": ["ibm", "quobly"],
+                "description": "Who runs the circuit: IBM (Aer, IBM Quantum; default) or Quobly's Pioneer emulator",
+            },
+        },
         category="quantum",
         output_type="file",
         file_extension=".py",

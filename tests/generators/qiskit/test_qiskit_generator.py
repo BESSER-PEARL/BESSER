@@ -99,3 +99,40 @@ def test_qiskit_generator_with_controlled_gate(tmpdir):
         code = f.read()
 
     assert "ctrl_state" in code, "Controlled gate with anti-control should set ctrl_state"
+
+
+def _generated(circuit, tmpdir, **options):
+    output_dir = tmpdir.mkdir("output")
+    QiskitGenerator(model=circuit, output_dir=str(output_dir), **options).generate()
+    with open(os.path.join(str(output_dir), "qiskit_circuit.py"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_qiskit_generator_defaults_to_ibm(quantum_circuit, tmpdir):
+    """Without a provider the script runs on Aer, as before Quobly was offered."""
+    assert QiskitGenerator(model=quantum_circuit).provider == "ibm"
+    code = _generated(quantum_circuit, tmpdir)
+    assert "AerSimulator()" in code
+    assert "quobly_alloy" not in code
+
+
+@pytest.mark.parametrize("backend_type, noise", [("aer_simulator", "False"), ("fake_backend", "True")])
+def test_qiskit_generator_quobly_runs_the_pioneer_emulator(quantum_circuit, tmpdir, backend_type, noise):
+    """Quobly's two backends are its emulator without and with noise; nothing of Aer or IBM is left."""
+    code = _generated(quantum_circuit, tmpdir, provider="quobly", backend_type=backend_type, shots=200)
+    compile(code, "qiskit_circuit.py", "exec")
+    assert "from quobly_alloy.forge import PioneerEmulator" in code
+    assert f"counts = emulator.run_simulation(qc, shots=200, noise={noise})" in code
+    assert 'print("Counts:", counts)' in code
+    assert "qiskit_aer" not in code and "FakeManilaV2" not in code
+
+
+def test_qiskit_generator_quobly_refuses_ibm_hardware(quantum_circuit):
+    """Quobly has no real hardware in the generated script: the import of Quobly would leave IBM's undefined."""
+    with pytest.raises(ValueError, match="emulator only"):
+        QiskitGenerator(model=quantum_circuit, provider="quobly", backend_type="ibm_quantum")
+
+
+def test_qiskit_generator_invalid_provider(quantum_circuit):
+    with pytest.raises(ValueError, match="Invalid provider"):
+        QiskitGenerator(model=quantum_circuit, provider="iqm")

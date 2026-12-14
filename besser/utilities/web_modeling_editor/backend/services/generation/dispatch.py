@@ -46,6 +46,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEFAULT_JAVA_VERSION,
     DEFAULT_JSONSCHEMA_MODE,
     DEFAULT_QISKIT_BACKEND,
+    DEFAULT_QISKIT_PROVIDER,
     DEFAULT_QISKIT_SHOTS,
     DEFAULT_SPRING_APP_NAME,
     DEFAULT_SPRING_BOOT_VERSION,
@@ -864,13 +865,12 @@ async def _generate_qiskit(json_data: dict, config: dict, temp_dir: str) -> Gene
     # Extract Qiskit config
     backend_type = config.get('backend', DEFAULT_QISKIT_BACKEND) if config else DEFAULT_QISKIT_BACKEND
     shots = config.get('shots', DEFAULT_QISKIT_SHOTS) if config else DEFAULT_QISKIT_SHOTS
-    provider = (config or {}).get("provider", "iqm")
+    provider = config.get('provider', DEFAULT_QISKIT_PROVIDER) if config else DEFAULT_QISKIT_PROVIDER
     if provider == "quobly" and backend_type == "ibm_quantum":
-        raise ValidationError("Quobly supports only simulator backends.")
-
+        raise ValidationError("Quobly runs the circuit on its emulator only: choose a simulator backend.")
 
     generator_instance = await _run_generator("qiskit", {"quantum": quantum_model}, temp_dir, {
-        "backend_type": backend_type, "shots": shots,"provider": provider,
+        "backend_type": backend_type, "shots": shots, "provider": provider,
     })
 
     return Generation(file_output(temp_dir, "qiskit", [generator_instance]), (_read_of(json_data, quantum_model),))

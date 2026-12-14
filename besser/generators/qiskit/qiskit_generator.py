@@ -11,6 +11,8 @@ from besser.BUML.metamodel.quantum import (
 )
 
 VALID_BACKENDS = {"aer_simulator", "fake_backend", "ibm_quantum"}
+# Who runs the circuit: IBM (Qiskit Aer, IBM Quantum) or Quobly's Pioneer emulator (``quobly-alloy``).
+VALID_PROVIDERS = {"ibm", "quobly"}
 
 class QiskitGenerator(GeneratorInterface):
     """
@@ -24,13 +26,18 @@ class QiskitGenerator(GeneratorInterface):
     regenerable = True
 
     def __init__(self, model: QuantumCircuit, output_dir: str = None,
-                 backend_type: str = "aer_simulator", shots: int = 1024,  provider: str = "quobly"):
+                 backend_type: str = "aer_simulator", shots: int = 1024, provider: str = "ibm"):
         super().__init__(model, output_dir)
-
         if backend_type not in VALID_BACKENDS:
             raise ValueError(
                 f"Invalid backend: '{backend_type}'. Valid backends are: {VALID_BACKENDS}"
             )
+        if provider not in VALID_PROVIDERS:
+            raise ValueError(
+                f"Invalid provider: '{provider}'. Valid providers are: {VALID_PROVIDERS}"
+            )
+        if provider == "quobly" and backend_type == "ibm_quantum":
+            raise ValueError("Quobly runs the circuit on its emulator only: use aer_simulator or fake_backend.")
         self.backend_type = backend_type
         self.shots = shots
         self.provider = provider

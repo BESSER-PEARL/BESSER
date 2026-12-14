@@ -139,14 +139,14 @@ qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ qreg.name }}{% if not loop
 # Draw
 print(qc.draw())
 
-
 {% if backend_type == 'aer_simulator' %}
 {% if provider == 'quobly' %}
-# Execution (Quobly Pioneer Emulator)
+# Execution (Quobly Pioneer emulator, without noise; pip install quobly-alloy)
+print("Simulating circuit with the Quobly Pioneer emulator...")
 emulator = PioneerEmulator(QPU.PIONEER_P10)
-result = emulator.run_simulation(qc, shots={{ shots }}, noise=False)
-print(result)
-{%else%}
+counts = emulator.run_simulation(qc, shots={{ shots }}, noise=False)
+print("Counts:", counts)
+{% else %}
 # Execution (Local Aer Simulator)
 print("Simulating circuit with Aer Simulator...")
 simulator = AerSimulator()
@@ -157,11 +157,12 @@ print("Counts:", counts)
 {% endif %}
 {% elif backend_type == 'fake_backend' %}
 {% if provider == 'quobly' %}
-# Execution (Quobly Pioneer Emulator)
+# Execution (Quobly Pioneer emulator, with the noise of the Pioneer P10 QPU; pip install quobly-alloy)
+print("Simulating circuit with the Quobly Pioneer emulator and its noise model...")
 emulator = PioneerEmulator(QPU.PIONEER_P10)
-result = emulator.run_simulation(qc, shots={{ shots }}, noise=True)
-print(result)
-{%else%}
+counts = emulator.run_simulation(qc, shots={{ shots }}, noise=True)
+print("Counts:", counts)
+{% else %}
 # Execution (Fake Backend - simulates real hardware noise)
 print("Simulating circuit with Fake Backend (FakeManilaV2)...")
 fake_backend = FakeManilaV2()

@@ -105,8 +105,7 @@ multiplicity above 1 keeps its bounds but has no invariant (``value_range_constr
 the text of one, as the editor stores it) is reported by ``DomainModel.validate()`` as a warning.
 When the editor backend validates an object diagram, a slot outside its attribute's range is
 reported like a broken invariant. The values are compared as numbers and nothing is evaluated, so
-this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``; ``besser validate --ocl`` does the same
-(see :ref:`OCL constraints <cli-ocl>`).
+this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``.
 
 In the web modeling editor's class diagram JSON, the bounds are the optional ``minValue`` and
 ``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel

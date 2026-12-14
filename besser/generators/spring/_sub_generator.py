@@ -9,6 +9,7 @@ they are plain helpers composed by the public generator, in the same way
 ``WebAppGenerator`` composes its own writers.
 """
 
+from functools import lru_cache
 import logging
 import os
 from pathlib import Path
@@ -43,8 +44,12 @@ TEMPLATES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templ
 RANGE_FINDER_TYPES = (DateType.name, DateTimeType.name, TimeType.name)
 
 
+@lru_cache(maxsize=2)
 def build_environment(**options) -> Environment:
-    """Environment: A Jinja2 environment bound to the Spring template folder."""
+    """Share the default and whitespace-trimming environments across renders.
+
+    Callers must pass per-run values to render(), never to environment globals.
+    """
     return traced_environment(TEMPLATES_PATH, **options)
 
 

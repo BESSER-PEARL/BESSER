@@ -71,6 +71,27 @@ def test_negative_and_float_bounds_are_compared_as_numbers(attribute, value, ins
     assert (len(result["valid_constraints"]), len(result["invalid_constraints"])) == ((1, 0) if inside else (0, 1))
 
 
+def test_a_class_with_its_own_name_attribute_is_checked_by_object_name():
+    name = Property(name="name", type=IntegerType)
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    person = Class(name="Person", attributes={name, age})
+    objects = ObjectModel("objects", objects={
+        Object("p1", person, slots=[AttributeLink(DataValue(IntegerType, 7), name),
+                                    AttributeLink(DataValue(IntegerType, 200), age)]),
+        Object("p2", person, slots=[AttributeLink(DataValue(IntegerType, 30), age)]),
+    })
+    result = check_ocl_constraint(DomainModel(name="M", types={person}), objects, evaluate=False)
+    assert [str(issue) for issue in result["invalid_constraints"]] == [
+        "❌ [Person inv Person_age_range] 'context Person inv Person_age_range: self.age >= 0 and self.age <= 130'"
+        " - Constraint violation: age must be between 0 and 130. (p1: 200)"
+    ]
+
+
+def test_a_value_that_is_not_a_number_is_outside_the_range():
+    result = _check(Property(name="ratio", type=FloatType, min_value=0, max_value=1), float("nan"))
+    assert result["success"] is False and len(result["invalid_constraints"]) == 1
+
+
 def test_an_unset_slot_has_nothing_to_check():
     result = _check(Property(name="age", type=IntegerType, min_value=0), None)
     assert (result["success"], result["valid_constraints"], result["invalid_constraints"]) == (True, [], [])

@@ -470,7 +470,7 @@ _WARNING_PREFIXES = (
 # tests/spec_driven_agent/test_finding_default.py.
 KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
-    "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
+    "api url:", "api address:", "form create target:", "form route:", "form json textarea:", "form field type:",
     "screen:", "screen api route:", "screen crash:", "agent left out:", "api call:", "data contract:", "model conformance:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
@@ -545,6 +545,10 @@ def _classify_issue(message: str) -> ValidationIssue:
         return ValidationIssue("blocker", text)
     if lower.startswith("form field type:"):
         return ValidationIssue("warning", text)
+    # api_address.py: a Vite frontend calls a fixed local backend address the deterministic
+    # rewrite cannot convert, so once deployed its pages call the visitor's own computer.
+    if lower.startswith("api address:"):
+        return ValidationIssue("blocker", text)
     # ui_probe.py: no data request of any opened screen reached the backend through the delivered
     # server (it answered them with index.html), so once deployed no screen gets data.
     if lower.startswith("screen api route:"):

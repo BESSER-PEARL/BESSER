@@ -424,6 +424,33 @@ def test_running_in_review_merged_and_closed_phases(lab_env):
         assert (detail.phase, detail.outcome, detail.status) == (outcome, outcome, "closed")
 
 
+def test_the_ranking_counts_every_change_by_owner(lab_env, monkeypatch):
+    # More merged changes than the list shows: the ranking counts them all.
+    monkeypatch.setattr("besser.utilities.web_modeling_editor.backend.services.lab.service.CLOSED_CHANGES_LISTED", 1)
+    service = make_service(lab_env.workspace())
+
+    def change(owner, *, pull_request=False, outcome=None):
+        made = service.workspace.create_draft(owner=owner)
+        made = replace(made, pull_requests={REPO_BESSER: 7} if pull_request else {})
+        if outcome:
+            made = replace(made, status="closed", outcome=outcome, closed_at=time.time())
+        service.workspace.save_change(made)
+
+    change("ana", pull_request=True, outcome="merged")
+    change("ana", pull_request=True, outcome="merged")
+    change("ana", pull_request=True, outcome="closed")
+    change("ben", pull_request=True)
+    change("ben")
+    change("Cleo", pull_request=True)
+    change("dan")
+
+    listed = service.changes()
+
+    assert len([summary for summary in listed.changes if summary.status == "closed"]) == 1
+    assert [(row.login, row.merged, row.pullRequests, row.changes) for row in listed.ranking] == [
+        ("ana", 2, 3, 3), ("ben", 0, 1, 2), ("Cleo", 0, 1, 1), ("dan", 0, 0, 1)]
+
+
 # -- Home and change detail ------------------------------------------------------------------------------------
 
 def test_the_home_shows_bases_runs_meters_and_memory(lab_env):

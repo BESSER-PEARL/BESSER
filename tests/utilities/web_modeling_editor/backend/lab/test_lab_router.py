@@ -195,7 +195,7 @@ def test_drop_by_a_non_owner_is_403_and_by_the_owner_or_an_admin_allowed(client,
     by_admin = client.post("/besser_api/lab/change/drop", json={"changeId": other.id}, headers=session(ADMIN))
     assert by_admin.status_code == 200 and [c["changeId"] for c in by_admin.json()["changes"]] == [mine.id]
     by_owner = client.post("/besser_api/lab/change/drop", json={"changeId": mine.id}, headers=session("ana"))
-    assert by_owner.status_code == 200 and by_owner.json() == {"changes": []}
+    assert by_owner.status_code == 200 and by_owner.json() == {"changes": [], "ranking": []}
 
 
 def test_closing_a_change_another_viewer_closed_answers_its_detail(client, lab):

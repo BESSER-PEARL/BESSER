@@ -161,6 +161,10 @@ working trees, its conversation and its records.
   Pull requests already opened stay on GitHub; the change's cost stays in the
   audit log.
 
+The home also shows a ranking (``ranking`` of ``GET /lab/changes``): every
+owner of a change, most merged changes first, then most changes with a pull
+request, then most changes. Dropped changes are not counted.
+
 Who may do what:
 
 .. list-table::

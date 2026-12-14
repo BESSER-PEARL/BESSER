@@ -62,6 +62,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabChangesResponse,
     LabChangeSummary,
     LabChangeView,
+    LabContributor,
     LabDiffResponse,
     LabDone,
     LabFileChange,
@@ -390,9 +391,10 @@ class LabService:
         """Open changes and drafts, last updated first, then the newest :data:`CLOSED_CHANGES_LISTED` closed."""
         current = sorted(self.workspace.changes(statuses=("draft", "open")), key=lambda c: c.updated_at,
                          reverse=True)
-        closed = sorted(self.workspace.changes(statuses=("closed",)), key=lambda c: c.closed_at,
-                        reverse=True)[:CLOSED_CHANGES_LISTED]
-        return LabChangesResponse(changes=[self._listed(change) for change in [*current, *closed]])
+        every_closed = self.workspace.changes(statuses=("closed",))
+        closed = sorted(every_closed, key=lambda c: c.closed_at, reverse=True)[:CLOSED_CHANGES_LISTED]
+        return LabChangesResponse(changes=[self._listed(change) for change in [*current, *closed]],
+                                  ranking=_ranking([*current, *every_closed]))
 
     def change_detail(self, change_id: str) -> LabChangeDetail:
         """One change: its summary, branches, bases, last run, thread and run records.
@@ -1103,6 +1105,17 @@ def _cost(records: list[LabRunRecord]) -> LabChangeCost:
     return LabChangeCost(usd=round(sum(record.usd for record in records), 6),
                          turns=sum(record.turns for record in records),
                          elapsedSeconds=round(sum(record.elapsedSeconds for record in records), 3), runs=len(records))
+
+
+def _ranking(changes: Sequence[LabChange]) -> list[LabContributor]:
+    """Each owner's changes, counted: most merged first, then most pull requests, most changes, then by login."""
+    rows: dict[str, LabContributor] = {}
+    for change in changes:
+        row = rows.setdefault(change.owner, LabContributor(login=change.owner, merged=0, pullRequests=0, changes=0))
+        row.changes += 1
+        row.pullRequests += bool(change.pull_requests)
+        row.merged += change.status == "closed" and change.outcome == "merged"
+    return sorted(rows.values(), key=lambda row: (-row.merged, -row.pullRequests, -row.changes, row.login.lower()))
 
 
 def _issue_view(issue: dict[str, Any]) -> LabIssue:

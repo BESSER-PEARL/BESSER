@@ -511,11 +511,25 @@ class LabChangeSummary(ResponseModel):
     closedAt: Optional[float]
 
 
+class LabContributor(ResponseModel):
+    """One login's changes in the lab, as the home's ranking counts them."""
+
+    login: str
+    #: Changes the login owns that ended merged.
+    merged: int
+    #: Changes the login owns with a pull request, merged ones included.
+    pullRequests: int
+    #: Changes the login owns, drafts included.
+    changes: int
+
+
 class LabChangesResponse(ResponseModel):
     """Response of ``GET /lab/changes``: open changes and drafts by last update, then at most 10 closed ones,
     newest first."""
 
     changes: list[LabChangeSummary]
+    #: Every owner of a change: most merged first, then most pull requests, then most changes, then by login.
+    ranking: list[LabContributor]
 
 
 class LabRepoBaseStatus(ResponseModel):

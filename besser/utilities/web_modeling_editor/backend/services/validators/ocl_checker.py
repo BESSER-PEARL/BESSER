@@ -281,6 +281,14 @@ def _collect_all_constraints(domain_model):
                 yield (f"[{cls.name}::{method.name} post {c.name}]", "postcondition", c)
 
 
+def _object_order(obj) -> tuple:
+    """Sort key of an object by its name: numbers in numeric order, then every other name as text."""
+    name = obj.name_
+    if isinstance(name, (int, float)) and not isinstance(name, bool) and name == name:  # NaN sorts as text
+        return (0, name, str(name))
+    return (1, 0, str(name))
+
+
 def _check_value_ranges(object_model) -> Tuple[list, list]:
     """Check the slots of ``object_model`` against the value ranges of their attributes.
 
@@ -290,16 +298,18 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     invariant's OCL text: the B-OCL parser does not read a negative literal.
     """
     outside_by_attribute = {}
-    for obj in sorted(object_model.objects, key=lambda o: o.name):
+    # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.
+    for obj in sorted(object_model.objects, key=_object_order):
         for slot in obj.slots:
             attribute, value = slot.attribute, slot.value.value
             if isinstance(value, bool) or not isinstance(value, (int, float)) \
                     or attribute.value_range_constraint() is None:
                 continue
             outside = outside_by_attribute.setdefault(attribute, [])
-            if (attribute.min_value is not None and value < attribute.min_value) \
-                    or (attribute.max_value is not None and value > attribute.max_value):
-                outside.append(f"{obj.name}: {value!r}")
+            inside = (attribute.min_value is None or value >= attribute.min_value) \
+                and (attribute.max_value is None or value <= attribute.max_value)
+            if not inside:
+                outside.append(f"{obj.name_}: {value!r}")
     valid, invalid = [], []
     for attribute, outside in sorted(outside_by_attribute.items(), key=lambda item: (item[0].owner.name, item[0].name)):
         constraint = attribute.value_range_constraint()

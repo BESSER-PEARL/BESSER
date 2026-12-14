@@ -3182,8 +3182,9 @@ class DomainModel(Model):
                 if isinstance(default, bool) or not isinstance(default, (int, float)) \
                         or attr.value_range_constraint() is None:
                     continue
-                if (attr.min_value is not None and default < attr.min_value) \
-                        or (attr.max_value is not None and default > attr.max_value):
+                inside = (attr.min_value is None or default >= attr.min_value) \
+                    and (attr.max_value is None or default <= attr.max_value)
+                if not inside:
                     warnings.append(ValidationIssue(
                         f"Attribute '{attr.name}' of class '{cls.name}' has the default {default!r}, which is "
                         f"outside its value range ({_describe_range(attr.min_value, attr.max_value)}).",

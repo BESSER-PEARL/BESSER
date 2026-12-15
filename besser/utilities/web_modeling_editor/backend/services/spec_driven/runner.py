@@ -92,6 +92,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 from besser.spec_driven_agent.agent.tools import get_available_generator_names
+from besser.spec_driven_agent.planning.architecture import DIAGRAM_TITLE, component_model, plan_of
 from besser.spec_driven_agent.run_recap import CARRIED_REQUIREMENTS, COMMITS_SINCE_RUN, NO_RULES_STATED
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state import agent_trace, record_seal
@@ -137,7 +138,11 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     TRACE_MAX_STORED_CONTENT_BYTES,
     TRACE_MAX_TOTAL_CONTENT_BYTES,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import trace_buml_to_json
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    component_object_to_json,
+    process_component_diagram,
+    trace_buml_to_json,
+)
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     SmartGenerateRequest,
 )
@@ -171,6 +176,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     ModelUpdateEvent,
     PhaseEvent,
     PhaseUpdateEvent,
+    PlannedArchitecture,
     StartEvent,
     StepEvent,
     TextDeltaEvent,
@@ -211,6 +217,8 @@ _DOWNLOAD_MANIFEST_NAME = "manifest.json"
 _DOWNLOAD_ARTIFACT_NAME = "artifact"
 # The run's ``updated_project_export``, for a process that did not run it (the push, the model endpoint).
 _UPDATED_PROJECT_NAME = "updated_project.json"
+# The Component diagram the run planned, likewise.
+_PLANNED_DIAGRAM_NAME = "planned_architecture.json"
 _DOWNLOAD_DIR_RE = re.compile(
     re.escape(LLM_TEMP_DIR_PREFIX) + r"(?P<run_id>[a-f0-9]{32})_[a-z0-9_]+" + re.escape(_DOWNLOAD_DIR_SUFFIX)
 )
@@ -1176,6 +1184,8 @@ class SmartRunEntry:
     # endpoint prefers this over the request's projectExport so the pushed
     # buml/ stays in sync with the code. ``None`` for every other run.
     updated_project_export: Optional[dict] = None
+    # The Component diagram the run planned (``planArchitecture``), for the editor to add.
+    planned_diagram: Optional[dict] = None
     # True for the ZIP a spec-driven run packaged; False for an uploaded file, whose
     # BESSER run records are not trusted when a modify run seeds from it.
     packaged: bool = False
@@ -1193,6 +1203,13 @@ def run_updated_project_export(entry: SmartRunEntry) -> Optional[dict]:
         return _redacted_project_export(entry.updated_project_export)
     export = read_run_json(os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME))
     return export if isinstance(export, dict) else None
+
+
+def run_planned_diagram(entry: SmartRunEntry) -> Optional[dict]:
+    """The Component diagram the run planned, from memory or the copy kept with the download; None without one."""
+    diagram = entry.planned_diagram or read_run_json(
+        os.path.join(run_download_dir(entry.temp_dir), _PLANNED_DIAGRAM_NAME))
+    return diagram if isinstance(diagram, dict) else None
 
 
 class SmartRunRegistry:
@@ -1242,6 +1259,13 @@ class SmartRunRegistry:
         else:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(updated_project)
+        planned_diagram = os.path.join(download_dir, _PLANNED_DIAGRAM_NAME)
+        if entry.planned_diagram is not None:
+            write_atomic_plain(
+                planned_diagram, json.dumps(entry.planned_diagram, separators=(",", ":")), root=download_dir)
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(planned_diagram)
         write_atomic_plain(os.path.join(download_dir, _DOWNLOAD_MANIFEST_NAME), json.dumps({
             "version": 2,
             "runId": run_id,
@@ -2578,6 +2602,7 @@ class SmartGenerationRunner:
             # ISO strings so the push can re-validate it as a ProjectInput.
             source_project_export=self._source_project_export_dict(),
             previous_domain_model=self._previous_domain_model(),
+            **self._architecture_options(),
         )
         self._t_orchestrator = orchestrator
 
@@ -3253,6 +3278,8 @@ class SmartGenerationRunner:
                 # request export. None for generate/resume runs (and modify
                 # runs whose instruction implied no new domain entities).
                 entry.updated_project_export = outcome.updated_project_export
+                done_event.architecture, entry.planned_diagram = await self._runtime.run_blocking(
+                    self._planned_architecture, outcome.architecture)
                 await self._runtime.registry.put(self.run_id, entry)
                 self._facts.archive_written = is_plain_file(
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
@@ -3855,6 +3882,58 @@ class SmartGenerationRunner:
             logger.warning("Run %s: the class diagram stored with the generator output does not convert, "
                            "so a BESSER upgrade cannot rebuild the merge base", self.run_id, exc_info=True)
             return None
+
+    def _planned_diagram_in_project(self) -> tuple[Optional[Any], Optional[Any]]:
+        """The diagram an earlier run planned in the request's project, and its model; (None, None)
+        without one. One that does not convert is left alone: the run plans a new diagram."""
+        diagrams = self.request.project.diagrams.get("ComponentDiagram") or []
+        diagram = next((d for d in reversed(diagrams) if d.plannedBy and d.id and d.model.get("nodes")), None)
+        if diagram is None:
+            return None, None
+        try:
+            return diagram, process_component_diagram({"title": diagram.title, "model": diagram.model})
+        except Exception:
+            logger.warning("Run %s: the project's planned architecture does not convert; planning a new one",
+                           self.run_id, exc_info=True)
+            return None, None
+
+    def _architecture_options(self) -> dict[str, Any]:
+        """The orchestrator's architecture planning arguments; none when the option is off."""
+        if not self.request.planArchitecture:
+            return {}
+        _, model = self._planned_diagram_in_project()
+        return {"plan_architecture": True, "architecture": plan_of(model) if model is not None else None}
+
+    def _planned_architecture(self, record: Optional[dict]) -> tuple[Optional[PlannedArchitecture], Optional[dict]]:
+        """What the done event says of the run's plan (``RunOutcome.architecture``), and the Component
+        diagram to keep for the editor. Never raises: a plan that gives no valid diagram reads as failed."""
+        if record is None:
+            return None, None
+        plan = record["plan"]
+        if plan is None:
+            return PlannedArchitecture(status="failed"), None
+        names = [component["name"] for component in plan["components"]]
+        if record["status"] == "unchanged":
+            return PlannedArchitecture(status="unchanged", components=names), None
+        try:
+            held, current = self._planned_diagram_in_project()
+            model = component_object_to_json(component_model(plan, current))
+            title = held.title if held is not None else DIAGRAM_TITLE
+            process_component_diagram({"title": title, "model": model})  # the editor sends it back this way
+            diagram, _findings = redact_data({
+                "id": held.id if held is not None else str(uuid.uuid4()),
+                "title": title, "model": model, "plannedBy": self.public_run_id,
+            }, self._secrets())
+        except Exception:
+            logger.warning("Run %s: the planned architecture gives no valid Component diagram",
+                           self.run_id, exc_info=True)
+            return PlannedArchitecture(status="failed"), None
+        return PlannedArchitecture(
+            status="updated" if held is not None else "planned", components=names,
+            url=f"/besser_api/spec-driven/download/{self.run_id}/architecture",
+            diagramId=diagram["id"], plannedBy=self.public_run_id,
+            replaces=held.plannedBy if held is not None else None,
+        ), diagram
 
     def _source_project_export_dict(self) -> Optional[dict]:
         """JSON-safe dict of the request's project, for modify() model-sync.

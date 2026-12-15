@@ -528,6 +528,47 @@ the same way: ``POST /besser_api/spec-driven/import-github-run`` re-imports it
 as a run whose ``run_id`` can then seed a ``mode: "modify"`` run. See
 :doc:`api` for both request shapes.
 
+.. _spec-driven-planned-architecture:
+
+The planned architecture
+------------------------
+
+When the request sets ``planArchitecture`` (the project's *Plan the architecture before
+generating* option; opt-in, off by default), a run plans the parts of the app and what each
+one uses, before the LLM writes code: frontends, backends, databases, external services,
+agents, language models. Without it there is no such call and the prompts are the same as
+before.
+
+**What is asked.** One forced call (``submit_architecture``, on the planning model, the primary
+one if that fails) after Phase 1 and before the gap analysis. What is known is not asked for:
+the plan starts from the components the generator wrote (a React frontend, a FastAPI backend
+and a database for a web app, plus the project's agent), and the model answers only with the
+components and connections to add and the components to remove. It has its own call because the
+gap analysis does not run when the app is written from scratch, and so that a bad plan cannot
+cost the run its checklist.
+
+**What it is used for.** The plan is a section of the planner's and the coding agent's prompts,
+and what the app does not have yet becomes a checklist item. Nothing checks afterwards that
+the code matches the plan: the diagram shows what was planned, not what was built.
+
+**The diagram.** The plan becomes a Component diagram: a component per part (a ``Database`` or
+``LLM`` of the agentic profile, an ``AgenticComponent``, an external component, or a plain one),
+a provided and a required interface where the connection names one ("REST API"), else a
+dependency, and a «uses» edge from an agent to its model or database. The ``done`` event's
+``architecture`` says where to fetch it, and the diagram carries ``plannedBy``, the public id of
+the run. The GitHub push does not add it: it is pushed with the project once the project holds it.
+
+**Edits.** A modify run starts from the project's diagram that carries ``plannedBy`` (the last
+one when there are several), with the changes the user made to it, else from the plan in the
+previous run's recipe. Most edits change nothing (``unchanged``). When one does, the new version
+keeps the diagram's other elements, ids and positions. A Component diagram without ``plannedBy``
+is the user's: it is neither read nor changed.
+
+**Failures.** A plan that cannot be had (no answer, no budget left, no component in it, or no
+valid Component model) is logged, recorded as ``failed`` and said on the run card. The run goes
+on as if the option were off. The recipe's ``architecture`` holds ``status`` and, unless it
+failed, the ``components`` and ``connections``; a resume takes the plan from the checkpoint.
+
 .. _spec-driven-run-trace:
 
 The run's trace

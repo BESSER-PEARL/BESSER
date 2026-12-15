@@ -163,6 +163,10 @@ class SmartGenerateRequest(_PlanOverrides):
         Whether the project records traces (opt-in, off by default). Only
         then does the run build its trace, send it as ``done.trace`` and ship
         it in the ZIP.
+    planArchitecture
+        Whether the run first plans the app's architecture, hands it over as a
+        Component diagram (``done.architecture``) and writes the code to it
+        (opt-in per project, off by default; one more model call).
     """
 
     project: ProjectInput
@@ -171,6 +175,7 @@ class SmartGenerateRequest(_PlanOverrides):
     followup_states_nothing_new: bool = False
     actorName: Optional[str] = Field(default=None, max_length=TRACE_MAX_ACTOR_NAME_LENGTH)
     traceabilityEnabled: bool = False
+    planArchitecture: bool = False
     # Optional: the ``"free"`` provider needs no key (the server injects a
     # hosted open-weight model). Every other provider requires a non-empty key,
     # enforced provider-aware in ``_validate_key_matches_provider`` below.
@@ -475,6 +480,23 @@ class RunModelResponse(ResponseModel):
     # The run's project with the class diagram its model sync changed: the generation
     # request's project, which the push puts in the editor's envelope before it writes it.
     project_export: dict
+
+
+class PlannedDiagramResponse(ResponseModel):
+    """A Component diagram a run planned, with the fields the project keeps of it."""
+
+    # The project's diagram when the run updated it, else a new id.
+    id: str
+    title: str
+    model: dict[str, Any]
+    plannedBy: str
+
+
+class RunArchitectureResponse(ResponseModel):
+    """Body of ``GET /besser_api/spec-driven/download/{run_id}/architecture``."""
+
+    run_id: str
+    diagram: PlannedDiagramResponse
 
 
 class PushSmartToGitHubResponse(ResponseModel):

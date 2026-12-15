@@ -122,6 +122,7 @@ def build_system_prompt(
     runbook_in_scope: bool = True,
     recap_model: bool = False,
     recap_sections: bool = False,
+    architecture: str = "",
 ) -> str:
     """
     Build the system prompt with all available models, inventory, the user's
@@ -186,6 +187,8 @@ def build_system_prompt(
             The orchestrator sets it only when, on a known served window, the
             prompt with the whole model leaves too little room for history and
             the model is past the repair prompt's share of the window.
+        architecture: The run's planned architecture section (``planning/architecture.py``). Not part of
+            ``inventory``, whose text says that a scaffold exists.
         recap_sections: Recap the inventory to directories (``recap_inventory``);
             the files the checklist or the issues name keep their whole line.
             The orchestrator also builds ``endpoint_manifest`` with
@@ -407,6 +410,8 @@ def build_system_prompt(
             "or close its checklist item honestly with the reason.\n\n"
             f"{requirements}\n"
         )
+
+    architecture_section = f"\n{architecture}\n" if architecture else ""
 
     # Inline scaffold contents — saves the LLM 2-4 read_file round-trips
     # at the start of nearly every run. Constant ACROSS TURNS within a
@@ -814,7 +819,7 @@ Keep the plan short (a few lines), then proceed with surgical edits.
     idiom_block = f"\n{idiom_section}" if idiom_section else ""
     models_part = f"\n{models_block}\n" if models_block else ""
     variable_tail = f"""{SYSTEM_CACHE_SPLIT} (per run)
-{modify_directive}{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{requirements_section}
+{modify_directive}{design_system}{idiom_block}{models_part}{contract_section}{inventory_section}{endpoint_section}{snapshot_section}{architecture_section}{requirements_section}
 ## User request
 
 {request_intro}
@@ -854,6 +859,7 @@ PROMPT_SECTION_MARKERS = (
     ("data_contract", "\n## Data contract"),
     ("inventory", "\n## What was already generated"),
     ("endpoint_manifest", "\n## Backend REST API"),
+    ("architecture", "\n## Planned architecture"),
     ("requirements", "\n## Requirements the user stated"),
     ("request", "\n## User request"),
     ("checklist", "\n### Focused checklist"),

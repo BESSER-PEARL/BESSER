@@ -713,7 +713,7 @@ two routes take no lab session, the cookie is removed before a request reaches
 the change's services, and the pass is new with each change a slot shows. A
 local slot (no ``BESSER_LAB_PREVIEW_URLS``) has no gate and no ``entryUrl``.
 
-**The assistant and its key.** The :guilabel:`Try it` tab asks for the user's
+**The assistant and its key.** Beside the modeling agent's state, the :guilabel:`Try it` tab asks for the user's
 key (``POST /lab/preview/key``): an OpenAI key, which runs the agent on its own
 models, or a key of a gateway of the server's model catalog such as PIA, which
 runs every tier of the agent on the user's chosen model or the gateway's

@@ -70,6 +70,8 @@ Before you upgrade
   migration takes a best-effort backup only.
 * **Users signed in to GitHub are signed out once.**
 * **Regenerated backends refuse more writes** (422 and 409, see below).
+* **A class has one id attribute.** A diagram with two is refused with HTTP 400;
+  mark the attributes of a composite key as *External ID* instead.
 
 .. admonition:: Upgrade details
    :collapsible:
@@ -105,8 +107,14 @@ Before you upgrade
      ``C.allInstances()->isUnique(attr)`` rule becomes a unique column, and
      several external ids on one class become one composite unique key: a
      duplicate is answered with HTTP 409.
+   * **One id per class.** ``Class.add_attribute()`` now refuses a second
+     ``is_id`` attribute, as assigning ``attributes`` already did. The importer
+     reads the columns of a composite primary key in existing code as external
+     ids.
    * **Python API.** The metamodel gains BPMN, reply actions and richer GUI
-     inputs.
+     inputs. A parameter or method added to a new owner leaves the previous
+     one, and a class or method copies the collection it is given, so changing
+     that collection afterwards no longer changes the model.
 
 More in this release
 --------------------

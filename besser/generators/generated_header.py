@@ -2,8 +2,8 @@
 
 A coding agent that opens a generated file learns from this line not to edit it; the record
 ``.besser_generated.json`` beside the output lists every generated file. The line is added to
-the output that :mod:`besser.generators.regeneration` records (``besser generate``,
-``regenerate`` and ``build``), and only to files whose language has line comments it knows.
+the output that :mod:`besser.generators.regeneration` records (``regenerate()`` and
+``record_output()``), and only to files whose language has line comments it knows.
 """
 
 from __future__ import annotations

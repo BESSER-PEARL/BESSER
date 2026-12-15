@@ -44,7 +44,7 @@ RECOMMENDATION_ALLOWED_VALUES = {
         "mistral", "deepseek", "google", "meta", "anthropic",
         "qwen", "xai", "groq", "together", "openrouter",
     ],
-    "openaiModels": ["gpt-5.5", "gpt-5", "gpt-5-mini", "gpt-5-nano"],
+    "openaiModels": ["gpt-5.5", "gpt-5", "gpt-5-nano"],
     "ollamaModels": ["llama3", "llama3.1", "mistral", "qwen2.5", "gemma3", "phi4", "gemma3n:e2b"],
     "mistralModels": ["mistral-small-latest", "mistral-large-latest", "open-mistral-nemo"],
     "deepseekModels": ["deepseek-chat", "deepseek-reasoner"],

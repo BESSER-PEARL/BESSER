@@ -30,6 +30,8 @@ BESSER is a [low-modeling](https://modeling-languages.com/welcome-to-the-low-mod
 
 **No install:** open the [BESSER Web Modeling Editor](https://editor.besser-pearl.org), draw a class diagram (or describe your app and let the AI assistant draw it), and click **Generate**.
 
+**On your own machine:** `docker run -p 8080:80 -v besser-data:/data ghcr.io/besser-pearl/besser`, then open http://localhost:8080 ([details](https://besser.readthedocs.io/en/latest/web_editor_all_in_one.html)).
+
 **In Python:**
 
     pip install besser

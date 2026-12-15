@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -61,6 +62,21 @@ class Upstream:
 
     base_url: str
     api_key: SecretStr
+    #: Whether it takes ``response_format: {"type": "json_object"}``; Anthropic's endpoint answers 400 to it. The
+    #: agent's prompts ask for JSON in words too, so the field is left out there.
+    json_object: bool = True
+
+
+def _without_json_object(body: bytes) -> bytes:
+    """``body`` without a ``json_object`` response format; unchanged when it has none or is not JSON."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(data, dict) or data.get("response_format") != {"type": "json_object"}:
+        return body
+    del data["response_format"]
+    return json.dumps(data).encode()
 
 
 def _utc_day() -> str:
@@ -132,10 +148,14 @@ def create_llm_proxy_app(*, upstream_for: Callable[[str], Optional[Upstream]], m
                                "today; it resets at 00:00 UTC.", "daily_limit")
         headers = [(name, value) for name, value in request.headers.items()
                    if name not in _DROPPED_REQUEST_HEADERS]
+        content: bytes | AsyncIterator[bytes] = request.stream()
+        if not target.json_object and path == "chat/completions":
+            content = _without_json_object(await request.body())
+            headers = [(name, value) for name, value in headers if name != "content-length"]
         headers.append(("authorization", f"Bearer {target.api_key.get_secret_value()}"))
         client: httpx.AsyncClient = request.app.state.upstream
         url = httpx.URL(f"{target.base_url.rstrip('/')}/{path}", query=request.url.query.encode())
-        outgoing = client.build_request("POST", url, headers=headers, content=request.stream())
+        outgoing = client.build_request("POST", url, headers=headers, content=content)
         try:
             upstream = await client.send(outgoing, stream=True)
         except httpx.HTTPError as exc:

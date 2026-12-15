@@ -134,6 +134,8 @@ REFUSAL_STATUS = {
 CLOSED_CHANGES_LISTED = 10
 #: Where a user's OpenAI key is used; the lab's own preview key may have another endpoint (its setting).
 _OPENAI_BASE_URL = "https://api.openai.com/v1"
+#: Anthropic's OpenAI-compatible endpoint, the only protocol the modeling agent's server client speaks.
+_ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 _PEARL_OWNER = "besser-pearl"
 _RUNS_FILENAME = "runs.jsonl"
 _LAST_RUN_FILENAME = "last_run.json"
@@ -1135,17 +1137,20 @@ def _cost(records: list[LabRunRecord]) -> LabChangeCost:
 
 
 def _assistant_key(login: str, llm: LabLlmKey) -> AssistantKey:
-    """``llm`` as the preview's assistant uses it: an OpenAI key with the agent's own models, or a key of a gateway
-    of the server's catalog with one model for every tier. Raises :class:`LabRefusal` ``state`` for the others."""
+    """``llm`` as the preview's assistant uses it: an OpenAI key with the agent's own models, or an Anthropic key or
+    one of a gateway of the server's catalog with one model for every tier. Raises :class:`LabRefusal` ``state``
+    for the others."""
     if llm.provider == "openai" and not llm.base_url:
         return AssistantKey(login, Upstream(_OPENAI_BASE_URL, llm.api_key))
     catalog = load_model_catalog()
-    base_url = catalog.base_url(llm.provider)
+    anthropic = llm.provider == "anthropic"
+    base_url = _ANTHROPIC_BASE_URL if anthropic else catalog.base_url(llm.provider)
     model = llm.llm_model or catalog.default_model(llm.provider)
     if not base_url or not model:
-        raise LabRefusal("state", "The preview's assistant runs on an OpenAI key or a PIA key. Choose one of them "
-                                  "as your key, then try again.")
-    return AssistantKey(login, Upstream(base_url, llm.api_key), model=model)
+        logger.warning("BESSER Lab: @%s's %s key cannot run the preview's assistant", login, llm.provider)
+        raise LabRefusal("state", "The preview's modeling agent runs on an OpenAI, Anthropic or PIA key. Choose one "
+                                  "of them, then try again.")
+    return AssistantKey(login, Upstream(base_url, llm.api_key, json_object=not anthropic), model=model)
 
 
 def _ranking(changes: Sequence[LabChange]) -> list[LabContributor]:

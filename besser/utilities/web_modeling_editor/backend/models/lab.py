@@ -172,7 +172,7 @@ class LabPreviewKeyRequest(BaseModel):
     slot: int = Field(..., ge=0)
     #: The change the user gives the key to: refused when the slot shows another one meanwhile.
     changeId: str = Field(..., pattern=CHANGE_ID_PATTERN)
-    #: An OpenAI key, or one of a gateway of the server's model catalog; null takes the slot's key away.
+    #: An OpenAI or Anthropic key, or one of a gateway of the server's model catalog; null takes the slot's key away.
     llm: Optional[LabLlmKey] = None
 
 

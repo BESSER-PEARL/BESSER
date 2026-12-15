@@ -6,6 +6,7 @@ agent in the preview can spend the key through the proxy but must never see it.
 
 import asyncio
 import contextlib
+import json
 import logging
 import signal
 import socket
@@ -242,6 +243,24 @@ def test_each_token_is_sent_with_its_own_key_and_one_without_a_key_reaches_nobod
     for refused in (unknown, missing):
         assert refused.status_code == 401
         assert refused.json()["error"]["message"] == NO_KEY_MESSAGE
+
+
+def test_json_object_is_left_out_only_for_an_endpoint_that_refuses_it():
+    seen = []
+    strict = {"type": "json_schema", "json_schema": {"name": "n", "strict": True, "schema": {}}}
+
+    async def go():
+        for accepts in (True, False):
+            target = Upstream(BASE_URL, SecretStr(KEY), json_object=accepts)
+            async with _proxy(_recording(seen), upstream_for=lambda token, target=target: target) as client:
+                for response_format in ({"type": "json_object"}, strict):
+                    reply = await client.post("/v1/chat/completions",
+                                              json={"model": "m", "response_format": response_format})
+                    assert reply.status_code == 200
+
+    asyncio.run(go())
+    formats = [json.loads(body).get("response_format") for _, body in seen]
+    assert formats == [{"type": "json_object"}, strict, None, strict]
 
 
 def test_the_backends_signal_handlers_stay_and_a_cancel_closes_the_proxy():

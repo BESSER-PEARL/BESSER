@@ -715,8 +715,8 @@ local slot (no ``BESSER_LAB_PREVIEW_URLS``) has no gate and no ``entryUrl``.
 
 **The assistant and its key.** Beside the modeling agent's state, the :guilabel:`Try it` tab asks for the user's
 key (``POST /lab/preview/key``): an OpenAI key, which runs the agent on its own
-models, or a key of a gateway of the server's model catalog such as PIA, which
-runs every tier of the agent on the user's chosen model or the gateway's
+models, or an Anthropic key or one of a gateway of the server's model catalog
+such as PIA, which runs every tier of the agent on the user's chosen model or the gateway's
 default one. The server holds the key in memory, for that slot only, and
 forgets it when the slot shows another change, when the user removes it and
 when the server restarts. It pays for everyone who uses the preview meanwhile.

@@ -600,8 +600,11 @@ def test_the_preview_assistant_takes_an_openai_key_or_a_catalog_gateways(monkeyp
     pia = key(provider="pia")
     assert (pia.upstream.base_url, pia.model) == ("https://pia.test/v1", "claude-sonnet")
     assert key(provider="pia", llm_model="claude-opus-5-5").model == "claude-opus-5-5"
-    for llm in ({"provider": "anthropic"}, {"provider": "openai", "base_url": "http://10.0.0.1/v1"}):
-        with pytest.raises(LabRefusal, match="OpenAI key or a PIA key"):
+    anthropic = key(provider="anthropic")
+    assert (anthropic.upstream.base_url, anthropic.model) == ("https://api.anthropic.com/v1", "c")
+    assert pia.upstream.json_object and not anthropic.upstream.json_object
+    for llm in ({"provider": "mistral"}, {"provider": "openai", "base_url": "http://10.0.0.1/v1"}):
+        with pytest.raises(LabRefusal, match="OpenAI, Anthropic or PIA key"):
             key(**llm)
 
 

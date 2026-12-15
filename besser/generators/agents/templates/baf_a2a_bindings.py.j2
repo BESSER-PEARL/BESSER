@@ -44,6 +44,33 @@ _A2A_PROFILES[{{ mapping.name | tojson }}] = {
 {% endif %}
 
 
+def _a2a_bound_transition(states, route):
+    return _A2A_INBOUND_TRANSITIONS.get((states.get(route.get('source_state')),
+                                         states.get(route.get('target_state')), route.get('intent')))
+
+
+def _a2a_inbound_condition(transition, guards):
+    original = transition.condition
+
+    def matches(session):
+        return (getattr(session.event, '_a2a_transition', None) is transition and original(session)
+                and all(guard(session) for guard in guards))
+
+    return Condition(matches)
+
+
+def _a2a_set_received_intent(event, source, intent, transition=None):
+    event._a2a_transition = transition
+    event.predicted_intent = SimpleNamespace(intent=intent, state=source.name, matched_parameters=[])
+
+
+for (_source, _target, _intent_name), (_transition, _intent, _guards) in _A2A_INBOUND_TRANSITIONS.items():
+    # Keep the intent and its conditions on the edge but exclude it from BAF's
+    # state-local text classifier. Only A2A dispatch can select the edge.
+    _source.intents.remove(_intent)
+    _transition.condition = _a2a_inbound_condition(_transition, _guards)
+
+
 def _a2a_capture_body(state, original):
     def captured(session: Session):
         previous = getattr(session, '_a2a_active_capture', None)
@@ -199,6 +226,13 @@ def _a2a_queue_reply(session, service, message, flow=None):
     if len(routes) != 1:
         return
     route = routes[0]
+    event = ReceiveTextEvent(message, session.id, human=False)
+    binding = _a2a_bound_transition(states, route)
+    if binding is not None:
+        transition, intent, _ = binding
+        _a2a_set_received_intent(event, session.current_state, intent, transition)
+        session.events.appendleft(event)
+        return
     transition = next((t for t in session.current_state.transitions
                        if t.dest is states[route['target_state']]), None)
     intent_name = route.get('intent', '')
@@ -209,9 +243,7 @@ def _a2a_queue_reply(session, service, message, flow=None):
         intent_name = intent.name if intent is not None else ''
     elif session.get('user_profile') in _A2A_PROFILES:
         intent_name += '_' + session.get('user_profile').replace(' ', '_').replace('-', '_')
-    event = ReceiveTextEvent(message, session.id, human=False)
-    event.predicted_intent = SimpleNamespace(intent=SimpleNamespace(name=intent_name),
-                                             state=session.current_state.name, matched_parameters=[])
+    _a2a_set_received_intent(event, session.current_state, SimpleNamespace(name=intent_name))
     if transition is not None and not transition.is_event():
         session.event = event
     else:
@@ -411,8 +443,10 @@ def _a2a_handle_sync(**params):
                                        context_name='user_profile')
     routes = _A2A_INBOUND
     flow, peer = params.get('flow'), params.get('from')
+    # A bound intent requires a sender and any flow declared on the binding.
     matches = [e for e in routes if (not flow or e.get('flow') == flow)
-               and (not peer or peer in (e.get('service'), e.get('peer')))]
+               and (not peer or peer in (e.get('service'), e.get('peer')))
+               and (_a2a_bound_transition(states, e) is None or (peer and (flow or not e.get('flow'))))]
     targets = {e.get('target_state') for e in matches if e.get('target_state') in states}
     _cfg = globals().get('_MERGES', {}).get(params.get("flow"))
     if _cfg is not None:
@@ -441,17 +475,21 @@ def _a2a_handle_sync(**params):
                       and states[e['target_state']] is target and e.get('source_state') in states), None)
         if route is not None:
             source = states[route['source_state']]
-            transitions = [t for t in source.transitions if t.dest is target
-                           and (not t.is_event() or isinstance(t.event, ReceiveMessageEvent))]
-            if transitions:
-                session._current_state = source
-                # The transport tag identifies the intent deterministically;
-                # every additional authored condition still has to succeed.
+            binding = _a2a_bound_transition(states, route)
+            if binding is not None:
+                transition, intent, _ = binding
+                transitions = [transition]
+            else:
+                transition = None
+                transitions = [t for t in source.transitions if t.dest is target
+                               and (not t.is_event() or isinstance(t.event, ReceiveMessageEvent))]
                 intent_name = route.get('intent', '')
                 if profile in _A2A_PROFILES:
                     intent_name += '_' + profile.replace(' ', '_').replace('-', '_')
-                session.event.predicted_intent = SimpleNamespace(
-                    intent=SimpleNamespace(name=intent_name), state=source.name, matched_parameters=[])
+                intent = SimpleNamespace(name=intent_name)
+            if transitions:
+                session._current_state = source
+                _a2a_set_received_intent(session.event, source, intent, transition)
                 if not any(t.is_condition_true(session) if not t.is_event()
                            else t.evaluate(session, session.event) for t in transitions):
                     raise ValueError('Authored A2A inbound transition conditions were not satisfied')

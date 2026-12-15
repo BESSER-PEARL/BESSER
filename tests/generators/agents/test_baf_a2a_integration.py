@@ -463,6 +463,69 @@ def test_inbound_dispatch_honors_authored_transition_guard(tmp_path, load_runtim
     assert result['reply'] == 'Received allowed\n\nauthored answer: allowed'
 
 
+def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch):
+    agent = Agent('Intake')
+    agent._human_facing = True
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_llm(name='authored_model', provider='openai', parameters={})
+    intake = agent.new_state('intake', initial=True)
+    assess = agent.new_state('assess')
+    self_review = agent.new_state('self_review')
+    received = agent.new_state('received')
+    help_state = agent.new_state('help_state')
+    peer_intent = Intent('peer_completed', training_sentences=['completed a review'])
+    chat_intent = Intent('recv_help', training_sentences=['help'])
+    agent.intents.extend([peer_intent, chat_intent])
+    guard = Condition('allow_peer_result', source="""
+        def allow_peer_result(session):
+            return session.params.get('allow', False)
+    """)
+    intake.when_intent_matched(peer_intent).with_condition(guard).go_to(received)
+    intake.when_intent_matched(chat_intent).go_to(help_state)
+    intake.when_no_intent_matched().go_to(assess)
+    assess.go_to(self_review)
+    for state, reply in [(assess, 'Assessment'), (self_review, 'Self-review'),
+                         (received, 'Peer result'), (help_state, 'Help')]:
+        state.set_body(Body(f'{state.name}_body', actions=[AgentReply(reply)]))
+    agent._a2a = {'outbound': [], 'inbound': [
+        {'peer': 'Peer', 'source_state': 'intake', 'target_state': 'received',
+         'flow': 'review', 'intent': peer_intent.name},
+    ]}
+    descriptor = _a2a_descriptor_from_tags(agent, {'intake', 'peer'})
+    ns = load_runtime(_generate(agent, tmp_path, descriptor), tmp_path)
+    runtime = ns['agent']
+
+    def predict_intent(session):
+        # Mimic a classifier that selects the peer intent for a review request
+        # whenever the state offers it as a candidate.
+        expected = 'recv_help' if session.event.message == 'help' else 'peer_completed'
+        intent = next((i for i in session.current_state.intents if i.name == expected),
+                      SimpleNamespace(name='fallback_intent'))
+        return SimpleNamespace(intent=intent, state=session.current_state.name, matched_parameters=[])
+
+    monkeypatch.setattr(runtime._nlp_engine, 'predict_intent', predict_intent)
+
+    def chat(message):
+        session = ns['Session']('human', runtime, runtime.ui)
+        session._current_state = ns['intake']
+        session.call_manage_transition = lambda: session.current_state.check_transitions(session)
+        runtime.ui.sent.clear()
+        session.events.appendleft(ns['ReceiveTextEvent'](message, session.id, human=True))
+        session.call_manage_transition()
+        return session.current_state.name, runtime.ui.sent
+
+    assert chat('Please assess this migration for review') == (
+        'self_review', [('reply', 'Assessment'), ('reply', 'Self-review')])
+    reply = {'message': 'completed a review', 'flow': 'review', 'from': 'peer'}
+    assert asyncio.run(ns['handle'](**reply, allow=True)) == {'reply': 'Peer result'}
+    with pytest.raises(ValueError, match='conditions were not satisfied'):
+        asyncio.run(ns['handle'](**reply))
+    for tags in [{'from': 'other'}, {'flow': 'other'}, {'from': None}, {'flow': None}]:
+        assert asyncio.run(ns['handle'](**(reply | tags), allow=True)) == {
+            'reply': 'Assessment\n\nSelf-review'}
+    assert chat('help') == ('help_state', [('reply', 'Help')])
+
+
 @pytest.mark.parametrize('mode', ['rpc', 'human', 'legacy'])
 def test_peer_response_triggers_authored_receive_transition(tmp_path, load_runtime, mode):
     agent = _model()

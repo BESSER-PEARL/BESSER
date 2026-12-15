@@ -18,9 +18,13 @@ Book and Author with a 1..*/0..* association and an N:M association.
 import importlib.util
 import sys
 
+import pytest
+
 from besser.generators.backend import BackendGenerator
 from besser.generators.sql import SQLGenerator
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
+
+pytestmark = pytest.mark.e2e
 
 
 def _load_module(path, name):

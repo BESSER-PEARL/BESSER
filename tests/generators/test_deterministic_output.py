@@ -111,19 +111,35 @@ def _generate(out: Path, seed: str, default_timestamps: bool = False) -> dict[st
     }
 
 
-@pytest.mark.parametrize("default_timestamps", [False, True], ids=["explicit_ts", "default_ts"])
-def test_generated_code_is_identical_across_hash_seeds(tmp_path, default_timestamps):
-    runs = {seed: _generate(tmp_path / seed, seed, default_timestamps) for seed in SEEDS}
-    reference = runs[SEEDS[0]]
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
+
+@pytest.fixture(scope="module")
+def explicit_reference(tmp_path_factory):
+    """The same read-only output serves the comparison, field order and syntax checks."""
+    return _generate(tmp_path_factory.mktemp("explicit"), SEEDS[0])
+
+
+def _compare_seeds(tmp_path, reference, *, default_timestamps):
     assert reference, "nothing was generated"
     for seed in SEEDS[1:]:
-        assert runs[seed].keys() == reference.keys()
-        differing = [name for name in reference if runs[seed][name] != reference[name]]
+        files = _generate(tmp_path / seed, seed, default_timestamps)
+        assert files.keys() == reference.keys()
+        differing = [name for name in reference if files[name] != reference[name]]
         assert not differing, f"PYTHONHASHSEED={seed} changed: {differing}"
 
 
-def test_str_lists_fields_sorted_by_name(tmp_path):
-    files = _generate(tmp_path / "out", "0")
+def test_explicit_timestamps_are_stable_across_hash_seeds(tmp_path, explicit_reference):
+    _compare_seeds(tmp_path, explicit_reference, default_timestamps=False)
+
+
+def test_default_timestamps_are_stable_across_hash_seeds(tmp_path):
+    reference = _generate(tmp_path / SEEDS[0], SEEDS[0], default_timestamps=True)
+    _compare_seeds(tmp_path, reference, default_timestamps=True)
+
+
+def test_str_lists_fields_sorted_by_name(explicit_reference):
+    files = explicit_reference
     python = files[os.path.join("python", "classes.py")].decode()
     assert ('return f"Person(active={self.active}, age={self.age}, email={self.email}, '
             'first_name={self.first_name}, height={self.height}, last_name={self.last_name})"'
@@ -134,10 +150,9 @@ def test_str_lists_fields_sorted_by_name(tmp_path):
     assert 'return f"Member(active={self.active}, age={self.age}, email={self.email}' in django
 
 
-def test_generated_python_classes_compile(tmp_path):
+def test_generated_python_classes_compile(explicit_reference):
     # An inherited to-one end had no default after defaulted parameters, so a
     # subclass's __init__ was a SyntaxError ("non-default argument follows
     # default argument").
-    files = _generate(tmp_path / "out", "0")
-    source = files["python\classes.py" if "python\classes.py" in files else "python/classes.py"]
+    source = explicit_reference[os.path.join("python", "classes.py")]
     compile(source, "classes.py", "exec")

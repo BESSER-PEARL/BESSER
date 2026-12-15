@@ -68,10 +68,14 @@ def test_regenerable_matches_the_list_above(spec):
 
 
 @pytest.mark.skipif(importlib.util.find_spec("django") is None, reason="Django is not covered: needs Django")
+@pytest.mark.integration
+@pytest.mark.slow
 def test_django_is_among_the_generators_checked(runs):
     assert "django" in runs[SEEDS[0]][0]
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_a_second_run_with_the_same_model_changes_nothing(runs):
     reports, _ = runs[SEEDS[0]]
     changed = {gid: report for gid, report in reports.items()
@@ -80,6 +84,8 @@ def test_a_second_run_with_the_same_model_changes_nothing(runs):
     assert not changed
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_the_output_is_identical_across_hash_seeds(runs):
     first, second = (_without_secret(runs[seed][1]) for seed in SEEDS)
     assert first.keys() == second.keys()

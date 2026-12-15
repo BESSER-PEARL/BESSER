@@ -282,6 +282,39 @@ Run the full suite before pushing:
 python -m pytest
 ```
 
+For quick feedback, run the same checks as the CI quick group. They cover
+structural edits, generated Python signatures, SQL, SQLAlchemy and FastAPI.
+The base package with `[dev]` is enough for this group.
+
+```bash
+python .github/scripts/test_groups.py quick
+```
+
+Use pytest markers for focused runs. The markers describe the tests tagged
+so far. An unmarked test still runs in the full suite.
+
+| Marker | What to tag |
+| --- | --- |
+| `unit` | Isolated model or value checks |
+| `integration` | Checks across components or generated artifacts |
+| `stress` | Large inputs such as a 3,000-class hierarchy |
+| `e2e` | Complete offline generation workflows |
+| `slow` | Expensive checks, independently of their other markers |
+
+```bash
+python -m pytest tests/BUML/metamodel/structural -m unit
+python -m pytest tests/BUML/metamodel/structural -m stress
+python -m pytest tests/generators -m integration
+python -m pytest tests/workflows -m e2e
+```
+
+CI runs every group on Python 3.11 and 3.12. To reproduce a job, replace
+`quick` with `agent-1`, `agent-2`, `agent-3` or `other` and install the full
+CI dependencies from `.github/workflows/ci.yml`. Agent groups distribute
+sorted test files round-robin. The other group collects everything outside
+the agent and quick groups. Append `--collect-only` to inspect membership.
+Each job reports the 15 slowest phases, including fixture setup.
+
 While iterating, target the area you are changing:
 
 ```bash

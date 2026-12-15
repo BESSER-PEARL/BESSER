@@ -34,29 +34,39 @@ def chain():
     return classes, model
 
 
+@pytest.mark.stress
+@pytest.mark.slow
 def test_all_parents_walks_a_chain_deeper_than_the_recursion_limit(chain):
     classes, _ = chain
     assert classes[-1].all_parents() == set(classes[:-1])
     assert classes[0].all_parents() == set()
 
 
+@pytest.mark.stress
+@pytest.mark.slow
 def test_all_specializations_walks_a_chain_deeper_than_the_recursion_limit(chain):
     classes, _ = chain
     assert classes[0].all_specializations() == set(classes[1:])
     assert classes[-1].all_specializations() == set()
 
 
+@pytest.mark.stress
+@pytest.mark.slow
 def test_inherited_features_reach_the_bottom_of_a_deep_chain(chain):
     classes, _ = chain
     assert [end.name for end in classes[-1].all_association_ends()] == ["parts"]
 
 
+@pytest.mark.stress
+@pytest.mark.slow
 def test_classes_sorted_by_inheritance_handles_a_deep_chain(chain):
     classes, model = chain
     ordered = [c for c in model.classes_sorted_by_inheritance() if c.name != "Part"]
     assert ordered == classes
 
 
+@pytest.mark.stress
+@pytest.mark.slow
 def test_validate_handles_a_deep_chain(chain):
     _, model = chain
     assert model.validate(raise_exception=False)["errors"] == []

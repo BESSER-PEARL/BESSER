@@ -95,6 +95,12 @@ Endpoints
        in the repository's model files. Kept, like the download, for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``
        and served by any process that shares the run workspace; ``404`` when
        the run is unknown or expired, or changed no model.
+   * - ``/spec-driven/download/{run_id}/architecture``
+     - GET
+     - The Component diagram the run planned, for a run whose ``done`` event
+       carried an ``architecture.url``: ``{"run_id", "diagram"}``, with the
+       diagram's ``id``, ``title``, ``model`` and ``plannedBy``. Kept and served
+       like the model; ``404`` when the run is unknown or expired, or planned none.
    * - ``/spec-driven/push-to-github``
      - POST
      - Push a finished run's code — plus the re-importable model under
@@ -195,7 +201,7 @@ principal.
 
 The run-scoped routes are ``runs/{run_id}``, its ``events`` and
 ``events.json``, ``resume``, ``cancel``, ``finish``, ``download`` and
-``download/{run_id}/model``, ``generate`` and ``preview`` with a
+``download/{run_id}/model``, ``download/{run_id}/architecture``, ``generate`` and ``preview`` with a
 ``base_run_id``, a ``generate`` retry that replays a run by its
 ``Idempotency-Key``, and ``push-to-github``. On each, a request whose principal
 is missing or is not the run's is a mismatch. ``BESSER_RUN_ACCESS_MODE``
@@ -267,6 +273,12 @@ Request body
      - Whether the project records traces (opt-in, default ``false``). Only
        when true does the run build its trace, send it as ``done.trace`` and
        ship it in the ZIP (see :ref:`spec-driven-run-trace`).
+   * - ``planArchitecture``
+     - boolean (optional)
+     - Whether the run first plans the architecture, writes the code to it and
+       hands it over as a Component diagram (opt-in, default ``false``; one more
+       model call; see :ref:`spec-driven-planned-architecture`). A project's
+       planned diagram is recognised by its ``plannedBy``.
    * - ``api_key``
      - string (secret)
      - BYOK. Required for ``anthropic`` / ``openai`` / ``mistral`` / ``nebius``
@@ -554,6 +566,12 @@ SSE event types
        and ``changes``, what it adds (the ``modelChanges`` lines model sync
        wrote). The editor offers it on the run card instead of loading it
        unasked; an older editor ignores the field.
+       ``architecture`` (additive) is null unless the request set
+       ``planArchitecture``: ``status`` (``planned``, a new diagram;
+       ``updated``, the project's planned diagram changed; ``unchanged``; or
+       ``failed``, no usable plan) and ``components`` (names), and for the
+       first two ``url``, ``diagramId``, ``plannedBy`` and, for an update,
+       ``replaces``, the ``plannedBy`` of the version it changes.
 
        ``blockerCount`` is 0 on a run cut short (by a limit, an error or a
        cancel). On an ``incomplete`` run it is the unresolved blockers. On a run

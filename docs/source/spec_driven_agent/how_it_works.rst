@@ -104,6 +104,12 @@ The three phases
    Phase-1 output is validated so any pre-existing issue is handed to Phase 2
    as context rather than discovered later.
 
+**Optional: plan the architecture.**
+   When the request sets ``planArchitecture`` (opt-in per project, off by
+   default), the run plans the app's architecture before any code is written by
+   the LLM, and records it as a Component diagram. See
+   :ref:`spec-driven-planned-architecture`.
+
 **Phase 2 — LLM customization loop.**
    The main agent loop. The LLM works through a constrained
    :doc:`tool surface <tools>` — reading and writing files, querying the domain

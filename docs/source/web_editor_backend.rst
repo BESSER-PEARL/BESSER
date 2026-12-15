@@ -46,7 +46,7 @@ Additional infrastructure:
 - **``models/responses.py``** -- Standardized Pydantic response models. They derive from ``ResponseModel``, which marks every field the backend sends (defaults included) as required in the OpenAPI schema, and use ``Literal`` types and nested models for fields with a fixed set of values or a fixed shape, so the editor's generated client needs no casts. ``KGIssueResponse`` and ``KGActionResponse`` stay plain ``BaseModel`` classes: they are also part of a request body
 - **``models/kg.py``** -- Request models of the KG endpoints: ``KGDiagramInput`` (a ``DiagramInput`` plus the refinement fields, with typed ``resolutions`` and ``llmIssues``) and the LLM requests, which share ``KGLLMCredentials`` (``provider``, ``llm_model``, and the key as a ``SecretStr``). Data fields are camelCase; only the credentials keep the snake_case names of the other LLM features
 - **``models/traceability.py``** -- ``TracedGenerationInput`` (a ``DiagramInput`` plus ``actorName``), ``TracedProjectGenerationInput`` (a ``ProjectInput`` plus ``actorName``) and ``TracedGenerationResponse``
-- **``models/spec_driven.py``** -- Request/response models for the spec-driven endpoints (the API key is a ``SecretStr``; the caps are clamped by field validators; ``traceabilityEnabled``, off by default, makes a run record its trace)
+- **``models/spec_driven.py``** -- Request/response models for the spec-driven endpoints (the API key is a ``SecretStr``; the caps are clamped by field validators; ``traceabilityEnabled``, off by default, makes a run record its trace, and ``planArchitecture``, also off by default, makes it plan the architecture first)
 - **``dependencies.py``** -- FastAPI dependencies that hand routes the state built in the lifespan
 
 Runtime State
@@ -630,13 +630,14 @@ have no safe place for one and are returned unchanged.
 Spec-Driven Agent
 ^^^^^^^^^^^^^^^^^
 
-Fourteen endpoints under ``/spec-driven/*`` back the
+Fifteen endpoints under ``/spec-driven/*`` back the
 :doc:`Spec-Driven Agent <spec_driven_agent/index>` -- the hybrid pipeline that
 runs a deterministic generator, lets an LLM customise its output, then validates
 and repairs the result: ``generate``, ``preview``, ``config``,
 ``runs/{run_id}``, ``runs/{run_id}/events``, ``runs/{run_id}/events.json``,
 ``resume/{run_id}``, ``cancel/{run_id}``, ``finish/{run_id}``, ``download/{run_id}``,
-``download/{run_id}/model``, ``push-to-github``, ``import-github-run`` and ``import-generated-code``,
+``download/{run_id}/model``, ``download/{run_id}/architecture``, ``push-to-github``,
+``import-github-run`` and ``import-generated-code``,
 plus ``/run-principal``, which mints the principal a run belongs to (see
 :ref:`spec-driven-run-ownership`).
 

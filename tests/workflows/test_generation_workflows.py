@@ -15,7 +15,10 @@ lives in tests/live/test_generation_workflows_live.py.
 The ``library_book_author_model`` fixture (tests/conftest.py) provides Library,
 Book and Author with a 1..*/0..* association and an N:M association.
 """
+import ast
+from contextlib import closing
 import importlib.util
+import sqlite3
 import sys
 
 import pytest
@@ -55,12 +58,12 @@ class TestOnlyDatabaseWorkflow:
 
         sql_file = out / "tables_sqlite.sql"
         assert sql_file.is_file(), "SQL generator did not write tables_sqlite.sql"
-        ddl = sql_file.read_text(encoding="utf-8").lower()
-        # A CREATE TABLE per domain class (class names are lowercased).
-        for table in ("library", "book", "author"):
-            assert f"create table {table}" in ddl, f"missing CREATE TABLE for {table}"
-        # >= 3 class tables (plus the N:M join table).
-        assert ddl.count("create table") >= 3, f"too few tables:\n{ddl}"
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript(sql_file.read_text(encoding="utf-8"))
+            tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            assert {"library", "book", "author", "book_author"} <= tables
+            targets = {row[2] for row in db.execute("PRAGMA foreign_key_list(book_author)")}
+            assert targets == {"book", "author"}
 
     def test_sqlalchemy_models_import_and_build_their_tables(self, library_book_author_model, tmp_path):
         out = tmp_path / "sa"
@@ -91,6 +94,20 @@ class TestOnlyDatabaseWorkflow:
 # Scenario: "database + backend" (FastAPI)
 # ======================================================================
 
+def _router_endpoints(path):
+    """Read actual module-level route declarations without importing FastAPI."""
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            if isinstance(decorator, ast.Call) and decorator.args and isinstance(decorator.func, ast.Attribute):
+                receiver = decorator.func.value
+                route = decorator.args[0]
+                if isinstance(receiver, ast.Name) and receiver.id == "router" and isinstance(route, ast.Constant):
+                    yield decorator.func.attr, route.value
+
+
 class TestDatabaseAndBackendWorkflow:
     """User says "generate the backend" -> a runnable FastAPI app with
     persistence and CRUD routes per class."""
@@ -99,6 +116,9 @@ class TestDatabaseAndBackendWorkflow:
         out = tmp_path / "backend"
         out.mkdir()
         BackendGenerator(model=library_book_author_model, output_dir=str(out)).generate()
+
+        for source in out.rglob("*.py"):
+            compile(source.read_bytes(), str(source), "exec")
 
         # Core files of a FastAPI backend.
         for fname in ("main_api.py", "database.py", "pydantic_classes.py",
@@ -113,8 +133,10 @@ class TestDatabaseAndBackendWorkflow:
         for cls in ("library", "book", "author"):
             router = out / "routers" / f"{cls}.py"
             assert router.is_file(), f"missing router module for {cls}"
-            rcode = router.read_text(encoding="utf-8")
-            assert f'@router.get("/{cls}/"' in rcode, f"{cls} router missing GET-all route"
+            collection = f"/{cls}/"
+            item = f"/{cls}/{{{cls}_id}}/"
+            expected = {("get", collection), ("post", collection), ("get", item), ("put", item), ("delete", item)}
+            assert expected <= set(_router_endpoints(router)), cls
             assert f"from routers import {cls} as {cls}_router" in main_api, \
                 f"{cls} router not imported in main_api.py"
             assert f"app.include_router({cls}_router.router)" in main_api, \

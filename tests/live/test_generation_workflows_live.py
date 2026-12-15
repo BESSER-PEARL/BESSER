@@ -4,7 +4,7 @@
 deploy-gate companion to the offline tests/workflows/test_generation_workflows.py.
 
 Also covers code-gen robustness edge cases (empty model / malformed payload must
-degrade gracefully — a clean 4xx, never a 500 / crash / hang).
+return valid code for an empty model and a client error for malformed input).
 
 Skipped unless RUN_LIVE_BACKEND_TESTS and BACKEND_URL are set (also needs the
 ``requests`` package)::
@@ -26,20 +26,30 @@ pytestmark = pytest.mark.skipif(
 
 # Author 1..* --- 0..* Book (frontend JSON shape, per test_api_integration.py).
 _MODEL = {
+    "version": "4.0.0",
     "type": "ClassDiagram",
-    "elements": {
-        "class-1": {"type": "Class", "name": "Author", "attributes": ["attr-1"], "methods": []},
-        "attr-1": {"type": "Attribute", "name": "+ name: str"},
-        "class-2": {"type": "Class", "name": "Book", "attributes": ["attr-2"], "methods": []},
-        "attr-2": {"type": "Attribute", "name": "+ title: str"},
-    },
-    "relationships": {
-        "rel-1": {
-            "type": "ClassBidirectional",
-            "source": {"element": "class-1", "multiplicity": "1..*", "role": "authors"},
-            "target": {"element": "class-2", "multiplicity": "0..*", "role": "books"},
+    "nodes": [
+        {
+            "id": node_id, "type": "class", "position": {"x": x, "y": 0},
+            "width": 160, "height": 100,
+            "data": {
+                "name": name, "methods": [],
+                "attributes": [{"id": attr_id, "name": field, "attributeType": "str", "visibility": "public"}],
+            },
+        }
+        for node_id, name, attr_id, field, x in (
+            ("class-1", "Author", "attr-1", "name", 0),
+            ("class-2", "Book", "attr-2", "title", 300),
+        )
+    ],
+    "edges": [{
+        "id": "rel-1", "type": "ClassBidirectional", "source": "class-1", "target": "class-2",
+        "sourceHandle": "Right", "targetHandle": "Left",
+        "data": {
+            "name": "writes", "sourceRole": "authors", "sourceMultiplicity": "1..*",
+            "targetRole": "books", "targetMultiplicity": "0..*", "points": [],
         },
-    },
+    }],
 }
 
 
@@ -86,15 +96,9 @@ class TestDatabaseAndBackendLive:
         r = _generate("backend")
         assert r.status_code == 200, r.text[:300]
         assert "application/zip" in r.headers.get("content-type", "")
-        zf = zipfile.ZipFile(io.BytesIO(r.content))
-        names = zf.namelist()
-        assert any(n.endswith("main_api.py") for n in names), names
-        assert any(n.endswith("database.py") for n in names), names
-        assert any(n.endswith("routers/author.py") or n.endswith("author.py")
-                   for n in names), names
-        main_api = zf.read(
-            next(n for n in names if n.endswith("main_api.py"))
-        ).decode("utf-8")
+        with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
+            assert {"main_api.py", "database.py", "routers/author.py", "routers/book.py"} <= set(archive.namelist())
+            main_api = archive.read("main_api.py").decode("utf-8")
         assert "FastAPI(" in main_api
 
 
@@ -104,10 +108,12 @@ class TestDatabaseAndBackendLive:
 
 class TestGenerationRobustnessLive:
 
-    def test_empty_model_does_not_500(self):
-        empty = {"type": "ClassDiagram", "elements": {}, "relationships": {}}
+    def test_empty_model_generates_valid_python(self):
+        empty = {"version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": []}
         r = _generate("python", model=empty)
-        assert r.status_code != 500, f"empty model 500'd: {r.text[:200]}"
+        assert r.status_code == 200, r.text[:200]
+        assert "classes.py" in r.headers.get("content-disposition", "")
+        compile(r.content, "classes.py", "exec")
 
     def test_malformed_payload_returns_4xx(self):
         # Missing the required 'model' field.
@@ -115,6 +121,7 @@ class TestGenerationRobustnessLive:
         assert r.status_code in (400, 422), \
             f"expected 4xx for malformed payload, got {r.status_code}: {r.text[:200]}"
 
-    def test_invalid_sql_dialect_does_not_500(self):
+    def test_invalid_sql_dialect_is_rejected(self):
         r = _generate("sql", {"dialect": "totally-not-a-dialect"})
-        assert r.status_code != 500, f"invalid dialect 500'd: {r.text[:200]}"
+        assert r.status_code == 400, r.text[:200]
+        assert "sql_dialect" in r.json()["detail"]

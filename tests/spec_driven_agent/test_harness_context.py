@@ -1,10 +1,8 @@
 """Context-management audit: long-running, model-aware context (December 2026).
 
-Every test here drives the REAL orchestrator, provider client, executor and
-validators through the scripted SDK transports in ``run_transport`` /
-``scripted_rig``; only the model's replies and, where named, the served window
-are simulated. Each test was observed to FAIL against the revision it was
-written on and records one confirmed deficiency.
+Window scenarios use real model generation, prompt assembly, tool calls and
+repair through scripted transports. Large scaffolds inject fixed execution and
+data-contract findings. The smaller cases retain both checks.
 
 The simulated served window rejects a request the way OpenAI, vLLM and
 Anthropic do: when its input plus the requested output (``max_tokens``) exceeds
@@ -83,14 +81,20 @@ _AUDIT_NOTE = "Every record keeps an audit note of who changed it, when, and why
 
 
 def _served_window_run(workspace, monkeypatch, *, model_id: str, window: int, domain_model,
-                       phase2_calls: list, blockers=(ENTITY_500,),
+                       phase2_calls: list, blockers=(ENTITY_500,), isolate_validation=False,
                        request: str = "Build a REST API with a stats endpoint."):
     """One whole run on an OpenAI-protocol endpoint that serves ``window`` tokens.
 
     Returns (orchestrator, agent, log); each log row is
     (request kind, phase, estimated input tokens, max_tokens, rejected).
     """
-    monkeypatch.setattr(LLMOrchestrator, "_runtime_probe_issues", lambda self: list(blockers))
+    if isolate_validation:
+        # Keep the same repair trigger without rescanning every generated router
+        # on each turn. The contract and execution checks have dedicated suites.
+        monkeypatch.setattr(LLMOrchestrator, "_collect_execution_issues", lambda self: list(blockers))
+        monkeypatch.setattr(LLMOrchestrator, "_collect_data_contract_issues", lambda self: [])
+    else:
+        monkeypatch.setattr(LLMOrchestrator, "_runtime_probe_issues", lambda self: list(blockers))
     agent = ScriptedAgent(str(workspace), phase2_calls, ["Add a stats endpoint"], calls_per_turn=1,
                           phase3_calls=[("list_files", {})] * 3)
     client, transport = openai_run_client(model_id, agent)
@@ -121,23 +125,13 @@ def _served_window_run(workspace, monkeypatch, *, model_id: str, window: int, do
     return orch, agent, log
 
 
-_DEVSTRAL_120_RUN: list = []
+@pytest.mark.stress
+@pytest.mark.slow
+def test_oversized_recapped_prefix_stops_before_customization(tmp_path, monkeypatch):
+    """The oversized prefix must stop locally, explain why, and allow repair to fit its own request."""
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import (
+        _STOP_MESSAGES, _STOP_REASONS)
 
-
-@pytest.fixture
-def devstral_120_run(tmp_path_factory, monkeypatch, _network_guard):
-    """The 120-class run on devstral (32,000 served) that three tests below read.
-
-    Validating a 120-class scaffold is most of this module's time and none of the three
-    changes the run, so it runs once per process. ``systems`` holds every system prompt
-    ``_send_fitted`` was given. The run is made inside the first test that asks for it,
-    under the directory's autouse guards like any test's own run (a module-scoped fixture
-    would run outside them), and a connection the network guard refused during it fails
-    every test that reads the run, not only the first.
-    """
-    if _DEVSTRAL_120_RUN:
-        _network_guard.extend(_DEVSTRAL_120_RUN[0].refused)
-        return _DEVSTRAL_120_RUN[0]
     systems: list[str] = []
     send_fitted = LLMOrchestrator._send_fitted
 
@@ -150,10 +144,18 @@ def devstral_120_run(tmp_path_factory, monkeypatch, _network_guard):
     # whole here, so the run still reaches the stop these tests are about.
     monkeypatch.setattr(orchestrator_module, "_PHASE2_ROOMY_HISTORY_TOKENS", float("-inf"))
     orch, _, log = _served_window_run(
-        tmp_path_factory.mktemp("devstral_120"), monkeypatch, model_id="devstral:24b", window=32_000,
+        tmp_path, monkeypatch, isolate_validation=True, model_id="devstral:24b", window=32_000,
         domain_model=big_model(120), phase2_calls=[("list_files", {})] * 3)
-    _DEVSTRAL_120_RUN.append(SimpleNamespace(orch=orch, log=log, systems=systems, refused=list(_network_guard)))
-    return _DEVSTRAL_120_RUN[0]
+    assert systems and _RECAP_LINE in systems[0]
+    assert not any(r.kind == "phase2" and r.phase == "phase2" for r in log)
+    assert any(r.phase == "phase3" for r in log)
+    assert orch._phase2_stop_reason == "context_window"
+    detail = orch._phase2_stop_detail
+    assert "32,000-token context window" in detail and "larger context window" in detail, detail
+    assert "smaller diagram" in detail
+    assert "context window" in _STOP_MESSAGES[_STOP_REASONS["context_window"]]
+    # Repair evaluates its own request and does not send one the window cannot hold either.
+    assert not [r for r in log if r.rejected]
 
 
 # ----------------------------------------------------------------------
@@ -166,29 +168,18 @@ def devstral_120_run(tmp_path_factory, monkeypatch, _network_guard):
     ("devstral:24b", 32_000, 3),
     # qwen3 is served 60,000 tokens (measured row). A 120-class prefix (~42k) fits on
     # its own, but prefix + the fixed 32,768 reservation does not.
-    ("qwen3-coder:30b", 60_000, 120),
+    pytest.param("qwen3-coder:30b", 60_000, 120, marks=[pytest.mark.stress, pytest.mark.slow]),
 ])
 def test_no_request_is_sent_that_the_known_served_window_cannot_hold(tmp_path, monkeypatch, model_id, window, classes):
-    orch, agent, log = _served_window_run(tmp_path, monkeypatch, model_id=model_id, window=window,
-                                          domain_model=big_model(classes),
-                                          phase2_calls=[("list_files", {})] * 3)
+    calls = [("list_files", {})] * 3
+    orch, agent, log = _served_window_run(
+        tmp_path, monkeypatch, model_id=model_id, window=window, domain_model=big_model(classes),
+        phase2_calls=calls, isolate_validation=classes >= 60)
+    assert [call for batch in agent.sent["phase2"] for call in batch] == calls
+    assert any(r.phase == "phase3" for r in log)
     doomed = [(r.kind, r.phase, r.input, r.output) for r in log if r.rejected]
     assert not doomed, f"requests sent that the harness's own {window:,}-token window table rules out: {doomed}"
     assert orch._phase2_stop_reason != "api_error", orch._phase2_api_error
-
-
-def test_a_prefix_larger_than_the_known_window_stops_typed_without_sending_it(devstral_120_run):
-    """120 classes, inventory and routes whole: the customization prompt alone (~42k estimated
-    tokens) exceeds devstral's 32k.
-
-    No reservation can make that fit. The run must say so as a context-window outcome
-    instead of sending the request, reporting a generic provider error and then
-    sending Phase 3's equally impossible request.
-    """
-    orch, log = devstral_120_run.orch, devstral_120_run.log
-    impossible = [(r.kind, r.phase, r.input) for r in log if r.kind == "phase2" and r.input > 32_000]
-    assert not impossible, f"loop requests whose input alone exceeds the known window were sent: {impossible}"
-    assert orch._phase2_stop_reason not in ("api_error", "completed", "validation_required")
 
 
 # ----------------------------------------------------------------------
@@ -421,22 +412,6 @@ def test_anthropic_input_plus_max_tokens_overflow_reaches_compaction():
 # The fixes' own contracts
 # ----------------------------------------------------------------------
 
-def test_an_impossible_prefix_stops_customization_as_a_context_window_outcome(devstral_120_run):
-    """The stop names the window, the prefix and what the user can change, and the run
-    card reads it as a context-window stop, not a provider error."""
-    from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_record import (
-        _STOP_MESSAGES, _STOP_REASONS)
-
-    orch, log = devstral_120_run.orch, devstral_120_run.log
-    assert orch._phase2_stop_reason == "context_window"
-    detail = orch._phase2_stop_detail
-    assert "32,000-token context window" in detail and "larger context window" in detail, detail
-    assert "smaller diagram" in detail
-    assert "context window" in _STOP_MESSAGES[_STOP_REASONS["context_window"]]
-    # Repair evaluates its own request and does not send one the window cannot hold either.
-    assert not [r for r in log if r.rejected]
-
-
 def _phase2_system(agent) -> str:
     """The system prompt of the run's first customization request (OpenAI: the first message)."""
     content = plain(agent.transport.of("phase2")[0]["messages"][0]["content"])
@@ -456,7 +431,7 @@ def test_a_model_too_large_for_the_prefix_is_recapped_and_customization_goes_on(
     # With inventory and routes recapped, the whole 60-class model leaves ~8k tokens of history;
     # a ~4.5k-token specification takes that room again.
     orch, agent, log = _served_window_run(tmp_path, monkeypatch, model_id="devstral:24b", window=32_000,
-                                          domain_model=big_model(60), phase2_calls=calls,
+                                          domain_model=big_model(60), phase2_calls=calls, isolate_validation=True,
                                           request="Build a REST API with a stats endpoint. " + _AUDIT_NOTE * 300)
     assert orch._phase2_stop_reason != "context_window", orch._phase2_stop_detail
     assert not [r for r in log if r.rejected], [(r.kind, r.input, r.output) for r in log if r.rejected]
@@ -464,15 +439,6 @@ def test_a_model_too_large_for_the_prefix_is_recapped_and_customization_goes_on(
     system = _phase2_system(agent)
     assert _RECAP_LINE in system and "read_model" in system
     assert '"name":"Entity07"' not in system   # a class's attributes come from read_model
-
-
-def test_the_stop_still_fires_where_the_recapped_prefix_does_not_fit(devstral_120_run):
-    """120 classes on devstral, inventory and routes whole: the recap is tried, the prefix still leaves no reply, so
-    Phase 2 stops with 'context_window' as before and sends nothing the window cannot hold."""
-    orch, log, systems = devstral_120_run.orch, devstral_120_run.log, devstral_120_run.systems
-    assert orch._phase2_stop_reason == "context_window"
-    assert systems and _RECAP_LINE in systems[0]
-    assert not [r for r in log if r.rejected]
 
 
 @pytest.mark.parametrize("model_id, window, classes", [
@@ -486,7 +452,8 @@ def test_a_prefix_that_fits_keeps_the_whole_model_in_customization(tmp_path, mon
 
     model = big_model(classes)
     orch, agent, _ = _served_window_run(tmp_path, monkeypatch, model_id=model_id, window=window,
-                                        domain_model=model, phase2_calls=[("list_files", {})])
+                                        domain_model=model, phase2_calls=[("list_files", {})],
+                                        isolate_validation=classes >= 60)
     system = _phase2_system(agent)
     assert to_prompt_json(serialize_domain_model(model)) in system
     assert "recapped below" not in system   # MODEL_RECAP_NOTE; devstral's inventory and routes are recapped

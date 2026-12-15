@@ -121,7 +121,8 @@ def explicit_reference(tmp_path_factory):
 
 
 def _compare_seeds(tmp_path, reference, *, default_timestamps):
-    assert reference, "nothing was generated"
+    produced = {Path(name).parts[0] for name, content in reference.items() if content}
+    assert produced == {"python", "pydantic", "sqla", "backend", "rest", "rest_backend", "java", "django"}
     for seed in SEEDS[1:]:
         files = _generate(tmp_path / seed, seed, default_timestamps)
         assert files.keys() == reference.keys()

@@ -198,6 +198,7 @@ def test_a_healthy_app_has_no_findings(tmp_path, monkeypatch):
     opened = {screen["route"]: screen["file"] for screen in report["screens"]}
     assert opened["/admin/audit"] == "frontend/src/pages/AuditLog.jsx"
     for route in ("/", "/orders/7", "/admin", "/admin/audit"):
+        assert route in opened
         assert _by_route(report["issues"], route) == []
 
 

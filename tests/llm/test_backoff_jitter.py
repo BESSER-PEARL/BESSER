@@ -8,6 +8,8 @@ schedule and is honoured as given, never shortened.
 
 import types
 
+import pytest
+
 from besser.llm import retry
 
 
@@ -15,24 +17,25 @@ def _error(status=503, headers=None):
     return types.SimpleNamespace(status_code=status, response=types.SimpleNamespace(headers=headers or {}))
 
 
-def test_the_exponential_backoff_is_jittered_by_twenty_percent_and_never_exceeds_the_cap():
-    attempt = 1
-    base = retry.INITIAL_BACKOFF * 2 ** attempt
-    draws = [retry.backoff_seconds(_error(), attempt) for _ in range(100)]
+@pytest.mark.parametrize("status, attempt, base, cap", [
+    (503, 0, retry.INITIAL_BACKOFF, retry.MAX_BACKOFF),
+    (503, 1, 2 * retry.INITIAL_BACKOFF, retry.MAX_BACKOFF),
+    (503, 10, retry.MAX_BACKOFF, retry.MAX_BACKOFF),
+    (429, 10, retry.RATELIMIT_MAX_BACKOFF, retry.RATELIMIT_MAX_BACKOFF),
+])
+@pytest.mark.parametrize("factor", [0.8, 1.0, 1.2])
+def test_exponential_backoff_with_capped_jitter(monkeypatch, status, attempt, base, cap, factor):
+    def draw(low, high):
+        assert (low, high) == pytest.approx((0.8, 1.2))
+        return factor
 
-    assert min(draws) <= base * 0.85 and max(draws) >= base * 1.15
-    assert all(base * 0.8 <= d <= base * 1.2 for d in draws)
-    assert all(d <= retry.MAX_BACKOFF for d in draws)
-
-
-def test_a_backoff_at_the_cap_is_jittered_below_it_never_above():
-    draws = [retry.backoff_seconds(_error(), attempt=10) for _ in range(100)]
-    assert all(retry.MAX_BACKOFF * 0.8 <= d <= retry.MAX_BACKOFF for d in draws)
-    assert min(draws) < retry.MAX_BACKOFF
-    rate_limited = [retry.backoff_seconds(_error(429), attempt=10) for _ in range(100)]
-    assert all(d <= retry.RATELIMIT_MAX_BACKOFF for d in rate_limited)
+    monkeypatch.setattr(retry, "_uniform", draw)
+    assert retry.backoff_seconds(_error(status), attempt) == pytest.approx(min(base * factor, cap))
 
 
-def test_a_retry_after_is_returned_unjittered():
-    draws = {retry.backoff_seconds(_error(429, {"retry-after": "7"}), attempt=2) for _ in range(100)}
-    assert draws == {7.0}
+def test_a_retry_after_is_returned_unjittered(monkeypatch):
+    def unexpected_draw(*args):
+        pytest.fail("Retry-After should bypass jitter")
+
+    monkeypatch.setattr(retry, "_uniform", unexpected_draw)
+    assert retry.backoff_seconds(_error(429, {"retry-after": "7"}), attempt=2) == 7.0

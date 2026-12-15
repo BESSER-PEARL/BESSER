@@ -1187,8 +1187,14 @@ class Method(TypedElement):
             if old.owner is self:
                 old.owner = None
         for parameter in updated:
-            parameter.owner = self
+            self._adopt_parameter(parameter)
         self.__parameters = updated
+
+    def _adopt_parameter(self, parameter: Parameter) -> None:
+        previous = parameter.owner
+        if isinstance(previous, Method) and previous is not self and parameter in previous.parameters:
+            previous.parameters.remove(parameter)
+        parameter.owner = self
 
     def add_parameter(self, parameter: Parameter):
         """
@@ -1200,7 +1206,7 @@ class Method(TypedElement):
         _validation.require_instance(parameter, Parameter)
         if any(p.name == parameter.name for p in self.parameters):
             raise ValueError(f"A method cannot have two parameters with the same name: '{parameter.name}'")
-        parameter.owner = self
+        self._adopt_parameter(parameter)
         self.parameters.append(parameter)
 
     @property
@@ -1530,14 +1536,20 @@ class Class(Type):
         Raises:
             ValueError: if two methods have the same name.
         """
-        methods = _validation.checked_set(methods, Method)
+        methods = _validation.checked_set(methods, Method).copy()
         _validation.require_unique_names((m.name for m in methods), "A class cannot have methods")
         for retired in self.__methods - methods:
             if retired.owner is self:
                 retired.owner = None
         for method in methods:
-            method.owner = self
+            self._adopt_method(method)
         self.__methods = methods
+
+    def _adopt_method(self, method: Method) -> None:
+        previous = method.owner
+        if isinstance(previous, Class) and previous is not self:
+            previous.methods.discard(method)
+        method.owner = self
 
     def add_method(self, method: Method):
         """
@@ -1549,7 +1561,7 @@ class Class(Type):
         _validation.require_instance(method, Method)
         if any(existing.name == method.name for existing in self.methods):
             raise ValueError(f"A class cannot have two methods with the same name: '{method.name}'")
-        method.owner = self
+        self._adopt_method(method)
         self.methods.add(method)
 
     def all_attributes(self) -> set[Property]:

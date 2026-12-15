@@ -160,6 +160,11 @@ Use ``add_attribute()``, ``add_method()`` and ``add_parameter()`` to add individ
 members. These methods check names and set the member's owner. Mutating the
 underlying set or list directly bypasses those checks.
 
+Adding an existing attribute, method, or parameter to a new owner moves it
+from the previous owner. Assigning a complete collection follows the same
+rule. Create separate objects when two classes need a method with the same
+signature. A rejected transfer leaves the previous owner unchanged.
+
 .. code-block:: python
 
     from besser.BUML.metamodel.structural import Class, IntegerType, Property, StringType

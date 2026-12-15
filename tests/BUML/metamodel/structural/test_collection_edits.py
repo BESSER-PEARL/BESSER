@@ -85,3 +85,32 @@ def test_replacing_members_detaches_discarded_members_only():
     assert removed.owner is None
     assert method.owner is None
     assert kept.owner is cls
+
+
+def test_moving_a_method_and_its_parameters_keeps_owners_consistent():
+    first, second = Parameter("first", StringType), Parameter("second", IntegerType)
+    method = Method("run", parameters=[first, second])
+    source = Class("Source", methods={method})
+    target = Class("Target")
+    target.add_method(method)
+    assert method.owner is target
+    assert not source.methods
+    replacement = Method("replacement")
+    replacement.parameters = method.parameters
+    assert not method.parameters
+    assert replacement.parameters == [first, second]
+    assert first.owner is second.owner is replacement
+
+
+def test_rejected_transfers_preserve_previous_owners():
+    param = Parameter("value", StringType)
+    original = Method("run", parameters=[param])
+    source = Class("Source", methods={original})
+    other = Method("run", parameters=[Parameter("value", IntegerType)])
+    target = Class("Target", methods={other})
+    with pytest.raises(ValueError, match="same name"):
+        target.add_method(original)
+    with pytest.raises(ValueError, match="same name"):
+        other.add_parameter(param)
+    assert source.methods == {original} and original.owner is source
+    assert original.parameters == [param] and param.owner is original

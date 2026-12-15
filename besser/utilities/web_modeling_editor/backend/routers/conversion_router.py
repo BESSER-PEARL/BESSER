@@ -14,9 +14,11 @@ import json
 import requests
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, File, UploadFile, Body, Form
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 # Backend response models
 from besser.utilities.web_modeling_editor.backend.models.responses import (
@@ -230,6 +232,11 @@ async def export_project_as_buml(settings: SettingsDep, input_data: ProjectInput
 @router.post("/export-buml")
 @handle_endpoint_errors("export_buml")
 async def export_buml(input_data: DiagramInput, settings: SettingsDep):
+    # Keep conversion, code generation and temporary file cleanup in one worker.
+    return await run_in_threadpool(_export_buml, input_data, settings)
+
+
+def _export_buml(input_data: DiagramInput, settings: SettingsDep):
     # Create unique temporary directory for this request
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
         json_data = input_data.model_dump()
@@ -238,7 +245,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             state_machine = process_state_machine(json_data)
             output_file_path = os.path.join(temp_dir, "state_machine.py")
             state_machine_to_code(model=state_machine, file_path=output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -251,7 +258,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             buml_model = process_class_diagram(json_data)
             output_file_path = os.path.join(temp_dir, "domain_model.py")
             domain_model_to_code(model=buml_model, file_path=output_file_path, emit_ids=settings.buml_emit_ids)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -275,7 +282,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             domain_model_to_code(
                 model=buml_model, file_path=output_file_path, objectmodel=object_model, emit_ids=settings.buml_emit_ids,
             )
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -288,7 +295,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             annotate_agent_with_a2a(agent_model, json_data)
             output_file_path = os.path.join(temp_dir, "agent_buml.py")
             agent_model_to_code(agent_model, output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -304,7 +311,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
                 raise ConversionError(f"Malformed BPMN diagram payload: {exc}") from exc
             output_file_path = os.path.join(temp_dir, "bpmn_model.py")
             bpmn_model_to_code(model=bpmn_model, file_path=output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -323,7 +330,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             # @handle_endpoint_errors — no explicit re-raise needed.
             output_file_path = os.path.join(temp_dir, "nn_model.py")
             nn_model_to_code(model=nn_model, file_path=output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -337,7 +344,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             # SECTION_CONFIG keys on that name, so any other value makes the
             # emitted section unreadable on the way back in.
             kg_model_to_code(model=kg_model, file_path=output_file_path, model_var_name="kg_model")
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -355,7 +362,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             component_model_to_code(
                 model=component_model, file_path=output_file_path,
             )
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -375,7 +382,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             deployment_model_to_code(
                 model=deployment_model, file_path=output_file_path,
             )
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -780,45 +787,29 @@ async def csv_to_domain_model_endpoint(files: list[UploadFile] = File(...)):
             if ext == ".xlsx":
                 csv_name = os.path.splitext(safe_filename)[0] + ".csv"
                 file_path = os.path.join(temp_dir, csv_name)
-                _xlsx_bytes_to_csv_file(file_content, file_path)
+                await run_in_threadpool(_xlsx_bytes_to_csv_file, file_content, file_path)
             else:
                 file_path = os.path.join(temp_dir, safe_filename)
                 await write_file_async(file_path, file_content)
             file_paths.append(file_path)
 
-        # Generate DomainModel from CSVs
-        domain_model = csv_to_domain_model(file_paths, model_name="ClassDiagram")
+        return await run_in_threadpool(_convert_spreadsheets, file_paths)
 
-        # Parse domain model to JSON using the same logic as get_single_json_model
-        diagram_title = "ClassDiagram"
-        diagram_type = "ClassDiagram"
-        if domain_model and hasattr(domain_model, "types") and len(domain_model.types) > 0:
-            diagram_json = class_buml_to_json(domain_model)
-            diagram_data = {
-                "title": diagram_title,
-                "model": diagram_json
-            }
-        else:
-            raise ValueError("No types found in domain model")
 
-        # Check if we successfully parsed any diagram
-        if diagram_data is None or diagram_type is None:
-            raise ValueError(
-                "Could not parse BUML file. The file format was not recognized as a valid BUML diagram or project. "
-                "Supported formats: ClassDiagram, ObjectDiagram, StateMachineDiagram, AgentDiagram, GUINoCodeDiagram, or Project."
-            )
+def _convert_spreadsheets(file_paths: list[str]) -> dict:
+    """Parse and serialize while the request's temporary directory is still live."""
+    domain_model = csv_to_domain_model(file_paths, model_name="ClassDiagram")
+    if not domain_model or not getattr(domain_model, "types", None):
+        raise ValueError("No types found in domain model")
 
-        # Return the diagram in the format expected by the frontend
-        return {
-            "title": diagram_title,
-            "model": {
-                **diagram_data.get("model", {}),
-                "type": diagram_type
-            },
-            "diagramType": diagram_type,
-            "exportedAt": datetime.now(timezone.utc).isoformat(),
-            "version": API_VERSION
-        }
+    return {
+        "title": "ClassDiagram",
+        "model": {**class_buml_to_json(domain_model), "type": "ClassDiagram"},
+        "diagramType": "ClassDiagram",
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "version": API_VERSION,
+    }
+
 
 @router.get("/sdmx-providers", response_model=SdmxProvidersResponse)
 @handle_endpoint_errors("get_sdmx_providers")

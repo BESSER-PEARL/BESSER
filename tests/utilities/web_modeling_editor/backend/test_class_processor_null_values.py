@@ -120,3 +120,21 @@ def test_duplicate_inheritance_edges_make_one_generalization():
     )
     domain = _convert(model)
     assert len([g for g in domain.generalizations if isinstance(g, Generalization)]) == 1
+
+
+def test_export_converts_in_a_worker(monkeypatch):
+    import threading
+    from besser.utilities.web_modeling_editor.backend.routers import conversion_router
+
+    request_thread = threading.get_ident()
+    convert = conversion_router.process_class_diagram
+    workers = []
+
+    def record_thread(*args, **kwargs):
+        workers.append(threading.get_ident())
+        return convert(*args, **kwargs)
+
+    monkeypatch.setattr(conversion_router, "process_class_diagram", record_thread)
+    response = _post("/besser_api/export-buml", json={"title": "T", "model": _model([_cls("a")])})
+    assert response.status_code == 200
+    assert workers and request_thread not in workers

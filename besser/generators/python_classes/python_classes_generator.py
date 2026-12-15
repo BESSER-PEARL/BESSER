@@ -1,5 +1,8 @@
+from functools import lru_cache
 import logging
 import os
+from jinja2 import Environment
+
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
@@ -9,6 +12,17 @@ from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
 
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _template_environment() -> Environment:
+    """Reuse compiled templates. Keep all model-specific data in render arguments."""
+    templates_path = os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), "templates")
+    env = traced_environment(templates_path)
+    env.globals.update(normalize_code=normalize_method_code)
+    register_default_literals(env)
+    return env
 
 
 class PythonGenerator(GeneratorInterface):
@@ -37,11 +51,7 @@ class PythonGenerator(GeneratorInterface):
             None, but store the generated code as a file named classes.py
         """
         require_valid_identifiers(self.model)
-        templates_path = os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "templates")
-        env = traced_environment(templates_path)
-        env.globals.update(normalize_code=normalize_method_code)
-        register_default_literals(env)
+        env = _template_environment()
         template = env.get_template('python_classes_template.py.j2')
         rendered = template.render(domain=self.model, sort_by_timestamp=sort_by_timestamp)
         self._write_traced("classes.py", rendered)

@@ -4,6 +4,8 @@ import pytest
 
 from besser.BUML.metamodel.structural import BinaryAssociation, Class, Generalization, Property
 
+pytestmark = pytest.mark.unit
+
 
 def ends(source, target, role):
     return {Property("owner", source), Property(role, target)}

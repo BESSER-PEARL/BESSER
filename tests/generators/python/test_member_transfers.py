@@ -2,8 +2,12 @@
 
 import ast
 
+import pytest
+
 from besser.BUML.metamodel.structural import Class, DomainModel, Method, Parameter, StringType
 from besser.generators.python_classes.python_classes_generator import PythonGenerator
+
+pytestmark = pytest.mark.integration
 
 
 def test_generated_methods_after_transfers(tmp_path):

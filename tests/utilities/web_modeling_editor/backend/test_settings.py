@@ -333,12 +333,13 @@ def test_unset_reads_as_before(clean_env, row):
     assert _outcome(lambda: new(BackendSettings())) == _outcome(old)
 
 
-@pytest.mark.parametrize("value", EDGE_VALUES, ids=repr)
 @pytest.mark.parametrize("row", ROWS, ids=[row[0] for row in ROWS])
-def test_edge_values_read_as_before(clean_env, row, value):
+def test_edge_values_read_as_before(clean_env, row):
+    # Isolate each variable once. Still parse a fresh settings object for every input.
     _, variable, _, old, new = row
-    clean_env.setenv(variable, value)
-    assert _outcome(lambda: new(BackendSettings())) == _outcome(old)
+    for value in EDGE_VALUES:
+        clean_env.setenv(variable, value)
+        assert _outcome(lambda: new(BackendSettings())) == _outcome(old), (variable, value)
 
 
 @pytest.mark.parametrize("default, cap", [("9", "3"), ("3", "9"), ("0", "3"), ("abc", "-2")])

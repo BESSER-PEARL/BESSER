@@ -6,6 +6,8 @@ from besser.BUML.metamodel.structural import (
     Class, DomainModel, IntegerType, Method, Package, Parameter, Property, StringType,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def test_default_multiplicity_belongs_to_one_property():
     first = Property("first", StringType)

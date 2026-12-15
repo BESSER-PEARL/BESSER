@@ -4,6 +4,8 @@ import pytest
 
 from besser.BUML.metamodel.structural._role_names import renamed_role
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.mark.parametrize(
     "role, old, new, expected",

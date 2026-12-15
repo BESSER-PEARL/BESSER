@@ -91,20 +91,20 @@ class FakeEnvironments:
 
 
 class FakeWorkspace:
-    """A change's trees; ``agent_takes_env``: its modeling agent's settings declare the port variable."""
+    """A change's trees; ``agent_runs``: its modeling agent has its entry point."""
 
-    def __init__(self, root, *, agent_takes_env: bool = True):
+    def __init__(self, root, *, agent_runs: bool = True):
         self.root = str(root)
-        self.agent_takes_env = agent_takes_env
+        self.agent_runs = agent_runs
 
     def change_repos(self, change):
         trees = os.path.join(self.root, "changes", change.id)
         besser = os.path.join(trees, "besser")
-        settings = os.path.join(trees, "modeling-agent", "src", "common", "settings.py")
-        if self.agent_takes_env and not os.path.exists(settings):
-            os.makedirs(os.path.dirname(settings))
-            with open(settings, "w", encoding="utf-8") as handle:
-                handle.write('ws_port: int = Field(8765, validation_alias="BESSER_AGENT_WS_PORT")\n')
+        entry = os.path.join(trees, "modeling-agent", "modeling_agent.py")
+        if self.agent_runs and not os.path.exists(entry):
+            os.makedirs(os.path.dirname(entry))
+            with open(entry, "w", encoding="utf-8") as handle:
+                handle.write("print('agent')\n")
         return {
             REPO_FRONTEND: RepoSpec(REPO_FRONTEND, os.path.join(besser, "frontend"), "develop", "o", "f",
                                     git_dir=os.path.join(self.root, "git", "f")),
@@ -134,10 +134,10 @@ def made(tmp_path):
     pools = []
 
     def make(urls=(), *, environments=None, deployment_url="", bind="127.0.0.1", proxy_port=None,
-             agent_takes_env=True):
+             agent_runs=True):
         environments = environments or FakeEnvironments()
         clock = Clock()
-        pool = PreviewPool(list(urls), FakeWorkspace(tmp_path, agent_takes_env=agent_takes_env), environments,
+        pool = PreviewPool(list(urls), FakeWorkspace(tmp_path, agent_runs=agent_runs), environments,
                            sandbox_for=lambda change: PreviewSandbox(
                                root=os.path.join(str(tmp_path), "changes", change.id), mounts=SandboxMounts()),
                            log_dir=str(tmp_path / "preview-logs"), bind=bind, proxy_port=proxy_port,
@@ -430,9 +430,8 @@ def test_log_tail_reads_the_slots_log_redacted(made, tmp_path):
     assert pool.log_tail(0, "frontend", 200).lines == []
 
 
-def test_a_slot_whose_agent_cannot_take_its_port_runs_the_editor_and_backend_and_says_why(made, caplog):
-    """The agent of the lab's base reads its port and origins only from a config.yaml no worktree has."""
-    pool, environments, _ = made(agent_takes_env=False)
+def test_a_slot_whose_agent_has_no_entry_point_runs_the_editor_and_backend_and_says_why(made, caplog):
+    pool, environments, _ = made(agent_runs=False)
 
     with caplog.at_level(logging.WARNING, logger=preview.__name__):
         pool.take(A, "ana")

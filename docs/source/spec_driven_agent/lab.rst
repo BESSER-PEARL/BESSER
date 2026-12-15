@@ -726,17 +726,10 @@ all slots, and logs each request's path and status, never a header or a body.
 Model-written agent code can spend the key, never read it. Without the key the
 proxy does not run and the preview assistant has no model access.
 
-.. important::
-   **The preview runs without the assistant until the modeling agent declares
-   ``BESSER_AGENT_WS_PORT``.** A slot starts a change's modeling agent only
-   when the agent's ``src/common/settings.py`` reads its port from
-   ``BESSER_AGENT_WS_PORT`` (and its allowed origins from
-   ``BESSER_AGENT_WS_ORIGIN`` and ``BESSER_AGENT_WS_ORIGIN_ALT``). Today's
-   modeling agent reads them only from ``config.yaml``, which a change's
-   working tree does not have, so every slot runs the backend and the editor
-   and its Try it tab says the assistant is not available in the preview. The
-   ``config.yaml`` that ``setup_workspace.sh`` writes for the base agent is not
-   read by the preview.
+The agent reads its port, its allowed origins and its key from
+``config.yaml``, which its repository ignores, so a change's working tree has
+none. The preview writes that file into the tree each time it starts the
+agent, with the slot's port and origins and the placeholder key.
 
 **Local mode** (``http://`` origins): the lab's editor frames only ``https:``
 pages, so the Try it tab opens the preview in a new tab instead of a frame

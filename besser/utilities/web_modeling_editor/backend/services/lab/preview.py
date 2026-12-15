@@ -3,9 +3,9 @@
 The lab changes BESSER's own source; the preview lets the user try a change. :class:`PreviewPool` holds a few
 slots (one per origin in ``BESSER_LAB_PREVIEW_URLS``), each showing one change: slot *i* runs the change's three
 services (:func:`default_services`) on ports ``9100+10i``, ``8180+10i`` and ``8865+10i`` under a
-:class:`PreviewSupervisor`; the modeling agent only when its tree takes its port and origins from the environment
-(:func:`agent_unavailable_reason`), else the slot runs the other two and its agent entry says why. Each service runs in the lab's sandbox (the change's trees read-write, the git root
-read-only, the lab's own folders hidden) with a private network: pasta forwards exactly its own port in from the
+:class:`PreviewSupervisor`; the preview writes the modeling agent's settings file (:func:`agent_config`)
+into its tree. Each service runs in the lab's sandbox (the change's trees read-write, the git root read-only,
+the lab's own folders hidden) with a private network: pasta forwards exactly its own port in from the
 host and, for the modeling agent, the LLM proxy's port out. On Linux a service whose sandbox cannot start fails;
 it never runs unconfined. Only on a platform without namespaces (Windows, macOS) does it run unconfined, and the
 preview says so. Children get ``safe_subprocess_env()`` plus their own entries, so they never see the lab's LLM key,
@@ -14,6 +14,7 @@ the preview's OpenAI key or the GitHub OAuth secret.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hmac
 import ipaddress
@@ -109,37 +110,57 @@ _VENV_PYTHON = (
 _REPO_LABELS = {REPO_FRONTEND: "editor", REPO_BESSER: "BESSER", REPO_MODELING_AGENT: "modeling agent"}
 _UNCONFINED_DETAIL = "On this machine the preview runs without the sandbox."
 
-#: The modeling agent's websocket port and allowed browser origins (its ``AgentSettings`` aliases). The preview
-#: runs the agent only when its tree's settings declare :data:`AGENT_PORT_ENV`: before that the agent reads its port
-#: and origins from a gitignored ``config.yaml`` that no change's tree has, on a port that cannot follow the slot.
-AGENT_PORT_ENV = "BESSER_AGENT_WS_PORT"
-AGENT_ORIGIN_ENV = "BESSER_AGENT_WS_ORIGIN"
-AGENT_ORIGIN_ALT_ENV = "BESSER_AGENT_WS_ORIGIN_ALT"
-#: Where the modeling agent declares every environment variable it reads, relative to its tree.
-_AGENT_SETTINGS = os.path.join("src", "common", "settings.py")
-#: The agent's settings module is a few KiB; a bigger file in the model-writable tree is not read.
-_AGENT_SETTINGS_MAX_BYTES = 1 << 20
-_AGENT_UNAVAILABLE = ("The assistant is not available in this preview: this change's modeling agent reads its port "
-                      "and allowed origins only from a config.yaml file, which a change's working tree does not have.")
+#: The modeling agent's entry point, relative to its tree: it loads ``config.yaml`` from its working directory.
+_AGENT_ENTRY = "modeling_agent.py"
+#: The agent's settings file. Its repository ignores it, so a change's tree has none: the preview writes it.
+AGENT_CONFIG = "config.yaml"
+_AGENT_UNAVAILABLE = ("The assistant is not available in this preview: this change's modeling agent has no "
+                      f"{_AGENT_ENTRY}.")
+#: What the agent's own container entry point writes (``app/container_config.py``), with the slot's port and origins.
+_AGENT_CONFIG_TEMPLATE = """\
+agent:
+  check_transitions_delay: 5
+
+nlp:
+  language: en
+  openai:
+    api_key: {api_key}
+
+platforms:
+  websocket:
+    host: {{host}}
+    port: {port}
+    origins:
+{origins}
+"""
 
 
 def agent_unavailable_reason(agent_path: str) -> str:
-    """Why the preview cannot run the modeling agent of the tree at ``agent_path``, or "" when it can.
-
-    It can when the tree's ``src/common/settings.py`` names :data:`AGENT_PORT_ENV`. The tree is model-writable, so
-    only a regular file is opened (never a link, a folder or a FIFO), up to a size cap.
-    """
-    path = os.path.join(agent_path, _AGENT_SETTINGS)
+    """Why the preview cannot run the modeling agent of the tree at ``agent_path``, or "" when it can."""
     try:
-        info = os.lstat(path)
-        if stat.S_ISREG(info.st_mode) and info.st_size <= _AGENT_SETTINGS_MAX_BYTES:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read(_AGENT_SETTINGS_MAX_BYTES)
-            if f'"{AGENT_PORT_ENV}"' in text or f"'{AGENT_PORT_ENV}'" in text:
-                return ""
+        if stat.S_ISREG(os.lstat(os.path.join(agent_path, _AGENT_ENTRY)).st_mode):
+            return ""
     except OSError:
-        pass  # missing or unreadable: the agent cannot take its port from the environment
+        pass
     return _AGENT_UNAVAILABLE
+
+
+def agent_config(port: int, origins: Sequence[str]) -> str:
+    """The agent's ``config.yaml`` for a slot; ``{host}`` is filled with the listen address at launch.
+
+    The key is a placeholder: the agent's requests go to the lab's LLM proxy, which adds the real one.
+    """
+    listed = "\n".join(f'      - "{origin}"' for origin in dict.fromkeys(origins))
+    return _AGENT_CONFIG_TEMPLATE.format(api_key=PREVIEW_PROXY_PLACEHOLDER_KEY, port=port, origins=listed)
+
+
+def _write_config(path: str, text: str) -> None:
+    """Write ``text`` at ``path``, replacing a file or link there and following none (the tree is model-writable)."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+        handle.write(text)
 
 
 class PreviewFullError(Exception):
@@ -168,6 +189,8 @@ class PreviewService:
     tcp_out: tuple[int, ...] = ()
     #: the option that sets its listen address (``--host``), appended at launch; "" when it picks its own
     host_option: str = ""
+    #: a settings file written at launch: its absolute path and its text, ``{host}`` being the listen address
+    config: tuple[str, str] = ("", "")
 
 
 @dataclass(frozen=True)
@@ -199,9 +222,8 @@ def default_services(repos: Mapping[str, RepoSpec], *, public_url: str = "",
     modeling agent and ``/`` to the editor); empty means each service on its own localhost port. The preview editor
     talks only to that origin, and the backend gets no GitHub client id, so sign-in is off in the preview.
     ``proxy_port``: the lab's LLM proxy, the modeling agent's only way to OpenAI (it gets a placeholder key); None
-    leaves the agent without a server key. The agent gets its port and the editor's origins through
-    :data:`AGENT_PORT_ENV` and the origin variables; the pool runs it only when it reads them
-    (:func:`agent_unavailable_reason`).
+    leaves the agent without a server key. The agent gets its port and the editor's origins from the
+    :data:`AGENT_CONFIG` the preview writes into its tree (:func:`agent_config`).
     """
     besser_path = repos[REPO_BESSER].path
     frontend_path = repos[REPO_FRONTEND].path
@@ -229,8 +251,7 @@ def default_services(repos: Mapping[str, RepoSpec], *, public_url: str = "",
         frontend_env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = urlsplit(public_url).hostname or ""
 
     # BESSER_BACKEND_URL empty: the agent's opt-in telemetry stays off (the preview has no route to the lab).
-    agent_env = {"PYTHONPATH": os.path.join(agent_path, "src"), "PYTHONUNBUFFERED": "1", "BESSER_BACKEND_URL": "",
-                 AGENT_PORT_ENV: str(agent_port), AGENT_ORIGIN_ENV: origins[0], AGENT_ORIGIN_ALT_ENV: origins[1]}
+    agent_env = {"PYTHONPATH": os.path.join(agent_path, "src"), "PYTHONUNBUFFERED": "1", "BESSER_BACKEND_URL": ""}
     if proxy_port is not None:
         agent_env["OPENAI_BASE_URL"] = f"http://127.0.0.1:{proxy_port}/v1"
         agent_env["OPENAI_API_KEY"] = PREVIEW_PROXY_PLACEHOLDER_KEY
@@ -272,6 +293,7 @@ def default_services(repos: Mapping[str, RepoSpec], *, public_url: str = "",
             watch=(os.path.join(agent_path, "src"), os.path.join(agent_path, "modeling_agent.py")),
             port=agent_port,
             tcp_out=() if proxy_port is None else (proxy_port,),
+            config=(os.path.join(agent_path, AGENT_CONFIG), agent_config(agent_port, origins)),
         ),
     )
 
@@ -498,6 +520,14 @@ class PreviewSupervisor:
                     NAMESPACE_LISTEN_HOST if plan.private_network else UNCONFINED_LISTEN_HOST)
             command = [*command, *host]
             plan = replace(plan, argv=[*plan.argv, *host])
+        config_path, config_text = service.config
+        if config_path:
+            listen = NAMESPACE_LISTEN_HOST if plan.private_network else UNCONFINED_LISTEN_HOST
+            try:
+                _write_config(config_path, config_text.format(host=listen))
+            except OSError as exc:
+                self._fail(name, f"its settings file could not be written: {exc}")
+                return
         mtimes = _watched_mtimes(service.watch)
         os.makedirs(self._log_dir, exist_ok=True)
         # One log per process: a restart starts it afresh.

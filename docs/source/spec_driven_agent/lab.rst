@@ -713,23 +713,31 @@ two routes take no lab session, the cookie is removed before a request reaches
 the change's services, and the pass is new with each change a slot shows. A
 local slot (no ``BESSER_LAB_PREVIEW_URLS``) has no gate and no ``entryUrl``.
 
-**The assistant and its key.** The preview's modeling agent gets
+**The assistant and its key.** The :guilabel:`Try it` tab asks for the user's
+key (``POST /lab/preview/key``): an OpenAI key, which runs the agent on its own
+models, or a key of a gateway of the server's model catalog such as PIA, which
+runs every tier of the agent on the user's chosen model or the gateway's
+default one. The server holds the key in memory, for that slot only, and
+forgets it when the slot shows another change, when the user removes it and
+when the server restarts. It pays for everyone who uses the preview meanwhile.
+An operator who sets ``BESSER_LAB_PREVIEW_OPENAI_API_KEY`` pays instead, and
+the tab asks for nothing.
+
+The change's code never receives the key. The modeling agent gets
 ``OPENAI_BASE_URL=http://127.0.0.1:<BESSER_LAB_PREVIEW_LLM_PROXY_PORT>/v1``
-and a placeholder key. The LLM proxy (``services/lab/llm_proxy.py``) runs in
-the lab backend, outside every sandbox: it replaces the caller's
-``Authorization`` with ``BESSER_LAB_PREVIEW_OPENAI_API_KEY`` (a separate key
-with its own budget), forwards only ``chat/completions``, ``responses``,
-``embeddings`` and ``audio/transcriptions`` to
-``BESSER_LAB_PREVIEW_OPENAI_BASE_URL``, answers 429 past
+and its slot's random token as its key. The LLM proxy
+(``services/lab/llm_proxy.py``) runs in the lab backend, outside every sandbox:
+it replaces the token with the slot's key, forwards only ``chat/completions``,
+``responses``, ``embeddings`` and ``audio/transcriptions`` to that key's
+endpoint, answers 401 to a token without a key and 429 past
 ``BESSER_LAB_PREVIEW_LLM_MAX_REQUESTS_PER_DAY`` requests per UTC day across
 all slots, and logs each request's path and status, never a header or a body.
-Model-written agent code can spend the key, never read it. Without the key the
-proxy does not run and the preview assistant has no model access.
+Model-written agent code can spend the key, never read it.
 
 The agent reads its port, its allowed origins and its key from
 ``config.yaml``, which its repository ignores, so a change's working tree has
 none. The preview writes that file into the tree each time it starts the
-agent, with the slot's port and origins and the placeholder key.
+agent, with the slot's port, origins and token.
 
 **Local mode** (``http://`` origins): the lab's editor frames only ``https:``
 pages, so the Try it tab opens the preview in a new tab instead of a frame
@@ -1008,11 +1016,11 @@ another repository, which it pushes to.
        container).
    * - ``BESSER_LAB_PREVIEW_OPENAI_API_KEY``
      - unset
-     - The key the LLM proxy adds to the preview assistant's requests. Unset:
-       no proxy, and the preview assistant has no model access.
+     - The lab's own key for the preview assistants. Unset: the Try it tab asks
+       the user for theirs.
    * - ``BESSER_LAB_PREVIEW_OPENAI_BASE_URL``
      - ``https://api.openai.com/v1``
-     - The proxy's upstream (OpenAI or a compatible gateway).
+     - The upstream of the lab's own key (OpenAI or a compatible gateway).
    * - ``BESSER_LAB_PREVIEW_LLM_PROXY_PORT``
      - ``9300``
      - Loopback port of the LLM proxy.

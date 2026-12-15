@@ -166,6 +166,16 @@ class LabTouchSlotRequest(BaseModel):
     slot: int = Field(..., ge=0)
 
 
+class LabPreviewKeyRequest(BaseModel):
+    """Body of ``POST /besser_api/lab/preview/key``: the key the assistant of a slot's preview runs on."""
+
+    slot: int = Field(..., ge=0)
+    #: The change the user gives the key to: refused when the slot shows another one meanwhile.
+    changeId: str = Field(..., pattern=CHANGE_ID_PATTERN)
+    #: An OpenAI key, or one of a gateway of the server's model catalog; null takes the slot's key away.
+    llm: Optional[LabLlmKey] = None
+
+
 class LabPreviewRestartRequest(BaseModel):
     """Body of ``POST /besser_api/lab/preview/restart``."""
 
@@ -812,6 +822,10 @@ class LabPreviewSlot(LabPreview):
     #: Where a signed-in lab user enters the preview: ``url`` with the slot's pass, which the preview host's
     #: gate turns into a cookie. None when the slot is off or has no host of its own (local mode: use ``url``).
     entryUrl: Optional[str] = None
+    #: Whose key the preview's assistant runs on: the lab's, one a user gave this slot, or none yet.
+    assistantKey: Literal["lab", "user", "none"] = "none"
+    #: Who gave the slot its key, when a user did.
+    assistantKeyLogin: Optional[str] = None
 
 
 class LabPreviewView(ResponseModel):

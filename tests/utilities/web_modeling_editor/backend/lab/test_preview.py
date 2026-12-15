@@ -24,7 +24,6 @@ from besser.spec_driven_agent.execution import sandbox
 from besser.spec_driven_agent.execution.sandbox import SandboxedCommand, SandboxMounts, SandboxUnavailable
 from besser.spec_driven_agent.lab.contracts import REPO_BESSER, REPO_FRONTEND, REPO_MODELING_AGENT, RepoSpec
 from besser.utilities.web_modeling_editor.backend.services.lab import preview
-from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import PREVIEW_PROXY_PLACEHOLDER_KEY
 from besser.utilities.web_modeling_editor.backend.services.lab.preview import (
     PreviewSandbox,
     PreviewService,
@@ -682,7 +681,8 @@ def test_default_services_behind_a_public_url_with_the_trees_venvs_and_the_llm_p
 
     backend, frontend, agent = default_services(repos, backend_port=9110, frontend_port=8190, agent_port=8875,
                                                 public_url="https://preview-2.lab.besser-pearl.org/",
-                                                proxy_port=9300)
+                                                proxy_port=9300, agent_token="slot-token",
+                                                agent_model="eu.claude")
 
     # The preview talks only to its own origin.
     assert backend.env["CORS_ORIGINS"] == "https://preview-2.lab.besser-pearl.org"
@@ -704,12 +704,16 @@ def test_default_services_behind_a_public_url_with_the_trees_venvs_and_the_llm_p
     assert config_text.count('      - "https://preview-2.lab.besser-pearl.org"') == 1
     # The agent reaches OpenAI only through the lab's proxy, with a placeholder key; pasta lets it reach that port.
     assert agent.env["OPENAI_BASE_URL"] == "http://127.0.0.1:9300/v1"
-    assert agent.env["OPENAI_API_KEY"] == PREVIEW_PROXY_PLACEHOLDER_KEY
-    assert f"    api_key: {PREVIEW_PROXY_PLACEHOLDER_KEY}\n" in config_text
+    assert agent.env["OPENAI_API_KEY"] == "slot-token"
+    assert "    api_key: slot-token\n" in config_text
     assert agent.tcp_out == (9300,)
+    # A gateway's key: every tier of the agent runs on the one model, or it would ask for OpenAI's.
+    assert {name: value for name, value in agent.env.items() if name.startswith("BESSER_AGENT_MODEL_")} == {
+        f"BESSER_AGENT_MODEL_{tier}": "eu.claude" for tier in (
+            "CLASSIFIER", "GENERATION_LARGE", "GENERATION_GUI", "GENERATION_SMALL", "REASONING", "VISION")}
     for service in (backend, frontend, agent):
         assert "GITHUB_CLIENT_ID" not in service.env
-        assert all(value in ("", PREVIEW_PROXY_PLACEHOLDER_KEY) for name, value in service.env.items()
+        assert all(value in ("", "slot-token") for name, value in service.env.items()
                    if any(word in name for word in ("KEY", "SECRET", "TOKEN")))
 
 
@@ -738,7 +742,7 @@ def test_the_agents_settings_file_replaces_a_link_and_follows_none(tmp_path):
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available to this user")
 
-    preview._write_config(str(path), preview.agent_config(8875, ["http://localhost:8190"]).format(host="0.0.0.0"))
+    preview._write_config(str(path), preview.agent_config(8875, ["http://localhost:8190"], "t").format(host="0.0.0.0"))
 
     assert outside.read_text() == "untouched"
     assert not path.is_symlink()

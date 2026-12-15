@@ -40,6 +40,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabMessageRequest,
     LabNote,
     LabNoteInput,
+    LabPreviewKeyRequest,
     LabPreviewLog,
     LabPreviewRestartRequest,
     LabPreviewServiceName,
@@ -376,6 +377,13 @@ async def lab_take_preview_slot(body: LabTakeSlotRequest, user: LabUserDep, lab:
 async def lab_touch_preview_slot(body: LabTouchSlotRequest, user: LabUserDep, lab: LabServiceDep) -> None:
     """Record that the user still uses the slot, so it is not taken over as idle."""
     await _call(lab.touch_preview_slot, user, body.slot)
+
+
+@router.post("/lab/preview/key", response_model=LabPreviewSlot, responses=_refusals("not_found", "state"))
+async def lab_set_preview_key(body: LabPreviewKeyRequest, user: LabUserDep, lab: LabServiceDep) -> LabPreviewSlot:
+    """Run the assistant of the slot's preview on the user's key, or take that key away. The key is kept in the
+    server's memory until the slot shows another change; the change's code never receives it."""
+    return await _call(lab.set_preview_key, user, body.slot, body.changeId, body.llm)
 
 
 @router.post("/lab/preview/restart", response_model=LabPreviewView, responses=_refusals("state"))

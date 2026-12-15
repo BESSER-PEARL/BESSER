@@ -266,8 +266,9 @@ async def lifespan(app: FastAPI):
             app.state.lab_unavailable = str(exc)
     if app.state.lab is not None:
         lab_tasks.append(asyncio.create_task(app.state.lab.refresh_loop(), name="lab-base-refresh"))
-        if app.state.lab.preview is not None and get_settings().lab_preview_openai_api_key.get_secret_value():
-            lab_tasks.append(asyncio.create_task(run_preview_llm_proxy(get_settings()), name="lab-preview-llm-proxy"))
+        if app.state.lab.preview is not None:
+            lab_tasks.append(asyncio.create_task(run_preview_llm_proxy(get_settings(), app.state.lab.preview),
+                                                 name="lab-preview-llm-proxy"))
 
     # Download metadata lives beside artifacts on the persistent run volume,
     # so a backend/container restart does not invalidate a completed result.

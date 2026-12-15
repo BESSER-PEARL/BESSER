@@ -16,14 +16,17 @@ from pydantic import SecretStr
 
 from besser.utilities.web_modeling_editor.backend.services.lab import llm_proxy
 from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import (
-    PREVIEW_PROXY_PLACEHOLDER_KEY,
+    NO_KEY_MESSAGE,
     PROXIED_PATHS,
+    Upstream,
     create_llm_proxy_app,
     serve_llm_proxy,
 )
 
 KEY = "sk-proj-preview-0123456789abcdef"
 BASE_URL = "https://upstream.test/v1/"
+UPSTREAM = Upstream(BASE_URL, SecretStr(KEY))
+SLOT_TOKEN = "slot-token"
 CALLER_SECRET = "sk-caller-own-key-fedcba9876543210"
 REQUEST_BODY = b'{"model": "gpt-5", "messages": [{"role": "user", "content": "REQUEST-BODY-MARKER"}]}'
 REPLY_BODY = b'{"choices": [{"message": {"content": "REPLY-BODY-MARKER"}}]}'
@@ -38,9 +41,9 @@ def _free_port() -> int:
 
 
 @contextlib.asynccontextmanager
-async def _proxy(handler, *, max_requests_per_day=100):
+async def _proxy(handler, *, max_requests_per_day=100, upstream_for=lambda token: UPSTREAM):
     """A client of a running proxy whose upstream is ``handler``."""
-    app = create_llm_proxy_app(api_key=SecretStr(KEY), base_url=BASE_URL,
+    app = create_llm_proxy_app(upstream_for=upstream_for,
                                max_requests_per_day=max_requests_per_day, transport=httpx.MockTransport(handler))
     port = _free_port()
     serving = asyncio.create_task(serve_llm_proxy(app, port))
@@ -116,7 +119,7 @@ def test_every_proxied_path_is_forwarded_with_the_placeholder_key():
     async def go():
         async with _proxy(_recording(seen)) as client:
             return [(await client.post(f"/v1/{path}", content=b"{}",
-                                       headers={"Authorization": f"Bearer {PREVIEW_PROXY_PLACEHOLDER_KEY}"})).status_code
+                                       headers={"Authorization": f"Bearer {SLOT_TOKEN}"})).status_code
                     for path in sorted(PROXIED_PATHS)]
 
     assert asyncio.run(go()) == [200] * len(PROXIED_PATHS)
@@ -217,9 +220,33 @@ def test_logs_name_the_path_and_status_and_never_the_key_or_a_body(caplog):
         assert secret not in caplog.text
 
 
+def test_each_token_is_sent_with_its_own_key_and_one_without_a_key_reaches_nobody():
+    sent = []
+    keys = {SLOT_TOKEN: UPSTREAM, "slot-b": Upstream("https://gateway.test/v1", SecretStr("sk-b"))}
+
+    def upstream(request):
+        sent.append((str(request.url).rstrip("?"), request.headers["authorization"]))
+        return _reply(request)
+
+    async def go():
+        async with _proxy(upstream, upstream_for=keys.get) as client:
+            return [await client.post("/v1/chat/completions", content=REQUEST_BODY, headers=headers) for headers in (
+                {"Authorization": f"Bearer {SLOT_TOKEN}"}, {"Authorization": "Bearer slot-b"},
+                {"Authorization": "Bearer someone-else"}, {})]
+
+    first, second, unknown, missing = asyncio.run(go())
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert sent == [("https://upstream.test/v1/chat/completions", f"Bearer {KEY}"),
+                    ("https://gateway.test/v1/chat/completions", "Bearer sk-b")]
+    for refused in (unknown, missing):
+        assert refused.status_code == 401
+        assert refused.json()["error"]["message"] == NO_KEY_MESSAGE
+
+
 def test_the_backends_signal_handlers_stay_and_a_cancel_closes_the_proxy():
     # Inside the backend's lifespan: uvicorn's own handlers would take SIGINT/SIGTERM from the backend's server.
-    app = create_llm_proxy_app(api_key=SecretStr(KEY), base_url=BASE_URL, max_requests_per_day=1,
+    app = create_llm_proxy_app(upstream_for=lambda token: UPSTREAM, max_requests_per_day=1,
                                transport=httpx.MockTransport(_reply))
     port = _free_port()
 
@@ -244,7 +271,7 @@ def test_the_backends_signal_handlers_stay_and_a_cancel_closes_the_proxy():
 
 
 def test_a_port_in_use_is_an_error_not_an_exit():
-    app = create_llm_proxy_app(api_key=SecretStr(KEY), base_url=BASE_URL, max_requests_per_day=1)
+    app = create_llm_proxy_app(upstream_for=lambda token: UPSTREAM, max_requests_per_day=1)
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen()

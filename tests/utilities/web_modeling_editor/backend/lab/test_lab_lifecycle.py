@@ -357,11 +357,11 @@ def test_the_lifespan_starts_the_lab_with_its_tasks_and_shuts_it_down(lab_env, q
                                                                       monkeypatch):
     monkeypatch.setenv("BESSER_LAB_PREVIEW_ENABLED", "true")
     monkeypatch.setenv("BESSER_LAB_PREVIEW_URLS", "https://preview.lab.example.org")
-    monkeypatch.setenv("BESSER_LAB_PREVIEW_OPENAI_API_KEY", "preview-test-key")
     monkeypatch.setenv("BESSER_LAB_BASE_REFRESH_MINUTES", "60")
     proxy_ports = []
 
-    async def fake_proxy(settings):
+    async def fake_proxy(settings, preview):
+        assert preview.upstream_for("no-slot") is None
         proxy_ports.append(settings.lab_preview_llm_proxy_port)
         await asyncio.sleep(3600)
 

@@ -11,6 +11,7 @@ import json
 import os
 import time
 import uuid
+from types import SimpleNamespace
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabChangeCost,
     LabCheck,
     LabDone,
+    LabLlmKey,
     LabNoteInput,
     LabNoteProposal,
     LabPlan,
@@ -586,6 +588,23 @@ def test_memory_off_refuses_writes_with_the_reason(lab_env):
     refused("not_found", service.dismiss_proposal, user("ana"), LabProposalRef(changeId="0123456789ab", id="p"))
 
 
+def test_the_preview_assistant_takes_an_openai_key_or_a_catalog_gateways(monkeypatch):
+    monkeypatch.setattr(service_module, "load_model_catalog", lambda: SimpleNamespace(
+        base_url={"pia": "https://pia.test/v1"}.get, default_model={"pia": "claude-sonnet", "anthropic": "c"}.get))
+
+    def key(**llm):
+        return service_module._assistant_key("ana", LabLlmKey(api_key="sk-ana", **llm))
+
+    openai = key(provider="openai", llm_model="gpt-run-model")
+    assert (openai.upstream.base_url, openai.model) == ("https://api.openai.com/v1", "")  # the agent's own models
+    pia = key(provider="pia")
+    assert (pia.upstream.base_url, pia.model) == ("https://pia.test/v1", "claude-sonnet")
+    assert key(provider="pia", llm_model="claude-opus-5-5").model == "claude-opus-5-5"
+    for llm in ({"provider": "anthropic"}, {"provider": "openai", "base_url": "http://10.0.0.1/v1"}):
+        with pytest.raises(LabRefusal, match="OpenAI key or a PIA key"):
+            key(**llm)
+
+
 def test_preview_actions_without_a_preview_are_refused(lab_env):
     service = make_service(lab_env.workspace())
     change = service.workspace.create_draft(owner="ana")
@@ -593,6 +612,7 @@ def test_preview_actions_without_a_preview_are_refused(lab_env):
     assert service.preview_view().enabled is False
     refused("state", service.take_preview_slot, user("ana"), change.id)
     refused("state", service.touch_preview_slot, user("ana"), 0)
+    refused("state", service.set_preview_key, user("ana"), 0, change.id, None)
     refused("not_found", service.take_preview_slot, user("ana"), "0123456789ab")
 
 

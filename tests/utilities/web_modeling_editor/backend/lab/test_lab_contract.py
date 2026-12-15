@@ -60,6 +60,8 @@ ROUTES = [
     ("POST", "/besser_api/lab/preview/slot/touch", None, {"slot": 0}, "LabTouchSlotRequest", 204),
     ("POST", "/besser_api/lab/preview/restart", None, {"slot": 0, "service": "backend"},
      "LabPreviewRestartRequest", "LabPreviewView"),
+    ("POST", "/besser_api/lab/preview/key", None, {"slot": 0, "changeId": CHANGE_ID}, "LabPreviewKeyRequest",
+     "LabPreviewSlot"),
     ("GET", "/besser_api/lab/preview/logs/{service}", {"slot": 0, "lines": 50}, None, None, "LabPreviewLog"),
     ("GET", "/besser_api/lab/settings", None, None, None, "LabSettingsResponse"),
     ("POST", "/besser_api/lab/settings/refresh-bases", None, None, None, "LabSettingsResponse"),

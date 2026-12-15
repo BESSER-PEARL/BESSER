@@ -585,8 +585,7 @@ class BackendSettings(BaseSettings):
         description="Host address the preview ports are published on (0.0.0.0 in a container).")
     lab_preview_openai_api_key: SecretStr = Field(
         SecretStr(""), validation_alias="BESSER_LAB_PREVIEW_OPENAI_API_KEY",
-        description="Key the preview's LLM proxy adds to the preview assistant's requests; unset: no proxy, "
-                    "the preview assistant has no server key.")
+        description="Lab's own key for the preview assistants; unset: the Try it tab asks each user for theirs.")
     lab_preview_openai_base_url: _Text = Field(
         "https://api.openai.com/v1", validation_alias="BESSER_LAB_PREVIEW_OPENAI_BASE_URL",
         description="Upstream of the preview's LLM proxy (OpenAI or a compatible gateway).")

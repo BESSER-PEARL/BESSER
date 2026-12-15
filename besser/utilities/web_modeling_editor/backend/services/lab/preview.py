@@ -65,7 +65,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabPreviewSlot,
     LabPreviewView,
 )
-from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import PREVIEW_PROXY_PLACEHOLDER_KEY
+from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import Upstream
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +116,9 @@ _AGENT_ENTRY = "modeling_agent.py"
 AGENT_CONFIG = "config.yaml"
 _AGENT_UNAVAILABLE = ("The assistant is not available in this preview: this change's modeling agent has no "
                       f"{_AGENT_ENTRY}.")
+#: The agent's model tiers (its ``BESSER_AGENT_MODEL_<tier>`` variables), all set for a key whose endpoint does not
+#: serve the agent's default OpenAI models.
+_AGENT_MODEL_TIERS = ("CLASSIFIER", "GENERATION_LARGE", "GENERATION_GUI", "GENERATION_SMALL", "REASONING", "VISION")
 #: What the agent's own container entry point writes (``app/container_config.py``), with the slot's port and origins.
 _AGENT_CONFIG_TEMPLATE = """\
 agent:
@@ -145,13 +148,13 @@ def agent_unavailable_reason(agent_path: str) -> str:
     return _AGENT_UNAVAILABLE
 
 
-def agent_config(port: int, origins: Sequence[str]) -> str:
+def agent_config(port: int, origins: Sequence[str], api_key: str) -> str:
     """The agent's ``config.yaml`` for a slot; ``{host}`` is filled with the listen address at launch.
 
-    The key is a placeholder: the agent's requests go to the lab's LLM proxy, which adds the real one.
+    ``api_key`` is the slot's token: the agent's requests go to the lab's LLM proxy, which puts the real key.
     """
     listed = "\n".join(f'      - "{origin}"' for origin in dict.fromkeys(origins))
-    return _AGENT_CONFIG_TEMPLATE.format(api_key=PREVIEW_PROXY_PLACEHOLDER_KEY, port=port, origins=listed)
+    return _AGENT_CONFIG_TEMPLATE.format(api_key=api_key, port=port, origins=listed)
 
 
 def _write_config(path: str, text: str) -> None:
@@ -215,14 +218,15 @@ def _checkout_python(checkout: str, name: str) -> str:
 def default_services(repos: Mapping[str, RepoSpec], *, public_url: str = "",
                      backend_port: int = PREVIEW_BACKEND_PORT, frontend_port: int = PREVIEW_FRONTEND_PORT,
                      agent_port: int = PREVIEW_AGENT_PORT,
-                     proxy_port: Optional[int] = None) -> tuple[PreviewService, ...]:
+                     proxy_port: Optional[int] = None, agent_token: str = "",
+                     agent_model: str = "") -> tuple[PreviewService, ...]:
     """The backend, the editor's dev server and the modeling agent of a change's trees.
 
     ``public_url`` is the slot's origin (its nginx block sends ``/besser_api/`` to the backend, ``/agent`` to the
     modeling agent and ``/`` to the editor); empty means each service on its own localhost port. The preview editor
     talks only to that origin, and the backend gets no GitHub client id, so sign-in is off in the preview.
-    ``proxy_port``: the lab's LLM proxy, the modeling agent's only way to OpenAI (it gets a placeholder key); None
-    leaves the agent without a server key. The agent gets its port and the editor's origins from the
+    ``proxy_port``: the lab's LLM proxy, which the modeling agent calls with ``agent_token`` as its key; None
+    leaves the agent without a server key. ``agent_model``: the model of every tier, "" for the agent's own. The agent gets its port and the editor's origins from the
     :data:`AGENT_CONFIG` the preview writes into its tree (:func:`agent_config`).
     """
     besser_path = repos[REPO_BESSER].path
@@ -254,7 +258,9 @@ def default_services(repos: Mapping[str, RepoSpec], *, public_url: str = "",
     agent_env = {"PYTHONPATH": os.path.join(agent_path, "src"), "PYTHONUNBUFFERED": "1", "BESSER_BACKEND_URL": ""}
     if proxy_port is not None:
         agent_env["OPENAI_BASE_URL"] = f"http://127.0.0.1:{proxy_port}/v1"
-        agent_env["OPENAI_API_KEY"] = PREVIEW_PROXY_PLACEHOLDER_KEY
+        agent_env["OPENAI_API_KEY"] = agent_token
+    if agent_model:
+        agent_env.update({f"BESSER_AGENT_MODEL_{tier}": agent_model for tier in _AGENT_MODEL_TIERS})
 
     return (
         PreviewService(
@@ -293,7 +299,7 @@ def default_services(repos: Mapping[str, RepoSpec], *, public_url: str = "",
             watch=(os.path.join(agent_path, "src"), os.path.join(agent_path, "modeling_agent.py")),
             port=agent_port,
             tcp_out=() if proxy_port is None else (proxy_port,),
-            config=(os.path.join(agent_path, AGENT_CONFIG), agent_config(agent_port, origins)),
+            config=(os.path.join(agent_path, AGENT_CONFIG), agent_config(agent_port, origins, agent_token)),
         ),
     )
 
@@ -425,6 +431,15 @@ class PreviewSupervisor:
         with self._lock:
             self._terminate(name)
             self._launch(name)
+
+    def replace(self, service: PreviewService) -> None:
+        """Run ``service`` in place of the one of its name, restarting it. ``KeyError`` for an unknown name."""
+        if service.name not in self._services:
+            raise KeyError(service.name)
+        with self._lock:
+            self._services[service.name] = service
+            self._terminate(service.name)
+            self._launch(service.name)
 
     def status(self) -> list[LabPreviewService]:
         """Each service's state, in the order the services were given.
@@ -613,6 +628,16 @@ def _signal_group(process: subprocess.Popen, *, kill: bool) -> None:
 # -- The pool ------------------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class AssistantKey:
+    """The key a user gave a slot's assistant, held in memory until the slot shows another change."""
+
+    login: str
+    upstream: Upstream
+    #: the model of every tier; "" for the agent's own (an OpenAI key)
+    model: str = ""
+
+
 @dataclass
 class _Slot:
     """One slot and the change it shows; a copy taken under the pool's lock is rendered outside it."""
@@ -636,6 +661,10 @@ class _Slot:
     error: str = ""
     #: why the change's modeling agent is not run (:func:`agent_unavailable_reason`); "" when it is
     agent_off: str = ""
+    #: the key a user gave the change's assistant; None: the lab's, if it has one
+    assistant_key: Optional[AssistantKey] = None
+    #: what the assistant sends the LLM proxy as its key (:meth:`PreviewPool.upstream_for`); new with each change
+    agent_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     #: bumped whenever the slot changes hands, so a preparation for an earlier change discards its work
     generation: int = 0
     #: the pass of whoever may open the slot's host (:meth:`PreviewPool.pass_admits`); new with each change
@@ -663,18 +692,20 @@ class PreviewPool:
     ``urls``: one origin per slot (``BESSER_LAB_PREVIEW_URLS``); empty gives one slot on localhost ports. A slot
     whose origin is the lab's own (``deployment_url``) is off: the preview would run unreviewed code where the lab
     session lives. ``sandbox_for(change)`` gives the sandbox of a change's services (the service builds it from the
-    lab's policy); ``proxy_port`` is the LLM proxy's, when it runs. Logs go to ``<log_dir>/slot-<i>/<service>.log``.
+    lab's policy); ``proxy_port`` is the LLM proxy's, when it runs; ``lab_upstream`` the lab's own key for the
+    assistants, if it has one. Logs go to ``<log_dir>/slot-<i>/<service>.log``.
     """
 
     def __init__(self, urls: Sequence[str], workspace: LabWorkspace, environments: Environments, *,
                  sandbox_for: Callable[[LabChange], PreviewSandbox], log_dir: str, bind: str = "127.0.0.1",
-                 proxy_port: Optional[int] = None, deployment_url: str = "",
+                 proxy_port: Optional[int] = None, lab_upstream: Optional[Upstream] = None, deployment_url: str = "",
                  clock: Callable[[], float] = time.time):
         self._workspace = workspace
         self._environments = environments
         self._sandbox_for = sandbox_for
         self._log_dir = log_dir
         self._proxy_port = proxy_port
+        self._lab_upstream = lab_upstream
         self._clock = clock
         self._lock = threading.Lock()
         self._detail = _bind_problem(bind)
@@ -750,6 +781,7 @@ class PreviewPool:
             previous = slot.supervisor
             # Another change: who could open the slot for the change before can no longer.
             slot.token = secrets.token_urlsafe(32)
+            self._forget_key_locked(slot)
             slot.change, slot.used_by, slot.started_at, slot.last_used_at = change, login, now, now
             slot.supervisor = None
             self._prepare_locked(slot, change, previous)
@@ -764,6 +796,31 @@ class PreviewPool:
                 return False
             current = self._slots[slot]
             return bool(token) and current.change is not None and hmac.compare_digest(token, current.token)
+
+    def upstream_for(self, agent_token: str) -> Optional[Upstream]:
+        """Where the LLM proxy sends a request made with ``agent_token``: the key given to that slot, else the
+        lab's; None when there is neither, or no slot in use has the token."""
+        with self._lock:
+            for slot in self._slots:
+                if agent_token and slot.change is not None and hmac.compare_digest(
+                        agent_token.encode(), slot.agent_token.encode()):
+                    return slot.assistant_key.upstream if slot.assistant_key else self._lab_upstream
+        return None
+
+    def set_assistant_key(self, slot: int, change_id: str, key: Optional[AssistantKey]) -> LabPreviewSlot:
+        """Run the assistant of ``slot`` on ``key`` (None: on the lab's, or none) and restart it.
+
+        ``KeyError`` for an unknown slot; :class:`PreviewUnavailableError` when it does not show ``change_id``.
+        """
+        with self._lock:
+            target = self._slot(slot)
+            if target.change is None or target.change.id != change_id:
+                raise PreviewUnavailableError(f"Slot {slot + 1} shows another change now: open Try it again.")
+            target.assistant_key = key
+            now = copy.copy(target)
+        if now.supervisor is not None and not now.agent_off:  # else its preparation starts the agent with the key
+            now.supervisor.replace(self._services_of(now)[-1])
+        return self._render(now)
 
     def touch(self, slot: int, login: str) -> None:
         """``login`` still uses ``slot``: it is not idle. ``KeyError`` for an unknown slot."""
@@ -840,9 +897,15 @@ class PreviewPool:
         return os.path.join(self._log_dir, f"slot-{index}")
 
     @staticmethod
-    def _clear_locked(slot: _Slot) -> None:
+    def _forget_key_locked(slot: _Slot) -> None:
+        """Drop the key a user gave the slot, and the token its assistant used."""
+        slot.assistant_key = None
+        slot.agent_token = secrets.token_urlsafe(32)
+
+    def _clear_locked(self, slot: _Slot) -> None:
         slot.generation += 1
         slot.token = secrets.token_urlsafe(32)
+        self._forget_key_locked(slot)
         slot.change = slot.used_by = slot.started_at = slot.last_used_at = slot.supervisor = None
         slot.step = slot.error = slot.agent_off = ""
 
@@ -860,6 +923,14 @@ class PreviewPool:
                 return False
             slot.step = step
             return True
+
+    def _services_of(self, slot: _Slot) -> tuple[PreviewService, ...]:
+        """The three services of ``slot`` (a copy) for its change and key, the modeling agent last."""
+        backend, frontend, agent = slot.ports
+        return default_services(self._workspace.change_repos(slot.change), public_url=slot.public_url,
+                                backend_port=backend, frontend_port=frontend, agent_port=agent,
+                                proxy_port=self._proxy_port, agent_token=slot.agent_token,
+                                agent_model=slot.assistant_key.model if slot.assistant_key else "")
 
     def _ensure_environments(self, slot: _Slot, generation: int, repos: Mapping[str, RepoSpec],
                              sandbox: PreviewSandbox, agent_off: str) -> bool:
@@ -893,9 +964,11 @@ class PreviewPool:
             if (not self._ensure_environments(slot, generation, repos, sandbox, agent_off)
                     or not self._set_step(slot, generation, "Starting the services")):
                 return
-            backend, frontend, agent = slot.ports
-            services = default_services(repos, public_url=slot.public_url, backend_port=backend,
-                                        frontend_port=frontend, agent_port=agent, proxy_port=self._proxy_port)
+            with self._lock:
+                if slot.generation != generation:
+                    return
+                started = copy.copy(slot)
+            services = self._services_of(started)
             if agent_off:
                 services = tuple(service for service in services if service.name != "modeling_agent")
             supervisor = PreviewSupervisor(services, log_dir=self._slot_log_dir(slot.index), sandbox=sandbox)
@@ -911,8 +984,11 @@ class PreviewPool:
             current = slot.generation == generation
             if current:
                 slot.supervisor, slot.step = supervisor, ""
+                now = copy.copy(slot)
         if not current:
             supervisor.stop()
+        elif now.assistant_key is not started.assistant_key and not agent_off:  # given while the services started
+            supervisor.replace(self._services_of(now)[-1])
 
     def _refresh(self, slot: _Slot, generation: int, change: LabChange, supervisor: PreviewSupervisor,
                  agent_off: str) -> None:
@@ -972,8 +1048,13 @@ class PreviewPool:
         change = slot.change
         entry = (f"{slot.public_url}{PREVIEW_ENTER_PATH}?token={slot.token}"
                  if enabled and slot.public_url and change is not None else None)
+        if slot.assistant_key is not None:
+            assistant_key = "user"
+        else:
+            assistant_key = "lab" if self._lab_upstream is not None else "none"
         return LabPreviewSlot(
-            entryUrl=entry,
+            entryUrl=entry, assistantKey=assistant_key,
+            assistantKeyLogin=slot.assistant_key.login if slot.assistant_key else None,
             enabled=enabled, url=slot.url if enabled else None, confined=confined, detail=detail,
             services=services, slot=slot.index, changeId=change.id if change else None,
             title=change.title if change else None, owner=change.owner if change else None, usedBy=slot.used_by,

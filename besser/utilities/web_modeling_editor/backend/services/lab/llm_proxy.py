@@ -1,11 +1,11 @@
 """The key-holding LLM proxy of the lab's preview.
 
 The preview's modeling agent runs model-written code in a sandbox, so it must be
-able to spend the preview's OpenAI key without being able to read it. It gets
-``OPENAI_BASE_URL=http://127.0.0.1:<port>/v1`` and :data:`PREVIEW_PROXY_PLACEHOLDER_KEY`;
-this proxy, served by the lab backend outside the sandbox, replaces the caller's
-``Authorization`` with the real key, forwards only :data:`PROXIED_PATHS` and caps
-the requests of each UTC day. It logs each request's path and status, never a
+able to spend the key given to its slot without being able to read it. It gets
+``OPENAI_BASE_URL=http://127.0.0.1:<port>/v1`` and its slot's random token as its key;
+this proxy, served by the lab backend outside the sandbox, replaces that token
+with the slot's key, forwards only :data:`PROXIED_PATHS` and caps the requests of
+each UTC day. It logs each request's path and status, never a
 header or a body.
 """
 
@@ -14,8 +14,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import AsyncIterator, Iterator
+from typing import AsyncIterator, Callable, Iterator, Optional
 
 import httpx
 import uvicorn
@@ -30,8 +31,8 @@ logger = logging.getLogger(__name__)
 #: The OpenAI endpoints the modeling agent calls (chat, responses, embeddings, voice input).
 PROXIED_PATHS = frozenset({"chat/completions", "responses", "embeddings", "audio/transcriptions"})
 
-#: The key the preview's agent is given; the proxy never checks or forwards it.
-PREVIEW_PROXY_PLACEHOLDER_KEY = "lab-preview-proxy"
+#: What the preview assistant answers until its slot has a key.
+NO_KEY_MESSAGE = "This preview's assistant has no API key yet: add yours in the change's Try it tab."
 
 #: Only the host may call the proxy: sandboxes reach it through pasta's ``-T <port>``.
 PROXY_HOST = "127.0.0.1"
@@ -52,6 +53,14 @@ _DROPPED_REQUEST_HEADERS = _HOP_BY_HOP | {"authorization", "host", "openai-organ
 
 #: Every method reaches the handler, so a path that is not proxied is a 404 whatever the method.
 _ANY_METHOD = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+@dataclass(frozen=True)
+class Upstream:
+    """The OpenAI-compatible endpoint a slot's requests go to, and the key they are sent with."""
+
+    base_url: str
+    api_key: SecretStr
 
 
 def _utc_day() -> str:
@@ -86,17 +95,17 @@ def _error(status: int, message: str, code: str) -> JSONResponse:
                         status_code=status)
 
 
-def create_llm_proxy_app(*, api_key: SecretStr, base_url: str, max_requests_per_day: int,
+def create_llm_proxy_app(*, upstream_for: Callable[[str], Optional[Upstream]], max_requests_per_day: int,
                          transport: httpx.AsyncBaseTransport | None = None) -> Starlette:
     """The proxy as an ASGI app: ``POST /v1/<path>`` for each of :data:`PROXIED_PATHS`.
 
-    Each request goes to ``<base_url>/<path>`` (query string kept) with
+    ``upstream_for`` gives the endpoint and key of the caller's token (None: the slot has no key, or the
+    token is no slot's; answered 401). Each request goes to ``<base_url>/<path>`` (query string kept) with
     ``Authorization: Bearer <api_key>`` in place of the caller's, and the response,
     status, headers and body, streams back as it arrives. Any other path or method
     answers 404; past ``max_requests_per_day`` requests in a UTC day, 429; an
     unreachable upstream, 502. ``transport`` replaces the network (tests).
     """
-    upstream_base = base_url.rstrip("/")
     cap = _DailyCap(max_requests_per_day)
 
     @contextlib.asynccontextmanager
@@ -115,14 +124,17 @@ def create_llm_proxy_app(*, api_key: SecretStr, base_url: str, max_requests_per_
         if path not in PROXIED_PATHS or request.method != "POST":
             return _error(404, f"The lab's preview proxy does not forward {request.method} /v1/{path}.",
                           "not_proxied")
+        target = upstream_for(request.headers.get("authorization", "").removeprefix("Bearer ").strip())
+        if target is None:
+            return _error(401, NO_KEY_MESSAGE, "no_key")
         if not cap.take():
             return _error(429, f"The lab's preview assistant reached its limit of {cap.limit} requests "
                                "today; it resets at 00:00 UTC.", "daily_limit")
         headers = [(name, value) for name, value in request.headers.items()
                    if name not in _DROPPED_REQUEST_HEADERS]
-        headers.append(("authorization", f"Bearer {api_key.get_secret_value()}"))
+        headers.append(("authorization", f"Bearer {target.api_key.get_secret_value()}"))
         client: httpx.AsyncClient = request.app.state.upstream
-        url = httpx.URL(f"{upstream_base}/{path}", query=request.url.query.encode())
+        url = httpx.URL(f"{target.base_url.rstrip('/')}/{path}", query=request.url.query.encode())
         outgoing = client.build_request("POST", url, headers=headers, content=request.stream())
         try:
             upstream = await client.send(outgoing, stream=True)

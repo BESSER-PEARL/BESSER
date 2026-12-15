@@ -782,6 +782,10 @@ its owner or an admin.
    * - ``POST /lab/preview/slot/touch``
      - ``LabTouchSlotRequest`` (``slot``)
      - 204: the user still uses the slot
+   * - ``POST /lab/preview/key``
+     - ``LabPreviewKeyRequest`` (``slot``, ``changeId``, optional ``llm``)
+     - ``LabPreviewSlot``: the slot's assistant runs on the user's key, held in
+       memory only; without ``llm`` the key is removed
    * - ``POST /lab/preview/restart``
      - ``LabPreviewRestartRequest`` (``slot``, optional ``service``)
      - ``LabPreviewView``
@@ -1630,7 +1634,7 @@ the table of :doc:`spec_driven_agent/lab`, "Configuration"):
 - Try it: ``BESSER_LAB_PREVIEW_ENABLED`` (off), ``BESSER_LAB_PREVIEW_URLS``
   (empty: one slot on localhost ports; a malformed origin stops the backend),
   ``BESSER_LAB_PREVIEW_BIND`` (``127.0.0.1``),
-  ``BESSER_LAB_PREVIEW_OPENAI_API_KEY`` (unset: no LLM proxy),
+  ``BESSER_LAB_PREVIEW_OPENAI_API_KEY`` (unset: users give their own),
   ``BESSER_LAB_PREVIEW_OPENAI_BASE_URL`` (``https://api.openai.com/v1``),
   ``BESSER_LAB_PREVIEW_LLM_PROXY_PORT`` (``9300``),
   ``BESSER_LAB_PREVIEW_LLM_MAX_REQUESTS_PER_DAY`` (``2000``).

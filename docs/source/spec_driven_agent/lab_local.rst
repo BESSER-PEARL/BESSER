@@ -116,8 +116,9 @@ the lab's editor frames only ``https:`` pages, so a change's **Try it** tab
 opens the preview (``http://localhost:8180``) in a new tab instead of showing
 it in the change view. The preview's state, restart and logs stay in the tab.
 
-Without ``BESSER_LAB_PREVIEW_OPENAI_API_KEY`` the preview assistant starts but
-has no model access (see :doc:`lab`, "Try it: the preview").
+The preview's assistant runs on the key you give it in the **Try it** tab, or on
+``BESSER_LAB_PREVIEW_OPENAI_API_KEY`` when it is set (see :doc:`lab`, "Try it:
+the preview").
 
 There is one slot, so a second change you try takes it over once the first
 has been idle for 10 minutes.

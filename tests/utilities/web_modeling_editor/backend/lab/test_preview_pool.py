@@ -8,6 +8,7 @@ import threading
 import time
 
 import pytest
+from pydantic import SecretStr
 
 from besser.spec_driven_agent.execution.sandbox import SandboxMounts
 from besser.spec_driven_agent.lab.contracts import (
@@ -20,8 +21,10 @@ from besser.spec_driven_agent.lab.contracts import (
 from besser.spec_driven_agent.lab.environments import LabEnvironmentError
 from besser.utilities.web_modeling_editor.backend.models.lab import LabPreviewService
 from besser.utilities.web_modeling_editor.backend.services.lab import preview
+from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import Upstream
 from besser.utilities.web_modeling_editor.backend.services.lab.preview import (
     SLOT_IDLE_TAKEOVER_SECONDS,
+    AssistantKey,
     PreviewFullError,
     PreviewPool,
     PreviewSandbox,
@@ -64,6 +67,10 @@ class FakeSupervisor:
         if name not in {service.name for service in self.services}:
             raise KeyError(name)
         self.restarted.append(name)
+
+    def replace(self, service):
+        self.services = [service if known.name == service.name else known for known in self.services]
+        self.restarted.append(service.name)
 
     def restart_changed(self):
         self.restarts += 1
@@ -134,13 +141,14 @@ def made(tmp_path):
     pools = []
 
     def make(urls=(), *, environments=None, deployment_url="", bind="127.0.0.1", proxy_port=None,
-             agent_runs=True):
+             agent_runs=True, lab_upstream=None):
         environments = environments or FakeEnvironments()
         clock = Clock()
         pool = PreviewPool(list(urls), FakeWorkspace(tmp_path, agent_runs=agent_runs), environments,
                            sandbox_for=lambda change: PreviewSandbox(
                                root=os.path.join(str(tmp_path), "changes", change.id), mounts=SandboxMounts()),
                            log_dir=str(tmp_path / "preview-logs"), bind=bind, proxy_port=proxy_port,
+                           lab_upstream=lab_upstream,
                            deployment_url=deployment_url, clock=clock)
         pools.append(pool)
         return pool, environments, clock
@@ -464,3 +472,81 @@ def test_a_slot_whose_agent_has_no_entry_point_runs_the_editor_and_backend_and_s
     pool.release(A.id)
     assert [service.state for service in pool.view().slots[0].services] == ["stopped"] * 3
     assert pool.view().slots[0].services[2].detail == "no change shown"
+
+
+# -- The assistant's key -----------------------------------------------------------------------------------------
+
+
+ANAS_KEY = AssistantKey("ana", Upstream("https://gateway.test/v1", SecretStr("sk-ana")), model="eu.claude")
+
+
+def _agent_of(supervisor):
+    (agent,) = [service for service in supervisor.services if service.name == "modeling_agent"]
+    return agent
+
+
+def test_a_users_key_serves_only_the_slot_it_was_given_to_until_the_slot_shows_another_change(made):
+    pool, _, clock = made(TWO_SLOTS, proxy_port=9300)
+    assert pool.take(A, "ana").assistantKey == "none"
+    pool.take(B, "ben")
+    _wait_for(_ready(pool, 0), "slot 0")
+    _wait_for(_ready(pool, 1), "slot 1")
+    supervisor = _supervisor_of(A)
+    token, others = (_agent_of(_supervisor_of(change)).env["OPENAI_API_KEY"] for change in (A, B))
+    assert pool.upstream_for(token) is None
+
+    shown = pool.set_assistant_key(0, A.id, ANAS_KEY)
+
+    assert (shown.assistantKey, shown.assistantKeyLogin) == ("user", "ana")
+    assert supervisor.restarted == ["modeling_agent"]
+    agent = _agent_of(supervisor)
+    assert agent.env["BESSER_AGENT_MODEL_CLASSIFIER"] == "eu.claude"
+    assert pool.upstream_for(token) == ANAS_KEY.upstream
+    assert pool.upstream_for(others) is None and pool.upstream_for("") is None
+    # The change's code never receives the key: not in its environment, not in the file it reads.
+    assert "sk-ana" not in repr(supervisor.services)
+
+    clock.now += SLOT_IDLE_TAKEOVER_SECONDS
+    pool.touch(1, "ben")
+    assert pool.take(C, "cy").slot == 0
+    _wait_for(_ready(pool, 0), "slot 0 again")
+    assert pool.view().slots[0].assistantKey == "none"
+    assert pool.upstream_for(token) is None
+    assert pool.upstream_for(_agent_of(_supervisor_of(C)).env["OPENAI_API_KEY"]) is None
+
+
+def test_a_removed_key_falls_back_to_the_labs(made):
+    labs = Upstream("https://api.openai.test/v1", SecretStr("sk-lab"))
+    pool, _, _ = made(proxy_port=9300, lab_upstream=labs)
+    assert pool.take(A, "ana").assistantKey == "lab"
+    _wait_for(_ready(pool, 0), "the slot")
+    token = _agent_of(FakeSupervisor.made[0]).env["OPENAI_API_KEY"]
+
+    pool.set_assistant_key(0, A.id, ANAS_KEY)
+    shown = pool.set_assistant_key(0, A.id, None)
+
+    assert (shown.assistantKey, shown.assistantKeyLogin) == ("lab", None)
+    assert pool.upstream_for(token) == labs
+    assert "BESSER_AGENT_MODEL_CLASSIFIER" not in _agent_of(FakeSupervisor.made[0]).env
+
+
+def test_a_key_given_while_the_slot_is_prepared_reaches_its_agent(made):
+    environments = FakeEnvironments()
+    environments.gate = threading.Event()
+    pool, _, _ = made(environments=environments, proxy_port=9300)
+    pool.take(A, "ana")
+
+    assert pool.set_assistant_key(0, A.id, ANAS_KEY).assistantKey == "user"
+    environments.gate.set()
+    _wait_for(_ready(pool, 0), "the slot")
+
+    assert _agent_of(FakeSupervisor.made[0]).env["BESSER_AGENT_MODEL_VISION"] == "eu.claude"
+
+
+def test_a_key_for_a_change_the_slot_no_longer_shows_is_refused(made):
+    pool, _, _ = made(proxy_port=9300)
+    pool.take(A, "ana")
+
+    with pytest.raises(PreviewUnavailableError, match="another change"):
+        pool.set_assistant_key(0, B.id, ANAS_KEY)
+    assert pool.view().slots[0].assistantKey == "none"

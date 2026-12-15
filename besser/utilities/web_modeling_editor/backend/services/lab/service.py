@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence
 from pydantic import BaseModel, ValidationError
 
 import besser
+from besser.llm.catalog import load_model_catalog
 from besser.spec_driven_agent.execution.sandbox import SANDBOX_POLICY_ENV, sandbox_supported_platform
 from besser.spec_driven_agent.lab.contracts import (
     LAB_CACHE_DIRNAME,
@@ -69,6 +70,7 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabHomeResponse,
     LabIssue,
     LabLimitsView,
+    LabLlmKey,
     LabMemoryInfo,
     LabMemoryResponse,
     LabNote,
@@ -102,8 +104,13 @@ from besser.utilities.web_modeling_editor.backend.services.lab.audit import (
     append_json_line,
     read_json_lines,
 )
-from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import create_llm_proxy_app, serve_llm_proxy
+from besser.utilities.web_modeling_editor.backend.services.lab.llm_proxy import (
+    Upstream,
+    create_llm_proxy_app,
+    serve_llm_proxy,
+)
 from besser.utilities.web_modeling_editor.backend.services.lab.preview import (
+    AssistantKey,
     PreviewFullError,
     PreviewPool,
     PreviewSandbox,
@@ -125,6 +132,8 @@ REFUSAL_STATUS = {
 }
 #: The list of changes shows this many closed changes, newest first; older ones are in the audit log.
 CLOSED_CHANGES_LISTED = 10
+#: Where a user's OpenAI key is used; the lab's own preview key may have another endpoint (its setting).
+_OPENAI_BASE_URL = "https://api.openai.com/v1"
 _PEARL_OWNER = "besser-pearl"
 _RUNS_FILENAME = "runs.jsonl"
 _LAST_RUN_FILENAME = "last_run.json"
@@ -227,10 +236,9 @@ def lab_hidden_paths(settings: BackendSettings, workspace: LabWorkspace) -> list
     return hidden
 
 
-async def run_preview_llm_proxy(settings: BackendSettings) -> None:
+async def run_preview_llm_proxy(settings: BackendSettings, preview: PreviewPool) -> None:
     """Serve the preview's LLM proxy until cancelled (a lifespan task); a port that cannot be bound is logged."""
-    app = create_llm_proxy_app(api_key=settings.lab_preview_openai_api_key,
-                               base_url=settings.lab_preview_openai_base_url,
+    app = create_llm_proxy_app(upstream_for=preview.upstream_for,
                                max_requests_per_day=settings.lab_preview_llm_max_requests_per_day)
     try:
         await serve_llm_proxy(app, settings.lab_preview_llm_proxy_port)
@@ -626,6 +634,25 @@ class LabService:
             raise LabRefusal("state", str(exc)) from None
         self._audit(user.login, "preview_slot_taken", change_id=change_id, detail=f"slot {slot.slot + 1}")
         return slot
+
+    def set_preview_key(self, user: LabUser, slot: int, change_id: str, llm: Optional[LabLlmKey]) -> LabPreviewSlot:
+        """Run the assistant of the preview in ``slot`` on ``user``'s key (None: take the slot's key away).
+
+        The key stays in the server's memory, outside the sandbox, until the slot shows another change.
+
+        Raises:
+            LabRefusal: ``not_found`` for an unknown slot; ``state`` for a provider the modeling agent cannot be
+                pointed at, or when the preview is off or the slot shows another change.
+        """
+        key = None if llm is None else _assistant_key(user.login, llm)
+        with self._unknown_slot(slot):
+            try:
+                shown = self._pool().set_assistant_key(slot, change_id, key)
+            except PreviewUnavailableError as exc:
+                raise LabRefusal("state", str(exc)) from None
+        logger.info("BESSER Lab: @%s %s the assistant key of preview slot %d", user.login,
+                    f"gave a {llm.provider} key as" if llm else "removed", slot + 1)
+        return shown
 
     def touch_preview_slot(self, user: LabUser, slot: int) -> None:
         """``user`` still uses ``slot``. Raises :class:`LabRefusal` ``not_found`` or ``state`` (preview off)."""
@@ -1107,6 +1134,20 @@ def _cost(records: list[LabRunRecord]) -> LabChangeCost:
                          elapsedSeconds=round(sum(record.elapsedSeconds for record in records), 3), runs=len(records))
 
 
+def _assistant_key(login: str, llm: LabLlmKey) -> AssistantKey:
+    """``llm`` as the preview's assistant uses it: an OpenAI key with the agent's own models, or a key of a gateway
+    of the server's catalog with one model for every tier. Raises :class:`LabRefusal` ``state`` for the others."""
+    if llm.provider == "openai" and not llm.base_url:
+        return AssistantKey(login, Upstream(_OPENAI_BASE_URL, llm.api_key))
+    catalog = load_model_catalog()
+    base_url = catalog.base_url(llm.provider)
+    model = llm.llm_model or catalog.default_model(llm.provider)
+    if not base_url or not model:
+        raise LabRefusal("state", "The preview's assistant runs on an OpenAI key or a PIA key. Choose one of them "
+                                  "as your key, then try again.")
+    return AssistantKey(login, Upstream(base_url, llm.api_key), model=model)
+
+
 def _ranking(changes: Sequence[LabChange]) -> list[LabContributor]:
     """Each owner's changes, counted: most merged first, then most pull requests, most changes, then by login."""
     rows: dict[str, LabContributor] = {}
@@ -1244,8 +1285,10 @@ def create_lab_service(settings: BackendSettings) -> Optional[LabService]:
         preview = PreviewPool(settings.lab_preview_urls, workspace, environments, sandbox_for=sandbox_for,
                               log_dir=os.path.join(workspace.state_dir, "preview-logs"),
                               bind=settings.lab_preview_bind,
-                              proxy_port=(settings.lab_preview_llm_proxy_port
-                                          if settings.lab_preview_openai_api_key.get_secret_value() else None),
+                              proxy_port=settings.lab_preview_llm_proxy_port,
+                              lab_upstream=(Upstream(settings.lab_preview_openai_base_url,
+                                                     settings.lab_preview_openai_api_key)
+                                            if settings.lab_preview_openai_api_key.get_secret_value() else None),
                               deployment_url=settings.deployment_url)
     service = LabService(workspace, settings=settings, environments=environments, sandbox_policy=policy,
                          preview=preview, audit=audit, budget=budget,

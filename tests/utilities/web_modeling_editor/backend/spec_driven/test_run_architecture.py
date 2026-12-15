@@ -146,6 +146,27 @@ def test_the_users_own_diagram_is_left_alone_and_the_planned_one_is_updated(monk
     assert backend["position"] == {"x": 777, "y": 55}, "where the user put it"
 
 
+def test_a_plan_that_does_not_fit_the_edited_diagram_becomes_a_new_one(monkeypatch):
+    """The user gave two components one name: that diagram stays, and the plan is not reported as failed."""
+    _, _, _, first = _run(monkeypatch, planArchitecture=True)
+    planned = _get(first["architecture"]["url"]).json()["diagram"]
+    twin = copy.deepcopy(next(n for n in planned["model"]["nodes"] if n["data"]["name"] == "Stripe"))
+    twin["id"] = "twin"
+    planned["model"]["nodes"].append(twin)
+    mail = {"add_components": [{"name": "Mailgun", "kind": "external_service"}], "add_connections": [],
+            "remove_components": []}
+    _, _, _, done = _run(monkeypatch, answer=mail, planArchitecture=True, component_diagrams=[planned])
+    assert done["architecture"]["status"] == "planned"
+    assert done["architecture"]["diagramId"] != planned["id"] and done["architecture"]["replaces"] is None
+
+
+@pytest.mark.parametrize("record", [{}, {"plan": 3, "status": "planned"}, {"plan": {"components": [1]}, "status": "planned"}])
+def test_a_damaged_record_cannot_break_packaging(record):
+    runner = SmartGenerationRunner(_build_request(planArchitecture=True), runtime=current_runtime())
+    event, diagram = runner._planned_architecture(record)
+    assert event.status == "failed" and diagram is None
+
+
 def test_a_planned_diagram_that_does_not_convert_is_not_touched(monkeypatch):
     broken = {"id": "p1", "title": "Planned architecture", "plannedBy": "x", "model": {
         "nodes": [{"id": "a", "type": "component", "position": {"x": 0, "y": 0}, "data": {"name": 3}}], "edges": []}}

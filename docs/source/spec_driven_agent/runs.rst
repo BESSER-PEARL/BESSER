@@ -556,7 +556,9 @@ the code matches the plan: the diagram shows what was planned, not what was buil
 a provided and a required interface where the connection names one ("REST API"), else a
 dependency, and a «uses» edge from an agent to its model or database. The ``done`` event's
 ``architecture`` says where to fetch it, and the diagram carries ``plannedBy``, the public id of
-the run. The GitHub push does not add it: it is pushed with the project once the project holds it.
+the run. The GitHub push does not add it: it is saved with the project's model once the
+project holds it. A push of an edit that changed the class model writes the project as the run
+received it, without a diagram planned by that same run.
 
 **Edits.** A modify run starts from the project's diagram that carries ``plannedBy`` (the last
 one when there are several), with the changes the user made to it, else from the plan in the

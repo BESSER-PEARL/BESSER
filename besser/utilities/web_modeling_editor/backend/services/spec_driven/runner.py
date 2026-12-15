@@ -3909,20 +3909,26 @@ class SmartGenerationRunner:
         diagram to keep for the editor. Never raises: a plan that gives no valid diagram reads as failed."""
         if record is None:
             return None, None
-        plan = record["plan"]
-        if plan is None:
-            return PlannedArchitecture(status="failed"), None
-        names = [component["name"] for component in plan["components"]]
-        if record["status"] == "unchanged":
-            return PlannedArchitecture(status="unchanged", components=names), None
         try:
+            plan = record["plan"]
+            if plan is None:
+                return PlannedArchitecture(status="failed"), None
+            names = [component["name"] for component in plan["components"]]
+            if record["status"] == "unchanged":
+                return PlannedArchitecture(status="unchanged", components=names), None
             held, current = self._planned_diagram_in_project()
-            model = component_object_to_json(component_model(plan, current))
-            title = held.title if held is not None else DIAGRAM_TITLE
-            process_component_diagram({"title": title, "model": model})  # the editor sends it back this way
+            try:
+                model = self._planned_component_json(plan, current)
+            except Exception:
+                if held is None:
+                    raise
+                logger.warning("Run %s: the plan does not fit the project's planned diagram; handing over a new one",
+                               self.run_id, exc_info=True)
+                held, model = None, self._planned_component_json(plan, None)
             diagram, _findings = redact_data({
                 "id": held.id if held is not None else str(uuid.uuid4()),
-                "title": title, "model": model, "plannedBy": self.public_run_id,
+                "title": held.title if held is not None else DIAGRAM_TITLE,
+                "model": model, "plannedBy": self.public_run_id,
             }, self._secrets())
         except Exception:
             logger.warning("Run %s: the planned architecture gives no valid Component diagram",
@@ -3934,6 +3940,13 @@ class SmartGenerationRunner:
             diagramId=diagram["id"], plannedBy=self.public_run_id,
             replaces=held.plannedBy if held is not None else None,
         ), diagram
+
+    @staticmethod
+    def _planned_component_json(plan: dict, current: Optional[Any]) -> dict:
+        """``plan`` as editor JSON, applied to ``current`` when given; raises unless it reads back."""
+        model = component_object_to_json(component_model(plan, current))
+        process_component_diagram({"title": DIAGRAM_TITLE, "model": model})
+        return model
 
     def _source_project_export_dict(self) -> Optional[dict]:
         """JSON-safe dict of the request's project, for modify() model-sync.

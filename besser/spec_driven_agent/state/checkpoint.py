@@ -484,12 +484,17 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
                 [r for r in data["requirements"] if isinstance(r, dict)]
                 if isinstance(data.get("requirements"), list) else None),
             routed_stack=data.get("routed_stack") if isinstance(data.get("routed_stack"), str) else None,
-            architecture=data.get("architecture") if isinstance(data.get("architecture"), dict) else None,
+            architecture=_planned_architecture(data.get("architecture")),
             dependencies_removed=data.get("dependencies_removed") is True,
         )
     except (KeyError, ValueError, TypeError) as exc:
         logger.warning("Checkpoint at %s has unexpected shape: %s", path, exc)
         return None
+
+
+def _planned_architecture(value: Any) -> dict | None:
+    """The saved architecture record, or None when a field its readers index is missing."""
+    return value if isinstance(value, dict) and {"status", "plan", "to_build"} <= value.keys() else None
 
 
 def mark_dependencies_removed(output_dir: str) -> bool:

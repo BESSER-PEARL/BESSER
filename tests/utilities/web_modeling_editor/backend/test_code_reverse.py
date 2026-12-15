@@ -592,6 +592,30 @@ def test_sqlalchemy_typed_columns_without_mapped_column_are_read(tmp_path):
     assert _attrs(model, "ServiceRecord") == {"id": ("int", True, 1), "cost_eur": ("float", False, 1)}
 
 
+def test_a_composite_primary_key_becomes_external_ids(tmp_path):
+    """A class has one id: a second one is refused, which would make the whole import fail."""
+    root = _repo(tmp_path, {"sensors/models.py": '''
+        from sqlalchemy import DateTime, Float, String
+        from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+        class Base(DeclarativeBase):
+            pass
+
+        class Reading(Base):
+            __tablename__ = "reading"
+            sensor_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+            taken_at: Mapped[DateTime] = mapped_column(DateTime, primary_key=True)
+            value: Mapped[float] = mapped_column(Float)
+        '''})
+
+    _analysis, model = analyze_repository(root)
+
+    reading = next(c for c in model.get_classes() if c.name == "Reading")
+    assert {a.name: (a.is_id, a.is_external_id) for a in reading.attributes} == {
+        "sensor_id": (False, True), "taken_at": (False, True), "value": (False, False)}
+    assert model.validate(raise_exception=False)["errors"] == []
+
+
 def test_the_stack_is_listed_in_the_same_order_on_every_filesystem(tmp_path, monkeypatch):
     """CI on Linux listed ``web/`` before ``app/`` and read the stack as React, FastAPI:
     os.walk returns folders in the filesystem's order, which only Windows sorts."""

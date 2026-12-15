@@ -1,5 +1,8 @@
+from functools import lru_cache
 import logging
 import os
+
+from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
@@ -7,6 +10,16 @@ from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _template_environment() -> Environment:
+    """Reuse compiled templates. Keep all model-specific data in render arguments."""
+    templates_path = os.path.join(os.path.dirname(
+        os.path.abspath(__file__)), "templates")
+    env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
+    env.globals["sort_by_timestamp"] = sort_by_timestamp
+    return env
 
 
 class JavaGenerator(GeneratorInterface):
@@ -18,11 +31,7 @@ class JavaGenerator(GeneratorInterface):
         self.package_name = package_name
 
     def generate(self):
-        templates_path = os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), "templates")
-        env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
-        env.globals["sort_by_timestamp"] = sort_by_timestamp
-
+        env = _template_environment()
         package_name = self.package_name
 
         for enum_obj in self.model.get_enumerations():

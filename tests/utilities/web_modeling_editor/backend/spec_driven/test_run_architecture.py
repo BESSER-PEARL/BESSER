@@ -16,6 +16,10 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_component_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import (
+    DurableRunManager,
+    SqliteRunEventStore,
+)
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import SmartGenerationRunner
 from tests.utilities.web_modeling_editor.backend._runtime import current_runtime
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_done_verdict import _cleanup
@@ -98,6 +102,92 @@ def test_done_announces_a_diagram_that_reads_back_as_a_component_model(monkeypat
 
     _forget_in_memory(runner.run_id)
     assert _get(planned["url"]).json()["diagram"] == diagram, "another process serves the kept copy"
+
+
+def _early(frames):
+    return [f for f in frames if f["event"] == "architecture"]
+
+
+def test_the_diagram_is_sent_as_soon_as_it_is_planned(monkeypatch):
+    runner, _, frames, done = _run(monkeypatch, planArchitecture=True)
+    [early] = _early(frames)
+    names = [f["event"] for f in frames]
+    assert names.index("architecture") < names.index("tool_call") < names.index("done")
+    assert early["plan"] == {**done["architecture"], "url": None}, "nothing to fetch before the run is packaged"
+    assert early["diagram"] == _get(done["architecture"]["url"]).json()["diagram"], "the run ends with the same diagram"
+    assert _names(early["diagram"]) == {"FastAPI backend", "Database", "Stripe"}
+
+
+def test_a_failed_plan_is_said_at_once_and_no_option_sends_nothing(monkeypatch):
+    _, _, frames, _ = _run(monkeypatch, answer={"add_components": 3}, planArchitecture=True)
+    [early] = _early(frames)
+    assert (early["plan"]["status"], early["diagram"]) == ("failed", None)
+    _, _, frames, _ = _run(monkeypatch)
+    assert _early(frames) == []
+
+
+def test_a_run_that_fails_after_planning_has_sent_its_diagram(monkeypatch):
+    class _Dies(runner_module.LLMOrchestrator):
+        def _run_phase2(self, *args, **kwargs):
+            raise RuntimeError("the worker broke")
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Dies)
+    client = _PlanningClient(STRIPE)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: client)
+    body = _build_request(target_generator_override="generate_fastapi_backend", planArchitecture=True)
+    frames = [_parse(f) for f in asyncio.run(_collect_frames(SmartGenerationRunner(body, runtime=current_runtime())))]
+    [early] = _early(frames)
+    assert _names(early["diagram"]) == {"FastAPI backend", "Database", "Stripe"}
+
+
+def test_a_client_that_reconnects_gets_the_diagram_again(monkeypatch, tmp_path):
+    """The real runner feeding the durable event log the worker keeps, read by a client from the start."""
+    client = _PlanningClient(STRIPE)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: client)
+    body = _build_request(target_generator_override="generate_fastapi_backend", planArchitecture=True)
+    runner = SmartGenerationRunner(body, runtime=current_runtime())
+    store = SqliteRunEventStore(tmp_path / "runs.sqlite3")
+
+    async def go():
+        manager = DurableRunManager(store)
+        await manager.start(runner.run_id, runner.generate_and_stream())
+        await manager.wait(runner.run_id)
+        return [[_parse(frame) async for frame in manager.subscribe(runner.run_id, after_sequence=0) if b"data:" in frame]
+                for _ in range(2)]
+
+    try:
+        first, again = asyncio.run(go())
+    finally:
+        store.close()
+    assert _early(first) == _early(again)
+    [early] = _early(again)
+    assert _names(early["diagram"]) == {"FastAPI backend", "Database", "Stripe"}
+
+
+def test_a_resume_that_holds_this_runs_own_diagram_does_not_offer_to_update_it():
+    plan = {"components": [{"name": "API", "kind": "backend"}], "connections": []}
+    record = {"status": "planned", "plan": plan, "to_build": []}
+    runner = SmartGenerationRunner(_build_request(planArchitecture=True), runtime=current_runtime(), run_id="a" * 32)
+    _, diagram = runner._planned_architecture(record)
+    body = _build_request(planArchitecture=True)
+    body.project.diagrams["ComponentDiagram"] = [DiagramInput(**diagram)]
+    resumed = SmartGenerationRunner(body, runtime=current_runtime(), run_id="a" * 32)
+    event, _ = resumed._planned_architecture(record)
+    assert (event.status, event.diagramId, event.replaces) == ("planned", diagram["id"], None)
+
+
+def test_a_resumed_run_names_the_same_diagram():
+    """The editor added it during the interrupted attempt: a new id would add it again."""
+    plan = {"components": [{"name": "API", "kind": "backend"}], "connections": []}
+    record = {"status": "planned", "plan": plan, "to_build": []}
+    ids = set()
+    for _ in range(2):
+        runner = SmartGenerationRunner(_build_request(planArchitecture=True), runtime=current_runtime(), run_id="a" * 32)
+        event, diagram = runner._planned_architecture(record)
+        ids |= {event.diagramId, diagram["id"]}
+    assert len(ids) == 1
+    other = SmartGenerationRunner(_build_request(planArchitecture=True), runtime=current_runtime(), run_id="b" * 32)
+    assert other._planned_architecture(record)[0].diagramId not in ids
 
 
 def test_a_bad_plan_is_said_and_the_run_still_delivers(monkeypatch):

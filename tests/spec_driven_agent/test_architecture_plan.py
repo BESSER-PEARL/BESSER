@@ -151,9 +151,51 @@ def test_a_resume_keeps_the_plan_without_asking_again(tmp_path):
     again = PlanningAgent(tmp_path, REDIS)
     client, fake = client_for(again)
     second = again.orchestrator = orchestrator_for(client)
+    handed = []
+    second.on_architecture = handed.append
     second.resume(REQUEST)
+    assert handed == [first.run_outcome().architecture], "the interrupted attempt's events are dropped"
     assert not fake.of("architecture")
     assert second.run_outcome().architecture == first.run_outcome().architecture
+
+
+# -- handed over while the run goes on ------------------------------------
+
+def test_the_plan_is_handed_over_before_the_agent_writes_code(tmp_path):
+    handed, agents = [], []
+
+    def on_architecture(record):
+        handed.append((record["status"], [r.kind for r in agents[0].requests]))
+
+    agent = PlanningAgent(tmp_path, REDIS)
+    client, fake = claude_run_client(MODEL_ID, agent, with_thinking=False)
+    agent.transport = fake
+    agents.append(fake)
+    agent.orchestrator = LLMOrchestrator(
+        llm_client=client, domain_model=shelf_model(), output_dir=str(tmp_path), use_streaming=False,
+        enable_requirements_ledger=False, plan_architecture=True, on_architecture=on_architecture)
+    agent.orchestrator.run(REQUEST)
+    [(status, kinds)] = handed
+    assert status == "planned"
+    assert kinds[-1] == "architecture" and "phase2" not in kinds
+
+
+def test_a_failed_plan_is_handed_over_too_and_a_raising_callback_changes_nothing(tmp_path):
+    handed = []
+
+    def on_architecture(record):
+        handed.append(record["status"])
+        raise RuntimeError("the editor is gone")
+
+    orchestrator, _, _ = _run(tmp_path, None, plan_architecture=True, on_architecture=on_architecture)
+    assert handed == ["failed"]
+    assert orchestrator.run_outcome().phase3_seconds is not None
+
+
+def test_without_the_option_nothing_is_handed_over(tmp_path):
+    handed = []
+    _run(tmp_path, on_architecture=handed.append)
+    assert handed == []
 
 
 # -- an edit run ----------------------------------------------------------

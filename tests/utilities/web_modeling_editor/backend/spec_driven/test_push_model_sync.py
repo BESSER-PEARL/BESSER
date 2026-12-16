@@ -175,6 +175,45 @@ def test_push_prefers_updated_project_export(monkeypatch):
     assert r.json()["project_export"]["name"] == "UPDATED_PROJECT"
 
 
+def _component(diagram_id: str, name: str, planned_by: str | None = None) -> dict:
+    return {"id": diagram_id, "title": diagram_id, **({"plannedBy": planned_by} if planned_by else {}), "model": {
+        "type": "ComponentDiagram", "version": "4.0.0", "edges": [],
+        "nodes": [{"id": f"n-{name}", "type": "component", "position": {"x": 0, "y": 0}, "data": {"name": name}}]}}
+
+
+def _pushed_components(monkeypatch, *, run: list, editor: list) -> list[tuple]:
+    """Push a run whose model sync changed the class model; the Component diagrams that reach the repository."""
+    run_id = "e" * 32
+    updated, sent = _export("UPDATED_PROJECT"), _export("REQUEST_PROJECT")
+    updated["diagrams"]["ComponentDiagram"] = run
+    if editor:  # the editor's export leaves out a diagram type with no content
+        sent["diagrams"]["ComponentDiagram"] = editor
+    _seed_run(run_id, updated_export=updated)
+    fake = _CapturingGitHubService()
+    _install(monkeypatch, fake)
+    response = _post({"run_id": run_id, "projectExport": sent, "deploy_config": {"repo_name": "my-generated-app"}},
+                     headers={"X-GitHub-Session": "sess"})
+    assert response.status_code == 200
+    assert fake.pushed_diagrams_json["name"] == "UPDATED_PROJECT", "the class model is still the run's"
+    return [(d["id"], d["model"]["nodes"][0]["data"]["name"])
+            for d in fake.pushed_diagrams_json["diagrams"].get("ComponentDiagram", [])]
+
+
+def test_push_after_model_sync_keeps_the_architecture_planned_during_the_run(monkeypatch):
+    """The editor holds it by now; the run's export is the project as it was before."""
+    mine = _component("mine", "Mine")
+    assert _pushed_components(monkeypatch, run=[mine], editor=[mine, _component("plan", "Edited since", "run-1")]) == [
+        ("mine", "Mine"), ("plan", "Edited since")]
+    # Deleted by the user while the run went on.
+    assert _pushed_components(monkeypatch, run=[mine, _component("plan", "Old", "run-0")], editor=[mine]) == [("mine", "Mine")]
+    assert _pushed_components(monkeypatch, run=[_component("plan", "Old", "run-0")], editor=[]) == []
+
+
+def test_push_after_model_sync_without_a_planned_diagram_writes_the_runs_export(monkeypatch):
+    assert _pushed_components(monkeypatch, run=[_component("mine", "As sent")],
+                              editor=[_component("mine", "Edited")]) == [("mine", "As sent")]
+
+
 def test_push_from_a_process_that_did_not_run_it_writes_the_synced_export(monkeypatch, tmp_path):
     """The worker runs the edit and the backend serves the push: the backend
     finds the run on disk, and must still write and return the synced model."""

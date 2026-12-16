@@ -512,10 +512,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # from ``architecture``, the plan the project's diagram already shows.
         plan_architecture: bool = False,
         architecture: dict | None = None,
+        # Given this run's plan record (``_architecture``) as soon as it is settled, and again by a resume.
+        on_architecture: Callable[[dict], None] | None = None,
     ):
         self.client = llm_client
         self.plan_architecture = plan_architecture
         self._project_architecture = architecture
+        self.on_architecture = on_architecture
         # The seed recipe's plan (modify runs), for a project that does not hold the diagram.
         self._seed_architecture: dict | None = None
         # This run's: ``{"status": "planned" | "unchanged" | "failed", "plan", "to_build"}``; None when the option is off.
@@ -1346,6 +1349,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             resume_phase=checkpoint.phase,
             saved_at=checkpoint.saved_at,
         )
+        self._report_architecture()  # the events of the interrupted attempt are gone
 
         # -- Budget: same rule as the run being resumed (``_generator_used``
         # was just restored from the checkpoint above). Resuming is the
@@ -2255,6 +2259,20 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         if not self.plan_architecture:
             return
+        self._settle_architecture(instructions)
+        self._report_architecture()
+
+    def _report_architecture(self) -> None:
+        """Hand the plan to ``on_architecture``, so the user can look at it while the run goes on."""
+        if self.on_architecture is None or self._architecture is None:
+            return
+        try:
+            self.on_architecture(self._architecture)
+        except Exception:
+            logger.warning("on_architecture callback raised; continuing", exc_info=True)
+
+    def _settle_architecture(self, instructions: str) -> None:
+        """Set ``self._architecture``: the plan, or ``failed``."""
         self._architecture = {"status": "failed", "plan": None, "to_build": []}
         if stop := self._budget_stop_reason():
             logger.warning("Architecture planning skipped: %s", stop)

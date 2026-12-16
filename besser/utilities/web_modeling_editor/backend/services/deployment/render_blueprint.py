@@ -54,7 +54,16 @@ class AppLayout:
 
 
 class LayoutRefused(ValueError):
-    """The repo holds no app BESSER can deploy; ``str()`` is the reason for the user."""
+    """The repo holds no app BESSER can deploy; ``str()`` is the reason for the user, worded for Go live.
+
+    ``reason`` names the case and ``detail`` its variable part (the paths, or
+    the kind of app), so another deploy target can word the refusal its own way.
+    """
+
+    def __init__(self, message: str, reason: str, detail: str = ""):
+        super().__init__(message)
+        self.reason = reason
+        self.detail = detail
 
 
 def fit_service_name(readable: str, stable_key: str) -> str:
@@ -113,43 +122,51 @@ def detect_layout(root: str) -> AppLayout:
             agent_dirs.append(current)
 
     if not backends and unpinned:
+        main_api = _rel(root, os.path.join(unpinned[0], "main_api.py"))
         raise LayoutRefused(
-            f"{_rel(root, os.path.join(unpinned[0], 'main_api.py'))} has no requirements.txt beside it, "
-            "so Render cannot install the backend. Ask the agent to add one."
+            f"{main_api} has no requirements.txt beside it, "
+            "so Render cannot install the backend. Ask the agent to add one.",
+            "no_requirements", main_api,
         )
     if not backends:
         markers = [f for _c, files, _d in _walk_dirs(root) for f in files if f in ("manage.py", "pubspec.yaml")]
         if markers:
+            kind = "Django" if "manage.py" in markers else "Flutter"
             raise LayoutRefused(
-                "Go live supports apps with a FastAPI backend for now; this repository holds a "
-                f"{'Django' if 'manage.py' in markers else 'Flutter'} app."
+                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app.",
+                "not_fastapi", kind,
             )
         raise LayoutRefused(
             "No FastAPI backend found (a main_api.py next to a requirements.txt). "
-            "Build the app with the Spec-Driven Agent first, then save it to GitHub."
+            "Build the app with the Spec-Driven Agent first, then save it to GitHub.",
+            "no_backend",
         )
     if len(backends) > 1:
+        found = ", ".join(_rel(root, b) for b in backends)
         raise LayoutRefused(
-            "This repository holds more than one backend ("
-            + ", ".join(_rel(root, b) for b in backends) + "), so it is unclear which one to deploy."
+            f"This repository holds more than one backend ({found}), so it is unclear which one to deploy.",
+            "several_backends", found,
         )
     if len(frontends) > 1:
+        found = ", ".join(_rel(root, f) for f in frontends)
         raise LayoutRefused(
-            "This repository holds more than one frontend ("
-            + ", ".join(_rel(root, f) for f in frontends) + "), so it is unclear which one to deploy."
+            f"This repository holds more than one frontend ({found}), so it is unclear which one to deploy.",
+            "several_frontends", found,
         )
     if agent_dirs:
         raise LayoutRefused(
             "Apps with built-in agents cannot go live from their repository yet. "
-            "Use the classic deploy for now, which rebuilds the app from the diagrams."
+            "Use the classic deploy for now, which rebuilds the app from the diagrams.",
+            "agents",
         )
 
     backend = backends[0]
     app_match = _FASTAPI_APP_RE.search(_read(os.path.join(backend, "main_api.py")))
     if not app_match:
+        main_api = _rel(root, os.path.join(backend, "main_api.py"))
         raise LayoutRefused(
-            f"{_rel(root, os.path.join(backend, 'main_api.py'))} does not create a FastAPI app, "
-            "so there is nothing for Render to start."
+            f"{main_api} does not create a FastAPI app, so there is nothing for Render to start.",
+            "no_fastapi_app", main_api,
         )
 
     warnings = []

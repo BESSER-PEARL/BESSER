@@ -1,0 +1,41 @@
+{
+  "about": "What the deterministic checks (LLMOrchestrator._verify_workspace, as validate_app and as the Phase 3 sweep) report on the calibration corpus. Keys are '<severity> <prefix>' (prefixes from finding_prefixes.json). Checked by tests/spec_driven_agent/test_validator_calibration.py.",
+  "untouched_fastapi_backend": {
+    "about": "generate_fastapi_backend output, unedited, of every corpus model. No blocker, and the runtime probe booted it and created a record of every class. The sweep adds the acceptance matrix, which reports the frontend this backend-only output does not have.",
+    "validate_app": [],
+    "sweep": ["warning acceptance:"]
+  },
+  "recorded_web_app": {
+    "about": "Backends delivered by real runs, verbatim, with the defects those runs shipped. Every blocker is a real defect: 'confirmed_by' names the evidence. The fragments run_4efe04ff and run_61nry6wd_bulk_create (one and two files) are not apps and are left out. Their domain models are not recorded, so the model-derived checks do not run on these trees.",
+    "run_0c537a4e": {
+      "findings": {"blocker python contract:": 2, "blocker action contract:": 1, "warning ruff:": 4},
+      "confirmed_by": [
+        "python contract: test_phase3_star_import_names.py::test_the_live_run_is_blocked_not_a_clean_bill (two NameErrors)",
+        "action contract: routers/bill_methods.py line 36 still answers the scaffold's HTTP 501 for Bill.registerPayment",
+        "ruff: F601 in routers/guest.py: two associations both write the key 'booking_ids', the second silently wins"
+      ]
+    },
+    "run_57160293": {
+      "findings": {"blocker action contract:": 6, "warning ruff:": 4},
+      "confirmed_by": [
+        "action contract: routers/bill_methods.py and routers/booking_methods.py still answer the scaffold's HTTP 501 for six modelled operations",
+        "ruff: F601 in routers/guest.py, as in run_0c537a4e"
+      ]
+    },
+    "run_7f918e11": {
+      "findings": {"blocker create contract:": 1, "warning runtime unverified:": 2, "warning ruff:": 4},
+      "confirmed_by": [
+        "create contract: test_constructibility_probe.py::test_a_not_null_insert_names_the_column_and_the_fix_site (NOT NULL booking.totalAmountDue)",
+        "runtime unverified: Bill and ReservedRoom need a Booking, which cannot be created",
+        "ruff: F601 in routers/guest.py, as in run_0c537a4e"
+      ]
+    },
+    "run_9a6063ed": {
+      "findings": {"warning runtime unverified:": 3, "warning ruff:": 4},
+      "confirmed_by": [
+        "runtime unverified: test_constructibility_probe.py::test_the_live_run_cannot_create_a_booking (a create-time rule refuses every Booking)",
+        "ruff: F601 in routers/guest.py, as in run_0c537a4e"
+      ]
+    }
+  }
+}

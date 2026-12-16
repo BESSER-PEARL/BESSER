@@ -64,8 +64,7 @@ def variant_app(tmp_path, variant: str) -> str:
     if variant == "echo":  # answers with the body it was sent, storing only the username
         router = backend / "routers" / "member.py"
         text = router.read_text(encoding="utf-8")
-        text = text.replace("    setattr(db_member, 'password', member_data.password)\n"
-                            "    setattr(db_member, 'role', member_data.role)\n", "")
+        text = text.replace("    setattr(db_member, 'role', member_data.role)\n", "")  # PUT never stores the password
         text = text.replace("    database.refresh(db_member)\n\n    return db_member\n",
                             "    return {**member_data.model_dump(), 'id': member_id}\n", 1)
         router.write_text(text, encoding="utf-8")

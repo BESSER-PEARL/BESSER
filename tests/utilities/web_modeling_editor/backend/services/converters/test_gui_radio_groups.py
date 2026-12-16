@@ -25,16 +25,14 @@ from .utils_gui_binding_tests import class_diagram, import_gui
 def _task_classes():
     """Task(title: str, status: Status [0..1], priority: str [0..1]) with Status = Open | Closed."""
     class_json = class_diagram("Task", [("title", "str"), ("status", "Status"), ("priority", "str")])
-    class_json["elements"]["attr-Task-status"]["isOptional"] = True
-    class_json["elements"]["attr-Task-priority"]["isOptional"] = True
-    class_json["elements"].update({
-        "enum-Status": {"id": "enum-Status", "name": "Status", "type": "Enumeration", "owner": None,
-                        "bounds": {"x": 400, "y": 0, "width": 200, "height": 100},
-                        "attributes": ["lit-open", "lit-closed"], "methods": []},
-        "lit-open": {"id": "lit-open", "name": "Open", "type": "ClassAttribute", "owner": "enum-Status",
-                     "bounds": {"x": 400, "y": 30, "width": 200, "height": 30}},
-        "lit-closed": {"id": "lit-closed", "name": "Closed", "type": "ClassAttribute", "owner": "enum-Status",
-                       "bounds": {"x": 400, "y": 60, "width": 200, "height": 30}},
+    for row in class_json["nodes"][0]["data"]["attributes"]:
+        row["isOptional"] = row["name"] in ("status", "priority")
+    class_json["nodes"].append({
+        "id": "enum-Status", "type": "class", "position": {"x": 400, "y": 0}, "width": 200, "height": 100,
+        "data": {"name": "Status", "stereotype": "Enumeration", "methods": [], "attributes": [
+            {"id": "lit-open", "name": "Open", "visibility": "public", "attributeType": "str"},
+            {"id": "lit-closed", "name": "Closed", "visibility": "public", "attributeType": "str"},
+        ]},
     })
     return class_json
 

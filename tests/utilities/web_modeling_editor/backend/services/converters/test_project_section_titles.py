@@ -31,7 +31,7 @@ def test_each_structural_model_comes_back_once_with_its_title_and_classes(tmp_pa
     diagrams = project_to_json(path.read_text(encoding="utf-8"))["diagrams"]["ClassDiagram"]
 
     assert [
-        (d["title"], sorted(e["name"] for e in d["model"]["elements"].values() if e["type"] == "Class"))
+        (d["title"], sorted(n["data"]["name"] for n in d["model"]["nodes"] if n["type"] == "class"))
         for d in diagrams
     ] == [("Library", ["Book"]), ("Shop", ["Item"])]
 
@@ -66,4 +66,5 @@ def test_an_owner_holding_the_definition_header_words_still_imports(tmp_path):
 
     assert imported["owner"] == "Ada # PROJECT DEFINITION #"
     (diagram,) = imported["diagrams"]["ClassDiagram"]
-    assert [e["name"] for e in diagram["model"]["elements"].values() if e["type"] == "Class"] == ["Book"]
+    assert [n["data"]["name"] for n in diagram["model"]["nodes"]
+            if n["type"] == "class" and not n["data"].get("stereotype")] == ["Book"]

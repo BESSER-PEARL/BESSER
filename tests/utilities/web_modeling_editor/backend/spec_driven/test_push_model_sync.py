@@ -25,6 +25,7 @@ from besser.utilities.web_modeling_editor.backend.routers import (
     spec_driven_router as router_module,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     SmartRunEntry,
 )
@@ -171,6 +172,32 @@ def test_push_prefers_updated_project_export(monkeypatch):
     # The model-synced export won — not the request's.
     assert fake.pushed_diagrams_json["name"] == "UPDATED_PROJECT"
     # ...and comes back, so the editor shows the model the repo now holds.
+    assert r.json()["project_export"]["name"] == "UPDATED_PROJECT"
+
+
+def test_push_from_a_process_that_did_not_run_it_writes_the_synced_export(monkeypatch, tmp_path):
+    """The worker runs the edit and the backend serves the push: the backend
+    finds the run on disk, and must still write and return the synced model."""
+    run_id = "c" * 32
+    workspace = tmp_path / f"{runner_module.LLM_TEMP_DIR_PREFIX}{run_id}_abcd1234"
+    workspace.mkdir()
+    (workspace / "main.py").write_text("print('hi')\n")
+    monkeypatch.setattr(runner_module, "_run_workspace_root", lambda: str(tmp_path))
+    asyncio.run(current_runtime().registry.put(run_id, SmartRunEntry(
+        file_path=str(workspace / "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=str(workspace), created_at=time.time(), updated_project_export=_export("UPDATED_PROJECT"))))
+    current_runtime().registry._entries.pop(run_id)
+    fake = _CapturingGitHubService()
+    _install(monkeypatch, fake)
+
+    r = _post({
+        "run_id": run_id,
+        "projectExport": _export("REQUEST_PROJECT"),
+        "deploy_config": {"repo_name": "my-generated-app"},
+    }, headers={"X-GitHub-Session": "sess"})
+
+    assert r.status_code == 200
+    assert fake.pushed_diagrams_json["name"] == "UPDATED_PROJECT"
     assert r.json()["project_export"]["name"] == "UPDATED_PROJECT"
 
 

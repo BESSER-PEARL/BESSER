@@ -4,6 +4,7 @@ Domain Model Builder
 This module generates Python code for BUML domain models and object models.
 """
 
+import datetime
 import keyword
 import logging
 import os
@@ -83,6 +84,10 @@ def _attribute_kwargs(attr) -> str:
             kwargs += f', default_value="{_escape_python_string(attr.default_value)}"'
         else:
             kwargs += f', default_value={attr.default_value}'
+    if attr.min_value is not None:
+        kwargs += f", min_value={attr.min_value!r}"
+    if attr.max_value is not None:
+        kwargs += f", max_value={attr.max_value!r}"
     return kwargs
 
 
@@ -725,8 +730,8 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
                 # Format the value based on type
                 if isinstance(slot.value.value, str):
                     value_str = f'"{_escape_python_string(slot.value.value)}"'
-                elif hasattr(slot.value.value, 'isoformat'):  # datetime objects
-                    value_str = f'datetime.datetime.fromisoformat("{slot.value.value.isoformat()}")'
+                elif isinstance(slot.value.value, (datetime.date, datetime.time)):
+                    value_str = _temporal_value_expr(slot.value.value)
                 elif hasattr(slot.value.value, 'owner') and hasattr(slot.value.value.owner, 'name'):
                     # This is an enumeration literal - generate the proper reference
                     enum_var = safe_class_name(slot.value.value.owner.name)
@@ -763,7 +768,8 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
                 grouped_links.setdefault(key, set()).add(obj2_var)
 
         # Write assignments for each group
-        for (obj_var, end_name), targets in grouped_links.items():
+        # Links are a set: write them sorted, so the same model always gives the same file.
+        for (obj_var, end_name), targets in sorted(grouped_links.items()):
             if len(targets) == 1:
                 [single_target] = targets
                 f.write(f"{obj_var}.{end_name} = {single_target}\n")
@@ -790,6 +796,13 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
     else:
         f.write("\n")
     f.write(")\n")
+
+
+def _temporal_value_expr(value) -> str:
+    """Python source rebuilding a date, time or datetime slot value with its own type."""
+    # datetime is a subclass of date: test it first.
+    kind = "datetime" if isinstance(value, datetime.datetime) else "date" if isinstance(value, datetime.date) else "time"
+    return f'datetime.{kind}.fromisoformat("{_escape_python_string(value.isoformat())}")'
 
 
 def object_model_to_code(

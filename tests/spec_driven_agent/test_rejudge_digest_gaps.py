@@ -17,6 +17,7 @@ from besser.BUML.metamodel.structural import Class, DomainModel, PrimitiveDataTy
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
+from besser.spec_driven_agent.validation.issues import is_not_confirmed
 
 SPEC = "Detect aggressive messages sent to an account."
 REQUIREMENT = {"id": 1, "text": "The system detects aggressive messages", "kind": "action"}
@@ -83,7 +84,11 @@ def _judge(monkeypatch, *answers):
     return digests
 
 
-PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE}
+PARTIAL = {"status": "partial", "evidence": "", "note": OMITTED_NOTE,
+           "counterexample": {"operation": "backend/routers/message.py", "expected": "flags an aggressive message",
+                              "outcome": "stores every message unflagged"}}
+# The same verdict without a counterexample, as the judge gave it in r11-p81.
+PARTIAL_WITHOUT_CASE = {key: value for key, value in PARTIAL.items() if key != ledger.COUNTEREXAMPLE}
 IMPLEMENTED = {"status": "implemented", "evidence": [{"path": "backend/risk_service.py", "line": LOGIC}],
                "note": "detect() filters messages with AGGRESSIVE_RE"}
 
@@ -113,12 +118,34 @@ def test_a_second_partial_keeps_the_blocker(orch, monkeypatch):
     assert any(issue.startswith("requirement partial:") for issue in issues)
 
 
-def test_a_partial_naming_no_omitted_file_gets_no_extra_call(orch, monkeypatch):
-    digests = _judge(monkeypatch, {"status": "partial", "evidence": "",
-                                   "note": "the detection ignores replies; backend/routers/message.py"})
+def test_a_second_partial_without_a_counterexample_is_not_confirmed(orch, monkeypatch):
+    """The mirror of the case above: the same calls, no blocker."""
+    digests = _judge(monkeypatch, PARTIAL_WITHOUT_CASE, PARTIAL_WITHOUT_CASE)
     issues = orch._collect_requirement_issues()
-    assert len(digests) == 1
+    assert len(digests) == 2
+    assert len(issues) == 1 and is_not_confirmed(issues[0])
+
+
+REPLIES = {"status": "partial", "evidence": "", "note": "the detection ignores replies; backend/routers/message.py"}
+
+
+def test_a_partial_naming_no_omitted_file_is_confirmed_by_one_more_call(orch, monkeypatch):
+    # A blocking partial is confirmed by the focused re-judge (test_judge_verdict_decided_last); two agree, it blocks.
+    replies = {"status": "partial", "evidence": "", "note": "the detection ignores replies; backend/routers/message.py",
+               "counterexample": {"operation": "backend/routers/message.py", "expected": "flags an aggressive reply",
+                                  "outcome": "ignores replies"}}
+    digests = _judge(monkeypatch, replies, replies)
+    issues = orch._collect_requirement_issues()
+    assert len(digests) == 2
     assert any(issue.startswith("requirement partial:") for issue in issues)
+
+
+def test_a_partial_naming_no_omitted_file_without_a_counterexample_is_not_confirmed(orch, monkeypatch):
+    # A partial that shows no gap is judged once more (origin/development c1e3543a5); the same answer stays unconfirmed.
+    digests = _judge(monkeypatch, REPLIES, REPLIES)
+    issues = orch._collect_requirement_issues()
+    assert len(digests) == 2
+    assert len(issues) == 1 and is_not_confirmed(issues[0])
 
 
 def test_the_round_is_not_repeated_on_the_same_source(orch, monkeypatch):
@@ -135,3 +162,12 @@ def test_no_extra_call_when_the_cost_gate_refuses(orch, monkeypatch):
     issues = orch._collect_requirement_issues()
     assert len(digests) == 1
     assert any(issue.startswith("requirement partial:") for issue in issues)
+
+
+def test_no_extra_call_when_the_cost_gate_refuses_a_partial_without_a_counterexample(orch, monkeypatch):
+    digests = _judge(monkeypatch, PARTIAL_WITHOUT_CASE, IMPLEMENTED)
+    gate = iter([True])  # the full judgment is allowed, nothing after it
+    monkeypatch.setattr(orch, "_verification_call_allowed", lambda: next(gate, False))
+    issues = orch._collect_requirement_issues()
+    assert len(digests) == 1
+    assert len(issues) == 1 and is_not_confirmed(issues[0])

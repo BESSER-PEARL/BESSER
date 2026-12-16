@@ -24,7 +24,7 @@ def test_parameters_are_shown_by_a_readable_label_without_their_type(build_app):
     table = app.file("components", "table", "TableComponent.tsx")
     assert "export const humanize = (value: string): string =>" in shared
     assert 'import { humanize } from "./runtime/humanize";' in button
-    assert 'import { humanize } from "../runtime/humanize";' in table
+    assert 'import { formatValue, humanize } from "../runtime/humanize";' in table
     assert "const humanize = (" not in table
 
 

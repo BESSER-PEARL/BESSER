@@ -82,6 +82,9 @@ class ReportedTarget:
     exception: str | None = None
     source_file: str | None = None
     entities: tuple[str, ...] = field(default_factory=tuple)
+    # The entities the message itself names (its path, handler names, model classes); without
+    # them only the routing call's guess named one, which frames the run but promotes nothing.
+    stated: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def is_soft(self) -> bool:
@@ -195,6 +198,8 @@ def parse_reported_target(
     low_text = text.lower()
     candidates |= {cls for cls in class_names
                    if any(_mentions_form(low_text, form) for form in _forms(cls))}
+    stated = _class_entities(candidates, class_names) + [
+        n for n in sorted(handler_nouns) if not _class_entities({n}, class_names)]
     if reported_entity.strip():
         candidates.add(reported_entity.strip())
 
@@ -228,6 +233,7 @@ def parse_reported_target(
         exception=exception,
         source_file=source_file,
         entities=entities,
+        stated=tuple(dict.fromkeys(stated)),
     )
 
 

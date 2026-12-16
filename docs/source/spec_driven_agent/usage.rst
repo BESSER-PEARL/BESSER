@@ -46,7 +46,7 @@ The agent is also a normal BESSER generator: ``LLMGenerator`` implements
        instructions="Build a FastAPI backend with JWT auth and PostgreSQL",
        api_key="sk-ant-...",              # or the provider's env var
        provider="anthropic",              # "anthropic" | "openai" | "mistral" | "nebius"
-       llm_model="claude-sonnet-4-6",     # optional; provider default otherwise
+       llm_model="claude-sonnet-5-5",     # optional; provider default otherwise
        output_dir="./my_app",
    )
    output_path = gen.generate()
@@ -126,7 +126,8 @@ Troubleshooting a run
        returned; the ``done`` event sets ``incomplete`` so the client can say so.
    * - ``UPSTREAM_LLM`` error
      - The provider failed before the run wrote any file (rate limit,
-       overload, timeout). Usually transient — retry. A timeout switches
+       overload, timeout). Usually transient — retry. A timeout (or a
+       gateway's slow 504 / 524) switches
        straight to the fallback model when the tier has a fallback chain;
        otherwise it is retried twice before the run fails. A connection that
        fails within seconds is retried on the same model first.

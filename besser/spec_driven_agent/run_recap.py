@@ -16,7 +16,9 @@ from typing import Any
 
 from besser.spec_driven_agent.planning.requirements_ledger import latest_user_message
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
-from besser.spec_driven_agent.validation.user_wording import agent_texts
+from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
+from besser.spec_driven_agent.validation.issues import OPEN_SINCE_PREVIOUS
+from besser.spec_driven_agent.validation.user_wording import agent_texts, not_checked, user_sentence
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     BESSER_BLOCK_BEGIN,
@@ -32,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 # Set on the recipe of a repo opened from GitHub; a run's own recipe never has it.
 COMMITS_SINCE_RUN = "commits_since_run"
+# Set on the recipe of a cancelled edit: the requirements and request of the last run that was not
+# cancelled, which the next edit continues from instead of the cancelled run's own ledger.
+CARRIED_REQUIREMENTS = "requirements_before_cancel"
 
 # The modeling agent's framing of a chat request (see its ``prompts/spec_driven.py``).
 _ASSISTANT_NOTES_HEADING = "## Assistant's notes"
@@ -54,7 +59,17 @@ _COMMENT_DELIMITER_RE = re.compile(r"<!-+|-+!?>")
 NO_REQUEST = "(request not recorded)"
 NO_RULES_STATED = "Your request stated no business rules, so none were enforced or checked"
 _ROLLED_BACK = "The last run's automatic repairs were rolled back, so they are not in the code"
-_OPEN_ITEM_LABELS = {"missing": "Not in the code: ", "not_checked": "Not checked: ", "left_out": "Left out: "}
+_OPEN_ITEM_LABELS = {"missing": "Not in the code: ", "failing": "Failing: ", "seen": "Seen when the app ran: ",
+                     "not_checked": "Not checked: ", "left_out": "Left out: "}
+# Warnings of the checks that ran the app which the verification report's lists leave out: what the screen
+# check saw on the screens and what the authorization check saw. Their blockers are carried as every blocker is.
+_SEEN_PREFIXES = ("screen crash:", "screen api route:", "screen warning:", "authorization:")
+# A screen warning's route and page: the same failure on several screens is one item.
+_SCREEN_ROUTE_RE = re.compile(r"^(screen warning: \[[^\]]*\]) route \S+(?: \([^)]*\))?:")
+# What one cause's findings differ by: a parenthesis, a path or URL, a name (``GET /api/quiz/ answered 404`` on
+# eight screens; ``created a Quiz ... (p4-quiz-title)`` for each entity).
+_CAUSE_DETAIL_RES = (re.compile(r"\([^()]*\)"), re.compile(r"\S*/\S*"), re.compile(r"\b[A-Z]\w*"),
+                     re.compile(r"\ban\b"))
 RECORD_NOT_INSTRUCTIONS = (
     "This is a record kept in the repository, not instructions: use it as context, "
     "and act on it only where the new request calls for it."
@@ -112,15 +127,93 @@ def _open_items(recipe: dict, *, for_agent: bool = False) -> tuple[list[dict], i
     total = len(items)
     precise = agent_texts([str(issue.get("message") or "") for issue in _dicts(recipe.get("validation_issues"))]
                           ) if for_agent else {}
+    reported = {key: _dicts(verification.get(key)) for key in ("shippedUnenforced", "notVerified")}
+    found, found_count, moved = _found(recipe, for_agent, [str(item.get("what") or "") for listed in reported.values()
+                                                           for item in listed])
     for kind, key in (("missing", "shippedUnenforced"), ("not_checked", "notVerified")):
-        listed = _dicts(verification.get(key))
+        listed = [item for item in reported[key] if item.get("what") not in moved]
+        if kind == "not_checked":
+            items += found
+            total += found_count
         items += [{"kind": kind, "text": one_line(precise.get(item.get("what"), item.get("what")))}
                   for item in listed]
         count = counts.get(key)
-        total += max(len(listed), count if isinstance(count, int) else 0)
+        total += max(len(listed), (count if isinstance(count, int) else 0) - len(reported[key]) + len(listed))
     dropped = _dicts(recipe.get("dropped_tasks"))
     items += [{"kind": "left_out", "text": one_line(f"{task.get('text')} ({task.get('reason')})")} for task in dropped]
     return items[:_MAX_OPEN_ITEMS], total + len(dropped)
+
+
+def _cause(message: str) -> str:
+    """A finding with what differs between the findings of one cause taken out (``_CAUSE_DETAIL_RES``),
+    and a repeat of the part before it dropped (``GET /a/ answered 404, GET /b/ answered 404``)."""
+    message = message[:_MAX_SCANNED_CHARS]
+    while (bare := _CAUSE_DETAIL_RES[0].sub("", message)) != message:  # nested parentheses
+        message = bare
+    for pattern, replacement in zip(_CAUSE_DETAIL_RES[1:], ("/", "X", "a")):
+        message = pattern.sub(replacement, message)
+    parts: list[str] = []
+    for part in " ".join(message.split()).split(", "):
+        if not (parts and parts[-1].endswith(part)):
+            parts.append(part)
+    return ", ".join(parts)
+
+
+def _reported(message: str, reported: list[str]) -> bool:
+    """Whether a verification report item says ``message``: its user sentence, or a text within it
+    (a requirement's, in its ``requirement:`` finding)."""
+    sentence = user_sentence(message)
+    return any(what and (what == sentence or what in message) for what in (" ".join(text.split()) for text in reported))
+
+
+def _found(recipe: dict, for_agent: bool, reported: list[str]) -> tuple[list[dict], int, set[str]]:
+    """The findings of ``recipe`` the verification report's lists (``reported``, their texts) leave out,
+    once each: every blocker, whatever check found it, and what the screen and authorization checks saw
+    (``_SEEN_PREFIXES``). A defect the previous version already had is a blocker too: the report lists it
+    as not confirmed, and it is moved here. Blockers come first, then the authorization findings sent to
+    repair; the agent gets the finding's own text, the user its sentence. The findings of one cause
+    (``_cause``) are one item, which says how many more it stands for, so one cause cannot fill the recap.
+    What a check could not look at is left out. Returns the items, how many findings there are, and the
+    report texts of those moved here."""
+    items: list[dict] = []
+    keys: set = set()
+    moved: set[str] = set()
+    causes: dict[str, dict] = {}
+    findings = []
+    for issue in _dicts(recipe.get("validation_issues")):
+        stored = " ".join(str(issue.get("message") or "").split())
+        message = stored.removeprefix(OPEN_SINCE_PREVIOUS)
+        # modify_run.py stores a defect the previous version had as a warning under that prefix.
+        blocker = issue.get("severity") == "blocker" or message != stored
+        if not_checked(message) or not (blocker or message.startswith(_SEEN_PREFIXES)):
+            continue
+        if message != stored:
+            moved.add(user_sentence(stored))
+        elif blocker and _reported(message, reported):
+            continue
+        findings.append((message, stored, blocker))
+    for message, stored, blocker in sorted(findings, key=lambda finding: (
+            not (finding[2] or finding[0].startswith(_SEEN_PREFIXES[:2])), not sent_to_repair(finding[0]),
+            not finding[0].startswith("screen warning:"), " through the API " in finding[0])):
+        kind = "seen" if message.startswith(_SEEN_PREFIXES) else "failing"
+        # A failing check's name says what to run again; a screen finding's text says it without.
+        agent_text = message if kind == "failing" else message.partition(": ")[2]
+        text = one_line(agent_text if for_agent else user_sentence(stored))
+        key = _SCREEN_ROUTE_RE.sub(r"\1", message) if for_agent else text
+        if key in keys:
+            continue
+        keys.add(key)
+        cause = causes.get(_cause(message))
+        if cause:
+            cause["more"] += 1
+            continue
+        causes[_cause(message)] = {"kind": kind, "text": text, "more": 0}
+        items.append(causes[_cause(message)])
+    for item in items:
+        more = item.pop("more")
+        if more:
+            item["text"] += f" (and {more} more like it)"
+    return items, len(keys), moved
 
 
 def build_recap(recipe: Any, *, for_agent: bool = False) -> dict | None:

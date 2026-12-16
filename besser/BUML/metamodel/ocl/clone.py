@@ -15,6 +15,7 @@ from besser.BUML.metamodel.ocl.ocl import (
     PropertyCallExpression, VariableExp, TypeExp, InfixOperator,
     IntegerLiteralExpression, RealLiteralExpression,
     BooleanLiteralExpression, StringLiteralExpression, DateLiteralExpression,
+    EnumLiteralExpression,
 )
 
 
@@ -82,6 +83,9 @@ def clone(node):
         return StringLiteralExpression(node.name, node.value)
     if isinstance(node, DateLiteralExpression):
         return DateLiteralExpression(node.name, node.value)
+    if isinstance(node, EnumLiteralExpression):
+        # Share the model's EnumerationLiteral, like a Property.
+        return EnumLiteralExpression(node.name, node.value)
 
     # Bare structural-model objects (e.g. Property leaked through unwrapped
     # visitor) are shared, not cloned.

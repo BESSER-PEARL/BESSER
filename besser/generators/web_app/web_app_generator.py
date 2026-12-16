@@ -97,22 +97,34 @@ class WebAppGenerator(GeneratorInterface):
             model, and when that is a default too (``Class_Diagram_2``), ``Generated app``.
         built_with_besser (bool, optional): Put a small "Built with BESSER" link at the
             foot of the web app (default ``True``).
+        uniform_responses (bool, optional): Passed to the :class:`BackendGenerator` of
+            ``backend/``: its ``POST`` and ``PUT`` answer what ``GET /x/{x_id}/`` answers
+            for every class. Defaults to False. The React app does not read those answers.
+        tests (bool, optional): Also write the backend's API tests in ``backend/tests/`` (see the
+            ``tests`` option of :class:`BackendGenerator`). Defaults to False.
     """
 
     regenerable = True
+    # The backend it writes in backend/ loads hand-written code from this file (see BackendGenerator).
+    extension_file = "backend/extensions.py"
+    # ... and the React app it writes in frontend/ loads hand-written UI from this one (see ReactGenerator).
+    frontend_extension_file = "frontend/src/extensions.tsx"
 
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None,
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
                  built_with_besser: bool = True,
-                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None):
+                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
+                 uniform_responses: bool = False, tests: bool = False):
         super().__init__(model, output_dir)
+        self.tests = tests
         self.read_aloud_audio = read_aloud_audio
         self.openai_api_key = openai_api_key
         self.read_aloud_budget = read_aloud_budget
         self.gui_model = gui_model
         self.app_name = app_name
+        self.uniform_responses = uniform_responses
         self.built_with_besser = built_with_besser
         self.link_agent_database = link_agent_database
         if agent_model is not None and not agent_models:
@@ -191,7 +203,8 @@ class WebAppGenerator(GeneratorInterface):
         backend_dir = os.path.join(self.output_dir, "backend") if self.output_dir else "backend"
         # Without a project name the backend keeps its default title, "<model name> API".
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
-        backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title)
+        backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
+                                       uniform_responses=self.uniform_responses, tests=self.tests)
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 

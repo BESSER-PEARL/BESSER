@@ -1,0 +1,423 @@
+Version 9.0.0
+=============
+
+Major release: **a new diagram editor.** The canvas moves to React Flow and
+projects are stored in the **v4** ``{nodes, edges}`` format. Projects saved
+before are migrated in the browser, on their own.
+
+Read `Before you upgrade`_ before you deploy: the backend now refuses the old v3
+diagram format, and the modeling agent goes first, then the backend and the
+editor together.
+
+A new diagram editor
+--------------------
+
+Class, object, state machine, agent, user profile, neural network, BPMN,
+component and deployment diagrams share one engine: continuous connection
+ports, edge routing around obstacles, undo per gesture, a compact properties
+pane, auto-layout and SVG/PNG export. Old projects, exported files, templates
+and GitHub repositories open as before: the editor converts them to v4 when it
+loads them.
+
+.. admonition:: What changes on the canvas
+   :collapsible:
+
+   * Continuous connection ports, obstacle-aware edge routing that separates
+     parallel and reciprocal edges, undo per gesture, keyboard zoom and canvas
+     shortcuts.
+   * A compact properties pane that opens on a double click or the edit
+     button and closes when the selection leaves the edited element; canvas
+     controls on a bar at the right edge.
+   * An auto-layout button that runs in a web worker and places edges on facing
+     sides; classes can be resized taller; an association class is added in one
+     click.
+   * SVG and PNG export of every shaped node, agent card and code block.
+   * The old Apollon engine is gone. The editor library ``@besser/wme`` (3.0.0)
+     is built on React Flow, and its class ``ApollonEditor`` is now
+     ``BesserEditor``.
+   * Large diagrams react faster when you select, move or delete many elements.
+   * **Locks stored in the model.** A node, an edge or a whole diagram can be
+     locked (``locked: true``); the editor refuses every edit that would change
+     it and shares the lock with collaborators. The backend ignores the field.
+
+.. admonition:: Projects in the v4 format
+   :collapsible:
+
+   * Diagrams are stored as ``{nodes, edges}`` with the element data on
+     ``node.data``. Templates, the assistant's edits, traces, the GitHub
+     integration and the Spec-Driven runs all use it. The wire format of every
+     diagram type is in :doc:`../../migrations/uml-v4` (full detail in
+     ``docs/source/migrations/uml-v4-shape.md``).
+   * The editor keeps each diagram's canvas view, shows an element from *Your
+     model* and marks the assistant's changes along the new edges.
+   * BPMN, Component and Deployment diagrams travel as v4 too, and everything
+     they could do before works on the new canvas. The Knowledge Graph keeps its
+     own canvas and format.
+   * Traceability records v4 models under the backend's element ids.
+
+Before you upgrade
+------------------
+
+* **The backend refuses v3 diagram JSON** with HTTP **400**
+  (``LegacyDiagramFormatError``). API clients, scripts and CI jobs must send v4.
+* **Deploy the modeling agent first**, then the **backend and the editor
+  together**. Tabs open during the deploy must be reloaded: close every old
+  editor tab before working in a new one, so an old tab cannot save over a
+  migrated project.
+* **Keep the original file of any project you cannot lose.** The browser
+  migration takes a best-effort backup only.
+* **Users signed in to GitHub are signed out once.**
+* **Regenerated backends refuse more writes** (422 and 409, see below).
+* **Regenerating does not change an existing database.** If its tables no longer
+  match the model, migrate or recreate it.
+* **A class has one id attribute.** A diagram with two cannot be generated or
+  exported; mark the attributes of a composite key as *External ID* instead.
+* **Running your own server?** Read *Server settings* below: the Spec-Driven
+  worker has new resource limits and a new volume, and the assistant has a
+  usage cap that is on by default.
+
+.. admonition:: Upgrade details
+   :collapsible:
+
+   * **v3 diagram JSON.** Every endpoint that takes a diagram or a project
+     (conversion, generation, validation, export and the Spec-Driven
+     endpoints) reads the v4 shape only. A model in the v3
+     ``{elements, relationships}`` shape, also one nested in a project or an
+     agent configuration, is answered with HTTP 400 instead of being read.
+     :doc:`../../web_editor_backend` states the contract. To bring a stored v3
+     model to v4, open it in the editor once and export it again.
+   * **Deploy order.** The modeling agent reads both formats, so it can run
+     ahead of the other two. An editor that sends v4 to an old backend, or an
+     old editor that sends v3 to the new backend, does not work; an old tab
+     keeps sending v3 until it is reloaded.
+   * **Migration in the browser.** The first time the new editor opens a
+     project saved in the old format, it converts every diagram to v4. Before
+     that it copies the stored project into this browser's local storage only,
+     under ``besser_project_<id>_v3backup``. That copy is skipped when the
+     storage is nearly full, removed when the editor needs the space, and has
+     no restore button (restoring is a console snippet on the editor's
+     local-projects page). If a migrated project looks wrong, re-import the
+     original file. A diagram that cannot be migrated opens read-only and is
+     kept untouched in a project export; nothing is overwritten.
+   * **Imports, templates and files** in the old format are migrated the same
+     way when loaded, with no backup: the file you imported is the original.
+   * **GitHub sign-in.** It moves to local storage and is shared by every tab
+     until the backend's 24-hour session ends. The old per-tab sign-in is not
+     carried over.
+   * **Regenerated backends.** OCL invariants that navigate associations are
+     checked before each commit: a write that breaks one is answered with HTTP
+     422, also an edit of an old row that already breaks it. A
+     ``C.allInstances()->isUnique(attr)`` rule becomes a unique column, and
+     several external ids on one class become one composite unique key: a
+     duplicate is answered with HTTP 409.
+   * **Existing databases.** A generated backend compares the tables of its
+     database with the model when it starts. If they differ it logs which table
+     and column, changes nothing, and gives the reason in its HTTP 500 answers.
+   * **Optional attributes.** An attribute with multiplicity ``0..1`` or
+     ``0..*`` is now optional in the generated code: a nullable column and an
+     optional field.
+   * **Read-only attributes** are left out of the create and update bodies and
+     forms, and a value sent for one is ignored.
+   * **Cookies across origins.** A generated FastAPI backend no longer allows
+     them (``allow_credentials=False``). To send cookies, list your frontend's
+     origins in ``main_api.py`` and turn it on there.
+   * **Terraform regions** are written as they are in the deployment model. If
+     you changed a region name to suit the old output, put back the provider's
+     own name (``us-east1``, ``us-east-1``).
+   * **One id per class.** ``Class.add_attribute()`` now refuses a second
+     ``is_id`` attribute, as assigning ``attributes`` already did: generation and
+     export answer HTTP 400, and the quality check names the class. The importer
+     reads the columns of a composite primary key in existing code as external
+     ids.
+   * **Python API.** A parameter or method added to a new owner leaves the
+     previous one, and a class or method copies the collection it is given, so
+     changing that collection afterwards no longer changes the model.
+
+.. admonition:: Server settings
+   :collapsible:
+
+   For those who run BESSER on their own server with
+   ``docker-compose.prod.yml``. The details are in
+   :doc:`../../spec_driven_agent/production_deployment` and
+   :doc:`../../web_editor_backend`.
+
+   * **Worker limits.** The Spec-Driven worker may use 16 GB of memory, 4 CPUs
+     and 4096 processes (``SMARTGEN_MEMORY_MB``, ``SMARTGEN_CPU_CORES``,
+     ``SMARTGEN_PIDS_LIMIT``). On a host with fewer than 4 cores, lower
+     ``SMARTGEN_CPU_CORES`` first, or Docker refuses to start the worker.
+   * **Run store.** It moves to its own volume, ``smartgen_run_store``. Copy
+     ``run_store.sqlite3`` there before the upgrade to keep the event history of
+     earlier runs; downloads stay where they are. A second process that opens
+     the same run store stops when it starts.
+   * **CORS.** The backend and the worker allow only
+     ``https://editor.besser-pearl.org`` unless ``CORS_ORIGINS`` names your own
+     address.
+   * **Assistant usage cap.** Each connection may use 1200 model calls and 10
+     USD an hour on the server's key. ``BESSER_AGENT_CHAT_CAP_*`` changes it and
+     ``0`` turns a cap off. Users with their own key are not capped.
+   * **Assistant models.** ``BESSER_AGENT_MODEL_GENERATION_LARGE`` and
+     ``BESSER_AGENT_MODEL_REASONING`` default to ``gpt-6-luna``, because OpenAI
+     retired ``gpt-5-mini``. Remove any setting that still names the old model.
+   * **History eviction.** ``BESSER_LLM_HISTORY_EVICTION`` was off and is now
+     ``auto``: on for every provider except Anthropic.
+   * **Health check.** ``/health`` answers HTTP 503 when the shell sandbox cannot
+     start or the run store cannot be written.
+   * **Behind a proxy.** ``BESSER_TRUSTED_PROXIES`` names the proxies in front of
+     BESSER. Without it, the limit per client
+     (``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT``, 2 runs at once) and the
+     assistant's cap per address are off.
+   * **Who may use a run.** ``POST /run-principal`` gives a client the value to
+     send as ``X-BESSER-Principal``. ``BESSER_RUN_ACCESS_MODE`` is ``log``, which
+     refuses no one; ``enforce`` requires the value.
+   * **Public run ids.** Set ``BESSER_PUBLIC_RUN_ID_SECRET`` once, to the same
+     value for the backend and the worker, and keep it.
+   * **API clients.** Using an ``Idempotency-Key`` again with another body or key
+     answers HTTP 422.
+
+More in this release
+--------------------
+
+.. admonition:: Spec-Driven Agent
+   :collapsible:
+
+   * **An edit run changes the model itself** (#886, #902): its model sync adds
+     enumerations, classes, attributes, associations and optionality changes,
+     regenerates, and tells the agent which code is already written (on live
+     CRM edit chains, 43% cheaper and without the merge conflicts hand-edits
+     caused). Runs end with a typed outcome, a check that did not run is
+     reported as such, an edit that breaks an earlier acceptance check is
+     blocked, and the requirements judge must cite the code it relies on.
+   * A tool call the model writes as reply text (MiniMax markup) is sent back
+     to it as a tool call instead of being shown on the run card (#901).
+   * **A frontend that calls its API on its own address works once deployed.**
+     Its image serves the build with nginx, which forwards the paths of the
+     Vite config's ``server.proxy`` to the backend (an earlier run's ``serve``
+     image is replaced), and the screen check serves the build the same way: a
+     data request answered with the web page is reported, and is a blocker when
+     no screen's request reaches the backend. A server configuration the check
+     cannot fully read is reported as not checked, never as a blocker. An app
+     whose every screen throws and shows nothing on load is repaired, and is a
+     blocker if it still does.
+   * **The authorization check finds a password reset by its effect.** A
+     password stored hashed never reads back as sent, so a route that let
+     anyone set another account's password went unreported: the check now
+     sends a new password and logs in with it. Its findings that show their
+     effect (another account's change, a password reset, a password hash
+     shown to others, a bulk route open past a login the single route
+     requires) now go to repair; one that survives it stays a warning.
+   * **Finish now.** The running run card stops the run without a repair turn,
+     still makes the final checks and keeps what it has; a stopped run that wrote files keeps its result as
+     the base of the next edit.
+   * **Checklist and steps.** The run card says what the agent does and
+     streams its checklist. A blocked item counts as unfinished work, items
+     closed with no check are listed as not confirmed, and the run records the
+     tokens and cost of each phase.
+   * **Model offer.** An edit run that changed the class diagram offers the
+     changed model on its run card. *Not now* folds the offer and is remembered.
+   * **Resume** an interrupted run from its run card; open a repository from
+     the first-run landing.
+   * **Change target.** Once a project has a generated app, the assistant's
+     **Changes go to** chip sends the next change to the model or to the app,
+     and a question about the app is answered instead of starting a run.
+   * **Stricter checks.** A requirement is confirmed by an API call only
+     through a step that checked its result; a method button's parameters are
+     checked against its handler; workflows replayed by an edit count as
+     evidence; credentials are redacted from a run's kept model; the app's
+     ``.gitignore`` applies when a run is pushed.
+
+.. admonition:: Generators and generated apps
+   :collapsible:
+
+   * **Value ranges on numeric attributes**
+     (`#883 <https://github.com/BESSER-PEARL/BESSER/issues/883>`_). An ``int``
+     or ``float`` attribute can declare an optional inclusive range with
+     ``Property.min_value`` and ``Property.max_value`` (``age`` in
+     ``[0..130]``) instead of an OCL invariant. Either bound can be set alone;
+     a range on any other type, a fractional bound on an ``int``, a
+     non-numeric bound or a minimum above the maximum raises ``ValueError``,
+     and so does changing the type of an attribute whose bounds the new type
+     cannot hold. ``Property.value_range_constraint()`` and
+     ``DomainModel.value_range_constraints()`` give the equivalent OCL
+     invariants, derived and not stored in ``DomainModel.constraints``; a
+     derived or multi-valued attribute has none, and ``validate()`` warns
+     about a default outside an enforced range. The editor's class diagram JSON
+     carries the bounds as the optional ``minValue`` and ``maxValue`` of a
+     ``ClassAttribute``, the B-UML code export writes them, and the
+     Spec-Driven Agent sees them in the model and in an edit run's list of
+     model changes. See :doc:`../../buml_language/model_types/structural`.
+   * **Value ranges are enforced.** The SQLAlchemy and SQL generators emit an
+     inclusive ``CHECK`` constraint for the range of an attribute (with the
+     ``ocl_check_constraints`` option, as for simple OCL invariants; negative
+     bounds included). The Pydantic and FastAPI backend generators validate it
+     in the create and update schemas (HTTP 422), the Django generator in the
+     model's ``clean()``, and the React table's Add/Edit dialog sets ``min``
+     and ``max`` on the number input and refuses an out-of-range value. An
+     optional attribute left empty (``null``) passes everywhere. See
+     :doc:`../../generators/sql`, :doc:`../../generators/alchemy`,
+     :doc:`../../generators/pydantic`, :doc:`../../generators/django`,
+     :doc:`../../generators/backend` and :doc:`../../generators/react`.
+   * **Your own code survives regeneration.** Put it in ``extensions.py`` beside
+     a generated FastAPI backend, or in ``src/extensions.tsx`` of a generated
+     React app (routes, menu links, columns, row actions, page sections). No
+     generator writes those files. The backend warns at startup when one of your
+     routes can never be reached. See :doc:`../../generators/backend` and
+     :doc:`../../generators/react`.
+   * **Two new options of the backend generator**, both off by default:
+     ``tests`` writes tests of the generated API and sample data, and
+     ``uniform_responses`` makes ``POST`` and ``PUT`` answer what ``GET``
+     answers.
+   * **OCL invariants that navigate associations are enforced** by the generated
+     FastAPI backend before each commit (#877). They were a ``TODO`` comment.
+   * Tables of a generated React app show each value by its attribute's type.
+   * OCL enumeration literals (``Enumeration::LITERAL``) parse.
+   * **Qiskit circuits on Quobly's emulator**: the Qiskit generator's new
+     ``provider`` option (``ibm`` by default, or ``quobly``) writes a script
+     that runs the circuit on Quobly's Pioneer P10 emulator, with or without
+     its noise model (``quobly-alloy``). The editor's Qiskit dialog offers the
+     provider. See :doc:`../../generators/qiskit`.
+   * **Spring Boot projects come with real tests**: a JUnit 5 + MockMvc CRUD
+     round trip per entity controller (#898). The *Python Test Cases*
+     generator stays Python-only.
+   * **Spring Boot method bodies** (#897): a method implemented by a state
+     machine gets a state enum, a saved state and a transition switch; a
+     Python or BAL body is no longer pasted into Java (the method throws
+     ``UnsupportedOperationException`` with a TODO); a Java body is kept.
+     What could not be translated is listed in ``GENERATION_WARNINGS.md``.
+   * **The FastAPI backend never returns a password.** No answer carries a
+     field named like a password or its hash (``passwordHash``,
+     ``hashed_password``), including the login answers a coding agent adds,
+     and ``PUT`` never replaces a stored password: it may be left out of the
+     body and is ignored. Change one through a route of your own. See
+     :doc:`../../generators/backend`.
+
+.. admonition:: Modeling assistant and agents
+   :collapsible:
+
+   * Asking the assistant to make an attribute the identifier or primary key
+     now changes the model, and an edit with nothing to change says so instead
+     of confirming (modeling-agent #121).
+   * The assistant flags an identifier only where the user states one,
+     respells enumeration literals only in an empty project, fits a grid nested
+     in a card and reads a one-way association as directed.
+   * When the model a request needs is not available, the assistant says so
+     instead of asking you to rephrase.
+   * The initial state of an agent is a property; profile boxes link across
+     hidden containers; the personalization editor is translated into Luxembourgish, German, French,
+     Spanish and Catalan.
+   * An agent is adapted to a user profile's content only when the profile
+     asks for it (*Adapt content to this user profile*). Content adaptation no
+     longer changes the language, tone or style of a reply, and agent
+     components added after personalizing reach every variant.
+
+.. admonition:: Editor, GitHub and running BESSER
+   :collapsible:
+
+   * **Edit and see value ranges in the editor.** The class inspector shows
+     optional **Min** and **Max** fields on ``int`` and ``float`` attributes
+     only (whole numbers only on ``int``; an empty field clears the bound;
+     changing the type to a non-numeric one clears the range). The canvas
+     shows the range on the attribute row: ``age: int {0..130}``, ``{>= 0}`` /
+     ``{<= 130}`` with one bound, ``{id, 0..130}`` with id markers. The
+     traceability diff records a range change, and the assistant's
+     class-diagram converter and modifier copy ``minValue`` / ``maxValue``.
+     The modeling agent reads ranges in the model it is given and sets them
+     (``age must be at least 18``) instead of writing a simple bound as an OCL
+     invariant. The quality check compares an object diagram's values with
+     the ranges, with OCL evaluation on or off
+     (``BESSER_ENABLE_OCL_EVALUATION``). See :doc:`../../web_editor`.
+   * **A redesigned assistant drawer** with a new welcome screen and composer.
+   * **A lighter top bar** (#911). It drops labels before it squeezes the logo or
+     the project name. **Personalize** for agents and **What's new** are now in
+     the left sidebar, and the GitHub button reads **Connect**.
+   * **The whole editor in one container**: ``docker run -p 8080:80 -v
+     besser-data:/data ghcr.io/besser-pearl/besser`` runs the editor, its
+     backend and the modeling assistant behind one port
+     (:doc:`../../web_editor_all_in_one`).
+   * A ``?buml=`` link to a file in a **private GitHub repository** asks for
+     the GitHub sign-in and then opens the model.
+   * The repository summary flags a repository pushed in the old format with
+     ``legacy_format: true``; opening it in the editor upgrades it.
+   * An imported B-UML file is laid out without overlap. API clients can send
+     the current diagram as ``existing_model`` to ``POST /get-json-model`` to
+     keep its layout (class, agent and state machine diagrams).
+   * The crash screen offers a backup download of every stored project, asks
+     before a reset deletes them and can open without the last project.
+   * **Quality check results point at the model** (#896): each finding names
+     the elements it is about (``findings`` in the validation response, beside
+     the old string lists); the editor lists them in a panel, and a click
+     selects and centres the element. Class, object and state machine
+     diagrams carry element ids; other diagram types list findings without
+     them.
+   * An old editor tab can no longer save over a migrated diagram: the new tab
+     keeps its copy and asks to reload the other tab. *Free up space* lists
+     projects without writing backups, and counts a project's backup in its
+     size.
+
+.. admonition:: Fixes
+   :collapsible:
+
+   * **Converters answer a bad model with 400**, not 500 or an empty answer:
+     malformed diagrams, inheritance cycles, non-list rows, unknown BPMN edge
+     types, v3 diagrams and agent configurations. An agent diagram without
+     states is reported; when a GUI needs an agent and none has states, Docker
+     Compose, web app generation and deploy answer a clear 400.
+   * **Round trips.** Class descriptions, method contracts, association
+     orientation, class layout, object diagrams, diagram titles and ids,
+     project names with spaces, a class named ``Project``, A2A wiring, guarded
+     transitions, the default LLM and neural network metrics and sub-networks
+     survive a B-UML or project ``.py`` export and import.
+   * **Generators.** Django ``clean()`` keeps methods on their own lines; a
+     neural network with a sub-network generates in sequence; the agent
+     simulator gates custom code under every action-row key; a class is keyed
+     by its own external ids, never a subset.
+   * **Terraform keeps region names as written** in the deployment model:
+     ``us-east1`` was generated as ``us_east11`` (GCP) or ``us_east1-1``
+     (AWS). ``Region`` and ``Zone`` names may now contain hyphens, and the
+     AWS subnets use the model's region instead of ``eu-west-1``. Do not set
+     ``region`` in the AWS configuration file any more.
+   * **Importing code with a composite primary key** works (its columns become
+     external ids), and the Python generator writes valid code for a class that
+     has only methods.
+   * **A rejected edit leaves the model as it was.** Changing the ends of an
+     association, a generalization or the members of a class through the Python
+     API no longer leaves half of the change behind.
+   * **Large models** convert, validate and generate faster, and a long
+     conversion no longer holds up other users of the same server.
+   * **Spec-Driven runs** find a GUI's class diagram by v4 element ids, close a
+     blocked checklist item only when its files are written, keep the
+     requirement ledger of a cancelled edit, install an edit run's requirements
+     inside the sandbox only, accept API test expectations sent as JSON text,
+     do not plan again what the previous run delivered, report checklist items
+     the agent added apart from the planned ones, and say when a command was
+     killed by a signal.
+   * **Web App generation no longer fails with a bare HTTP 500** on a GUI
+     button whose "confirmation required" or "instance method" box is ticked,
+     or in the BAL checker (#900).
+   * **Security.** Model icons render as images, never as markup.
+   * **Editor.** Undo after a load, fit on load, Escape and paste on the
+     canvas, connecting from selected borders, and an export of a diagram that
+     could not be migrated. The Knowledge Graph's inspector and controls stay
+     inside the window, and its palette has an **Add relation** button.
+
+.. admonition:: Known limitations
+   :collapsible:
+
+   * **Object-instance methods are dropped on migration.** UML does not allow
+     ``ObjectMethod`` rows on an instance; define such behaviour on the class.
+   * **Agent transitions drawn from an intent box are dropped on migration.**
+     The generator never read them, and v4 intents live on the Components page;
+     the migrated agent generates the same code.
+   * **The browser backup is best effort**, see `Before you upgrade`_.
+
+Cross-repository changes
+------------------------
+
+* **Web Modeling Editor** 9.0.0: the React Flow canvas, the v4 project format
+  and the browser migration
+  (`BESSER-Web-Modeling-Editor <https://github.com/BESSER-PEARL/besser-web-modeling-editor>`_).
+  The submodule pointer moves with this release.
+* **Modeling agent**: reads v4 models in the request context, fails a request
+  whose active model cannot be read instead of reading it as empty, and reads
+  ``context.changeTarget``
+  (`modeling-agent v8.3.0 <https://github.com/BESSER-PEARL/modeling-agent>`_).
+  Deploy it before the backend and the editor.

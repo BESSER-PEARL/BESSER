@@ -19,8 +19,13 @@ from besser.spec_driven_agent.agent.history_eviction import (
     without_rejected_edit_drafts,
 )
 from besser.spec_driven_agent.pipeline.constants import _EDIT_TOOLS
+from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient
 
 logger = logging.getLogger(__name__)
+
+# Tool calls in a row the server could not run (``cause: harness``) before Phase 2 stops:
+# one may be a transient start failure, three is a server that cannot run the tool.
+_HARNESS_REFUSAL_STOP_AT = 3
 
 
 class EditLoopGuardsMixin:
@@ -29,7 +34,8 @@ class EditLoopGuardsMixin:
     def _chat_turn(self, system: str, messages: list[dict]) -> dict:
         """One chat call of the agent loop. No tool is forced: a recovery step
         rides in the refused call's result, and the model chooses its next call."""
-        messages = without_rejected_edit_drafts(messages)
+        if not isinstance(self.client, ClaudeLLMClient):
+            messages = without_rejected_edit_drafts(messages)
         if self.use_streaming and self.on_text and hasattr(self.client, "chat_stream"):
             return self._call_streaming(system, messages)
         return self.client.chat(system=system, messages=messages, tools=self.tools)
@@ -103,6 +109,17 @@ class EditLoopGuardsMixin:
         logger.warning("Repeat rejection on %s (%d): %s", path, seen, text[:80])
         messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         return False
+
+    def _stop_phase2_if_harness_unavailable(self) -> bool:
+        """End Phase 2 once ``_HARNESS_REFUSAL_STOP_AT`` calls in a row were refused by the
+        server, not the model: no prompt fixes a missing sandbox, so more turns only spend."""
+        if self._harness_refusals_in_a_row < _HARNESS_REFUSAL_STOP_AT:
+            return False
+        logger.warning("Phase 2: %d tool calls in a row could not run on this server; stopping",
+                       self._harness_refusals_in_a_row)
+        self._phase2_stop_reason = "harness_unavailable"
+        self._phase2_stop_detail = f"{self._harness_refusals_in_a_row} harness refusals in a row"
+        return True
 
     def _is_stuck(self) -> bool:
         recent = self._recent_tool_calls[-self._LOOP_THRESHOLD:]

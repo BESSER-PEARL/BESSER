@@ -93,8 +93,36 @@ def test_a_modify_runs_regression_is_named_first(monkeypatch):
     try:
         done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
         assert done["incomplete"] is True
-        assert "New since the previous version, a regression to confirm:" in done["incompleteReason"]
+        # S22 (decision D2, option a): a regression the run did not repair is a blocker, not one to confirm.
+        assert "New since the previous version, a regression:" in done["incompleteReason"]
         assert "First:" not in done["incompleteReason"]
+    finally:
+        _cleanup()
+
+
+def test_a_workflow_that_passed_before_and_fails_after_the_modify_run_ends_it_with_blockers(monkeypatch):
+    """Before S22 it was a ``regression to confirm:`` warning: no blocker, and the run read ``completed``."""
+    from besser.spec_driven_agent.validation.issues import _classify_issue
+
+    broken = _classify_issue('regression: api scenario add-book passed on the previous version and fails now: '
+                             '{"assertion_failures": [{"index": 0, "message": "expected HTTP 2xx, got 500"}]}')
+
+    class Regressed(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._validation_issues = [broken]
+            self._seed_regressions = [broken.message]
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", Regressed)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    try:
+        done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+        assert broken.severity == "blocker"
+        assert done["incomplete"] is True and done["unresolvedBlockerCount"] == 1
+        assert done["incompleteReason"].endswith(
+            "New since the previous version, a regression: The test workflow 'add-book' passed on the "
+            "previous version and fails now.")
+        assert done["recipe"]["run"]["outcome"] == "completed_with_blockers"
     finally:
         _cleanup()
 
@@ -345,6 +373,10 @@ def test_a_dependency_install_left_open_by_a_late_error_is_settled(monkeypatch):
 
     class RaisesInPhase3(_StubOrchestrator):
         _settle_open_setup = LLMOrchestrator._settle_open_setup
+        settle_open_setup = LLMOrchestrator.settle_open_setup
+
+        def _settle_scaffold_contract(self):  # no model findings to re-read
+            pass
 
         def run(self, instructions):
             self._finish("run")
@@ -430,3 +462,28 @@ def test_each_switched_off_check_is_recognised(message):
 
     assert is_configured_off(message)
     assert not is_configured_off("validation unverified: frontend build [web] did not run completely (timed out)")
+
+
+def test_a_program_no_check_can_run_is_a_limit_of_its_kind_not_a_server_setting(monkeypatch):
+    from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_RUNNABLE
+
+    class CommandLineTool(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._validation_issues = []
+
+        def verification_gaps(self):
+            return [("runtime", RUNTIME_NOT_RUNNABLE, True)]
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", CommandLineTool)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    try:
+        done = _done_event(SmartGenerationRunner(_build_request(), runtime=current_runtime()))
+        assert done["checksOff"] == ["runtime"] and done["notCheckable"] == RUNTIME_NOT_RUNNABLE
+        assert done["unverified"] is False
+        run = done["recipe"]["run"]
+        assert run["outcome"] == "completed"
+        assert run["not_verified"] == [{"check": "runtime", "reason": RUNTIME_NOT_RUNNABLE,
+                                        "configured_off": False, "kind_limit": True}]
+    finally:
+        _cleanup()

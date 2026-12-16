@@ -149,3 +149,33 @@ def test_file_operations_are_serialized_across_executors_and_path_aliases(tmp_pa
                                "old_text": "", "new_text": ""}) for i in range(8)]
         assert all(f.result().status == "ok" for f in futures)
     assert state["peak"] == 1
+
+
+def batch(executor, edits):
+    return json.loads(executor.execute("modify_file", {"path": "app.py", "edits": edits}))
+
+
+def test_a_later_hunk_missing_after_an_earlier_one_applied_is_a_structured_miss(tmp_path):
+    # Live run f062bbcb: hunk 1 applied, hunk 2 missed and its new_text was already on disk,
+    # and the model got "cannot unpack non-iterable int object" instead of the miss recovery.
+    path = tmp_path / "app.py"
+    path.write_text("alpha = 1\nbeta = 2\n")
+    before = path.read_bytes()
+    executor = ToolExecutor(str(tmp_path), per_write_diagnostics=False)
+    result = batch(executor, [{"old_text": "alpha = 1", "new_text": "alpha = 10"},
+                              {"old_text": "gamma = 3", "new_text": "beta = 2"}])
+    assert "error" in result and "cannot unpack" not in result["error"], result
+    assert result["failed_hunk"] == 2
+    assert path.read_bytes() == before
+
+
+def test_a_replayed_insertion_after_an_applied_hunk_is_refused_as_a_possible_replay(tmp_path):
+    path = tmp_path / "app.py"
+    path.write_text("alpha = 1\nbeta = 2\ngamma = 3\n")
+    before = path.read_bytes()
+    executor = ToolExecutor(str(tmp_path), per_write_diagnostics=False)
+    result = batch(executor, [{"old_text": "alpha = 1\n", "new_text": "alpha = 10\n"},
+                              {"old_text": "beta = 2\n", "new_text": "beta = 2\ngamma = 3\n"}])
+    assert result.get("status") == "possible_replay", result
+    assert result["failed_hunk"] == 2
+    assert path.read_bytes() == before

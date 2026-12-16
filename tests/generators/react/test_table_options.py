@@ -110,7 +110,7 @@ def test_the_options_are_opt_in(build_app):
         assert field in options
     # Unset, the table starts unfiltered, keeps its empty-state text and adds no column.
     assert "useState<Record<string, string>>(() => ({ ...(options?.initialFilters ?? {}) }))" in table
-    assert 'resolvedOptions.emptyText || `No data available for ${dataBinding?.entity || "this table"}.`' in table
+    assert 'resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`' in table
     assert table.count("resolvedOptions.rowActions.length > 0 &&") == 2
     assert "if (resolvedOptions.rowLink && navigate && !(event.target as HTMLElement).closest(\"button\"))" in table
     # The generated page sets none of them.

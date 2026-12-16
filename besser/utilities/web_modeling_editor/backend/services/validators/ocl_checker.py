@@ -1,19 +1,22 @@
 import ast
+import logging
 import re
 from typing import Optional, Tuple
 
 from antlr4 import InputStream, CommonTokenStream
 from bocl import evaluator as bocl_evaluator
 from bocl.OCLWrapper import OCLWrapper
-from besser.BUML.metamodel.ocl.ocl import LoopExp, PropertyCallExpression, VariableExp
+from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
-from besser.BUML.metamodel.structural import Class, PrimitiveDataType, Property
+from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property, ValidationIssue
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener, BOCLSyntaxError
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
+
+logger = logging.getLogger(__name__)
 
 # Primitive types whose values the B-OCL evaluator (``bocl`` 1.0.1) cannot
 # compare. It splices ``str(value)`` into a Python expression, and
@@ -22,6 +25,29 @@ from besser.BUML.notations.ocl.pretty_printer import pretty_print
 # 2026-01-15 (2026115) sorts after 2026-02-01 (202621) and never equals the
 # zero-padded ``Date::today()`` (20260115).
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
+
+OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
+
+# The ``DomainModel.validate`` warnings the Spec-Driven Agent promotes to blockers
+# (``LLMOrchestrator._MODEL_CONTRACT_WARNING_PREFIXES``), by the lower-cased start of
+# their message, with the code ``/validate-diagram`` reports each under.
+MODEL_CONTRACT_WARNING_CODES = {
+    "mandatory creation cycle": "mandatory_creation_cycle",
+    "class names differ only in case": "class_names_differ_in_case",
+    "attribute names differ only in case": "attribute_names_differ_in_case",
+}
+
+
+def contract_warnings(warnings: list[str]) -> list[dict]:
+    """The ``warnings`` the Spec-Driven Agent would block on, each as ``{code, message}``."""
+    found = []
+    for warning in warnings:
+        for prefix, code in MODEL_CONTRACT_WARNING_CODES.items():
+            if warning.lower().startswith(prefix):
+                found.append({"code": code, "message": warning})
+                break
+    return found
+
 
 _NOT_EVALUATED = "not evaluated against the object diagram"
 _EVALUATION_DISABLED = "evaluation is disabled on this server"
@@ -84,11 +110,16 @@ def _comparison_operand_limitation(operand) -> Optional[str]:
     """Why the evaluator cannot compare ``operand``, or ``None`` if it can."""
     if isinstance(operand, VariableExp):
         return "comparing objects"
+    if isinstance(operand, EnumLiteralExpression):
+        return "comparing enumeration values"
     prop = operand.property if isinstance(operand, PropertyCallExpression) else operand
     if not isinstance(prop, Property):
         return None
     if isinstance(prop.type, Class):
         return "comparing objects"
+    if isinstance(prop.type, Enumeration):
+        # bocl 1.0.4 splices the slot's EnumerationLiteral object into the Python text.
+        return "comparing enumeration values"
     if isinstance(prop.type, PrimitiveDataType) and prop.type.name in _UNEVALUABLE_TEMPORAL_TYPES:
         return f"comparing {prop.type.name} values"
     return None
@@ -250,14 +281,62 @@ def _collect_all_constraints(domain_model):
                 yield (f"[{cls.name}::{method.name} post {c.name}]", "postcondition", c)
 
 
+def _object_order(obj) -> tuple:
+    """Sort key of an object by its name: numbers in numeric order, then every other name as text."""
+    name = obj.name_
+    if isinstance(name, (int, float)) and not isinstance(name, bool) and name == name:  # NaN sorts as text
+        return (0, name, str(name))
+    return (1, 0, str(name))
+
+
+def _check_value_ranges(object_model) -> Tuple[list, list]:
+    """Check the slots of ``object_model`` against the value ranges of their attributes.
+
+    Returns ``(valid, invalid)``: one message per attribute that has a range
+    invariant (``Property.value_range_constraint``) and a numeric slot. A slot
+    is compared with ``min_value`` / ``max_value`` as numbers, not through the
+    invariant's OCL text: the B-OCL parser does not read a negative literal.
+    """
+    outside_by_attribute = {}
+    # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.
+    for obj in sorted(object_model.objects, key=_object_order):
+        for slot in obj.slots:
+            attribute, value = slot.attribute, slot.value.value
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or attribute.value_range_constraint() is None:
+                continue
+            outside = outside_by_attribute.setdefault(attribute, [])
+            inside = (attribute.min_value is None or value >= attribute.min_value) \
+                and (attribute.max_value is None or value <= attribute.max_value)
+            if not inside:
+                outside.append(f"{obj.name_}: {value!r}")
+    valid, invalid = [], []
+    for attribute, outside in sorted(outside_by_attribute.items(), key=lambda item: (item[0].owner.name, item[0].name)):
+        constraint = attribute.value_range_constraint()
+        entry = f"[{constraint.context.name} inv {constraint.name}] '{constraint.expression}'"
+        if outside:
+            invalid.append(ValidationIssue(
+                f"❌ {entry} - Constraint violation: {constraint.description} ({', '.join(outside)})",
+                attribute, constraint.context,
+            ))
+        else:
+            valid.append(ValidationIssue(
+                f"✅ {entry} - Evaluates to: True — {constraint.description}", attribute, constraint.context,
+            ))
+    return valid, invalid
+
+
 def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = True):
     """
     Check all OCL constraints in the domain model — class invariants plus
-    method preconditions and postconditions.
+    method preconditions and postconditions — and the value ranges of its
+    attributes (``min_value`` / ``max_value``).
 
     Invariants are evaluated against ``object_model`` only when ``evaluate``
     is true; otherwise every constraint is checked for syntax only, and the
-    invariants' entries say they were not evaluated.
+    invariants' entries say they were not evaluated. Value ranges are checked
+    whenever ``object_model`` is given, with or without ``evaluate``: a slot is
+    compared with the bounds as a number, and nothing is run.
 
     Returns a dict with ``success``, ``message``, ``valid_constraints``,
     ``invalid_constraints`` and ``warnings``. ``warnings`` lists invariants
@@ -267,7 +346,8 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
     """
     try:
         constraints = list(_collect_all_constraints(domain_model))
-        if not constraints:
+        range_valid, range_invalid = _check_value_ranges(object_model) if object_model is not None else ([], [])
+        if not constraints and not range_valid and not range_invalid:
             return {
                 "success": True,
                 "message": "",
@@ -286,6 +366,11 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
 
         for label, kind, constraint in constraints:
             expression = constraint.expression
+
+            def about(message: str, constraint=constraint) -> ValidationIssue:
+                """The message, pointing at the constraint and then its context class."""
+                return ValidationIssue(message, constraint, getattr(constraint, "context", None))
+
             description = getattr(constraint, "description", None)
             # Suffix appended to every message so non-technical users see the
             # plain-language reason alongside the raw OCL expression.
@@ -309,13 +394,13 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # feed it directly to the BOCL parser.
                     try:
                         _parse_only(expression)
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}'{not_evaluated_note}{explanation_suffix}"
-                        )
+                        ))
                     except BOCLSyntaxError as syntax_err:
-                        invalid_constraints.append(
+                        invalid_constraints.append(about(
                             f"❌ {label} '{expression}' - {syntax_err}{explanation_suffix}"
-                        )
+                        ))
                 else:
                     # Evaluate the invariant against the object model. Skip
                     # if there are no instances of the context class to
@@ -378,26 +463,29 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                                 f"the evaluator returned a non-Boolean value ({result!r})"
                             )
                     if limitation is not None:
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}' - Syntax valid; {_NOT_EVALUATED}: "
                             f"{limitation}{explanation_suffix}"
-                        )
-                        warnings.append(f"OCL {label} {_NOT_EVALUATED}: {limitation}")
+                        ))
+                        warnings.append(about(f"OCL {label} {_NOT_EVALUATED}: {limitation}"))
                     elif result is True:
-                        valid_constraints.append(
+                        valid_constraints.append(about(
                             f"✅ {label} '{expression}' - Evaluates to: True{explanation_suffix}"
-                        )
+                        ))
                     else:
                         # Prefer the natural-language description as the primary
                         # violation reason when one is provided.
                         violation_reason = description if description else "Evaluates to False"
-                        invalid_constraints.append(
+                        invalid_constraints.append(about(
                             f"❌ {label} '{expression}' - Constraint violation: {violation_reason}"
-                        )
+                        ))
             except Exception as e:
-                invalid_constraints.append(
+                invalid_constraints.append(about(
                     f"❌ {label} '{expression}' - Error: {str(e)}{explanation_suffix} \n"
-                )
+                ))
+
+        valid_constraints.extend(range_valid)
+        invalid_constraints.extend(range_invalid)
 
         return {
             "success": len(invalid_constraints) == 0,
@@ -407,10 +495,14 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
             "message": f"Found {len(valid_constraints)} valid and {len(invalid_constraints)} invalid constraints"
         }
 
-    except Exception as e:
+    except Exception:
+        # Not a problem with a constraint (those are reported per constraint
+        # above) but a bug here: its text describes our internals, so it goes to
+        # the log and the caller gets one sentence.
+        logger.exception("OCL constraint check failed")
         return {
             "success": False,
-            "message": f"{str(e)}",
+            "message": OCL_CHECK_FAILED_MESSAGE,
             "valid_constraints": [],
             "invalid_constraints": [],
             "warnings": [],

@@ -111,20 +111,28 @@ class {{ class.name }}(
             {{parent.name}}{{ ", " if not loop.last else "):" }}
     {% endfor -%}
     {% else -%}
-    {% if class.name in concrete_parents -%}
+    {% if class.name in concrete_parents and class.specializations() -%}
     AbstractConcreteBase, Base):
     {% else -%}
         Base):
     {% endif -%}
     {% endif -%}
-    {%- if class.name in concrete_parents -%}
+    {%- if class.name in concrete_parents and not class.specializations() -%}
+    # No class specializes it yet: a polymorphic union over no table would fail every mapper.
+    __abstract__ = True
+    {%- elif class.name in concrete_parents -%}
     strict_attrs = True
     {%- else -%}
     __tablename__ = "{{class.name.lower()}}"
+    {%- if check_constraints.get(class.name) or composite_keys.get(class.name) %}
     {%- if check_constraints.get(class.name) %}
     # CHECK constraints translated from the model's OCL invariants
+    {%- endif %}
     __table_args__ = (
-        {%- for check in check_constraints[class.name] %}{% trace check.constraint, "check_constraint" %}
+        {%- for columns, name in composite_keys.get(class.name, []) %}
+        {{ helper.unique_key(columns, name) }},
+        {%- endfor %}
+        {%- for check in check_constraints.get(class.name, []) %}{% trace check.constraint, "check_constraint" %}
         _CheckConstraint({{ check.expression }}, name="{{ check.name }}"),{% endtrace %}
         {%- endfor %}
     )
@@ -140,7 +148,7 @@ class {{ class.name }}(
     id: Mapped_[int] = mapped_column(primary_key=True)
     {%- endif %}
     {#- Class attributes #}
-        {{- helper.render_attributes(class, enumerations, types, ids, sort)}}
+        {{- helper.render_attributes(class, enumerations, types, ids, sort, external_id_keys.get(class.name, []), unique_attributes.get(class.name, []))}}
     
     {#- Foreign keys #}
     {%- set ns = namespace(has_association_class = false, has_relationships = false) %}
@@ -207,7 +215,7 @@ class {{ class.name }}(
     subtract two methods instead of two dates. #}
     {%- set column_names = class.all_attributes() | map(attribute='name') | list
                          + class.association_ends() | map(attribute='name') | list %}
-    {%- for method in class.methods|sort(attribute='name') if method.code and method.name not in column_names %}{% trace method, "method" %}
+    {%- for method in class.methods|sort(attribute='name') if methods and method.code and method.name not in column_names %}{% trace method, "method" %}
 
 {{ normalize_code(method.code, method.name) | indent(4, first=true) }}{% endtrace %}
     {%- endfor %}
@@ -224,13 +232,18 @@ class {{ asso_class.name }}(Base):
     # because the generated relationship API addresses links by that pair.
     {%- endif %}
     {%- set unique_pair %}_UniqueConstraint({% for end in asso_class.association.ends|sort(attribute='name') %}"{{ end.name }}_id"{{ ", " if not loop.last else "" }}{% endfor %}){% endset %}
+    {%- if check_constraints.get(asso_class.name) or composite_keys.get(asso_class.name) %}
     {%- if check_constraints.get(asso_class.name) %}
     # CHECK constraints translated from the model's OCL invariants
+    {%- endif %}
     __table_args__ = (
         {%- if own_key %}
         {{ unique_pair }},
         {%- endif %}
-        {%- for check in check_constraints[asso_class.name] %}{% trace check.constraint, "check_constraint" %}
+        {%- for columns, name in composite_keys.get(asso_class.name, []) %}
+        {{ helper.unique_key(columns, name) }},
+        {%- endfor %}
+        {%- for check in check_constraints.get(asso_class.name, []) %}{% trace check.constraint, "check_constraint" %}
         _CheckConstraint({{ check.expression }}, name="{{ check.name }}"),{% endtrace %}
         {%- endfor %}
     )
@@ -255,7 +268,7 @@ class {{ asso_class.name }}(Base):
     {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ pk_types.get(end.type.name, 'int') }}]{% else %}{{ pk_types.get(end.type.name, 'int') }}{% endif %}] = mapped_column(ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %})
         {%- endif %}
     {%- endfor %}
-    {{- helper.render_attributes(asso_class, enumerations, types, ids, sort)}}
+    {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}
 {% endtrace %}{% endfor %}
 
 {#- Relationships #}
@@ -308,7 +321,7 @@ class {{ asso_class.name }}(Base):
     read-only views over the same table. #}
     {%- for end in asso_class.association.ends|sort(attribute='name') %}
         {%- set other_end = (asso_class.association.ends | reject('equalto', end) | list)[0] %}
-        {%- set joins %}{% if pin %}, primaryjoin={{ other_end.type.name }}.{{ ids.get(other_end.type.name, 'id') }} == {{ asso_class.name }}.{{ other_end.name }}_id, secondaryjoin={{ end.type.name }}.{{ ids.get(end.type.name, 'id') }} == {{ asso_class.name }}.{{ end.name }}_id{% endif %}{% endset %}
+        {%- set joins %}{% if pin %}, primaryjoin={{ other_end.type.name }}.{{ ids.get(other_end.type.name, 'id')  | orm }} == {{ asso_class.name }}.{{ other_end.name }}_id, secondaryjoin={{ end.type.name }}.{{ ids.get(end.type.name, 'id')  | orm }} == {{ asso_class.name }}.{{ end.name }}_id{% endif %}{% endset %}
         {%- if end.multiplicity.max > 1 %}
 {{ other_end.type.name }}.{{ end.name }}: Mapped_[List_["{{ end.type.name }}"]] = relationship("{{ end.type.name }}", secondary={{ asso_class.name }}.__table__, viewonly=True{{ joins }})
         {%- else %}

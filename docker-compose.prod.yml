@@ -12,6 +12,11 @@ services:
       - ./.env
     environment:
       - PYTHONPATH=/app
+      # Credentialed CORS for the editor's public origin only; unset, the code
+      # default also allows six localhost origins. A deployment on another
+      # URL sets CORS_ORIGINS in ./.env (or the shell), which compose
+      # interpolates here.
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://editor.besser-pearl.org}
       # The worker's run workspace. The backend reads finished runs from it
       # (push-to-github) and writes repos imported from GitHub into it, which
       # the worker then seeds modify runs from. It never runs generation.
@@ -77,7 +82,13 @@ services:
     working_dir: /app/besser
     environment:
       - PYTHONPATH=/app
+      # Same CORS allow-list as besser-wme-backend: the editor calls both.
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://editor.besser-pearl.org}
       - BESSER_LLM_MAX_CONCURRENT_RUNS=${BESSER_LLM_MAX_CONCURRENT_RUNS:-8}
+      # The per-client run cap stays off until this names the host proxy as
+      # this container sees it; empty trusts no proxy.
+      - BESSER_TRUSTED_PROXIES=${BESSER_TRUSTED_PROXIES:-}
+      - BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT=${BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT:-2}
       # The image carries tsc / cargo / kotlinc / javac; compiling generated
       # code catches errors the static checks miss.
       - BESSER_LLM_ENABLE_TOOLCHAIN_VALIDATION=true
@@ -96,7 +107,10 @@ services:
       - BESSER_LLM_SHELL_SESSION_MAX=${BESSER_LLM_SHELL_SESSION_MAX:-10}
       # Shared with the backend, which serves push-to-github and import-github-run.
       - BESSER_LLM_RUN_WORKSPACE_ROOT=/workspace/runs
-      - BESSER_LLM_RUN_STORE_PATH=/workspace/runs/run_store.sqlite3
+      # The durable run store (every run's events), on a volume of its own
+      # (below), not the backend's: the backend never opens it. Each sandbox
+      # masks its directory.
+      - BESSER_LLM_RUN_STORE_PATH=/var/lib/besser-run-store/run_store.sqlite3
       # Budgets
       - BESSER_LLM_DEFAULT_MAX_COST_USD=${BESSER_LLM_DEFAULT_MAX_COST_USD:-5.0}
       - BESSER_LLM_DEFAULT_MAX_RUNTIME_SECONDS=${BESSER_LLM_DEFAULT_MAX_RUNTIME_SECONDS:-2400}
@@ -105,9 +119,8 @@ services:
       # compacts at 80000. Set, it also caps every model this worker runs, a
       # user's own key included.
       # - BESSER_LLM_COMPACT_THRESHOLD=${BESSER_LLM_COMPACT_THRESHOLD:-80000}
-      # Opt-in history eviction: worth it only where the provider does not
-      # cache prompts.
-      # - BESSER_LLM_HISTORY_EVICTION=true
+      # History eviction: auto (on except on Anthropic's API) unless set.
+      # - BESSER_LLM_HISTORY_EVICTION=auto
       # Screen check of a built frontend (the image's headless browser); on
       # unless set to false.
       - BESSER_LLM_SCREEN_CHECK=${BESSER_LLM_SCREEN_CHECK:-true}
@@ -136,12 +149,20 @@ services:
       # Secret authorising the sponsored tier (?demo= links). The gate runs
       # here and fails closed: without it every demo run is refused.
       - BESSER_DEMO_TOKEN=${BESSER_DEMO_TOKEN:-}
+      # Key of the public run id the run's output names it by; the backend
+      # reads the same value from ./.env, and the two must agree.
+      - BESSER_PUBLIC_RUN_ID_SECRET=${BESSER_PUBLIC_RUN_ID_SECRET:-}
+      # Who may use a run: log (refuses no one; logs and counts each request
+      # that is not the run's principal) or enforce (404). The backend reads it
+      # from ./.env (push-to-github); set it there, so the two agree.
+      - BESSER_RUN_ACCESS_MODE=${BESSER_RUN_ACCESS_MODE:-log}
       # Opt-in run records, with the volume below: set, every run's full record
       # is kept in /app/incidents/runs for BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS.
       # - BESSER_INCIDENT_LOG_DIR=/app/incidents
       # - BESSER_LLM_RUN_EVIDENCE_RETENTION_DAYS=30
     volumes:
       - smartgen_workspace:/workspace
+      - smartgen_run_store:/var/lib/besser-run-store
       - ./telemetry-logs:/app/telemetry
       # Opt-in: keep every run's full record (the start of the request, the files
       # the agent wrote, up to 16 KiB of each tool result, redacted) for 30 days,
@@ -169,6 +190,17 @@ services:
       - /dev/net/tun:/dev/net/tun
     # Reaps orphans (exited bwrap monitors), which python as PID 1 does not.
     init: true
+    # Whole-container ceilings, sized for BESSER_LLM_MAX_CONCURRENT_RUNS (8)
+    # runs building at once (npm / Vite, javac / kotlinc, cargo, the screen
+    # check's browser) plus BESSER_LLM_SHELL_SESSION_MAX (10) sessions' apps.
+    # Threads count against pids_limit, and a JVM build starts dozens. Set too
+    # low they kill legitimate builds: override in ./.env, and keep cpus at or
+    # below the host's core count (Docker refuses a higher value). Every child
+    # the agent starts has oom_score_adj 1000, so at mem_limit the kernel kills
+    # a run's process before the worker that serves every run.
+    mem_limit: ${SMARTGEN_MEMORY_MB:-16384}m
+    pids_limit: ${SMARTGEN_PIDS_LIMIT:-4096}
+    cpus: ${SMARTGEN_CPU_CORES:-4}
     command: python -m besser.utilities.web_modeling_editor.backend.backend
     restart: unless-stopped
     # NOT on besser_network: generation has no reason to reach the backend, the
@@ -267,6 +299,8 @@ volumes:
   feedback_data:
     driver: local
   smartgen_workspace:
+    driver: local
+  smartgen_run_store:
     driver: local
 
 networks:

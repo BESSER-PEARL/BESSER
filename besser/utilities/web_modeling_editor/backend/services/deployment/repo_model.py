@@ -48,6 +48,9 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.model_merg
     MergeConflict,
     merge_documents,
 )
+from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+    project_holds_legacy_diagrams,
+)
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
     assemble_models_from_project,
     class_diagram_model,
@@ -517,7 +520,11 @@ def _matches_root_file(pattern: str, name: str) -> bool:
 
 
 def summarize(project_export: dict) -> dict:
-    """What a repo card shows about a model: name, diagrams per type, class count."""
+    """What a repo card shows about a model: name, diagrams per type, class count.
+
+    ``legacy_format`` is True for a model pushed by an editor that predates the v4
+    format: its classes cannot be counted here, and the editor upgrades it on open.
+    """
     project = project_of(project_export)
     diagrams = project.get("diagrams") or {}
     counts = {
@@ -532,6 +539,7 @@ def summarize(project_export: dict) -> dict:
         "diagram_counts": counts,
         "class_count": len(classes),
         "class_names": sorted(classes)[:12],
+        "legacy_format": project_holds_legacy_diagrams(project_export),
     }
 
 
@@ -691,6 +699,12 @@ class ModelMerge:
             base = _without_writer_stamp(json.loads(base_text)) if base_text else None
             theirs = _without_writer_stamp(json.loads(theirs_text)) if theirs_text else None
             ours = _without_writer_stamp(self.ours)
+            if theirs != base and project_holds_legacy_diagrams(theirs):
+                # Someone changed a v3 model on the branch meanwhile: its elements and our
+                # nodes would be merged into one document no editor reads. A pull request lets
+                # them be reconciled; a v3 model nobody changed merges cleanly (ours wins).
+                logger.info("The repo's %s changed in the legacy v3 format; the model is not merged", MODEL_FILE)
+                return None
             merged = merge_documents(base, _keeping_records(ours, base), _keeping_records(theirs, base))
             merged = _keeping_active_diagrams(merged, self.ours)
         except ValueError:

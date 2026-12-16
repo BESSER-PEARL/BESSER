@@ -664,7 +664,7 @@ class TestPhase2SystemPrompt:
         monkeypatch.setattr(orch, "_deterministic_gap_tasks", lambda: [])
         monkeypatch.setattr(orch, "_validate_app", lambda: {"issues": [], "blocker_count": 0})
         monkeypatch.setattr(orch, "_build_system_prompt", lambda **kw: "Inspect then implement")
-        monkeypatch.setattr(orch, "_maybe_compact", lambda messages: messages)
+        monkeypatch.setattr(orch, "_maybe_compact", lambda messages, **kwargs: messages)
         monkeypatch.setattr(orch.executor, "open_tasks", lambda: [])
         orch._run_phase2("Set the supported behavior to 99.")
 

@@ -12,10 +12,15 @@ from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeC
 
 
 def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
-    warning, errors = check_bal(method)
+    try:
+        warning, errors = check_bal(method)
+    except Exception as exc:  # a checker defect still names the method instead of a bare 500
+        raise ValueError(f"Method {class_name}.{method.name} could not be checked; look for a misspelled "
+                         f"attribute, method or variable name in its code ({type(exc).__name__}: {exc})") from exc
     if errors:
         msgs = [error.message() for error in errors]
-        raise Exception("\n".join(msgs))
+        # ValueError: the editor shows it to the user (HTTP 400) instead of a bare 500
+        raise ValueError(f"Method {class_name}.{method.name} has errors in its code:\n" + "\n".join(msgs))
     generator = BALRESTGenerator(class_name)
     return generator.generate(method)
 

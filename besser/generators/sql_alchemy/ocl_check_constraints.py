@@ -17,6 +17,10 @@ by the database is still enforced by the application-level validators.
 The result is rendered by the SQLAlchemy template as
 ``CheckConstraint(_sa_column(<name>, <type>) <op> <literal>, name=...)`` so the
 column quoting and the literal rendering are left to each SQL dialect.
+
+``get_unique_invariants`` reads one more shape, which a unique column enforces::
+
+    context Customer inv: Customer.allInstances()->isUnique(login)
 """
 
 import ast
@@ -24,7 +28,7 @@ import hashlib
 import logging
 import math
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from besser.BUML.metamodel.ocl.ocl import (
     BooleanLiteralExpression,
@@ -34,9 +38,11 @@ from besser.BUML.metamodel.ocl.ocl import (
     PropertyCallExpression,
     RealLiteralExpression,
     StringLiteralExpression,
+    TypeExp,
     VariableExp,
 )
-from besser.BUML.metamodel.structural import Class, DomainModel, Property
+from besser.BUML.metamodel.structural import Class, Constraint, DomainModel, Property
+from besser.generators.structural_utils import is_shadowed_by_association_end
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +86,8 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
     """Collect the CHECK constraints derivable from the model's OCL invariants.
 
     Args:
-        model: The domain model whose ``constraints`` are inspected.
+        model: The domain model whose ``constraints`` and attribute value ranges
+            (``min_value`` / ``max_value``) are inspected.
         types: Attribute type name -> SQLAlchemy type expression, as used by the
             generated module (e.g. ``"int" -> "Integer_"``).
         table_classes: Classes that are mapped to their own table.
@@ -94,18 +101,65 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
     table_class_names = {cls.name for cls in table_classes}
     result: Dict[str, List[Dict[str, str]]] = {}
     used_names = set()
-    for constraint in sorted(model.constraints, key=lambda c: (c.context.name, c.name)):
+    # The value ranges of int and float attributes are derived invariants. They are translated
+    # from the attribute, not from their OCL text: the OCL parser does not read negative literals.
+    range_attributes = {}
+    for cls in model.get_classes():
+        for attribute in cls.attributes:
+            range_constraint = attribute.value_range_constraint()
+            if range_constraint is not None:
+                range_attributes[range_constraint] = attribute
+    for constraint in sorted([*model.constraints, *range_attributes], key=lambda c: (c.context.name, c.name)):
         context = constraint.context
         if context.name not in table_class_names:
             logger.debug("OCL constraint %r skipped: class %r has no table of its own",
                          constraint.name, context.name)
             continue
-        expression = translate_constraint(constraint, model, types)
+        if constraint in range_attributes:
+            expression = translate_value_range(range_attributes[constraint], types)
+        else:
+            expression = translate_constraint(constraint, model, types)
         if expression is None:
             continue
-        name = _constraint_name(context.name, constraint.name, used_names)
+        name = constraint_name(context.name, constraint.name, used_names)
         result.setdefault(context.name, []).append({"name": name, "expression": expression, "constraint": constraint})
     return result
+
+
+def get_unique_invariants(model: DomainModel, table_classes: List[Class]) -> List[Tuple[Constraint, Property]]:
+    """The invariants ``<Class>.allInstances()->isUnique(<attribute>)`` a unique column enforces.
+
+    ``<Class>`` is the context class, it has a table of its own (``table_classes``) and
+    ``<attribute>`` is one of its own stored, single-valued attributes: that table then
+    holds every instance and the column. Returns ``(constraint, attribute)`` pairs,
+    ordered by class and constraint name.
+    """
+    table_class_names = {cls.name for cls in table_classes}
+    result = []
+    for constraint in sorted(model.constraints, key=lambda c: (c.context.name, c.name)):
+        if constraint.context.name not in table_class_names:
+            continue
+        ocl_ast = _parse(constraint, model)
+        attribute = _unique_attribute(ocl_ast, constraint.context) if ocl_ast is not None else None
+        if attribute is not None:
+            result.append((constraint, attribute))
+    return result
+
+
+def _unique_attribute(expression, context: Class) -> Optional[Property]:
+    """The attribute of ``<context>.allInstances()->isUnique(<attribute>)``, else ``None``."""
+    if not (isinstance(expression, OperationCallExpression) and _operator(expression) == "isunique"
+            and len(expression.arguments) == 1 and isinstance(expression.arguments[0], Property)):
+        return None
+    source = expression.source
+    if not (isinstance(source, OperationCallExpression) and _operator(source) == "allinstances"
+            and isinstance(source.source, TypeExp) and source.source.name == context.name):
+        return None
+    try:
+        attribute = _own_attribute(context, expression.arguments[0])
+    except _NotTranslatable:
+        return None
+    return None if is_shadowed_by_association_end(attribute) else attribute
 
 
 def translate_constraint(constraint, model: DomainModel, types: Dict[str, str]) -> Optional[str]:
@@ -130,6 +184,25 @@ def translate_constraint(constraint, model: DomainModel, types: Dict[str, str]) 
         logger.debug("OCL constraint %r skipped: produced invalid Python", constraint.name)
         return None
     return expression
+
+
+def translate_value_range(attribute: Property, types: Dict[str, str]) -> Optional[str]:
+    """Translate the value range (``min_value`` / ``max_value``) of an attribute into a column expression.
+
+    Returns ``None`` when the attribute's type has no column type. A derived or multi-valued attribute
+    does not get here: it has no range invariant (``Property.value_range_constraint``).
+    """
+    type_name = attribute.type.name
+    if type_name not in _NUMERIC_TYPES or type_name not in types:
+        logger.debug("Value range of %r skipped: not a numeric column", attribute.name)
+        return None
+    column = f"_sa_column({attribute.name!r}, {types[type_name]})"
+    parts = []
+    if attribute.min_value is not None:
+        parts.append(f"{column} >= {attribute.min_value!r}")
+    if attribute.max_value is not None:
+        parts.append(f"{column} <= {attribute.max_value!r}")
+    return parts[0] if len(parts) == 1 else f"_sa_and({', '.join(parts)})"
 
 
 def _parse(constraint, model: DomainModel):
@@ -247,9 +320,9 @@ def _literal_value(literal, type_name: str):
     return value
 
 
-def _constraint_name(class_name: str, constraint_name: str, used: set) -> str:
+def constraint_name(class_name: str, name: str, used: set, prefix: str = "ck") -> str:
     """Deterministic, dialect-safe constraint name, unique within the model."""
-    base = re.sub(r"[^0-9a-zA-Z_]", "_", f"ck_{class_name}_{constraint_name}").lower()
+    base = re.sub(r"[^0-9a-zA-Z_]", "_", f"{prefix}_{class_name}_{name}").lower()
     if len(base) > _MAX_NAME_LENGTH:
         digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:6]
         base = f"{base[:_MAX_NAME_LENGTH - 7]}_{digest}"

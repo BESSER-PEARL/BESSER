@@ -120,6 +120,18 @@ def test_a_minimum_on_records_that_need_their_owner_first_is_not_a_refusal(tmp_p
     assert "create and update endpoints" not in text
 
 
+def test_a_minimum_on_records_that_need_one_or_more_owners_is_not_a_refusal(tmp_path):
+    """A Book needs at least one Library and the create only links Books that exist, so the
+    first Library has no Book to link: refusing it, no Library and no Book could ever be created.
+    Found in a generated backend during the review of #877."""
+    seeds = _seeds(_library("context Library inv books_at_least_1: self.books->size() >= 1",
+                            book_needs_library=True, books_in_one_library=False), tmp_path)
+    assert len(seeds) == 1, seeds
+    assert seeds[0].startswith("Report the modeled rule 'books_at_least_1'")
+    assert "Each Book needs a Library first" in seeds[0]
+    assert "create and update endpoints" not in seeds[0]
+
+
 def test_a_later_step_that_needs_a_complete_record_may_still_refuse(tmp_path):
     """Only the steps that cannot meet the minimum are spared: a step that needs a
     complete record, such as submitting it, keeps its refusal."""
@@ -146,8 +158,6 @@ def test_an_exact_size_keeps_its_upper_bound_enforced(tmp_path):
 @pytest.mark.parametrize("expression, book_needs_library, books_in_one_library", [
     # The Books can exist first: the create can carry them, so the rule is enforceable.
     ("context Library inv books_at_least_1: self.books->size() >= 1", False, True),
-    # A Book in several Libraries already has one when a Library is created: the create links it.
-    ("context Library inv books_at_least_1: self.books->size() >= 1", True, False),
     # An upper bound, and no minimum at all, keep the refusal.
     ("context Library inv books_at_least_1: self.books->size() <= 5", True, True),
     ("context Library inv books_at_least_1: self.books->size() >= 0", True, True),
@@ -156,7 +166,66 @@ def test_an_exact_size_keeps_its_upper_bound_enforced(tmp_path):
 ])
 def test_every_other_collection_rule_is_still_enforced(tmp_path, expression, book_needs_library,
                                                       books_in_one_library):
-    seeds = _seeds(_library(expression, book_needs_library, books_in_one_library), tmp_path)
+    """On the plain REST API, which has no check at commit (see the tests at the end)."""
+    seeds = _seeds(_library(expression, book_needs_library, books_in_one_library), tmp_path,
+                   generator_used="generate_rest_api")
     assert len(seeds) == 1, seeds
     assert "create and update endpoints of routers/library.py" in seeds[0]
     assert "HTTP 400" in seeds[0]
+
+
+def _requests(rule: str):
+    """A request and its results, one per label (the CaseLens model)."""
+    request = Class(name="Request")
+    request.attributes = {Property(name="number", type=PrimitiveDataType("int"))}
+    result = Class(name="Result")
+    result.attributes = {Property(name="label", type=PrimitiveDataType("str"))}
+    outcome = BinaryAssociation(name="Outcome", ends={
+        Property(name="request", type=request, multiplicity=Multiplicity(0, 1)),
+        Property(name="results", type=result, multiplicity=Multiplicity(0, "*")),
+    })
+    model = DomainModel(name="CaseLens", types={request, result}, associations={outcome})
+    model.constraints = {Constraint(name="OneResultPerLabel", context=request, expression=rule, language="OCL")}
+    return model
+
+
+@pytest.mark.parametrize("generator_used", ["generate_fastapi_backend", "generate_web_app"])
+def test_a_rule_the_backend_checks_at_commit_is_not_seeded(tmp_path, generator_used):
+    """The modular backend's database.py refuses a commit that breaks this rule."""
+    model = _requests("context Request inv OneResultPerLabel: self.results->isUnique(label)")
+    assert _seeds(model, tmp_path, generator_used=generator_used) == []
+
+
+def test_the_plain_rest_api_has_no_commit_check_so_the_rule_is_seeded(tmp_path):
+    model = _requests("context Request inv OneResultPerLabel: self.results->isUnique(label)")
+    seeds = _seeds(model, tmp_path, generator_used="generate_rest_api")
+    assert len(seeds) == 1 and "OneResultPerLabel" in seeds[0]
+
+
+def test_a_minimum_the_create_can_meet_is_checked_at_commit_not_seeded(tmp_path):
+    """The Books can exist before the Library, so the backend refuses a Library without one."""
+    model = _library("context Library inv books_at_least_1: self.books->size() >= 1",
+                     book_needs_library=False)
+    assert _seeds(model, tmp_path) == []
+
+
+def _customers(rule: str):
+    customer = Class(name="Customer")
+    customer.attributes = {Property(name="login", type=PrimitiveDataType("str"))}
+    model = DomainModel(name="Shop", types={customer})
+    model.constraints = {Constraint(name="uniqueLogin", context=customer, language="OCL",
+                                    expression=f"context Customer inv uniqueLogin: {rule}")}
+    return model
+
+
+@pytest.mark.parametrize("generator_used", ["generate_fastapi_backend", "generate_web_app"])
+def test_a_rule_the_database_enforces_as_a_unique_column_is_not_seeded(tmp_path, generator_used):
+    model = _customers("Customer.allInstances()->isUnique(login)")
+    assert _seeds(model, tmp_path, generator_used=generator_used) == []
+
+
+def test_a_unique_rule_is_seeded_where_no_database_enforces_it(tmp_path):
+    """The REST API scaffold keeps its records in memory: nothing refuses a duplicate there."""
+    seeds = _seeds(_customers("Customer.allInstances()->isUnique(login)"), tmp_path,
+                   generator_used="generate_rest_api")
+    assert len(seeds) == 1 and seeds[0].startswith("Enforce the modeled rule 'uniqueLogin'")

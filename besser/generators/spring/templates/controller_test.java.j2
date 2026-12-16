@@ -1,0 +1,67 @@
+package {{ package }};
+
+{% for import in imports %}
+import {{ import }};
+{% endfor %}
+
+{% for import in static_imports %}
+import static {{ import }};
+{% endfor %}
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class {{ cls }}ControllerTests {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    private {{ cls }} sample() {
+        {{ cls }} entity = new {{ cls }}();
+{% for value in values %}
+        entity.set{{ value.accessor }}({{ value.literal }});
+{% endfor %}
+        return entity;
+    }
+
+    private {{ cls }} read(String json) throws Exception {
+        return objectMapper.readValue(json, {{ cls }}.class);
+    }
+
+    @Test
+    void createReadUpdateDelete() throws Exception {
+        String created = mockMvc.perform(post("/api/{{ route }}")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(sample())))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        {{ id_type }} id = read(created).get{{ id_accessor }}();
+        assertNotNull(id);
+
+        mockMvc.perform(get("/api/{{ route }}/{id}", id))
+            .andExpect(status().isOk());
+
+        {{ cls }} changed = sample();
+{% if updated %}
+        changed.set{{ updated.accessor }}("updated");
+{% endif %}
+        mockMvc.perform(put("/api/{{ route }}/{id}", id)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(changed)))
+            .andExpect(status().isOk());
+{% if updated %}
+        String stored = mockMvc.perform(get("/api/{{ route }}/{id}", id))
+            .andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        assertEquals("updated", read(stored).get{{ updated.accessor }}());
+{% endif %}
+
+        mockMvc.perform(delete("/api/{{ route }}/{id}", id))
+            .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/{{ route }}/{id}", id))
+            .andExpect(status().isNotFound());
+    }
+
+}

@@ -117,8 +117,16 @@ def test_account_writes_open_beside_a_login_are_a_warning_naming_them(tmp_path):
 
 def test_a_logged_in_account_changing_another_ones_password_and_role_is_flagged(tmp_path):
     """Live run r12-p61: ``password`` and ``role`` on ``UserCreate``, so the generic
-    ``PUT /user/{id}/`` behind login let any account set another's password and role."""
-    report = collect_constructibility_report(_app(tmp_path, member_guard="get_current_user"))
+    ``PUT /user/{id}/`` behind login let any account set another's password and role. The router
+    is put back as generated then: PUT now keeps a stored password (test_password_fields.py)."""
+    workspace = _app(tmp_path, member_guard="get_current_user")
+    router = tmp_path / "web_app" / "backend" / "routers" / "member.py"
+    text = router.read_text(encoding="utf-8")
+    old_put = ("member_data: MemberUpdate", "    setattr(db_member, 'role', member_data.role)\n")
+    assert all(part in text for part in old_put)
+    router.write_text(text.replace(old_put[0], "member_data: MemberCreate").replace(
+        old_put[1], "    setattr(db_member, 'password', member_data.password)\n" + old_put[1]), encoding="utf-8")
+    report = collect_constructibility_report(workspace)
 
     [finding] = [issue for issue in report["issues"] if issue.startswith(OPEN_ACCOUNT_PREFIX)]
     assert finding == (f"{OPEN_ACCOUNT_PREFIX} web_app/backend: PUT /member/{{member_id}}/ let one logged-in "

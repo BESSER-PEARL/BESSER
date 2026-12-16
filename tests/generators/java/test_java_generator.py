@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,12 +15,6 @@ from besser.generators.java_classes import JavaGenerator
 def library_model(simple_library_book_model):
     """Alias the shared simple Library-Book fixture."""
     return simple_library_book_model
-
-
-@pytest.fixture
-def self_assoc_model(employee_self_assoc_model):
-    """Alias the shared Employee self-association fixture."""
-    return employee_self_assoc_model
 
 
 @pytest.fixture
@@ -92,89 +85,35 @@ def test_normal_association(library_model, tmpdir):
     assert "addBook(" in code
 
 
-def test_self_association_does_not_crash(self_assoc_model, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    generator = JavaGenerator(model=self_assoc_model, output_dir=str(output_dir))
-    generator.generate()
+def test_self_association_preserves_multiplicity_and_accessors(employee_self_assoc_model, tmp_path):
+    JavaGenerator(model=employee_self_assoc_model, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "Employee.java").read_text(encoding="utf-8")
 
-    employee_file = os.path.join(str(output_dir), "Employee.java")
-    assert os.path.isfile(employee_file)
-
-
-def test_self_association_generates_both_fields(self_assoc_model, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    generator = JavaGenerator(model=self_assoc_model, output_dir=str(output_dir))
-    generator.generate()
-
-    employee_file = os.path.join(str(output_dir), "Employee.java")
-    with open(employee_file, "r", encoding="utf-8") as f:
-        code = f.read()
-
-    assert "private Employee manager;" in code or "private List<Employee> manager;" in code
-    assert "private List<Employee> subordinates;" in code or "private Employee subordinates;" in code
+    assert "private Employee manager;" in code
+    assert "private List<Employee> subordinates;" in code
+    assert "public Employee getManager()" in code
+    assert "public void setManager(Employee manager)" in code
+    assert "public List<Employee> getSubordinates()" in code
+    assert "public void addToSubordinates(Employee employee)" in code
 
 
-def test_self_association_getters_setters(self_assoc_model, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    generator = JavaGenerator(model=self_assoc_model, output_dir=str(output_dir))
-    generator.generate()
+def test_enum_declaration_and_usage(library_model_with_enum, tmp_path):
+    JavaGenerator(model=library_model_with_enum, output_dir=str(tmp_path)).generate()
+    assert {"Library.java", "Book.java", "Author.java", "MemberType.java"} <= {
+        path.name for path in tmp_path.glob("*.java")
+    }
 
-    employee_file = os.path.join(str(output_dir), "Employee.java")
-    with open(employee_file, "r", encoding="utf-8") as f:
-        code = f.read()
-
-    assert "getManager()" in code
-    assert "getSubordinates()" in code
-    assert "setManager(" in code
-    assert "addTo" in code or "add" in code
-
-
-def test_enum_file_generated(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    assert os.path.isfile(os.path.join(str(output_dir), "MemberType.java"))
-
-
-def test_enum_declaration(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    code = _read(os.path.join(str(output_dir), "MemberType.java"))
+    code = (tmp_path / "MemberType.java").read_text(encoding="utf-8")
     assert "public enum MemberType" in code
+    enum_body = code.split("{", 1)[1].rsplit("}", 1)[0]
+    assert "\n\n" not in enum_body
+    assert {literal.strip() for literal in enum_body.strip().rstrip(";").split(",")} == {
+        "ADULT", "SENIOR", "STUDENT", "CHILD"
+    }
 
-
-def test_enum_literals_present(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    code = _read(os.path.join(str(output_dir), "MemberType.java"))
-    for literal in ("ADULT", "SENIOR", "STUDENT", "CHILD"):
-        assert literal in code
-
-
-def test_class_files_generated_alongside_enum(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    for name in ("Library.java", "Book.java", "Author.java"):
-        assert os.path.isfile(os.path.join(str(output_dir), name))
-
-
-def test_enum_attribute_field_uses_enum_type(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    code = _read(os.path.join(str(output_dir), "Author.java"))
-    assert "private MemberType member;" in code
-
-
-def test_enum_attribute_field_not_none(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    code = _read(os.path.join(str(output_dir), "Author.java"))
-    assert "private None" not in code
+    author = (tmp_path / "Author.java").read_text(encoding="utf-8")
+    assert "private MemberType member;" in author
+    assert "private None" not in author
 
 
 def test_association_field_uses_role_name(custom_role_name_model, tmpdir):
@@ -335,15 +274,6 @@ def test_overloaded_constructor_uses_list_interface(no_attrib_list_assoc_model, 
     assert "ArrayList<Item> items" not in code
 
 
-def test_enum_literals_no_blank_lines_between(library_model_with_enum, tmpdir):
-    output_dir = tmpdir.mkdir("output")
-    JavaGenerator(model=library_model_with_enum, output_dir=str(output_dir)).generate()
-
-    code = _read(os.path.join(str(output_dir), "MemberType.java"))
-    enum_body = code.split("{", 1)[1].rsplit("}", 1)[0]
-    assert "\n\n" not in enum_body
-
-
 def test_void_method_stub_signature(model_with_void_method, tmpdir):
     output_dir = tmpdir.mkdir("output")
     JavaGenerator(model=model_with_void_method, output_dir=str(output_dir)).generate()
@@ -387,13 +317,9 @@ def test_method_stub_body_compiles(model_with_methods, tmpdir):
     assert code.count("UnsupportedOperationException") == code.count("// TODO: implement")
 
 
-def test_generated_java_compiles(model_with_methods, tmpdir):
+def test_generated_java_compiles(model_with_methods, tmpdir, javac):
     """Compile the output when a JDK is on the machine, since that is the only
     check that catches a template emitting Java no compiler accepts."""
-    javac = shutil.which("javac")
-    if javac is None:
-        pytest.skip("no JDK available")
-
     output_dir = tmpdir.mkdir("output")
     JavaGenerator(model=model_with_methods, output_dir=str(output_dir)).generate()
 

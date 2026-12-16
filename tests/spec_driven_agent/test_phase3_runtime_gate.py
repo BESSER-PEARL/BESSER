@@ -560,7 +560,9 @@ def test_the_gate_is_silent_when_there_is_nothing_to_boot(orch):
 def test_compaction_carries_the_checklist_blockers_and_contract(orch, monkeypatch):
     """Without ``work_state`` the model resumes after a compaction unable to
     see the checklist the end_turn gate is blocking on."""
-    orch.executor.set_tasks([{"text": "Implement POST /booking/{id}/methods/cancel/"}])
+    orch.executor.set_tasks([{"text": "Implement POST /booking/{id}/methods/cancel/", "verify": lambda: False},
+                             "Document the endpoint"])
+    orch.executor.execute("task_list", {"done": [2]})
     orch._validation_issues = [
         ValidationIssue("blocker", "create contract: POST /booking/ - failure"),
         ValidationIssue("style", "ruff: F401 unused import"),
@@ -574,9 +576,10 @@ def test_compaction_carries_the_checklist_blockers_and_contract(orch, monkeypatc
     monkeypatch.setattr("besser.spec_driven_agent.pipeline.orchestrator.maybe_compact", fake_maybe_compact)
     orch._maybe_compact([{"role": "user", "content": "hi"}])
 
-    state = seen["work_state"]
+    state = seen["work_state"]()
     assert [t["text"] for t in state["tasks"]] == [
-        "Implement POST /booking/{id}/methods/cancel/"]
+        "Implement POST /booking/{id}/methods/cancel/", "Document the endpoint"]
+    assert state["tasks"][0]["has_verifier"] and state["tasks"][1]["done"]
     assert state["blockers"] == ["create contract: POST /booking/ - failure"]
     assert any("server-owned" in rule for rule in state["contract_rules"])
 

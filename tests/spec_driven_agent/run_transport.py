@@ -175,7 +175,11 @@ class FakeAnthropic(_Recorder):
         return self._response(kwargs)
 
     def _stream(self, **kwargs):
-        response = self._response(kwargs)
+        return self._as_stream(self._response(kwargs))
+
+    @staticmethod
+    def _as_stream(response):
+        """``response`` as the SDK's stream manager hands it out, already complete."""
 
         class _Stream:
             text_stream = [b.text for b in response.content if b.type == "text"]

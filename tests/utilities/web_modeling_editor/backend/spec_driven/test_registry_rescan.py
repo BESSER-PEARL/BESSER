@@ -65,7 +65,7 @@ def test_a_run_written_after_boot_is_found(workspace):
     async def exercise():
         # Boot-time scan sees nothing: the worker has not run yet.
         assert await reg.restore_persisted() == 0
-        assert await reg.get(RUN_ID) is None or True  # miss is expected here
+        assert await reg.get(RUN_ID) is None
 
         _write_run(str(workspace))          # worker finishes a run, later
 

@@ -302,6 +302,47 @@ def test_a_pending_file_does_not_disable_the_merge_next_time(app):
     assert "backend/main_api.py" in second.merged
 
 
+ORM = "backend/sql_alchemy.py"
+_GENERATED_ISBN = '    isbn: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))\n'
+_HAND_WRITTEN_ISBN = "    isbn: Mapped_[str] = mapped_column(String_(13), nullable=True)  # written by the agent\n"
+
+
+def test_a_file_the_agent_brought_up_to_the_model_is_merged_again(app):
+    """library_loans, 2026-12-08: the agent hand-wrote Book.genre before the model had it; once the
+    model got it, sql_alchemy.py conflicted and was left to the agent, and it stayed pending with its
+    pre-genre base. The next model change (class Reservation) then conflicted on the genre lines again,
+    so the agent hand-wrote the Reservation ORM class. Replayed: with the base moved to the
+    generator's output for the genre model, that file merged."""
+    _replace(app / ORM, "    pages: Mapped_[int] = mapped_column(Integer_)\n",
+             "    pages: Mapped_[int] = mapped_column(Integer_)\n" + _HAND_WRITTEN_ISBN)
+    first = _regenerate(app, shelf_model(isbn=True), previous_model=shelf_model())
+    assert any(u.path == ORM for u in first.to_update)
+    assert _GENERATED_ISBN not in (app / ORM).read_text(encoding="utf-8")
+
+    second = _regenerate(app, shelf_model(isbn=True, author=True), previous_model=shelf_model(isbn=True))
+
+    assert ORM in second.merged and all(u.path != ORM for u in second.to_update)
+    text = (app / ORM).read_text(encoding="utf-8")
+    assert "class Author(Base):" in text and _HAND_WRITTEN_ISBN in text and _GENERATED_ISBN not in text
+    assert ORM not in load_generator_output(str(app), "backend").pending
+    assert second.caught_up == [ORM]
+
+
+def test_a_pending_file_still_missing_the_change_stays_pending(app):
+    """The other side: a file the agent left without the change keeps its old base, so the change
+    is not read as removed on purpose."""
+    _replace(app / ORM, "    pages: Mapped_[int] = mapped_column(Integer_)\n",
+             "    pages: Mapped_[int] = mapped_column(Integer_, nullable=True)\n")
+    first = _regenerate(app, shelf_model(isbn=True), previous_model=shelf_model())
+    assert any(u.path == ORM for u in first.to_update)
+
+    second = _regenerate(app, shelf_model(isbn=True, author=True), previous_model=shelf_model(isbn=True))
+
+    assert ORM in load_generator_output(str(app), "backend").pending
+    update = next(u for u in second.to_update if u.path == ORM)
+    assert any("isbn" in line for line, _ in update.added)
+
+
 def test_a_renamed_class_whose_edit_conflicts_is_left_to_the_agent(app):
     router = app / "backend" / "routers" / "library.py"
     text = router.read_bytes().decode("utf-8")

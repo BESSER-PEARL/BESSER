@@ -234,11 +234,35 @@ def test_the_recipe_records_the_level_from_the_calls_that_passed(tmp_path):
 
     revision = orch._workspace_revision()
     orch._api_scenarios["named:flow"] = {
-        "scenario": {"requests": [{"method": "GET", "path": "/dashboard/metrics/3/"}]}, "scenario_id": "flow",
+        "scenario": {"requests": [{"method": "GET", "path": "/dashboard/metrics/3/",
+                                   "expected_fields": {"plant": 3}}]}, "scenario_id": "flow",
         "revision": revision, "report": {"status": "passed", "responses": [
             {"index": 0, "method": "GET", "path": "/dashboard/metrics/3/", "status": 200}]}}
     second = _recipe(orch)["requirements"]
     assert [item["verification"] for item in second] == ["unverified"] * 4 + ["verified"]
+
+
+def test_a_call_whose_result_the_workflow_did_not_check_confirms_nothing(tmp_path):
+    # A passing workflow that only called the cited route, with no expected status or value.
+    _app(tmp_path)
+    orch = LLMOrchestrator(llm_client=_Client(), domain_model=DomainModel(name="M", types={Class(name="Plant")}),
+                           output_dir=str(tmp_path))
+    orch._requirement_verdicts = [_verdict(5, "action", ROUTER, line=METRICS_LINE)]
+    revision = orch._workspace_revision()
+    requests = [{"method": "GET", "path": "/dashboard/metrics/3/"},
+                {"method": "GET", "path": "/dashboard/alerts/", "expected_status": 200}]
+    orch._api_scenarios["named:flow"] = {
+        "scenario": {"requests": requests}, "scenario_id": "flow", "revision": revision,
+        "report": {"status": "passed", "responses": [
+            {"index": 0, "method": "GET", "path": "/dashboard/metrics/3/", "status": 200},
+            {"index": 1, "method": "GET", "path": "/dashboard/alerts/", "status": 200}]}}
+    [item] = _recipe(orch)["requirements"]
+    assert item["verification"] == "unverified"
+    assert "called no cited route" in item["verification_note"]
+
+    requests[0]["expected_status"] = 200
+    [item] = _recipe(orch)["requirements"]
+    assert item["verification"] == "verified"
 
 
 def test_a_router_prefix_in_the_cited_file_is_part_of_its_routes(tmp_path):

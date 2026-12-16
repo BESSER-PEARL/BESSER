@@ -7,7 +7,7 @@ import { useTableContext } from "../../contexts/TableContext";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
-import { humanize } from "../runtime/humanize";
+import { formatValue, humanize } from "../runtime/humanize";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import "./TableComponent.css";
@@ -46,6 +46,9 @@ interface TableColumn {
   readOnly?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
+  // The attribute's value range (an int or float attribute); either bound can be missing
+  minValue?: number;
+  maxValue?: number;
 }
 
 interface TableOptions {
@@ -74,6 +77,8 @@ interface Props {
   styles?: CSSProperties;
   className?: string;
   dataBinding?: Record<string, any>;
+  // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
+  extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
 
 // Stable fallbacks: a fresh `[]` per render would invalidate the columns ->
@@ -81,20 +86,33 @@ interface Props {
 const EMPTY_COLUMNS: any[] = [];
 const EMPTY_FILTERS: Record<string, string> = {};
 
-const formatCellValue = (value: any): string => {
-  if (value === null || value === undefined) {
+// A bound of a value range as a number, or undefined when the model sets none.
+const toBound = (value: any): number | undefined => {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  const bound = Number(value);
+  return Number.isFinite(bound) ? bound : undefined;
+};
+
+// The message for a value outside the range of an attribute, or "" when it is inside.
+const valueRangeError = (label: string, value: any, minValue?: number, maxValue?: number): string => {
+  if (value === undefined || value === null || value === "") {
     return "";
   }
-  if (typeof value === "string") {
-    return value;
+  const numeric = Number(value);
+  if (Number.isNaN(numeric)) {
+    return "";
   }
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
+  const belowMin = minValue !== undefined && numeric < minValue;
+  const aboveMax = maxValue !== undefined && numeric > maxValue;
+  if (!belowMin && !aboveMax) {
+    return "";
   }
-  if (value instanceof Date) {
-    return value.toLocaleString();
+  if (minValue !== undefined && maxValue !== undefined) {
+    return `${label} must be between ${minValue} and ${maxValue}`;
   }
-  return JSON.stringify(value);
+  return minValue !== undefined ? `${label} must be at least ${minValue}` : `${label} must be at most ${maxValue}`;
 };
 
 // Helper to get value from nested path (e.g., customer.age)
@@ -126,6 +144,7 @@ export const TableComponent: React.FC<Props> = ({
   styles,
   className,
   dataBinding,
+  extraColumns,
 }) => {
   // Local state for table data
   const [tableData, setTableData] = useState<any[]>(data ?? []);
@@ -142,6 +161,8 @@ export const TableComponent: React.FC<Props> = ({
     [dataBinding?.filter_expression, dataBinding?.filter]
   );
   const [sortConfig, setSortConfig] = useState<{ field: string; direction: 'asc' | 'desc' } | null>(null);
+  // The bound class as a reader names it: "ProgressEntry" -> "Progress entry"
+  const entityLabel = humanize(dataBinding?.entity || "");
 
   // Fetch table data from backend
   const fetchTableData = async () => {
@@ -266,6 +287,8 @@ export const TableComponent: React.FC<Props> = ({
           associationClass: col.column_type === "lookup" ? associationClass : undefined,
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
           nullable: Boolean((col as any).nullable),
+          minValue: toBound((col as any).minValue ?? (col as any).min_value),
+          maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
         };
       });
   };
@@ -594,9 +617,9 @@ export const TableComponent: React.FC<Props> = ({
       if (Array.isArray(related)) {
         return related.map((item: any) => item?.[col.lookupField!]).filter((v: any) => v !== null && v !== undefined).join(', ');
       }
-      return formatCellValue(related && typeof related === 'object' ? related[col.lookupField] : related);
+      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.type);
     }
-    return formatCellValue(formValues[col.field]);
+    return formatValue(formValues[col.field], col.type);
   };
 
   useEffect(() => {
@@ -896,7 +919,7 @@ export const TableComponent: React.FC<Props> = ({
               gap: '6px',
             }}
             type="button"
-            title={`Add ${dataBinding?.entity || 'Register'}`}
+            title={`Add ${entityLabel || 'Register'}`}
             onClick={() => {
               setModalMode('add');
               setEditRowData(null);
@@ -908,7 +931,7 @@ export const TableComponent: React.FC<Props> = ({
               <rect x="9" y="5.5" width="2" height="9" rx="1" fill="white"/>
               <rect x="5.5" y="9" width="9" height="2" rx="1" fill="white"/>
             </svg>
-            {`Add ${dataBinding?.entity || 'Register'}`}
+            {`Add ${entityLabel || 'Register'}`}
           </button>
         </div>
       )}
@@ -950,7 +973,7 @@ export const TableComponent: React.FC<Props> = ({
             >
               <div style={{ marginBottom: "16px", paddingRight: "28px" }}>
                 <h4 style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
-                  {modalMode === 'edit' ? `Edit ${dataBinding?.entity || 'Register'}` : `Add ${dataBinding?.entity || 'Register'}`}
+                  {modalMode === 'edit' ? `Edit ${entityLabel || 'Register'}` : `Add ${entityLabel || 'Register'}`}
                 </h4>
                 <div style={{ marginTop: "3px", fontSize: "13px", color: "#64748b" }}>
                   Fields marked <span style={{ color: "#ef4444" }}>*</span> are required
@@ -975,9 +998,17 @@ export const TableComponent: React.FC<Props> = ({
                   
                   // Validate required fields
                   const missingFields: string[] = [];
+                  const rangeErrors: string[] = [];
                   formColumns.forEach(col => {
                     if (col.readOnly) {
                       return;
+                    }
+                    // A number outside the attribute's value range
+                    if (col.columnType !== 'lookup' && (col.type === 'int' || col.type === 'float')) {
+                      const rangeError = valueRangeError(col.label, formValues[col.field], col.minValue, col.maxValue);
+                      if (rangeError) {
+                        rangeErrors.push(rangeError);
+                      }
                     }
                     if (col.required) {
                       if (col.columnType === 'lookup') {
@@ -1019,6 +1050,11 @@ export const TableComponent: React.FC<Props> = ({
 
                   if (missingFields.length > 0) {
                     setValidationError(`Please fill in the following required fields: ${missingFields.join(', ')}`);
+                    return;
+                  }
+
+                  if (rangeErrors.length > 0) {
+                    setValidationError(rangeErrors.join('. '));
                     return;
                   }
                   
@@ -1377,7 +1413,7 @@ export const TableComponent: React.FC<Props> = ({
                                             <option value="">-- Select {linkField.name} --</option>
                                             {linkField.options.map((option: string) => (
                                               <option key={option} value={option}>
-                                                {option}
+                                                {humanize(option)}
                                               </option>
                                             ))}
                                           </select>
@@ -1503,7 +1539,7 @@ export const TableComponent: React.FC<Props> = ({
                           <option value="">-- Select {col.label} --</option>
                           {col.options.map((option: string) => (
                             <option key={option} value={option}>
-                              {option}
+                              {humanize(option)}
                             </option>
                           ))}
                         </select>
@@ -1553,6 +1589,8 @@ export const TableComponent: React.FC<Props> = ({
                           'text'
                         }
                         step={col.type === 'float' ? 'any' : undefined}
+                        min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}
+                        max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}
                         onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
                         placeholder={col.type === 'list' ? 'item1, item2, item3' : ''}
@@ -1626,7 +1664,7 @@ export const TableComponent: React.FC<Props> = ({
                       cursor: "pointer",
                       boxShadow: "0 1px 2px rgba(37,99,235,0.4)",
                     }}
-                  >{modalMode === 'edit' ? 'Save changes' : `Add ${dataBinding?.entity || ''}`}</button>
+                  >{modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
                 </div>
               </form>
               <button
@@ -1666,7 +1704,7 @@ export const TableComponent: React.FC<Props> = ({
             backgroundColor: "#f8fafc",
           }}
         >
-          {resolvedOptions.emptyText || `No data available for ${dataBinding?.entity || "this table"}.`}
+          {resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`}
         </div>
       ) : (
         <div className="table-scroll">
@@ -1697,6 +1735,11 @@ export const TableComponent: React.FC<Props> = ({
                           currentValue={columnFilters[column.field] || ""}
                         />
                       </div>
+                    </th>
+                  ))}
+                  {(extraColumns ?? []).map((column, index) => (
+                    <th key={`${id}-extra-${index}`} style={{ textAlign: "left", padding: "10px 8px", fontWeight: 600 }}>
+                      {column.label}
                     </th>
                   ))}
                   {resolvedOptions.rowActions.length > 0 && <th style={{ padding: "10px 4px" }}></th>}
@@ -1792,12 +1835,17 @@ export const TableComponent: React.FC<Props> = ({
                           overflow: "hidden",
                           maxWidth: "200px",
                         }}
-                        title={formatCellValue(cellValue)}
+                        title={formatValue(cellValue, column.type)}
                       >
-                        {formatCellValue(cellValue)}
+                        {formatValue(cellValue, column.type)}
                       </td>
                     );
                   })}
+                  {(extraColumns ?? []).map((column, index) => (
+                    <td key={`${id}-extra-${index}`} style={{ padding: "10px 8px" }}>
+                      {column.render(row)}
+                    </td>
+                  ))}
                   {resolvedOptions.rowActions.length > 0 && (
                     <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
                       {resolvedOptions.rowActions.map((action: { label: string; onClick: (row: any) => void }) => (
@@ -1849,7 +1897,7 @@ export const TableComponent: React.FC<Props> = ({
                           title="Remove"
                           onClick={() => {
                             // Same confirmation as CrudButton: a delete cannot be undone
-                            if (window.confirm(`Delete this ${dataBinding?.entity || "row"}? This cannot be undone.`)) {
+                            if (window.confirm(`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`)) {
                               deleteRow(row);
                             }
                           }}

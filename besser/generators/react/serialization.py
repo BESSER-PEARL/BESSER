@@ -42,7 +42,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
-from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration
+from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -53,6 +53,7 @@ from besser.generators.structural_utils import (
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version
+from besser.utilities.utils import display_order_key
 
 from .routes import page_route
 
@@ -76,6 +77,18 @@ _PERSONALIZATION_FONT_STYLESHEETS = (
 def _enum_options(enumeration: Enumeration) -> List[str]:
     """The literal names of an enumeration, in model order."""
     return [literal.name for literal in sort_by_timestamp(enumeration.literals)]
+
+
+def _value_range_keys(attribute: Any) -> Dict[str, Any]:
+    """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set.
+
+    Empty for an attribute without a range invariant (derived or multi-valued), as in the backend,
+    and for a ``FieldColumn.field`` that is not a ``Property``.
+    """
+    if not isinstance(attribute, Property) or attribute.value_range_constraint() is None:
+        return {}
+    bounds = {"minValue": attribute.min_value, "maxValue": attribute.max_value}
+    return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
 class GuiSerializationMixin:
@@ -172,7 +185,7 @@ class GuiSerializationMixin:
 
         # Sort elements by display_order to preserve JSON ordering
         elements = list(screen.view_elements)
-        elements.sort(key=lambda e: (e.display_order, e.name))
+        elements.sort(key=lambda e: (*display_order_key(e), e.name))
 
         for element in elements:
             node["components"].append(self._serialize_component(element))
@@ -207,7 +220,7 @@ class GuiSerializationMixin:
         if isinstance(element, ViewContainer):
             # Sort children by display_order to preserve JSON ordering
             children_list = list(element.view_elements)
-            children_list.sort(key=lambda e: (e.display_order, e.name))
+            children_list.sort(key=lambda e: (*display_order_key(e), e.name))
 
             children = [self._serialize_component(child) for child in children_list]
             if children:
@@ -279,6 +292,10 @@ class GuiSerializationMixin:
                     # Use is_instance_method from Button object
                     is_instance = getattr(element, "is_instance_method", False)
                     attributes['is-instance-method'] = str(is_instance).lower()
+
+                    # Same default message as a CRUD button's confirmation
+                    if getattr(element, "confirmation_required", False):
+                        attributes['confirm-message'] = element.confirmation_message or "Are you sure?"
 
                     # Extract input parameters from the method
                     if hasattr(method_btn, 'parameters') and method_btn.parameters:
@@ -602,6 +619,7 @@ class GuiSerializationMixin:
                         column_dict["required"] = col.field.multiplicity.min > 0
                     else:
                         column_dict["required"] = False
+                    column_dict.update(_value_range_keys(col.field))
 
                 elif isinstance(col, LookupColumn):
                     column_dict["column_type"] = "lookup"
@@ -669,6 +687,7 @@ class GuiSerializationMixin:
                         if multiplicity and getattr(multiplicity, "min", 0) > 0:
                             column_dict["required"] = True
 
+                    column_dict.update(_value_range_keys(attr))
                     form_columns.append(column_dict)
 
                 # Display fields the user configured on the table's lookup columns:
@@ -1608,7 +1627,7 @@ class GuiSerializationMixin:
         if not items:
             return []
         # Sort by display_order if available (preserves JSON order), otherwise by name
-        return sorted(items, key=lambda item: (getattr(item, "display_order", 999999), getattr(item, "name", "").lower()))
+        return sorted(items, key=lambda item: (*display_order_key(item), getattr(item, "name", "").lower()))
 
     @staticmethod
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:

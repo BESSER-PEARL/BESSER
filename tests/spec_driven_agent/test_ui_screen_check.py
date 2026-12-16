@@ -21,6 +21,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 import pytest
@@ -68,6 +69,16 @@ def _run(root, monkeypatch, **kwargs) -> dict:
     port = _free_port()
     monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: [port])
     return collect_screen_report(str(root), ["frontend"], **kwargs)
+
+
+# The fixtures say nothing of how their build is served, so the check sends the API paths their
+# screens call on their own address to the backend, and says it did (test_frontend_delivery_serving.py).
+_UNKNOWN_SERVER = "[frontend] not checked: whether the deployed app's server forwards the API paths"
+
+
+def _delivered(issues: list[str]) -> list[str]:
+    """The findings but the note that the deployed app's server is unknown."""
+    return [issue for issue in issues if _UNKNOWN_SERVER not in issue]
 
 
 def _by_route(issues: list[str], route: str) -> list[str]:
@@ -130,7 +141,9 @@ def test_an_empty_page_is_looked_at_again_for_a_few_seconds_not_the_screens_limi
 
 @needs_browser
 def test_late_renders_portals_and_webgl_pages_are_healthy(lab):
+    opened = {screen["route"] for screen in lab["screens"]}
     for route in ("/", "/orders/7", "/delayed", "/portal", "/webgl"):
+        assert route in opened  # no finding because it was looked at, not because the check did not run
         assert _by_route(lab["issues"], route) == [], route
 
 
@@ -170,7 +183,10 @@ def test_a_build_served_under_a_base_path_loads(tmp_path, monkeypatch):
     index.write_text(index.read_text().replace('src="/assets/app.js"', 'src="/app/assets/app.js"'))
     _declare(root, ("/", "OrderList"), ("/orders/:id", "OrderDetail"), ("/admin", "AdminLayout"), basename="/app")
     report = _run(root, monkeypatch)
-    assert report["issues"] == []
+    assert report["issues"] == [
+        f"screen warning: {_UNKNOWN_SERVER} its screens call on its own address (GET /api/orders) to the backend: "
+        "nothing in the output says how the build is served, so the check sent them to the backend as "
+        "`npm run dev` does"]
     assert [screen["route"] for screen in report["screens"]] == ["/", "/admin", "/orders/7"]
 
 
@@ -182,6 +198,7 @@ def test_a_healthy_app_has_no_findings(tmp_path, monkeypatch):
     opened = {screen["route"]: screen["file"] for screen in report["screens"]}
     assert opened["/admin/audit"] == "frontend/src/pages/AuditLog.jsx"
     for route in ("/", "/orders/7", "/admin", "/admin/audit"):
+        assert route in opened
         assert _by_route(report["issues"], route) == []
 
 
@@ -233,7 +250,7 @@ def shop(tmp_path):
 def test_a_created_record_whose_text_no_opened_screen_shows_is_reported(shop, monkeypatch):
     report = _run(shop, monkeypatch)
     # Orders (in input fields) and customers (a select's options) are found.
-    item, product, tag = report["issues"]
+    item, product, tag = _delivered(report["issues"])
     assert re.fullmatch(
         r"screen warning: \[frontend\] created an Item through the API \(POST /item/\) and the API lists it, but "
         r"its text \(p\d-item-name\) was not found in the page text or form fields of any of the 4 opened "
@@ -303,6 +320,313 @@ def test_one_deadline_bounds_the_whole_check(tmp_path, monkeypatch):
     assert [issue for issue in report["issues"] if "stopped the check" in issue] == [
         "screen warning: [frontend] not checked: the time limit stopped the check after 2 screen(s); "
         "not opened: /throws"]
+
+
+def _browser_that_waits(root, monkeypatch, seconds: int | None) -> None:
+    """The check's browser becomes the real one started ``seconds`` late (``None``: it never starts)."""
+    from besser.spec_driven_agent.execution.sandbox import sandbox_home
+
+    home = sandbox_home(str(root))  # of the run's folders, the one the sandbox shows the check
+    os.makedirs(home, exist_ok=True)
+    script = os.path.join(home, "late-browser.sh")
+    with open(script, "w", encoding="utf-8") as handle:
+        # ``exec`` so the check's kill reaches the process that waits, and nothing is left behind.
+        handle.write("#!/bin/sh\nexec sleep 600\n" if seconds is None else
+                     f'#!/bin/sh\nsleep {seconds}\nexec "{ui_probe.find_browser()}" "$@"\n')
+    os.chmod(script, 0o755)
+    monkeypatch.setattr(ui_probe, "find_browser", lambda: script)
+
+
+@needs_browser
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in browser is a shell script")
+def test_a_browser_that_is_slow_to_start_still_gets_the_checks_time(tmp_path, monkeypatch):
+    # CI run 47827261771: on a loaded runner the browser had not opened its DevTools endpoint after
+    # 30 s and the whole check read "not run" with about 100 of its 150 seconds unused.
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    _browser_that_waits(root, monkeypatch, 33)
+    report = _run(root, monkeypatch)
+    assert [issue for issue in report["issues"] if issue.startswith("screens: not run")] == []
+    assert [screen["route"] for screen in report["screens"]] == ["/"]
+
+
+@needs_browser
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in browser is a shell script")
+def test_a_browser_that_never_starts_ends_with_the_checks_deadline(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    _browser_that_waits(root, monkeypatch, None)
+    folders = _watch_scratch_folders(monkeypatch)
+    report = _run(root, monkeypatch, timeout=21)
+    assert len(report["issues"]) == 1
+    waited = re.fullmatch(r"screens: not run \(\[frontend\] the browser did not open its DevTools endpoint "
+                          r"in (\d+) s\)", report["issues"][0])
+    assert waited, report["issues"]
+    assert int(waited.group(1)) <= 21 - ui_probe._PROCESS_SLACK_SECONDS  # the check's time, not the start's 30 s
+    assert report["seconds"] < 21
+    assert folders and _still_running(root, *folders) == []  # the stand-in browser and the backend up before it
+
+
+def _watch_scratch_folders(monkeypatch) -> list[str]:
+    """The scratch folders the check makes from here on: each process it starts names one or runs in one."""
+    folders = []
+    make = ui_probe.tempfile.mkdtemp
+
+    def recorded(*args, **kwargs):
+        folders.append(make(*args, **kwargs))
+        return folders[-1]
+
+    monkeypatch.setattr(ui_probe.tempfile, "mkdtemp", recorded)
+    return folders
+
+
+def _still_running(*paths, seconds: float = 5) -> list[str]:
+    """The processes that name one of ``paths`` and are still there ``seconds`` after the check.
+
+    A process is known by its command line and, where ``/proc`` shows it (Linux), by its working
+    folder; elsewhere a process that names the folder only that way (the backend) is not seen.
+    """
+    paths = [str(path) for path in paths]
+    for attempt in range(int(seconds / 0.25) + 1):
+        if attempt:
+            time.sleep(0.25)
+        found = []
+        if os.path.isdir("/proc/self"):
+            for pid in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as handle:
+                        command = handle.read().replace(b"\0", b" ").decode(errors="replace")
+                    where = os.readlink(f"/proc/{pid}/cwd")
+                except OSError:
+                    continue  # gone, or not ours
+                if any(path in command or path in where for path in paths):
+                    found.append(f"{pid} in {where}: {command[:300]}")
+        else:
+            listing = subprocess.run(["ps", "-eww", "-o", "args"], capture_output=True, text=True, check=True).stdout
+            found = [line for line in listing.splitlines() if any(path in line for path in paths)]
+        if not found:
+            break
+    return found
+
+
+@pytest.mark.skipif(os.name == "nt", reason="reads the process list of a POSIX system")
+def test_the_leftover_search_sees_a_process_by_its_command_line_and_its_folder(tmp_path):
+    # What the tests below rely on: a process left behind is found, and one that is gone is not.
+    named, folder = tmp_path / "named", tmp_path / "folder"
+    named.mkdir()
+    folder.mkdir()
+    sleep = [sys.executable, "-c", "import time; time.sleep(60)"]
+    by_name = subprocess.Popen([*sleep, str(named)])
+    by_folder = subprocess.Popen(sleep, cwd=folder)
+    try:
+        assert len(_still_running(named, seconds=0)) == 1
+        if os.path.isdir("/proc/self"):
+            assert len(_still_running(folder, seconds=0)) == 1
+    finally:
+        for process in (by_name, by_folder):
+            process.kill()
+            process.wait()
+    assert _still_running(named, folder) == []
+
+
+def _unconfined(monkeypatch) -> None:
+    """The driver runs outside the sandbox, where nothing but the driver itself stops what it started.
+
+    In the sandbox its processes share a process namespace that ends with it, whatever it leaves.
+    """
+    def run(config, *, workspace, work, env, timeout):
+        config_path = os.path.join(work, "config.json")
+        with open(config_path, "w", encoding="utf-8") as handle:
+            json.dump(config, handle)
+        done = subprocess.run([shutil.which("node"), ui_probe._DRIVER, config_path], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=timeout)
+        return ui_probe._last_report(done.stdout)
+
+    monkeypatch.setattr(ui_probe, "_run_driver", run)
+
+
+@needs_browser
+def test_a_finished_check_leaves_no_process_behind(tmp_path, monkeypatch):
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    folders = _watch_scratch_folders(monkeypatch)
+    report = _run(root, monkeypatch)
+    assert [screen["route"] for screen in report["screens"]] == ["/"]
+    assert folders and _still_running(root, *folders) == []  # the create probe, the driver, the backend, the browser
+
+
+@needs_browser
+def test_a_port_in_use_ends_the_check_and_leaves_no_process_behind(tmp_path, monkeypatch):
+    # The driver's early way out, before it has started a backend or a browser: the process that
+    # could be left is the driver. The sandbox has a network of its own, so the driver runs outside
+    # it here to see the port this test holds.
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    folders = _watch_scratch_folders(monkeypatch)
+    _unconfined(monkeypatch)
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: [port])
+        report = collect_screen_report(str(root), ["frontend"])
+    assert report["issues"] == [f"screens: not run ([frontend] port {port} the build calls is in use)"]
+    assert folders and _still_running(root, *folders) == []
+
+
+@needs_browser
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in browsers are shell scripts")
+@pytest.mark.parametrize("browser, ended", [
+    ("real", None),
+    ("exits", r"screens: not run \(\[frontend\] the browser exited at startup: no display\)"),
+    ("hangs", r"screens: not run \(\[frontend\] the browser did not open its DevTools endpoint in \d+ s\)"),
+], ids=["screens-opened", "browser-exits", "browser-never-starts"])
+def test_the_driver_stops_the_backend_and_the_browser_it_started(tmp_path, monkeypatch, browser, ended):
+    # Outside the sandbox, so that the driver's own clean-up is what is looked at: the backend is
+    # up when the driver ends, after its screens or because its browser exited or never started.
+    from besser.spec_driven_agent.execution.sandbox import sandbox_home
+
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/", "OrderList"))
+    if browser == "exits":
+        script = os.path.join(sandbox_home(str(root)), "no-browser.sh")
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\necho 'no display' >&2\nexit 3\n")
+        os.chmod(script, 0o755)
+        monkeypatch.setattr(ui_probe, "find_browser", lambda: script)
+    elif browser == "hangs":
+        _browser_that_waits(root, monkeypatch, None)
+    folders = _watch_scratch_folders(monkeypatch)
+    _unconfined(monkeypatch)
+    report = _run(root, monkeypatch, timeout=21 if browser == "hangs" else ui_probe.TOTAL_SECONDS)
+    if ended is None:
+        assert [screen["route"] for screen in report["screens"]] == ["/"]
+        assert [issue for issue in report["issues"] if "the backend did not start" in issue] == []
+    else:
+        assert len(report["issues"]) == 1 and re.fullmatch(ended, report["issues"][0]), report["issues"]
+    assert folders and _still_running(root, *folders) == []
+
+
+@needs_browser
+def test_a_check_stopped_from_outside_leaves_no_process_behind(tmp_path, monkeypatch):
+    # On a starved machine the driver can be stopped before it ends itself (its own stop comes too
+    # slowly): its browser, its backend and itself must all be gone. Here the driver believes it has 30 s more
+    # than the check gives it, and is stopped while a screen is still loading.
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/slow", "Report"))
+    monkeypatch.setattr(ui_probe, "SCREEN_SECONDS", 600)
+    monkeypatch.setattr(ui_probe, "_PROCESS_SLACK_SECONDS", -30)
+    folders = _watch_scratch_folders(monkeypatch)
+    report = _run(root, monkeypatch, timeout=21)
+    assert report["seconds"] < 36  # ended by the check's limit, not by the driver 30 s after it
+    # As a warning that keeps the screen opened before it, or as "not run" if none was in time.
+    assert [issue for issue in report["issues"] if re.search(r"timed out after \d+s", issue)], report["issues"]
+    assert folders and _still_running(root, *folders) == []
+
+
+@needs_browser
+def test_a_driver_whose_process_starts_late_reports_itself_before_the_check_stops_it(tmp_path, monkeypatch):
+    # Measured on a server held to 0.08 CPU, 12 checks at once: the driver's process started 13 to 63 s
+    # after its launch, counted its time from its own start, and was stopped from outside before it
+    # reported ("timed out after Ns"). Here the start comes 5 s after the driver's time has ended, which
+    # is 10 s before the outside stop, on a screen that never settles. (The lateness follows the time the
+    # driver was given, so a slow preparation on a loaded machine does not eat those 10 s.)
+    root = tmp_path / "workspace"
+    _copy(root)
+    _declare(root, ("/slow", "Report"))
+    monkeypatch.setattr(ui_probe, "SCREEN_SECONDS", 600)
+    lateness, drive = [], ui_probe._run_driver
+
+    def started_late(config, *, timeout, **kwargs):
+        lateness.append(config["total_ms"] / 1000 + 5)
+        time.sleep(lateness[0])  # the launch has happened: the outside stop keeps its time
+        return drive(config, timeout=timeout - lateness[0], **kwargs)
+
+    monkeypatch.setattr(ui_probe, "_run_driver", started_late)
+    folders = _watch_scratch_folders(monkeypatch)
+    report = _run(root, monkeypatch, timeout=30)
+    assert len(report["issues"]) == 1
+    own = re.fullmatch(r"screens: not run \(\[frontend\] no time was left: the check's process started "
+                       r"(\d+) s after it was launched\)", report["issues"][0])
+    assert own, report["issues"]  # the driver's own report, not the outside stop's "timed out after Ns"
+    [late] = lateness
+    assert int(late) <= int(own.group(1)) <= late + 9
+    assert report["seconds"] < 30
+    assert folders and _still_running(root, *folders) == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None or os.name == "nt",
+                    reason="needs Node.js; the stand-in browser is a shell script")
+@pytest.mark.parametrize("total, ends_in, backend, error, within", [
+    # Started 14 s late of its 20 s: the 6 s that are left, not 20 s from its own start. (The ranges
+    # leave Node 3 s to start on a loaded machine.)
+    (20, 6, False, r"the browser did not open its DevTools endpoint in [3-6] s", 12),
+    # A clock set back (or a launcher's set forward) cannot give it more than its total.
+    (3, 3600, False, r"the browser did not open its DevTools endpoint in [23] s", 9),
+    # Started after its time was over: one report that says so, and nothing started.
+    (20, -40, False, r"no time was left: the check's process started 6[0-3] s after it was launched", 5),
+    # A backend that used what was left: said so, not a browser that "did not open ... in 0 s".
+    (20, 6, True, r"no time was left to start the browser: the check's process started 1[4-7] s after it was "
+                  r"launched and the backend had not started after [3-6] s", 12),
+    # The same with the clock set back: its total, and no negative lateness in the note.
+    (3, 3600, True, r"no time was left to start the browser: the check's process started 0 s after it was "
+                    r"launched and the backend had not started after [34] s", 9),
+    # A config without the time of day: its total from its own start, not a time that is over at once.
+    (3, None, False, r"the browser did not open its DevTools endpoint in [23] s", 9),
+    # A browser that announces its endpoint and never answers on it (no error: the driver's last stop,
+    # 2 s after its time, is all that ends it): that stop follows the 6 s that are left too.
+    (20, 6, False, None, 14),
+], ids=["started-late", "never-more-than-its-total", "no-time-left", "the-backend-used-what-was-left",
+        "no-negative-lateness", "no-time-of-day", "the-last-stop-too"])
+def test_the_drivers_time_ends_when_its_launcher_said_and_never_later_than_its_total(
+        tmp_path, total, ends_in, backend, error, within):
+    browser = tmp_path / "browser-that-never-starts.sh"
+    announce = ("import socket, sys; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); "
+                "print('DevTools listening on ws://127.0.0.1:%d/x' % s.getsockname()[1], file=sys.stderr, flush=True); ")
+    browser.write_text(f'#!/bin/sh\nexec "{sys.executable}" -c "{"" if error else announce}import time; '
+                       'time.sleep(600)" "$0"\n', encoding="utf-8")
+    browser.chmod(0o755)
+    (tmp_path / "profile").mkdir()
+    config = {"site": str(tmp_path / "site"), "base": "/", "prefix": "", "browser": str(browser),
+              "profile": str(tmp_path / "profile"), "browser_args": [], "own_ports": [],
+              # A backend that never answers: the same stand-in, on a port nothing listens on.
+              "backend": {"argv": [str(browser)], "cwd": str(tmp_path), "env": {}, "port": _free_port(),
+                          "ready_path": "/", "boot_ms": 30000, "seed": []} if backend else None,
+              "routes": ["/"], "hash": False, "serving": {"known": False, "locations": []}, "route_patterns": [],
+              "markers": [], "max_screens": 1, "screen_ms": 15000, "total_ms": total * 1000}
+    if ends_in is not None:
+        config["deadline_at_ms"] = int(time.time() * 1000) + ends_in * 1000
+    (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    started = time.monotonic()
+    done = subprocess.run([shutil.which("node"), ui_probe._DRIVER, str(tmp_path / "config.json")],
+                          capture_output=True, text=True, timeout=60)
+    seconds = time.monotonic() - started
+    report = ui_probe._last_report(done.stdout)
+    assert report, done.stdout + done.stderr
+    if error:
+        assert re.fullmatch(error, report["error"]) and not report["timed_out"], done.stdout + done.stderr
+    else:
+        assert report["timed_out"] and report["error"] is None, done.stdout + done.stderr
+    assert report["screens"] == [] and seconds < within
+    assert "Warning" not in done.stderr, done.stderr  # Node's, for a timer that was given no number
+    assert _still_running(tmp_path) == []
+
+
+def test_a_check_the_time_limit_stopped_before_any_screen_did_not_run(tmp_path, monkeypatch):
+    # The driver's own stop with nothing opened read "not checked: the time limit stopped the check
+    # after 0 screen(s)", a warning: kept as the tree's result and never tried again, unlike the same
+    # stop from outside ("screens: not run (... timed out after Ns)").
+    report = _report_with(tmp_path, monkeypatch, [], timed_out=True, unvisited=["/"])
+    assert report["issues"] == [
+        "screens: not run ([frontend] the time limit stopped the check before it opened a screen)"]
+    assert report["screens"] == []
 
 
 def test_every_frontend_shares_one_deadline(tmp_path, monkeypatch):
@@ -387,6 +711,39 @@ def test_a_crash_caused_elsewhere_names_its_cause():
     assert ui_probe._screen_findings(cdn, False)[0][0].endswith("(an external script could not load without a network)")
 
 
+def test_a_backend_the_screen_could_not_reach_is_not_checked_not_a_screen_problem():
+    """The check's own backend was down: nothing was learned about the screen."""
+    down = {"rendered": True, "idle": True, "requests": [
+        {"method": "GET", "url": "http://localhost:8000/order/", "status": 502, "own": True, "unreachable": True}]}
+
+    parts, coverage, candidate = ui_probe._screen_findings(down, False)
+
+    assert (parts, candidate) == ([], "")
+    assert coverage == ["the backend was not reachable for GET /order/"]
+    message = f"screen warning: [frontend] route /orders: not checked: {coverage[0]}"
+    assert user_sentence(message).startswith("Part of the app's screens could not be checked")
+
+
+def test_screens_not_checked_merge_into_one_line_of_a_long_list():
+    from besser.spec_driven_agent.validation.user_wording import summary_lines, user_finding
+
+    messages = [f"screen warning: [frontend] route /r{n}: not checked: the backend was not reachable for GET /x/"
+                for n in range(6)]
+    entries = [(user_finding(message), user_finding(message).sentence) for message in messages]
+
+    assert summary_lines(entries, 8) == (["Part of the app's screens could not be checked in a browser (6 findings); "
+                                          "the run's detailed report says what was not covered."], 6)
+
+
+def test_a_backend_that_answered_with_an_error_is_still_a_screen_finding():
+    answered = {"rendered": True, "idle": True, "requests": [
+        {"method": "GET", "url": "http://localhost:8000/order/", "status": 500, "own": True}]}
+
+    parts, coverage, _ = ui_probe._screen_findings(answered, False)
+
+    assert parts == ["GET /order/ answered 500 from the app's backend"] and coverage == []
+
+
 # ------------------------------------------------------------------ the sandbox
 
 
@@ -424,6 +781,31 @@ def test_the_screen_check_runs_confined_with_no_network_on_a_scratch_copy(tmp_pa
     assert not kwargs["cwd"].startswith(str(root)), "the check must work on a scratch copy"
     assert config["backend"]["cwd"].startswith(kwargs["cwd"]) and config["site"].startswith(kwargs["cwd"])
     assert config["backend"]["port"] == 8000 and config["routes"][0] == "/" and config["base"] == "/"
+
+
+def test_the_launcher_gives_the_driver_the_time_of_day_its_time_ends(tmp_path, monkeypatch):
+    # Without it the driver counts its time from its own start, which is the late-start defect again;
+    # the test of that needs a browser, and this one does not.
+    from besser.spec_driven_agent.execution import sandbox as sandbox_mod
+
+    root = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, root)
+    _fake_tools(monkeypatch)
+    launches = []
+
+    def confined(argv, **kwargs):
+        if argv[1] != ui_probe._DRIVER:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        with open(argv[2], encoding="utf-8") as handle:
+            launches.append((json.load(handle), kwargs["timeout"], time.time() * 1000))
+        return subprocess.CompletedProcess(argv, 0, _driver_report(), "")
+
+    monkeypatch.setattr(sandbox_mod, "run_confined", confined)
+    before = time.time() * 1000
+    collect_screen_report(str(root), ["frontend"], timeout=100)
+    [(config, timeout, launched)] = launches
+    assert config["total_ms"] == int((timeout - ui_probe._PROCESS_SLACK_SECONDS) * 1000)
+    assert before <= config["deadline_at_ms"] - config["total_ms"] <= launched
 
 
 def test_a_stopped_check_keeps_the_screens_it_opened(tmp_path, monkeypatch):
@@ -541,3 +923,87 @@ def test_phase3_collects_the_screen_findings_as_warnings(orch, monkeypatch):
     issues = orch._collect_validation_issues()
     assert any(issue.message == "screen warning: [web] route /: marker" and issue.severity == "warning"
                for issue in issues)
+
+
+# ------------------------------------------------- every screen crashes on load
+
+# b06-a4's screens (worker run ad74edd8d1ca42e1bba6000ce4da3acb): AuthProvider was never mounted, so every
+# page's useAuth() threw. mc15-a2skip (bd54495ba175422f8562dd7b5a85202b) did the same with a <BrowserRouter>
+# inside another. Both runs ended `completed`: the screen check saw it and only warned.
+_NO_PROVIDER = "TypeError: Cannot destructure property 'user' of 'tt(...)' as it is null."
+
+
+def _screen(route: str, crashed: bool = True, **fields) -> dict:
+    if not crashed:
+        return {"route": route, "rendered": True, "idle": True, "ms": 400, **fields}
+    return {"route": route, "rendered": False, "idle": True, "ms": 900,
+            "exceptions": [{"text": _NO_PROVIDER, "promise": False}], **fields}
+
+
+def _report_with(tmp_path, monkeypatch, screens: list[dict], **fields) -> dict:
+    from besser.spec_driven_agent.execution import sandbox as sandbox_mod
+
+    root = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, root)
+    _fake_tools(monkeypatch)
+
+    def confined(argv, **kwargs):
+        if argv[1] != ui_probe._DRIVER:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, _driver_report(screens=screens, **fields), "")
+
+    monkeypatch.setattr(sandbox_mod, "run_confined", confined)
+    return collect_screen_report(str(root), ["frontend"])
+
+
+def _crashes(report: dict) -> list[str]:
+    return [issue for issue in report["issues"] if issue.startswith(ui_probe.CRASH_PREFIX)]
+
+
+def test_every_screen_crashing_on_load_is_a_blocker(tmp_path, monkeypatch):
+    report = _report_with(tmp_path, monkeypatch, [_screen("/"), _screen("/listings"), _screen("/offers")])
+    [crash] = _crashes(report)
+    assert _classify_issue(crash).severity == "blocker"
+    assert crash.startswith("screen crash: [frontend] every one of the 3 opened screen(s) threw an uncaught error "
+                            f"while loading and showed nothing, so the app is a blank page wherever it is opened: "
+                            f"{_NO_PROVIDER} on /, /listings, /offers")
+    assert user_sentence(crash) == "Every screen of the app is blank, because each one fails with an error as it opens."
+    # Each screen keeps its own warning.
+    assert len([issue for issue in report["issues"] if issue.startswith("screen warning:")
+                and "showed nothing" in issue]) == 3
+
+
+@pytest.mark.parametrize("screens, fields", [
+    # b14-a3 and mc17-a3: one of six screens threw, the others rendered.
+    ([_screen("/"), _screen("/teams", crashed=False), _screen("/reviews", crashed=False)], {}),
+    # The check stopped before it opened every screen it meant to.
+    ([_screen("/")], {"unvisited": ["/listings"], "stopped": "the run was cancelled"}),
+    # The page threw because the check's own backend did not answer: nothing learned about the app.
+    ([_screen("/", requests=[{"method": "GET", "url": "http://localhost:8000/x/", "error": "refused",
+                              "own": True, "unreachable": True}])], {}),
+])
+def test_anything_short_of_every_screen_crashing_stays_a_warning(tmp_path, monkeypatch, screens, fields):
+    assert _crashes(_report_with(tmp_path, monkeypatch, screens, **fields)) == []
+
+
+def test_a_crash_finding_the_check_could_not_look_for_again_is_not_retired(orch):
+    """A fix attempt that breaks the build, or a check that did not run, makes the finding disappear:
+    that is no repair."""
+    from besser.spec_driven_agent.pipeline.orchestrator import ValidationIssue
+
+    before = [ValidationIssue("blocker", "screen crash: [frontend] every one of the 3 opened screen(s) threw")]
+    for after in (["screens: not run (no time left in the run)"],
+                  ["screen warning: [frontend] not checked: the time limit stopped the check after 1 screen(s)"]):
+        assert orch._retired(before, [], after_issues=[_classify_issue(message) for message in after]) == [], after
+
+
+def test_a_build_failure_hides_the_screens():
+    """A build that fails leaves no screen to open, so an attempt that fixes the build and reveals a blank
+    app is not reverted for it. Side effect: a fix run keeps an inherited build failure a blocker instead of
+    labelling it as open since the previous version (``_label_seed_findings``), as it does for every finding
+    that stops other checks from running."""
+    from besser.spec_driven_agent.validation.issues import could_not_run, hidden_families
+
+    hidden = hidden_families(["frontend build [frontend]: src/App.jsx: Unexpected token"])
+    assert ("screens", "") in hidden
+    assert could_not_run("screen crash: [frontend] every one of the 3 opened screen(s) threw", hidden)

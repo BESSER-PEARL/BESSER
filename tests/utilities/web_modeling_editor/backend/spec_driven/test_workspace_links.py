@@ -106,7 +106,7 @@ def test_download_zip_skips_symlinked_file_and_dir(tmp_path):
     assert entry.is_zip
     with zipfile.ZipFile(entry.file_path) as archive:
         names = archive.namelist()
-        trace = f".agent-trace/{done.runId}.json"
+        trace = f".agent-trace/{runner.public_run_id}.json"
         assert sorted(n for n in names if not n.startswith((".besser/", "buml/"))) == [
             trace, ".agent-trace/index.json", ".besser_attribution.json", "BESSER_GENERATION.md", "app.py", "main.py"]
         # Linked files are not attributed either.
@@ -132,9 +132,9 @@ def test_attribution_writes_never_follow_a_planted_link(tmp_path):
     assert (outside / "secret.txt").read_text(encoding="utf-8") == SECRET
     assert sorted(os.listdir(outside)) == ["secret.txt"]
     trace_dir = result_path / ".agent-trace"
-    assert not trace_dir.is_symlink() and (trace_dir / f"{done.runId}.json").is_file()
+    assert not trace_dir.is_symlink() and (trace_dir / f"{runner.public_run_id}.json").is_file()
     with zipfile.ZipFile(entry.file_path) as archive:
-        assert f".agent-trace/{done.runId}.json" in archive.namelist()
+        assert f".agent-trace/{runner.public_run_id}.json" in archive.namelist()
 
 
 def test_packaging_never_writes_or_reads_through_a_planted_link(tmp_path):

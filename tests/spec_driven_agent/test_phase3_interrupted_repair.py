@@ -176,7 +176,7 @@ def test_a_failed_best_tree_snapshot_keeps_the_findings_of_the_tree_it_holds(orc
     def create_snapshot():
         if state["attempts"] == 0:
             return real_create_snapshot()
-        with patch("shutil.copy2", side_effect=OSError(28, "No space left on device")):
+        with patch("shutil.copyfileobj", side_effect=OSError(28, "No space left on device")):
             return real_create_snapshot()
 
     def collect():

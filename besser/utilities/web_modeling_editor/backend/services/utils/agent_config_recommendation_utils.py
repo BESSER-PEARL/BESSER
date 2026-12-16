@@ -22,7 +22,7 @@ RECOMMENDATION_ALLOWED_VALUES = {
     "font": ["sans", "serif", "monospace", "neutral", "grotesque", "condensed", "hyperlegible", "lexend", "dyslexia", "verdana", "fredoka"],
     "alignment": ["left", "center", "justify"],
     "color": [
-        "var(--apollon-primary-contrast)",
+        "var(--besser-primary-contrast)",
         "#000000",
         "#ffffff",
         "#1a73e8",
@@ -44,7 +44,7 @@ RECOMMENDATION_ALLOWED_VALUES = {
         "mistral", "deepseek", "google", "meta", "anthropic",
         "qwen", "xai", "groq", "together", "openrouter",
     ],
-    "openaiModels": ["gpt-5.5", "gpt-5", "gpt-5-mini", "gpt-5-nano"],
+    "openaiModels": ["gpt-5.5", "gpt-5", "gpt-5-nano"],
     "ollamaModels": ["llama3", "llama3.1", "mistral", "qwen2.5", "gemma3", "phi4", "gemma3n:e2b"],
     "mistralModels": ["mistral-small-latest", "mistral-large-latest", "open-mistral-nemo"],
     "deepseekModels": ["deepseek-chat", "deepseek-reasoner"],
@@ -88,7 +88,7 @@ def load_default_agent_recommendation_config() -> Dict[str, Any]:
                 "font": "sans",
                 "lineSpacing": 1.5,
                 "alignment": "left",
-                "color": "var(--apollon-primary-contrast)",
+                "color": "var(--besser-primary-contrast)",
                 "contrast": "medium",
             },
             "voiceStyle": {

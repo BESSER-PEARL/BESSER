@@ -17,6 +17,15 @@ Start using the editor
 The editor guide is the reference for interface instructions and screenshots.
 This site covers the underlying model language, generators, and services.
 
+A link of the form ``https://editor.besser-pearl.org/?buml=<GitHub file URL>``
+opens a B-UML file from GitHub as a new project; the README of a repository
+BESSER pushes ends with one. A file in a public repository opens at once. For a
+file in a private repository the editor asks you to connect GitHub (it goes
+straight to GitHub's sign-in when you connected before in this browser) and
+then opens the model, read with your account through ``GET /github/file``
+(see :doc:`web_editor_backend`). Without access to the repository the editor
+says the file was not found or you have no access.
+
 Models and services
 -------------------
 
@@ -31,6 +40,22 @@ diagram and its OCL constraints with the Alloy Analyzer, and the object diagram'
 The assistant service creates and edits diagrams. The :doc:`Spec-Driven Agent
 <spec_driven_agent/index>` handles application files. Agent chat simulation
 uses a separate :doc:`simulator service <utilities/agent_simulator>`.
+
+Attribute value ranges
+----------------------
+
+An ``int`` or ``float`` attribute of a class can have an optional value range
+(``age`` in ``0..130``). In the class inspector, open the attribute's options and
+fill in **Min**, **Max** or both; the fields are shown only for ``int`` and
+``float`` attributes, an empty field means no bound, and on an ``int`` attribute
+only whole numbers are accepted. Changing the type to a non-numeric one clears the
+range. The canvas shows the range on the attribute row, next to the id markers:
+``age: int {0..130}``, ``{>= 0}`` or ``{<= 130}`` with one bound, ``{id, 1..9}``
+for an identifier. The range travels in the class diagram JSON as the optional
+``minValue`` and ``maxValue`` of the attribute, becomes ``Property.min_value`` and
+``Property.max_value`` in B-UML (:doc:`buml_language/model_types/structural`) and is
+enforced by the generators. The assistant reads and sets ranges too, and the
+traceability recording lists a range change as an update of the attribute.
 
 Knowledge-graph diagrams
 ------------------------
@@ -166,6 +191,7 @@ The frontend is a Git submodule at
 ``besser/utilities/web_modeling_editor/backend``.
 
 * `Run locally <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/user-guide/deploy_locally.html>`_.
+* :doc:`Run the editor in one container <web_editor_all_in_one>`, for on-prem demos and teaching.
 * `Add a diagram type <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/contributing/new-diagram-guide/index.html>`_.
 * `Frontend source <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor>`_.
 
@@ -174,3 +200,10 @@ The frontend is a Git submodule at
 
    web_editor_backend
    web_editor_github
+   web_editor_all_in_one
+
+.. note::
+   The BESSER Web Modeling Editor is built on `React Flow <https://reactflow.dev/>`_
+   and `Zustand <https://github.com/pmndrs/zustand>`_, packaged as the
+   ``@besser/wme`` editor library. The diagram engine lives in
+   ``packages/library`` and the React SPA that hosts it lives in ``packages/webapp``.

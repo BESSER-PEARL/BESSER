@@ -29,13 +29,12 @@ def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(path)))
 
 
-def compose_build_contexts(output_dir: str) -> dict[str, str]:
-    """``{normalised Dockerfile path: build context dir}`` from compose files."""
+def _compose_builds(output_dir: str):
+    """``(normalised Dockerfile path, build context dir, build mapping)`` of every compose service that builds."""
     try:
         import yaml
     except ImportError:
-        return {}
-    contexts: dict[str, str] = {}
+        return
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in ("node_modules", ".git") and not d.startswith(".")]
         for name in files:
@@ -54,8 +53,26 @@ def compose_build_contexts(output_dir: str) -> dict[str, str]:
                     continue
                 context = os.path.join(root, str(build.get("context") or "."))
                 dockerfile = os.path.join(context, str(build.get("dockerfile") or "Dockerfile"))
-                contexts[_norm(dockerfile)] = context
-    return contexts
+                yield _norm(dockerfile), context, build
+
+
+def compose_build_contexts(output_dir: str) -> dict[str, str]:
+    """``{normalised Dockerfile path: build context dir}`` from compose files."""
+    return {dockerfile: context for dockerfile, context, _ in _compose_builds(output_dir)}
+
+
+def compose_build_args(output_dir: str) -> dict[str, dict[str, str]]:
+    """``{normalised Dockerfile path: {build arg: value}}`` from compose files (``build.args``,
+    mapping or ``NAME=value`` list form; a name without a value maps to "")."""
+    found: dict[str, dict[str, str]] = {}
+    for dockerfile, _, build in _compose_builds(output_dir):
+        args = build.get("args")
+        if isinstance(args, list):
+            args = dict(str(arg).partition("=")[::2] for arg in args)
+        if isinstance(args, dict):
+            found.setdefault(dockerfile, {}).update(
+                {str(name): "" if value is None else str(value) for name, value in args.items()})
+    return found
 
 
 def _copy_sources(content: str) -> list[str]:

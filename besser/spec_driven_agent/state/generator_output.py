@@ -18,6 +18,9 @@ It holds the generated code itself, which the app already contains. The
 packaging scrub reads it like any other file. Every read and write goes
 through :mod:`~besser.utilities.workspace_fs`, and an imported store is
 checked before use: it comes from a repository anyone with write access can edit.
+The store is sealed (:mod:`~besser.spec_driven_agent.state.record_seal`): one a
+command changed is refused, and one this run did not write, or inherit from a run
+that trusted it, is not ``trusted``.
 """
 
 from __future__ import annotations
@@ -29,8 +32,16 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
+from besser.spec_driven_agent.state.record_seal import (
+    CHANGED_OUTSIDE,
+    is_trusted,
+    matches_seal,
+    remove_sealed,
+    seal_lock,
+    write_sealed,
+)
 from besser.utilities.provenance import GENERATOR_OUTPUT_FILENAME
-from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain, write_atomic_plain
+from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +67,8 @@ class GeneratorOutput:
     model: Optional[dict] = None
     # Files a run left behind the model (to the agent): they keep an older base than ``model`` gives.
     pending: frozenset[str] = frozenset()
+    # Written by this run, or inherited from a run that trusted it; else to be checked against its model.
+    trusted: bool = True
 
 
 def store_generator_output(
@@ -78,7 +91,7 @@ def store_generator_output(
         }, sort_keys=True)
         if len(payload.encode("utf-8")) > MAX_STORED_BYTES:
             raise ValueError(f"{len(files)} files exceed {MAX_STORED_BYTES} bytes")
-        write_atomic_plain(os.path.join(workspace, GENERATOR_OUTPUT_FILENAME), payload, root=workspace)
+        write_sealed(workspace, GENERATOR_OUTPUT_FILENAME, payload.encode("utf-8"))
         return True
     except (OSError, ValueError) as exc:
         logger.warning("The generator output was not stored, so the next model change is not merged: %s", exc)
@@ -109,7 +122,9 @@ def load_generator_output(workspace: str, out_dir: str) -> Optional[GeneratorOut
     Raises :class:`GeneratorOutputError` for a store that is too large,
     malformed, belongs to another generator, or names a path outside ``out_dir``.
     """
-    data = _read_store(workspace)
+    with seal_lock():  # the store and its trust as one harness write left them
+        data = _read_store(workspace)
+        trusted = is_trusted(workspace, GENERATOR_OUTPUT_FILENAME)
     if data is None:
         return None
     if data.get("format") != _FORMAT:
@@ -136,7 +151,8 @@ def load_generator_output(workspace: str, out_dir: str) -> Optional[GeneratorOut
         encoded = {rel: content.encode("utf-8") for rel, content in files.items()}
     except UnicodeEncodeError as exc:  # JSON may escape a lone surrogate: "\udc80"
         raise GeneratorOutputError("a stored file is not valid text") from exc
-    return GeneratorOutput(out_dir, version, encoded, model if isinstance(model, dict) else None, frozenset(pending))
+    return GeneratorOutput(out_dir, version, encoded, model if isinstance(model, dict) else None, frozenset(pending),
+                           trusted)
 
 
 def attach_model(workspace: str, model: dict) -> None:
@@ -153,7 +169,7 @@ def attach_model(workspace: str, model: dict) -> None:
         payload = json.dumps(data, sort_keys=True)
         if len(payload.encode("utf-8")) > MAX_STORED_BYTES:
             raise ValueError(f"with the model it exceeds {MAX_STORED_BYTES} bytes")
-        write_atomic_plain(os.path.join(workspace, GENERATOR_OUTPUT_FILENAME), payload, root=workspace)
+        write_sealed(workspace, GENERATOR_OUTPUT_FILENAME, payload.encode("utf-8"), trusted=None)
     except (GeneratorOutputError, OSError, ValueError, TypeError) as exc:
         logger.warning("The model was not stored with the generator output, so the next run cannot "
                        "check the stored files or rebuild the merge base: %s", exc)
@@ -173,25 +189,34 @@ def stored_model(workspace: str) -> Optional[dict]:
 def discard_generator_output(workspace: str) -> None:
     """Remove the stored output, so no later merge uses it as its base."""
     try:
-        os.remove(os.path.join(workspace, GENERATOR_OUTPUT_FILENAME))
-    except FileNotFoundError:
-        pass
+        remove_sealed(workspace, GENERATOR_OUTPUT_FILENAME)
     except OSError:
         logger.warning("Could not remove a stale %s", GENERATOR_OUTPUT_FILENAME, exc_info=True)
 
 
 def _read_store(workspace: str) -> Optional[dict]:
     """The store's JSON object, or None when there is none. Raises :class:`GeneratorOutputError`
-    for a link, a store over ``MAX_STORED_BYTES`` (it may come from an imported repo) or bad JSON."""
+    for a link, a store over ``MAX_STORED_BYTES`` (it may come from an imported repo), bad JSON,
+    or a sealed store changed outside the harness."""
+    with seal_lock():
+        return _read_sealed_store(workspace)
+
+
+def _read_sealed_store(workspace: str) -> Optional[dict]:
     path = os.path.join(workspace, GENERATOR_OUTPUT_FILENAME)
     if not os.path.lexists(path):
+        if not matches_seal(workspace, GENERATOR_OUTPUT_FILENAME, None):
+            raise GeneratorOutputError(f"it was removed, {CHANGED_OUTSIDE}")
         return None
     try:
         with open_plain(path, "rb", root=workspace) as handle:
             size = os.fstat(handle.fileno()).st_size
             if size > MAX_STORED_BYTES:
                 raise GeneratorOutputError(f"it is {size} bytes, over {MAX_STORED_BYTES}")
-            data = json.loads(handle.read().decode("utf-8"))
+            raw = handle.read()
+        if not matches_seal(workspace, GENERATOR_OUTPUT_FILENAME, raw):
+            raise GeneratorOutputError(f"it was {CHANGED_OUTSIDE}")
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError, RecursionError) as exc:  # RecursionError: deeply nested JSON
         raise GeneratorOutputError(f"unreadable ({type(exc).__name__})") from exc
     if not isinstance(data, dict):

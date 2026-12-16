@@ -87,7 +87,7 @@ class LLMGenerator(GeneratorInterface):
             **Off by default** — opt in only for a workspace you would run
             untrusted code in. The hosted deployment keeps this off.
         enable_toolchain_validation: Let validation shell out to ``tsc`` /
-            ``cargo`` / ``kotlinc`` when they are installed. Off by default;
+            ``cargo`` / ``kotlinc`` / ``javac`` when they are installed. Off by default;
             slower and dependent on what the host happens to have.
     """
 

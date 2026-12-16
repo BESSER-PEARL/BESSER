@@ -18,7 +18,7 @@ from besser.BUML.metamodel.structural import (
     Multiplicity, PrimitiveDataType, Property, UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.spec_driven_agent.planning.model_change import (
-    LARGE, SMALL, UNRELATED, compare_models, compare_with_base, describe_model_change,
+    LARGE, SMALL, UNRELATED, compare_models, compare_with_base, compare_with_recipe, describe_model_change,
     model_summary, pair_elements,
 )
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
@@ -105,6 +105,55 @@ def test_optionality_changes_are_listed():
     assert describe_model_change(old, _summary(added, optional={"Person.phone", "Room.floor"})) == [
         "Room.floor: int (optional) added",
     ]
+
+
+def test_value_range_changes_are_listed():
+    def with_ranges(**ranges):
+        model = _domain(HOTEL)
+        for key, (low, high) in ranges.items():
+            cls_name, attr_name = key.split("__")
+            attr = next(a for a in model.get_class_by_name(cls_name).attributes if a.name == attr_name)
+            attr.min_value, attr.max_value = low, high
+        return model_summary(model)
+
+    plain = with_ranges()
+    assert "range" not in plain["classes"]["Room"]["attributes"]["maxOccupancy"]
+    bounded = with_ranges(Room__maxOccupancy=(1, 8))
+    assert bounded["classes"]["Room"]["attributes"]["maxOccupancy"]["range"] == "1..8"
+    assert describe_model_change(plain, bounded) == ["Room.maxOccupancy value range none -> 1..8"]
+    assert describe_model_change(bounded, with_ranges(Room__maxOccupancy=(1, None))) == [
+        "Room.maxOccupancy value range 1..8 -> 1..",
+    ]
+    assert describe_model_change(bounded, plain) == ["Room.maxOccupancy value range 1..8 -> none"]
+    assert describe_model_change(bounded, bounded) == []
+
+
+def test_a_bound_written_as_int_or_as_float_is_the_same_range():
+    def rating(low, high):
+        model = _domain({"Room": {"rating": "float"}})
+        attr = next(iter(model.get_class_by_name("Room").attributes))
+        attr.min_value, attr.max_value = low, high
+        return model_summary(model)
+
+    assert describe_model_change(rating(0.0, 5.0), rating(0, 5)) == []
+    assert describe_model_change(rating(-1.0, None), rating(-1, None)) == []
+    assert describe_model_change(rating(None, 1e22), rating(None, 10 ** 22)) == []
+    assert describe_model_change(rating(0.0, 5.0), rating(0, 5.5)) == ["Room.rating value range 0.0..5.0 -> 0..5.5"]
+    assert describe_model_change(rating(0.0, None), rating(None, 0)) == ["Room.rating value range 0.0.. -> ..0"]
+
+
+@pytest.mark.parametrize("stored, shown", [("abc", "abc"), ("nan..5", "nan..5"), (5, "5"), ("1..2..3", "1..2..3")])
+def test_a_recipe_range_that_is_not_two_numbers_is_compared_as_written(stored, shown):
+    model = _domain({"Room": {"rating": "float"}})
+    attr = next(iter(model.get_class_by_name("Room").attributes))
+    attr.min_value, attr.max_value = 0, 5
+    recorded = model_summary(model)
+    recorded["classes"]["Room"]["attributes"]["rating"]["range"] = stored
+
+    change = compare_with_recipe(json.dumps({"model": recorded}), model)
+
+    assert change is not None and change.changes == (f"Room.rating value range {shown} -> 0..5",)
+    assert describe_model_change(recorded, recorded) == []
 
 
 def test_enumerations_classes_and_associations_added_or_removed():

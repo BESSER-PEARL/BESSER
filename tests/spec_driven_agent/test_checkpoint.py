@@ -71,8 +71,7 @@ def test_save_load_round_trip(tmp_path):
         "correction_history": [{"reason": "corrected response field", "previous_status": "failed"}],
     }], phase="phase3", messages=[], source_revision="source-sha",
         phase2_stop_reason="validation_required", phase2_exited_cleanly=False,
-        repair_progress={"attempts_run": 3, "no_progress_streak": 1,
-                         "seen_states": [["sha", "obligations", ["syntax error"]]]})
+        repair_progress={"attempts_run": 3, "seen_states": ["blocker-set-digest"]})
     path = save_checkpoint(str(tmp_path), original)
     assert path is not None
     assert os.path.isfile(path)

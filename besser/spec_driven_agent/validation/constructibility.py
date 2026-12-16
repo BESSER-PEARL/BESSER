@@ -97,6 +97,11 @@ OPEN_ACCOUNT_PREFIX = "open account writes:"
 _PROBE_TIMEOUT_SECONDS = 90
 _MARKER = "BESSER_CONSTRUCTIBILITY_REPORT:"
 _ACTIONS_ENV = "BESSER_PROBE_MODEL_ACTIONS"
+# The model's invariants as negative tests (``invariant_rules.rule_cases``), and the wall time
+# the child may spend sending them: about 4 requests a rule, so a model with many rules cannot
+# use up the probe's own timeout. Rules past it are ``rule unverified:``.
+_RULES_ENV = "BESSER_PROBE_MODEL_RULES"
+_RULE_CHECK_SECONDS = 20
 # Entities the MODEL marks abstract. A generated router is right to refuse to
 # instantiate one ("Person is abstract; create a Patron or Librarian
 # instead"), so POSTing to it manufactures a blocker no repair can clear.
@@ -125,15 +130,17 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
     actually did instead of matching prefixes back out of the issue strings.
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.invariant_rules import rule_cases
 
     model_actions = _model_actions(domain_model)
     abstract = abstract_entities(domain_model)
+    rules = rule_cases(domain_model)
     issues: list[str] = []
     backends: list[dict] = []
     for folder in _fastapi_backends(output_dir):
         rel = os.path.relpath(folder, output_dir).replace("\\", "/")
         report = _run_probe(folder, _safe_subprocess_env(), model_actions, abstract,
-                            workspace=output_dir)
+                            workspace=output_dir, rules=rules)
         issues.extend(_issues_from_report(report, rel))
         backends.append({"backend": rel, **report})
     return {"issues": issues, "backends": backends}
@@ -226,10 +233,11 @@ def _fastapi_backends(output_dir: str) -> list[str]:
 def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                abstract_entities: list[str] | None = None, *,
                workspace: str | None = None, database: str | None = None,
-               timeout: float = _PROBE_TIMEOUT_SECONDS) -> dict:
+               timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None) -> dict:
     """Execute the child, sandboxed with no network, on a scratch copy of
     ``folder`` (inside the run ``workspace``); never raises. ``database``, a
-    SQLite file path, keeps what the probe created for the caller."""
+    SQLite file path, keeps what the probe created for the caller. ``rules``
+    are the model's invariants to test (``invariant_rules.rule_cases``)."""
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
     from besser.utilities.workspace_fs import copytree_plain
@@ -241,14 +249,17 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
         env = dict(env)
         db_file = database or os.path.join(work, "probe.db")
         env["DATABASE_URL"] = "sqlite:///" + db_file.replace("\\", "/")
-        if model_actions:
-            actions_path = os.path.join(work, "model_actions.json")
+        for data, file_name, variable in ((model_actions, "model_actions.json", _ACTIONS_ENV),
+                                          (rules, "model_rules.json", _RULES_ENV)):
+            if not data:
+                continue
+            data_path = os.path.join(work, file_name)
             try:
-                with open(actions_path, "w", encoding="utf-8") as fh:
-                    json.dump(model_actions, fh)
-                env[_ACTIONS_ENV] = actions_path
+                with open(data_path, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh)
+                env[variable] = data_path
             except (OSError, TypeError, ValueError):
-                logger.debug("constructibility probe: modelled actions not passed", exc_info=True)
+                logger.debug("constructibility probe: %s not passed", file_name, exc_info=True)
         if abstract_entities:
             env[_ABSTRACT_ENV] = ",".join(abstract_entities)
         try:
@@ -393,6 +404,8 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
             f"{entry['path']} with valid specification-based fixtures (logging in first where the API requires "
             "it) and then GET that record by its id; a create that is not read back stays unverified")
     issues.extend(_action_issue_text(entry, rel) for entry in report.get("actions") or [])
+    from besser.spec_driven_agent.validation.invariant_rules import rule_issue_text
+    issues.extend(text for text in (rule_issue_text(entry, rel) for entry in report.get("rules") or []) if text)
     for entry in report.get("open_account_writes") or []:
         if entry.get("routes"):
             issues.append(
@@ -1216,6 +1229,83 @@ async def _create_instance(request, schema, schemas, orm, subclasses, unique_fie
         return None, ordinal
 
 
+async def _probe_rules(request, read_state, spec, schemas, orm, subclasses, unique_fields, creates,
+                       created_variants, ids, ordinal, rules) -> tuple[list, int]:
+    """Send each invariant's violating create (``invariant_rules.rule_cases``); ``(entries, ordinal)``.
+
+    The request is built like the create the app accepted for that class, with only the rule's
+    attributes changed; a rule of a class with no create route of its own (an abstract parent)
+    is sent to each subclass that has one, whose Create schema inherits the validator. Verdicts: ``refused`` (non-2xx, the count unchanged, and the same create
+    without the violation succeeds), ``accepted``,
+    ``stored`` (refused, yet the count grew), ``crashed`` (a 5xx where the same create without the
+    violation succeeds) or ``untested`` with a ``reason``. Stops sending after
+    ``_RULE_CHECK_SECONDS``.
+    """
+    import time
+
+    started = time.monotonic()
+    entries: list = []
+    sends = []
+    for case in rules:
+        entity = case.get("entity")
+        inherited = [] if entity in creates else [name for name in subclasses.get(entity, []) if name in creates]
+        sends.extend((case, target) for target in inherited or [entity])
+    for case, target in sends:
+        entity = case.get("entity")
+        path, schema_name = creates.get(target, (None, None))
+        entry = {key: case.get(key) for key in ("entity", "constraint", "expression", "values")}
+        entry["path"] = path
+        values = case.get("values")
+        if case.get("reason"):
+            reason = case["reason"]
+        elif path is None:
+            reason = f"the probe found no create route for {entity}"
+        elif target not in created_variants:
+            reason = f"the probe could not create a {target}, so it had no accepted request to break the rule in"
+        elif not set(values) <= set(schemas[schema_name].get("properties", {})):
+            reason = f"the create body {schema_name} has no field {', '.join(sorted(set(values)))}"
+        elif time.monotonic() - started > _RULE_CHECK_SECONDS:
+            reason = f"the rule check stops sending requests after {_RULE_CHECK_SECONDS} s"
+        else:
+            reason = None
+        if reason:
+            entries.append({**entry, "verdict": "untested", "reason": reason})
+            continue
+        ordinal += 1
+        payload, _ = _build_payload(
+            schemas[schema_name], schemas, orm.get(target, {}), ids, subclasses, created_variants[target],
+            entity=target, ordinal=ordinal, unique_fields=unique_fields.get(target, frozenset()))
+        payload.update(values)
+        count_route = path.rstrip("/") + "/count/"
+        counted = {entity: count_route} if "get" in (spec.get("paths", {}).get(count_route) or {}) else {}
+        before = (await read_state(None, None, counted))["counts"].get(entity)
+        _, attempt = await request(path, payload, ("rule", case.get("constraint")))
+        after = (await read_state(None, None, counted))["counts"].get(entity)
+        entry.update(status=attempt["status"], body=attempt["body"], payload=payload)
+        if attempt["outcome"] == "created":
+            entry["verdict"] = "accepted"
+        elif before is not None and after is not None and before != after:
+            entry["verdict"] = "stored"
+        elif attempt["outcome"] == "unauthorized":
+            entry.update(verdict="untested", reason=f"the app refused the probe's credentials ({attempt['status']})")
+        else:
+            # A refusal or a crash shows something only if the same create without the violation
+            # succeeds: an overlap or duplicate check refuses both.
+            ordinal += 1
+            control, _ = _build_payload(
+                schemas[schema_name], schemas, orm.get(target, {}), ids, subclasses, created_variants[target],
+                entity=target, ordinal=ordinal, unique_fields=unique_fields.get(target, frozenset()))
+            _, control_attempt = await request(path, control, ("rule control", case.get("constraint")))
+            if control_attempt["outcome"] != "created":
+                entry.update(verdict="untested", reason=(
+                    f"the request that breaks it was refused ({attempt['status']}), and so was the same "
+                    f"request without the violation ({control_attempt['status']})"))
+            else:
+                entry["verdict"] = "crashed" if attempt["outcome"] == "crashed" else "refused"
+        entries.append(entry)
+    return entries, ordinal
+
+
 async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasses,
                          unique_fields, creates, entities, ids, ordinal,
                          model_actions) -> tuple[list, list, int]:
@@ -1771,6 +1861,19 @@ def _load_model_actions() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _load_model_rules() -> list:
+    """The invariant cases the parent wrote out (``invariant_rules.rule_cases``), if any."""
+    path = os.environ.get(_RULES_ENV)
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return [case for case in data if isinstance(case, dict)] if isinstance(data, list) else []
+
+
 def _probe_cwd() -> dict:
     _install_network_guard()
     sys.path.insert(0, os.getcwd())
@@ -1897,6 +2000,7 @@ def _probe_cwd() -> dict:
 
     async def run() -> dict:
         ids: dict = {}
+        created_variants: dict = {}  # entity -> the variant of the create the app accepted
         entities: dict = {}
         pending = dict(creates)
         ordinal = 0
@@ -2008,6 +2112,7 @@ def _probe_cwd() -> dict:
                                 ids[entity] = _extract_id(response.json())
                             except Exception:
                                 ids[entity] = None
+                            created_variants[entity] = variant
                             break
                     verdict = next(
                         (v for v in _VERDICT_ORDER if any(a["outcome"] == v for a in attempts)),
@@ -2061,8 +2166,13 @@ def _probe_cwd() -> dict:
                     open_writes, not_checked = await _open_account_writes(
                         app, spec, schemas, orm, creates, create_fresh, read_back, anonymous, member,
                         probe_registered=bool(auth))
+            # Last: a create that breaks a rule and is accepted leaves a record no other check expects.
+            rules, ordinal = await _probe_rules(
+                request, read_state, spec, schemas, orm, subclasses, unique_fields, creates,
+                created_variants, ids, ordinal, _load_model_rules())
         return {"entities": entities, "actions": actions, "action_calls": action_calls,
-                "auth": auth, "open_account_writes": open_writes, "account_writes_not_checked": not_checked}
+                "auth": auth, "open_account_writes": open_writes, "account_writes_not_checked": not_checked,
+                "rules": rules}
 
     try:
         result = asyncio.run(run())
@@ -2081,6 +2191,8 @@ def _probe_cwd() -> dict:
         report["open_account_writes"] = result["open_account_writes"]
     if result["account_writes_not_checked"]:
         report["account_writes_not_checked"] = result["account_writes_not_checked"]
+    if result["rules"]:
+        report["rules"] = result["rules"]
     return report
 
 

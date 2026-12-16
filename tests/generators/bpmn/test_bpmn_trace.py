@@ -12,38 +12,32 @@ from besser.utilities.web_modeling_editor.backend.services.converters import pro
 from tests.bpmn_models import _subprocess_model, _two_pool_model
 
 
-def _bounds(x, y, w, h):
-    return {"x": x, "y": y, "width": w, "height": h}
-
-
 def _editor_diagram() -> dict:
     """A start event, two tasks each fed by a data object, and an end event, as the web editor sends them."""
-    elements, relationships = {}, {}
+    nodes, edges = [], []
 
-    def node(elem_id, type_, name, x, y, w, h, **extra):
-        elements[elem_id] = {"id": elem_id, "name": name, "type": type_, "owner": None,
-                             "bounds": _bounds(x, y, w, h), **extra}
+    def node(node_id, type_, name, x, y, w, h, **data):
+        nodes.append({"id": node_id, "type": type_, "position": {"x": x, "y": y}, "width": w, "height": h,
+                      "data": {"name": name, **data}})
 
-    def rel(rel_id, source, target, flow_type):
-        relationships[rel_id] = {
-            "id": rel_id, "name": "", "type": "BPMNFlow", "owner": None, "bounds": _bounds(0, 0, 100, 1),
-            "path": [{"x": 0, "y": 0}, {"x": 100, "y": 0}], "source": {"element": source, "direction": "Right"},
-            "target": {"element": target, "direction": "Left"}, "isManuallyLayouted": False, "flowType": flow_type,
-            "isDefault": False}
+    def edge(edge_id, source, target, edge_type):
+        edges.append({"id": edge_id, "type": edge_type, "source": source, "target": target,
+                      "sourceHandle": "Right", "targetHandle": "Left",
+                      "data": {"name": "", "isManuallyLayouted": False, "isDefault": False,
+                               "points": [{"x": 0, "y": 0}, {"x": 100, "y": 0}]}})
 
-    node("start", "BPMNStartEvent", "Started", -300, 10, 40, 40, eventType="default")
+    node("start", "bpmnStartEvent", "Started", -300, 10, 40, 40, eventType="default")
     previous = "start"
     for i in range(2):
-        node(f"t{i}", "BPMNTask", f"Step {i + 1}", -200 + i * 220, 0, 140, 60, taskType="default", marker="none")
-        node(f"d{i}", "BPMNDataObject", f"Input {i + 1}", -150 + i * 220, 120, 40, 50)
-        rel(f"f{i}", previous, f"t{i}", "sequence")
-        rel(f"a{i}", f"d{i}", f"t{i}", "data association")
+        node(f"t{i}", "bpmnTask", f"Step {i + 1}", -200 + i * 220, 0, 140, 60, taskType="default", marker="none")
+        node(f"d{i}", "bpmnDataObject", f"Input {i + 1}", -150 + i * 220, 120, 40, 50)
+        edge(f"f{i}", previous, f"t{i}", "BPMNSequenceFlow")
+        edge(f"a{i}", f"d{i}", f"t{i}", "BPMNDataAssociationFlow")
         previous = f"t{i}"
-    node("end", "BPMNEndEvent", "Ready", 300, 10, 40, 40, eventType="default")
-    rel("f_end", previous, "end", "sequence")
-    return {"title": "Cell", "model": {"version": "3.0.0", "type": "BPMNDiagram", "size": {"width": 800, "height": 400},
-                                       "elements": elements, "relationships": relationships,
-                                       "interactive": {"elements": {}, "relationships": {}}, "assessments": {}}}
+    node("end", "bpmnEndEvent", "Ready", 300, 10, 40, 40, eventType="default")
+    edge("f_end", previous, "end", "BPMNSequenceFlow")
+    return {"title": "Cell", "model": {"version": "4.0.0", "type": "BPMNDiagram", "nodes": nodes, "edges": edges,
+                                       "assessments": {}}}
 
 
 def _generate(model, out, file_name="bpmn_diagram.bpmn"):

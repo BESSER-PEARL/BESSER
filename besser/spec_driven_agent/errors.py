@@ -22,6 +22,28 @@ class RequestRejectedError(UpstreamLLMError):
     one may."""
 
 
+class ContextWindowExceeded(RequestRejectedError):
+    """The provider rejected the input and output reservation as too large."""
+
+
+class ContextBudgetExceeded(ContextWindowExceeded):
+    """Not sent: the model's known served window cannot hold this request's fixed
+    prefix (system prompt and tool schemas), its history and a minimal reply.
+
+    ``history_can_help`` is False when the prefix alone leaves no room for a
+    reply, so no shorter history can make the request fit.
+    """
+
+    def __init__(self, message: str, *, model: str, window: int, prefix_tokens: int,
+                 history_tokens: int, history_can_help: bool):
+        super().__init__(message)
+        self.model = model
+        self.window = window
+        self.prefix_tokens = prefix_tokens
+        self.history_tokens = history_tokens
+        self.history_can_help = history_can_help
+
+
 class DeadlineReached(Exception):
     """An LLM call was not started, or was cut, because the run was cancelled
     or its time is up. Not a provider failure: it is never retried and never

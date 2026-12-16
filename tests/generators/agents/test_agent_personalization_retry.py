@@ -45,6 +45,8 @@ def openai_server(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("OPENAI_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}/v1")
     monkeypatch.setattr(agent_personalization.time, "sleep", lambda _seconds: None)
+    # besser.llm.retry's +/-20% backoff jitter at its midpoint, so the logged waits are exact.
+    monkeypatch.setattr("besser.llm.retry._uniform", lambda low, high: 1.0)
     yield replies, hits
     server.shutdown()
     server.server_close()

@@ -143,6 +143,16 @@ def _tree(folder: Path) -> dict[str, bytes]:
             for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
+@pytest.fixture(autouse=True)
+def _one_clock_for_supabase(monkeypatch):
+    """The Supabase generator stamps datetime.now() to the second into what it writes: both
+    generations of a test read one clock, or they differ whenever they fall on either side of a second."""
+    import besser.generators.supabase.supabase_generator as supabase
+    now = supabase.datetime.now()
+    monkeypatch.setattr(supabase, "datetime", type(
+        "_OneClock", (supabase.datetime,), {"now": classmethod(lambda cls, tz=None: now)}))
+
+
 def _run(name: str, model: DomainModel, folder: Path):
     folder.mkdir(parents=True, exist_ok=True)
     generator = ALL_GENERATORS[name](model, str(folder))

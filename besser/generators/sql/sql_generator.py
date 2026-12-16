@@ -10,6 +10,7 @@ from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.utilities.generation_trace import FileTrace, TraceRegion, element_ref
+from besser.utilities.subprocess_env import safe_subprocess_env
 
 # Marker of the trailing "database connection" section of the SQLAlchemy module.
 # Everything from here on (``create_engine(DATABASE_URL)``, the ``__main__``
@@ -98,7 +99,9 @@ class SQLGenerator(GeneratorInterface):
 
             # Generate SQLAlchemy code into the temporary folder
             alchemy_gen = SQLAlchemyGenerator(model=self.model, output_dir=temp_dir)
-            alchemy_gen.generate(dbms=self.sql_dialect, ocl_check_constraints=self.ocl_check_constraints)
+            # Without the methods: this module is run below, and a method's code comes from the model.
+            alchemy_gen.generate(dbms=self.sql_dialect, ocl_check_constraints=self.ocl_check_constraints,
+                                 methods=False)
 
             # Keep only the model definitions: drop the database connection
             # section (engine creation needs a driver, __main__ creates tables).
@@ -216,10 +219,11 @@ with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
             with open(temp_py_path, "w", encoding="utf-8") as f:
                 f.write(content)
 
-            # Run the temporary Python file (in the temp dir, so it leaves nothing behind)
+            # Run the temporary Python file (in the temp dir, so it leaves nothing behind). It is
+            # generated from the model, so it gets no server secret (the agent's worker holds keys).
             result = subprocess.run(
                 [sys.executable, temp_py_path], text=True, capture_output=True, cwd=temp_dir, check=False,
-                timeout=subprocess_timeout(),
+                timeout=subprocess_timeout(), env=safe_subprocess_env(),
             )
             src_sql = os.path.join(temp_dir, f"tables_{self.sql_dialect}.sql")
             if result.returncode != 0 or not os.path.isfile(src_sql):

@@ -7,7 +7,7 @@ Booking's own page and the other six entities were reported "no frontend create 
 """
 import os
 
-from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
+from besser.spec_driven_agent.validation.acceptance import UNRESOLVED, build_acceptance_matrix
 
 
 class _Class:
@@ -109,10 +109,11 @@ def test_a_shared_form_whose_branch_for_one_entity_names_it_creates_them_all(tmp
 
 
 def test_a_branch_on_something_else_still_names_the_entity(tmp_path):
-    """The create's target is computed, so no page's metadata entry names it."""
+    """The create's target is computed, so no page's metadata entry names it: the other
+    pages that render the form create something the check cannot resolve, not nothing."""
     page = BRANCH_PAGE.replace("config.key === 'booking'", "config.mode === 'wizard'").replace(
         "api.create(config.key, payload)", "api.create(keyOf(config), payload)")
-    assert _creates(tmp_path, page=page) == {"Hotel": False, "Booking": True, "Guest": False}
+    assert _creates(tmp_path, page=page) == {"Hotel": UNRESOLVED, "Booking": True, "Guest": UNRESOLVED}
 
 
 def test_a_shared_form_with_an_entity_branch_and_no_create_creates_nothing(tmp_path):

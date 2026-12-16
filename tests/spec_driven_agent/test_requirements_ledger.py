@@ -20,6 +20,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
+from tests.spec_driven_agent.test_requirement_partial_counterexample import counterexample
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator, _classify_issue
 from besser.spec_driven_agent.state.generator_output import (
     GENERATOR_OUTPUT_FILENAME, GeneratorOutputError, load_generator_output, store_generator_output)
@@ -483,8 +484,10 @@ def test_a_quote_that_is_not_in_the_file_is_unverified(evidence):
 
 
 def test_missing_and_partial_are_not_touched_by_the_check():
+    shown = {"operation": "web_app/backend/routers/booking.py", "expected": "refuses a booking without an employee",
+             "outcome": "saves a booking without an employee"}
     out = ledger.verify_evidence(
-        [_verdict("missing"), _verdict("partial")], FIXTURE,
+        [_verdict("missing"), {**_verdict("partial"), ledger.COUNTEREXAMPLE: shown}], FIXTURE,
     )
     assert [v["status"] for v in out] == ["missing", "partial"]
 
@@ -712,10 +715,23 @@ def test_a_requirement_the_judge_skipped_is_unverified_not_missing():
 # --------------------------------------------------------- issues + severity
 
 
+# A partial blocks only with a counterexample that shows the gap (test_requirement_partial_counterexample).
+PAID_TWICE = counterexample("POST /bills/{id}/pay", "records a second payment on a bill that is already paid",
+                            "refuses to pay a bill that is already paid")
+
+
+def test_a_partial_requirement_without_a_counterexample_is_not_confirmed():
+    """The mirror of the partial below."""
+    issue, = ledger.ledger_issues([
+        {"id": 2, "text": "Bills can be paid", "status": "partial", "note": "no refusal when paid"}])
+    assert issue.startswith("requirement unverified:")
+    assert _classify_issue(issue).severity == "warning"
+
+
 def test_missing_and_partial_requirements_block_and_unverified_ones_are_not_confirmed():
     issues = ledger.ledger_issues([
         {"id": 1, "text": "Room numbers are unique", "status": "missing", "note": "no unique constraint"},
-        {"id": 2, "text": "Bills can be paid", "status": "partial", "note": "no refusal when paid"},
+        {"id": 2, "text": "Bills can be paid", "status": "partial", "note": "no refusal when paid", **PAID_TWICE},
         {"id": 3, "text": "Bookings can be cancelled", "status": "unverified", "evidence": "x.py:cancel"},
         {"id": 4, "text": "Bookings are created", "status": "implemented", "evidence": "y.py"},
     ])
@@ -1034,6 +1050,47 @@ class TestTheDigestIsNotPythonOnly:
 
         assert len(digest) <= ledger._DIGEST_MAX_TOTAL_CHARS, len(digest)
         assert "truncated" in digest or "omitted" in digest
+
+
+class TestLaunchScriptsAreJudgedSource:
+    """s34 CRM chain 1, R1/R4 ("Backend started by ./run_backend.sh ... on port 8000"): the script
+    was on disk in every run, but ``.sh`` was no judged source, so the digest never showed it, a
+    focus path to it resolved to nothing and its line could not be cited. Unverified from the
+    create run on, then still open in every later run."""
+
+    PORT_LINE = "exec python -m uvicorn main_api:app --host 0.0.0.0 --port 8000"
+
+    def _app(self, root):
+        (root / "run_backend.sh").write_text(
+            f"#!/usr/bin/env bash\n# exec python -m uvicorn main_api:app --port 9000\ncd backend\n{self.PORT_LINE}\n",
+            encoding="utf-8")
+        (root / "backend").mkdir()
+        (root / "backend" / "main_api.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n",
+                                                      encoding="utf-8")
+
+    def _verdict(self, line):
+        return {"id": 1, "text": "Backend started by ./run_backend.sh at the workspace root, listening on port 8000",
+                "kind": "configuration", "status": "implemented", "note": "",
+                "evidence": [{"path": "run_backend.sh", "line": line}]}
+
+    def test_a_launch_script_line_verifies_a_launch_requirement(self, tmp_path):
+        self._app(tmp_path)
+
+        assert "run_backend.sh" in ledger.build_app_digest(str(tmp_path))
+        assert ledger.resolved_focus_paths(ledger._source_files(str(tmp_path)), ["run_backend.sh"]) == [
+            "run_backend.sh"]
+        [checked] = ledger.verify_evidence([self._verdict(self.PORT_LINE)], str(tmp_path))
+        assert checked["status"] == "implemented", checked["note"]
+
+    def test_a_shell_comment_is_not_an_implementation(self, tmp_path):
+        self._app(tmp_path)
+
+        [checked] = ledger.verify_evidence(
+            [self._verdict("# exec python -m uvicorn main_api:app --port 9000")], str(tmp_path))
+
+        assert checked["status"] != "implemented"
+        # Read as a shell comment, not by the ``//`` rule of the C-like languages.
+        assert "is a comment" in checked["note"], checked["note"]
 
 
 # ------------------------------------------------------ stringified arrays

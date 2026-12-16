@@ -45,6 +45,7 @@ First, define your deployment model using the provided :doc:`grammar <../buml_la
 
         regions {
             ->  name: us-east1
+            ->  name: us-east-1
         }
 
         clusters {
@@ -65,7 +66,7 @@ First, define your deployment model using the provided :doc:`grammar <../buml_la
                 config_file: "config_aws.conf",
                 services: [service1],
                 deployments: [deployment1],
-                regions: [us-east1],
+                regions: [us-east-1],
                 net_config: True
         }
     }
@@ -98,7 +99,6 @@ Create a configuration file named ``config_aws.conf``:
 
 .. code-block:: ini
 
-    region = "us-east-1"
     access_key = "your_aws_access_key"
     secret_key = "your_aws_secret_key"
 

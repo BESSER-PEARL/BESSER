@@ -4,6 +4,8 @@ Django Generator
 BESSER provides a code generator for `Django web applications <https://www.djangoproject.com/>`_.
 It runs Django's ``startproject`` and ``startapp`` commands, so install Django with the extra:
 ``pip install "besser[django]"``.
+Those commands run with a minimal environment (``PATH``, ``HOME``, locale, ``PYTHONPATH`` and similar):
+API keys, tokens and other secrets in the calling process's environment are not passed to them.
 
 You can create the application in two ways:
 
@@ -113,6 +115,15 @@ Login Credentials:
 If you have generated the full web app, you can also check the home page and different forms at:
 
 `http://localhost:8000 <http://localhost:8000>`_
+
+Value Ranges
+------------
+
+The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
+:ref:`buml-property-value-range`) is checked like an OCL invariant: the generated model's ``clean()`` method
+adds a validation error on the attribute when its value falls outside the range, so the admin and the
+generated forms refuse it (``full_clean()`` runs ``clean()``; ``save()`` does not call it on its own).
+A field that is ``None`` is not compared, by a range or by an invariant on one attribute.
 
 Trace Links
 -----------

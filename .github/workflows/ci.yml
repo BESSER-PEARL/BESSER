@@ -17,55 +17,63 @@ concurrency:
 
 jobs:
   test:
-    # The suite is about 20 CPU-minutes, so each Python version runs it as two
-    # halves on two runners. Together the two paths cover everything under
-    # tests/: a new directory lands in `other`.
-    name: test (${{ matrix.python-version }}, ${{ matrix.part.name }})
+    # Agent tests took 68–75% of total pytest time across four development
+    # runs. Give them three jobs per version alongside the remaining suite.
+    # Quick runs separately, with only the base package and test tools.
+    name: test (${{ matrix.python-version }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
-        part:
-          - {name: spec-driven, paths: tests/spec_driven_agent}
-          - {name: other, paths: tests --ignore=tests/spec_driven_agent}
+        part: [quick, agent-1, agent-2, agent-3, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
         with:
           python-version: ${{ matrix.python-version }}
           cache-dependency-path: |
+            pyproject.toml
             setup.cfg
             requirements.txt
-            besser/utilities/web_modeling_editor/backend/requirements.txt
+            ${{ matrix.part != 'quick' && 'besser/utilities/web_modeling_editor/backend/requirements.txt' || '' }}
+      - name: Install quick test dependencies
+        if: matrix.part == 'quick'
+        run: python -m pip install -e ".[dev]"
       # run_command confines model-authored shell to its own run directory
       # with bubblewrap. Without the package the sandbox tests skip and the
       # shell tests fall back to unconfined, so CI would not exercise the
       # path production actually takes.
       - name: Install bubblewrap (shell sandbox)
+        if: matrix.part != 'quick'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       # The React generator tests run generated TypeScript with Node.js
       # (22.6+ strips the types); without it they skip.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.part != 'quick'
         with:
           node-version: '22'
+          # The global TypeScript pin lives in this workflow.
+          cache: npm
+          cache-dependency-path: .github/workflows/ci.yml
       # The generated API client's type checks run tsc, at the version the generated
       # app's package.json resolves to; without it they skip.
       - name: Install the TypeScript compiler
+        if: matrix.part != 'quick'
         run: npm install --global typescript@4.9.5
       # The nn extra (torch, numpy) lets the tests that run generated PyTorch
       # code (the forecaster, the backend's NN methods) run instead of skip.
       # Torch comes first from the CPU-only index: the default wheel pulls in
       # CUDA, several GB that CI never uses.
       - name: Install dependencies
+        if: matrix.part != 'quick'
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[nn,dev]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
-      # pytest-xdist (dev extra): one worker per core.
       - name: Run tests
-        run: python -m pytest ${{ matrix.part.paths }} -n auto -q --tb=short
+        run: python .github/scripts/test_groups.py "${{ matrix.part }}"
 
   tests:
     # The check branch protection knows, one per Python version as before the

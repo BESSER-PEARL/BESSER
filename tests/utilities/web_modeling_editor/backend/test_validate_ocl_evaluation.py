@@ -16,20 +16,35 @@ def _object_diagram(title, constraint=INVARIANT):
     return {
         "title": "Books",
         "model": {
+            "version": "4.0.0",
             "type": "ObjectDiagram",
-            "elements": {
-                "o1": {"type": "ObjectName", "name": "b1", "classId": "c1", "className": "Book",
-                       "attributes": ["oa1"], "methods": []},
-                "oa1": {"type": "ObjectAttribute", "name": f"+ title: str = {title}", "owner": "o1"},
-            },
-            "relationships": {},
-            "referenceDiagramData": {
-                "elements": {
-                    "c1": {"type": "Class", "name": "Book", "attributes": ["a1"], "methods": []},
-                    "a1": {"type": "ClassAttribute", "name": "+ title: str", "owner": "c1"},
-                    "k1": {"type": "ClassOCLConstraint", "constraint": constraint},
+            "nodes": [{
+                "id": "o1", "type": "objectName", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                "data": {
+                    "name": "b1", "classId": "c1", "className": "Book", "methods": [],
+                    "attributes": [{"id": "oa1", "name": "title", "attributeType": "str", "value": title}],
                 },
-                "relationships": {},
+            }],
+            "edges": [],
+            "referenceDiagramData": {
+                "version": "4.0.0",
+                "type": "ClassDiagram",
+                "nodes": [
+                    {
+                        "id": "c1", "type": "class", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                        "data": {
+                            "name": "Book", "methods": [],
+                            "attributes": [
+                                {"id": "a1", "name": "title", "attributeType": "str", "visibility": "public"},
+                            ],
+                        },
+                    },
+                    {
+                        "id": "k1", "type": "ClassOCLConstraint", "position": {"x": 0, "y": 200},
+                        "width": 200, "height": 80, "data": {"name": "", "expression": constraint},
+                    },
+                ],
+                "edges": [],
             },
         },
     }
@@ -125,3 +140,21 @@ def test_value_expressions_are_evaluated(source, expected):
 def test_other_expressions_are_refused(source):
     with pytest.raises(ValueError):
         _evaluate_value_expression(source)
+
+
+@pytest.mark.parametrize("url", ["/besser_api/validate-diagram", "/besser_api/check-ocl"])
+def test_value_ranges_are_checked_by_default(validate, route_settings, url):
+    diagram = _object_diagram("x")
+    book = diagram["model"]["referenceDiagramData"]["nodes"][0]["data"]
+    book["attributes"].append({"id": "a2", "name": "pages", "attributeType": "int", "visibility": "public",
+                               "minValue": 1})
+    diagram["model"]["referenceDiagramData"]["nodes"].pop()  # no written constraint
+    diagram["model"]["nodes"][0]["data"]["attributes"].append(
+        {"id": "oa2", "name": "pages", "attributeType": "int", "value": "0"})
+
+    data = validate(diagram, url)
+
+    # Like a broken invariant: listed in invalid_constraints, not among the diagram's errors.
+    [entry] = data["invalid_constraints"]
+    assert entry.endswith("Constraint violation: pages must be at least 1. (b1: 0)")
+    assert OCL_SYNTAX_ONLY_WARNING not in data["warnings"]

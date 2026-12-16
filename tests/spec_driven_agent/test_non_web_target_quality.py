@@ -290,7 +290,7 @@ def test_the_web_app_ships_the_agent_only_when_a_screen_uses_it(tmp_path, screen
 
     executor = ToolExecutor(workspace=str(tmp_path), domain_model=_web_model(),
                             gui_model=_gui(screen_uses_agent), agent_model=_agent())
-    assert executor._gen_web_app({})["status"] == "ok"
+    assert executor.execute_typed("generate_web_app", {}).payload["status"] == "ok"
     assert (tmp_path / "web_app" / "agents").is_dir() is screen_uses_agent
 
 

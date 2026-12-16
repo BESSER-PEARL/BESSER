@@ -276,12 +276,13 @@ def is_text(content: bytes) -> bool:
 
 
 def write_atomic_plain(path, text: str, *, root: "str | None" = None,
-                       encoding: str = "utf-8", newline: "str | None" = None) -> None:
+                       encoding: str = "utf-8", newline: "str | None" = None,
+                       mode: "int | None" = None) -> None:
     """:func:`write_atomic_plain_bytes` for text. ``newline`` is ``open``'s:
     ``""`` writes the line endings of ``text`` unchanged."""
     if newline != "":
         text = text.replace("\n", newline or os.linesep)
-    write_atomic_plain_bytes(path, text.encode(encoding), root=root)
+    write_atomic_plain_bytes(path, text.encode(encoding), root=root, mode=mode)
 
 
 def walk_plain(top: str) -> Iterator[tuple[str, list[str], list[str]]]:

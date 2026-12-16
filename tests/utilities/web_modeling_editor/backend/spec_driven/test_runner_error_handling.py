@@ -86,7 +86,7 @@ def test_scrub_skipped_files_never_reach_the_zip(tmp_path):
     with zipfile.ZipFile(entry.file_path) as archive:
         names = set(archive.namelist())
         assert names == {
-            "main.py", "README.md", "BESSER_GENERATION.md", f".agent-trace/{done.runId}.json",
+            "main.py", "README.md", "BESSER_GENERATION.md", f".agent-trace/{runner.public_run_id}.json",
             ".agent-trace/index.json", ".besser_attribution.json",
             "buml/diagrams.json", "buml/domain_model.py", ".besser/project.json", ".besser/delivery.json",
             ".besser/COMMIT_MSG",

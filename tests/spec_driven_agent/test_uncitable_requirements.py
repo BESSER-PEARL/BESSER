@@ -10,7 +10,8 @@ it does now") cannot be proved by quoting a line of code, and the judge answers 
   that changed, since the previous version. Unchanged files do not show the
   behaviour still works.
 
-The judge's own missing or partial verdict for either kind stays a blocker.
+The judge's own missing verdict, or partial verdict with a counterexample a tester could run,
+for either kind stays a blocker.
 """
 import hashlib
 

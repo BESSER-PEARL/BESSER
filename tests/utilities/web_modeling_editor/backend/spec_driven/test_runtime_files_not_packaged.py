@@ -81,7 +81,8 @@ def test_the_run_summary_is_silent_when_the_app_wrote_nothing():
 
 def test_the_run_summary_names_files_left_out_for_naming_the_run_folder():
     lines = run_summary_markdown({"scratch_files_removed": ["check_orders.sh"]}, VerificationReport())
-    assert ("- Left out: helper script(s) the agent wrote that named the run's temporary folder: "
+    assert ("- Left out: file(s) the agent wrote for its own checks, which need the run's temporary "
+            "folder or its test probe (neither is delivered): "
             "`check_orders.sh`") in lines
 
 

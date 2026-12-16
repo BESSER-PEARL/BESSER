@@ -86,8 +86,7 @@ class PhaseUpdateEvent(BaseSseEvent):
 class StepEvent(BaseSseEvent):
     """What the current phase is doing now, while one of its steps runs.
 
-    Emitted during ``validate``: each check round, requirement judge call and
-    fix attempt, where one step can take minutes. A step lasts until the next
+    Covers history compaction, check rounds, requirement judging and fix attempts. A step lasts until the next
     step, phase or terminal event. ``elapsedSeconds`` is the run's elapsed
     time when the step started, measured like the ``cost`` event, so a client
     can show how long the step has been running from the ``cost`` ticks.
@@ -97,6 +96,26 @@ class StepEvent(BaseSseEvent):
     phase: PhaseName
     message: str
     elapsedSeconds: Optional[float] = None
+
+
+ChecklistState = Literal["open", "done", "blocked", "dropped"]
+
+
+class ChecklistItem(BaseModel):
+    """One item of the agent's checklist (the ``task_list`` tool's items)."""
+
+    id: int
+    text: str
+    state: ChecklistState
+
+
+class ChecklistEvent(BaseSseEvent):
+    """The agent's checklist, whole, each time it changes: when planning seeds it, after a
+    Phase 2 turn that changed it, and after a validation round settled items from the code.
+    ``items`` is capped (``run_progress.MAX_CHECKLIST_ITEMS``) and each text clipped."""
+
+    event: Literal["checklist"] = "checklist"
+    items: list[ChecklistItem] = Field(default_factory=list)
 
 
 class TextDeltaEvent(BaseSseEvent):
@@ -120,6 +139,7 @@ class ToolCallEvent(BaseSseEvent):
     event: Literal["tool_call"] = "tool_call"
     turn: int
     tool: str
+    callId: Optional[str] = None
     status: ToolCallStatus = "executing"
     summary: Optional[str] = None
     # What the call was about (path / action / ids) plus how many calls the model
@@ -127,6 +147,14 @@ class ToolCallEvent(BaseSseEvent):
     # the durable store (e.g. many task_list calls: bookkeeping or a
     # livelock?). Never contains file content.
     detail: Optional[str] = None
+
+
+class ToolFinishedEvent(BaseSseEvent):
+    event: Literal["tool_finished"] = "tool_finished"
+    turn: int
+    tool: str
+    callId: str
+    status: Literal["done", "error", "skipped"]
 
 
 class ModelUpdateEvent(BaseSseEvent):
@@ -164,6 +192,13 @@ class CostEvent(BaseSseEvent):
     turns: int
     elapsedSeconds: float
     servedModel: Optional[str] = None
+    # Text deltas and cost ticks this stream has left out so far because its
+    # reader fell behind (the next one repairs the gap). None when none were.
+    droppedEvents: Optional[int] = None
+    # Run, phase, tool, findings or model events lost so far: the reader did not
+    # take one within the runner's wait bound. The stream is missing real
+    # progress, not just live text. None when none were.
+    lostEvents: Optional[int] = None
 
 
 class FindingsEvent(BaseSseEvent):
@@ -253,6 +288,27 @@ class VerificationReport(BaseModel):
     counts: VerificationCounts = Field(default_factory=VerificationCounts)
 
 
+class UpdatedModel(BaseModel):
+    """The project model a modify run's model sync changed, offered to the editor."""
+
+    # ``GET`` it for ``{run_id, project_export}``: the generation request's project with the
+    # synced class diagram, the model the GitHub push writes. Kept as long as the download.
+    url: str
+    # What model sync added, the ``modelChanges`` lines ending "added from the request".
+    changes: list[str] = Field(default_factory=list)
+
+
+class LeftToAgentFile(BaseModel):
+    """A generated file a modify run's regeneration could not bring up to the model change, so
+    the agent applied it by hand. ``reason``: ``edits_conflict`` (earlier edits overlap the change),
+    ``edited_without_stored_output`` (an edited file of an app with no stored generator output),
+    ``no_longer_generated``, ``class_renamed``, ``still_in_use`` (no longer generated, but another
+    file uses it) or ``not_checked`` (binary, too large, a link or not writable)."""
+
+    path: str
+    reason: str
+
+
 class DoneEvent(BaseSseEvent):
     """Terminal event on successful completion.
 
@@ -289,6 +345,9 @@ class DoneEvent(BaseSseEvent):
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
+    # True when the user asked the run to finish early ("Finish now"): it stopped working,
+    # ran its final checks on what it had, and its open checklist items are not done. Additive.
+    finishedEarly: bool = False
     # 0 on a run that was cut short (the loop did not finish, or a cancel stopped
     # Phase 3), so clients use their cut-short copy. Otherwise, with
     # ``incomplete`` true: the unresolved blockers. With ``incomplete`` false:
@@ -318,9 +377,15 @@ class DoneEvent(BaseSseEvent):
     unverifiedReason: Optional[str] = None
     # The classes of checks (``requirements``, ``runtime``, ``build``) this server has
     # switched off: the requirements check, the startup check, the build check or shell
-    # tools, and ``runtime`` for a server the run built that no check can start. No edit
-    # can change either, so it never sets ``unverified``; the editor may say it once. Additive.
+    # tools, ``build`` when sources were not compiled (no compiler for their language here),
+    # ``runtime`` when ``notCheckable`` is set, and ``records`` when a Django project started
+    # and no check creates a record in it (the editor renders only this list
+    # so far). No edit can change it, so it never sets ``unverified``; the editor may say it once. Additive.
     checksOff: list[str] = Field(default_factory=list)
+    # Why no check can run what the run built, a limit of its kind and not a server
+    # setting ("no check can start this kind of backend", "no check can run this kind of
+    # program"); None otherwise. Like ``checksOff`` it never sets ``unverified``. Additive.
+    notCheckable: Optional[str] = None
     # How the run ended, the run record's ``outcome``: ``completed``,
     # ``completed_with_blockers``, ``completed_unverified``, ``cancelled``,
     # ``budget_stop`` or ``failed``. The run's stored status and its telemetry
@@ -355,11 +420,17 @@ class DoneEvent(BaseSseEvent):
     # existing one; ``changedFiles`` are the paths the agent wrote, edited or
     # deleted through its file tools (capped; ``changedFileCount`` is the
     # total); ``modelChanges`` describe how the model differs from the one
-    # the base app was built from (modify runs only).
+    # the base app was built from, then what model sync added to it, each
+    # ending "added from the request" (modify runs only).
     mode: Literal["create", "modify"] = "create"
     changedFiles: list[str] = Field(default_factory=list)
     changedFileCount: int = 0
     modelChanges: list[str] = Field(default_factory=list)
+    # The generated files the model change was left to the agent for, and why (modify runs only,
+    # capped like ``changedFiles``). Additive.
+    leftToAgent: list[LeftToAgentFile] = Field(default_factory=list)
+    # Set only when model sync changed the project model; older editors ignore it. Additive.
+    updatedModel: Optional[UpdatedModel] = None
 
 
 ErrorCode = Literal[
@@ -387,8 +458,12 @@ class ErrorEvent(BaseSseEvent):
 
     ``INTERNAL`` errors are always sent with the literal string
     ``"Internal server error"``; tracebacks go to ``logger.exception``
-    only, never to the client. The one other ``INTERNAL`` message is the fixed
-    one a server restart adds to a run it interrupted, with ``resumeAvailable``.
+    only, never to the client. The other ``INTERNAL`` messages are the fixed
+    ones that end a run the server process stopped, with ``resumeAvailable``
+    and ``cause``: ``shutdown`` when a SIGTERM ended the live run, and
+    ``worker_lost`` when the next start found it without a terminal frame
+    (the process was killed). ``cause`` is additive: a client that ignores it
+    reads the frame as before.
     """
 
     event: Literal["error"] = "error"
@@ -396,6 +471,7 @@ class ErrorEvent(BaseSseEvent):
     message: str
     reason: Optional[Literal["user", "abandoned"]] = None
     resumeAvailable: Optional[bool] = None
+    cause: Optional[Literal["shutdown", "worker_lost"]] = None
 
 
 def format_sse(event: BaseSseEvent, secrets: Iterable[str] = ()) -> bytes:

@@ -1,9 +1,9 @@
-"""Tests for the Component diagram converters.
+"""Tests for the Component diagram converters (v4 ``{nodes, edges}`` wire shape).
 
 Covers:
   * JSON -> ``ComponentModel`` (``process_component_diagram``).
   * ``ComponentModel`` -> JSON (``component_object_to_json``).
-  * Round-trip identity for the load-bearing fields (ids, types, ownership,
+  * Round-trip identity for the load-bearing fields (ids, types, parents,
     stereotypes-after-token-resolution, agentic-edge dispatch).
   * Stereotype helpers: empty-stereotype guard, consumed-default tokens,
     typed-slot resolution, agentic dependency stereotypes.
@@ -58,157 +58,131 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import (
 
 
 # ---------------------------------------------------------------------------
+# v4 fixture builders
+# ---------------------------------------------------------------------------
+
+def _node(node_id, node_type, x, y, width, height, data, parent=None):
+    node = {
+        "id": node_id, "type": node_type,
+        "position": {"x": x, "y": y},
+        "width": width, "height": height,
+        "measured": {"width": width, "height": height},
+        "data": data,
+    }
+    if parent is not None:
+        node["parentId"] = parent
+    return node
+
+
+def _edge(edge_id, edge_type, source, target, points, stereotype=None,
+          source_handle="right", target_handle="left"):
+    data = {"name": "", "label": "", "points": points, "isManuallyLayouted": False}
+    if stereotype is not None:
+        data["stereotype"] = stereotype
+    return {
+        "id": edge_id, "source": source, "target": target, "type": edge_type,
+        "sourceHandle": source_handle, "targetHandle": target_handle, "data": data,
+    }
+
+
+def _diagram(title, nodes, edges):
+    return {
+        "title": title,
+        "model": {
+            "version": "4.0.0", "type": "ComponentDiagram", "title": title,
+            "nodes": nodes, "edges": edges,
+            "interactive": {"elements": {}, "relationships": {}},
+            "assessments": {},
+        },
+    }
+
+
+def _nodes_by_id(payload):
+    return {n["id"]: n for n in payload["nodes"]}
+
+
+def _edges_by_id(payload):
+    return {e["id"]: e for e in payload["edges"]}
+
+
+def _data_of(payload, item_id):
+    """The ``data`` of the node or edge ``item_id`` of a v4 payload."""
+    return {**_nodes_by_id(payload), **_edges_by_id(payload)}[item_id]["data"]
+
+
+# ---------------------------------------------------------------------------
 # Fixtures (mirror the editor's real Component-diagram export and a
 # hand-built agentic diagram)
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
 def real_component_diagram():
-    """A base-Apollon Component diagram (real-export style: compact field
-    omission, no `stereotype` key on bare Component)."""
-    return {
-        "title": "Component Diagram",
-        "model": {
-            "version": "3.0.0",
-            "type": "ComponentDiagram",
-            "size": {"width": 920, "height": 560},
-            "elements": {
-                "c1": {
-                    "id": "c1", "name": "Frontend", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": -440, "y": -240, "width": 160, "height": 100},
-                    "displayStereotype": True,
-                },
-                "c2": {
-                    "id": "c2", "name": "Backend", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 90, "y": -260, "width": 160, "height": 100},
-                    "displayStereotype": True,
-                },
-                "s1": {
-                    "id": "s1", "name": "ServiceLayer", "type": "Subsystem",
-                    "owner": None,
-                    "bounds": {"x": -350, "y": -40, "width": 160, "height": 100},
-                    "stereotype": "subsystem", "displayStereotype": True,
-                },
-                "i1": {
-                    "id": "i1", "name": "Api", "type": "ComponentInterface",
-                    "owner": None,
-                    "bounds": {"x": 0, "y": -50, "width": 20, "height": 20},
-                },
-            },
-            "relationships": {
-                "r1": {
-                    "id": "r1", "name": "", "type": "ComponentDependency",
-                    "owner": None,
-                    "bounds": {"x": -280, "y": -200, "width": 370, "height": 1},
-                    "path": [{"x": 0, "y": 0}, {"x": 370, "y": 0}],
-                    "source": {"direction": "Right", "element": "c1"},
-                    "target": {"direction": "Left", "element": "c2"},
-                    "isManuallyLayouted": False,
-                },
-                "r2": {
-                    "id": "r2", "name": "", "type": "ComponentInterfaceProvided",
-                    "owner": None,
-                    "bounds": {"x": 15, "y": -160, "width": 155, "height": 170},
-                    "path": [{"x": 155, "y": 0}, {"x": 0, "y": 130}],
-                    "source": {"direction": "Down", "element": "c2"},
-                    "target": {"direction": "Bottomright", "element": "i1"},
-                    "isManuallyLayouted": False,
-                },
-            },
-            "interactive": {"elements": {}, "relationships": {}},
-            "assessments": {},
-        },
-    }
+    """A plain UML Component diagram (bare Components carry an empty stereotype)."""
+    return _diagram(
+        "Component Diagram",
+        [
+            _node("c1", "component", -440, -240, 160, 100,
+                  {"name": "Frontend", "stereotype": "", "isComponentHeaderShown": True}),
+            _node("c2", "component", 90, -260, 160, 100,
+                  {"name": "Backend", "stereotype": "", "isComponentHeaderShown": True}),
+            _node("s1", "componentSubsystem", -350, -40, 160, 100,
+                  {"name": "ServiceLayer", "stereotype": "subsystem",
+                   "isComponentSubsystemHeaderShown": True}),
+            _node("i1", "componentInterface", 0, -50, 20, 20, {"name": "Api"}),
+        ],
+        [
+            _edge("r1", "ComponentDependency", "c1", "c2",
+                  [{"x": -280, "y": -200}, {"x": 90, "y": -200}]),
+            _edge("r2", "ComponentProvidedInterface", "c2", "i1",
+                  [{"x": 170, "y": -160}, {"x": 15, "y": -30}],
+                  source_handle="bottom", target_handle="right-bottom"),
+        ],
+    )
 
 
 @pytest.fixture
 def agentic_component_diagram():
     """Hand-built style: Subsystem holding two Components with a solution agent
     submitting to its supervision agent."""
-    return {
-        "title": "Component Diagram",
-        "model": {
-            "version": "3.0.0",
-            "type": "ComponentDiagram",
-            "size": {"width": 1400, "height": 740},
-            "elements": {
-                "elem-consensus-group": {
-                    "id": "elem-consensus-group",
-                    "name": "ConsensusGroup", "type": "Subsystem",
-                    "owner": None,
-                    "bounds": {"x": 100, "y": 100, "width": 520, "height": 280},
-                    "stereotype": "subsystem", "displayStereotype": True,
-                },
-                "elem-orchestrator-agent": {
-                    "id": "elem-orchestrator-agent",
-                    "name": "OrchestratorAgent", "type": "Component",
-                    "owner": "elem-consensus-group",
-                    "bounds": {"x": 140, "y": 180, "width": 160, "height": 80},
-                    "stereotype": "solution", "displayStereotype": True,
-                },
-                "elem-worker-agent": {
-                    "id": "elem-worker-agent",
-                    "name": "WorkerAgent", "type": "Component",
-                    "owner": "elem-consensus-group",
-                    "bounds": {"x": 420, "y": 180, "width": 160, "height": 80},
-                    "stereotype": "supervision", "displayStereotype": True,
-                },
-            },
-            "relationships": {
-                "rel-submits": {
-                    "id": "rel-submits",
-                    "name": "", "type": "ComponentDependency",
-                    "owner": None,
-                    "bounds": {"x": 300, "y": 220, "width": 120, "height": 1},
-                    "path": [{"x": 0, "y": 0}, {"x": 120, "y": 0}],
-                    "source": {
-                        "element": "elem-orchestrator-agent", "direction": "Right",
-                    },
-                    "target": {
-                        "element": "elem-worker-agent", "direction": "Left",
-                    },
-                    "isManuallyLayouted": False,
-                    "stereotype": "submits",
-                },
-            },
-            "interactive": {"elements": {}, "relationships": {}},
-            "assessments": {},
-        },
-    }
+    return _diagram(
+        "Component Diagram",
+        [
+            _node("elem-consensus-group", "componentSubsystem", 100, 100, 520, 280,
+                  {"name": "ConsensusGroup", "stereotype": "subsystem",
+                   "isComponentSubsystemHeaderShown": True}),
+            _node("elem-orchestrator-agent", "component", 40, 80, 160, 80,
+                  {"name": "OrchestratorAgent", "stereotype": "solution",
+                   "isComponentHeaderShown": True},
+                  parent="elem-consensus-group"),
+            _node("elem-worker-agent", "component", 320, 80, 160, 80,
+                  {"name": "WorkerAgent", "stereotype": "supervision",
+                   "isComponentHeaderShown": True},
+                  parent="elem-consensus-group"),
+        ],
+        [
+            _edge("rel-submits", "ComponentDependency",
+                  "elem-orchestrator-agent", "elem-worker-agent",
+                  [{"x": 300, "y": 220}, {"x": 420, "y": 220}],
+                  stereotype="submits"),
+        ],
+    )
 
 
 @pytest.fixture
 def skill_component_diagram():
     """Component with `stereotype: "skill"` should promote to Skill subclass."""
-    return {
-        "title": "Skill Diagram",
-        "model": {
-            "version": "3.0.0",
-            "type": "ComponentDiagram",
-            "size": {"width": 800, "height": 600},
-            "elements": {
-                "c-skill": {
-                    "id": "c-skill", "name": "WebSearch", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 0, "y": 0, "width": 160, "height": 80},
-                    "stereotype": "skill external",
-                    "displayStereotype": True,
-                },
-                "c-tool": {
-                    "id": "c-tool", "name": "Calculator", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 200, "y": 0, "width": 160, "height": 80},
-                    "stereotype": "tool",
-                    "displayStereotype": True,
-                },
-            },
-            "relationships": {},
-            "interactive": {"elements": {}, "relationships": {}},
-            "assessments": {},
-        },
-    }
+    return _diagram(
+        "Skill Diagram",
+        [
+            _node("c-skill", "component", 0, 0, 160, 80,
+                  {"name": "WebSearch", "stereotype": "skill external",
+                   "isComponentHeaderShown": True}),
+            _node("c-tool", "component", 200, 0, 160, 80,
+                  {"name": "Calculator", "stereotype": "tool",
+                   "isComponentHeaderShown": True}),
+        ],
+        [],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +194,7 @@ class TestProcessComponentDiagram:
         model = process_component_diagram(real_component_diagram)
         assert isinstance(model, ComponentModel)
         assert model.name == "Component Diagram"
-        # 4 elements: 3 components (Frontend, Backend, ServiceLayer-subsystem) + 1 interface
+        # 4 nodes: 3 components (Frontend, Backend, ServiceLayer-subsystem) + 1 interface
         assert len(model.components) == 3
         assert len(model.interfaces) == 1
         # Subsystem is in components since Subsystem extends Component
@@ -236,6 +210,13 @@ class TestProcessComponentDiagram:
             assert component.layout is not None
             assert "id" in component.layout
             assert "bounds" in component.layout
+
+    def test_layout_bounds_are_absolute(self, agentic_component_diagram):
+        """A child's parent-relative v4 position is stashed as absolute bounds."""
+        model = process_component_diagram(agentic_component_diagram)
+        orchestrator = next(c for c in model.components if c.name == "OrchestratorAgent")
+        assert orchestrator.layout["parentId"] == "elem-consensus-group"
+        assert orchestrator.layout["bounds"] == {"x": 140, "y": 180, "width": 160, "height": 80}
 
     def test_agentic_edge_role_and_kind(self, agentic_component_diagram):
         model = process_component_diagram(agentic_component_diagram)
@@ -286,10 +267,11 @@ class TestComponentObjectToJson:
         model = ComponentModel(name="Empty")
         out = component_object_to_json(model)
         assert out["type"] == "ComponentDiagram"
-        assert out["version"] == "3.0.0"
+        assert out["version"] == "4.0.0"
+        assert out["title"] == "Empty"
         assert "size" in out
-        assert out["elements"] == {}
-        assert out["relationships"] == {}
+        assert out["nodes"] == []
+        assert out["edges"] == []
         assert out["interactive"] == {"elements": {}, "relationships": {}}
         assert out["assessments"] == {}
 
@@ -301,11 +283,10 @@ class TestComponentObjectToJson:
         )
         model = AgenticComponentModel(name="m", components={component})
         out = component_object_to_json(model)
-        # Find the emitted Component entry.
-        entries = [e for e in out["elements"].values()
-                   if e["type"] == "Component"]
+        # Find the emitted component node.
+        entries = [n for n in out["nodes"] if n["type"] == "component"]
         assert len(entries) == 1
-        stereotype = entries[0].get("stereotype", "")
+        stereotype = entries[0]["data"].get("stereotype", "")
         # "solution external" — agent_category first, locality second.
         assert "solution" in stereotype.split()
         assert "external" in stereotype.split()
@@ -315,10 +296,44 @@ class TestComponentObjectToJson:
         b = AgenticComponent("B")
         edge = AgenticEdge(a, b, AgenticEdgeKind.COLLABORATES, stereotypes=["review"])
         model = AgenticComponentModel("m", components={a, b}, relationships={edge})
-        entry, = component_object_to_json(model)["relationships"].values()
+        entry, = component_object_to_json(model)["edges"]
         assert entry["type"] == "ComponentDependency"
-        assert entry["stereotype"] == "collaborates review"
-        assert "interfaceBinding" not in entry
+        assert entry["data"]["stereotype"] == "collaborates review"
+        assert "interfaceBinding" not in entry["data"]
+
+    def test_model_without_layout_gets_non_overlapping_positions(self):
+        """A model built in Python has no editor layout: children are placed
+        inside their Subsystem and no two siblings overlap."""
+        child_a = Component(name="A")
+        child_b = Component(name="B")
+        group = Subsystem(name="Group")
+        group.add_child(child_a)
+        group.add_child(child_b)
+        loose = Component(name="Loose")
+        model = ComponentModel(name="m", components={group, child_a, child_b, loose})
+        out = component_object_to_json(model)
+        nodes = {n["data"]["name"]: n for n in out["nodes"]}
+        group_node = nodes["Group"]
+
+        # Parents precede their children (React Flow requirement).
+        order = [n["data"]["name"] for n in out["nodes"]]
+        assert order.index("Group") < order.index("A")
+        assert order.index("Group") < order.index("B")
+
+        for name in ("A", "B"):
+            child = nodes[name]
+            assert child["parentId"] == group_node["id"]
+            # Parent-relative position fully inside the parent.
+            assert child["position"]["x"] >= 0 and child["position"]["y"] >= 0
+            assert child["position"]["x"] + child["width"] <= group_node["width"]
+            assert child["position"]["y"] + child["height"] <= group_node["height"]
+
+        def overlaps(n1, n2):
+            (x1, y1), (x2, y2) = (n1["position"]["x"], n1["position"]["y"]), (n2["position"]["x"], n2["position"]["y"])
+            return x1 < x2 + n2["width"] and x2 < x1 + n1["width"] and y1 < y2 + n2["height"] and y2 < y1 + n1["height"]
+
+        assert not overlaps(nodes["A"], nodes["B"])
+        assert not overlaps(group_node, nodes["Loose"])
 
 
 # ---------------------------------------------------------------------------
@@ -343,10 +358,10 @@ class TestRoundTrip:
         )
 
         wire = component_object_to_json(model)
-        interfaces = {element["name"]: element_id for element_id, element in wire["elements"].items()}
-        dependency, = (rel for rel in wire["relationships"].values() if rel["type"] == "ComponentDependency")
-        assert dependency["stereotype"] == kind.value
-        assert dependency["interfaceBinding"] == {
+        interfaces = {node["data"]["name"]: node["id"] for node in wire["nodes"]}
+        dependency, = (edge for edge in wire["edges"] if edge["type"] == "ComponentDependency")
+        assert dependency["data"]["stereotype"] == kind.value
+        assert dependency["data"]["interfaceBinding"] == {
             "required": interfaces["Required"], "provided": interfaces["Provided"],
         }
 
@@ -368,7 +383,7 @@ class TestRoundTrip:
         model.add_provided_interface(provider, new)
 
         wire = component_buml_to_json(component_model_to_code(model))
-        assert wire["relationships"]["uses-service"]["interfaceBinding"] == {"required": "old", "provided": "old"}
+        assert _data_of(wire, "uses-service")["interfaceBinding"] == {"required": "old", "provided": "old"}
         rebuilt = process_component_diagram({"model": wire})
         assert rebuilt.validate()["success"]
         binding, = rebuilt.agentic_edges()
@@ -403,31 +418,30 @@ class TestRoundTrip:
             component_model_to_code(model)
 
     def test_dangling_typed_json_dependency_reports_its_id(self, agentic_component_diagram):
-        rel = agentic_component_diagram["model"]["relationships"]["rel-submits"]
-        rel["target"]["element"] = "missing-agent"
+        edge = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
+        edge["target"] = "missing-agent"
         with pytest.raises(ConversionError, match="rel-submits.*missing-agent"):
             process_component_diagram(agentic_component_diagram)
 
-        rel["stereotype"] = "import"
+        edge["data"]["stereotype"] = "import"
         assert not process_component_diagram(agentic_component_diagram).relationships
 
     def test_missing_provision_cannot_turn_a_dependency_into_shorthand(self, real_component_diagram):
         wire = real_component_diagram["model"]
-        wire["elements"]["c1"]["stereotype"] = "solution"
-        wire["relationships"]["r1"]["stereotype"] = "uses"
-        wire["relationships"]["incomplete"] = {
-            "type": "ComponentInterfaceProvided", "source": {"element": "c2"}, "target": {"element": "missing"},
-        }
+        _data_of(wire, "c1")["stereotype"] = "solution"
+        _data_of(wire, "r1")["stereotype"] = "uses"
+        incomplete = _edge("incomplete", "ComponentProvidedInterface", "c2", "missing", [])
+        wire["edges"].append(incomplete)
         with pytest.raises(ConversionError, match="incomplete.*missing"):
             process_component_diagram(real_component_diagram)
-        wire["relationships"]["incomplete"]["source"]["element"] = "s1"
+        incomplete["source"] = "s1"
         assert process_component_diagram(real_component_diagram).validate()["success"]
 
     def test_plain_dependency_preserves_free_form_stereotype(self, real_component_diagram):
-        rel = real_component_diagram["model"]["relationships"]["r1"]
-        rel["stereotype"] = "import {permission: public}"
+        data = _data_of(real_component_diagram["model"], "r1")
+        data["stereotype"] = "import {permission: public}"
         model = process_component_diagram(real_component_diagram)
-        assert component_object_to_json(model)["relationships"]["r1"]["stereotype"] == rel["stereotype"]
+        assert _data_of(component_object_to_json(model), "r1")["stereotype"] == data["stereotype"]
 
     def test_plain_dependency_exports_its_uses_stereotype(self):
         agent = AgenticComponent("Client", agent_category=AgentCategory.SOLUTION)
@@ -436,19 +450,19 @@ class TestRoundTrip:
         model = ComponentModel("m", components={agent, tool}, relationships={dependency})
 
         wire = component_object_to_json(model)
-        relationship, = wire["relationships"].values()
-        assert relationship["stereotype"] == "«USES»"
+        edge, = wire["edges"]
+        assert edge["data"]["stereotype"] == "«USES»"
         rebuilt = process_component_diagram({"model": wire})
-        edge, = rebuilt.agentic_edges()
-        assert edge.kind is AgenticEdgeKind.USES
+        agentic, = rebuilt.agentic_edges()
+        assert agentic.kind is AgenticEdgeKind.USES
         assert rebuilt.validate()["success"]
 
     def test_skill_round_trips_with_an_extra_role_stereotype(self, skill_component_diagram):
-        skill_component_diagram["model"]["elements"]["c-skill"]["stereotype"] = "skill solution"
+        _data_of(skill_component_diagram["model"], "c-skill")["stereotype"] = "skill solution"
         model = process_component_diagram(skill_component_diagram)
         skill, = (component for component in model.components if isinstance(component, Skill))
         assert skill.stereotypes == ["solution"]
-        assert component_object_to_json(model)["elements"]["c-skill"]["stereotype"] == "skill solution"
+        assert _data_of(component_object_to_json(model), "c-skill")["stereotype"] == "skill solution"
 
     def test_json_rejects_conflicting_agent_roles(self, agentic_component_diagram):
         model = process_component_diagram(agentic_component_diagram)
@@ -456,8 +470,7 @@ class TestRoundTrip:
         agent.stereotypes.append("none")
         with pytest.raises(ConversionError, match="OrchestratorAgent.*agent role"):
             component_object_to_json(model)
-        elem = agentic_component_diagram["model"]["elements"]["elem-orchestrator-agent"]
-        elem["stereotype"] = "none solution"
+        _data_of(agentic_component_diagram["model"], "elem-orchestrator-agent")["stereotype"] = "none solution"
         with pytest.raises(ConversionError, match="elem-orchestrator-agent.*agent role"):
             process_component_diagram(agentic_component_diagram)
 
@@ -481,15 +494,13 @@ class TestRoundTrip:
             component_model_to_code(model)
 
     def test_json_rejects_an_ambiguous_agentic_edge_stereotype(self, agentic_component_diagram):
-        rel = agentic_component_diagram["model"]["relationships"]["rel-submits"]
-        rel["stereotype"] = "submits «SUPERVISES»,audited"
+        _data_of(agentic_component_diagram["model"], "rel-submits")["stereotype"] = "submits «SUPERVISES»,audited"
         with pytest.raises(ConversionError, match="rel-submits.*kind"):
             process_component_diagram(agentic_component_diagram)
 
     @pytest.mark.parametrize("kind", ["has", "delegates", "revises", "granted", "implements"])
     def test_retired_token_has_no_agentic_semantics(self, real_component_diagram, kind):
-        rel = real_component_diagram["model"]["relationships"]["r1"]
-        rel["stereotype"] = kind
+        _data_of(real_component_diagram["model"], "r1")["stereotype"] = kind
         model = process_component_diagram(real_component_diagram)
         dependency, = (edge for edge in model.relationships if edge.layout["id"] == "r1")
         assert type(dependency) is ComponentDependency
@@ -498,25 +509,24 @@ class TestRoundTrip:
     def test_legacy_has_and_revises_load_as_their_successor_kinds(self, agentic_component_diagram):
         # The released bug_fixing template linked agents to skills with «has» and coder to reviewer with «revises».
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-skill"] = {"id": "elem-skill", "name": "Search", "type": "Component", "stereotype": "skill"}
-        wire["relationships"]["rel-submits"]["stereotype"] = "revises"
-        wire["relationships"]["rel-has"] = {
-            "id": "rel-has", "type": "ComponentDependency", "stereotype": "«has»",
-            "source": {"element": "elem-orchestrator-agent"}, "target": {"element": "elem-skill"},
-        }
+        wire["nodes"].append(_node("elem-skill", "component", 700, 100, 160, 80,
+                                   {"name": "Search", "stereotype": "skill", "isComponentHeaderShown": True}))
+        _data_of(wire, "rel-submits")["stereotype"] = "revises"
+        wire["edges"].append(_edge("rel-has", "ComponentDependency", "elem-orchestrator-agent", "elem-skill",
+                                   [], stereotype="«has»"))
 
         model = process_component_diagram(agentic_component_diagram)
         kinds = {edge.layout["id"]: edge.kind for edge in model.agentic_edges()}
         assert kinds == {"rel-submits": AgenticEdgeKind.SUBMITS, "rel-has": AgenticEdgeKind.KNOWS}
         assert model.validate()["success"]
-        relationships = component_object_to_json(model)["relationships"]
-        assert relationships["rel-submits"]["stereotype"] == "submits"
-        assert relationships["rel-has"]["stereotype"] == "knows"
+        out = component_object_to_json(model)
+        assert _data_of(out, "rel-submits")["stereotype"] == "submits"
+        assert _data_of(out, "rel-has")["stereotype"] == "knows"
 
     def test_legacy_revises_outside_its_successor_roles_stays_plain(self, agentic_component_diagram):
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
-        wire["relationships"]["rel-submits"]["stereotype"] = "revises"
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        _data_of(wire, "rel-submits")["stereotype"] = "revises"
 
         model = process_component_diagram(agentic_component_diagram)
         dependency, = model.relationships
@@ -533,9 +543,9 @@ class TestRoundTrip:
     ):
         # Stored diagrams from before the permission API still carry the suffix; the editor strips it.
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-orchestrator-agent"]["stereotype"] = source_role
-        wire["elements"]["elem-worker-agent"]["stereotype"] = target_role
-        wire["relationships"]["rel-submits"]["stereotype"] = f"{stereotype} {{permission: repo:merge}}"
+        _data_of(wire, "elem-orchestrator-agent")["stereotype"] = source_role
+        _data_of(wire, "elem-worker-agent")["stereotype"] = target_role
+        _data_of(wire, "rel-submits")["stereotype"] = f"{stereotype} {{permission: repo:merge}}"
 
         model = process_component_diagram(agentic_component_diagram)
         edge, = model.agentic_edges()
@@ -547,36 +557,33 @@ class TestRoundTrip:
     @pytest.mark.parametrize("direction", ["directed", "reciprocal"])
     def test_explicit_collaboration_direction_round_trips_in_json(self, agentic_component_diagram, direction):
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
-        wire["relationships"]["rel-submits"].update(
-            stereotype="collaborates review", collaborationDirection=direction,
-        )
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        _data_of(wire, "rel-submits").update(stereotype="collaborates review", collaborationDirection=direction)
 
         model = process_component_diagram(agentic_component_diagram)
         assert model.validate()["success"]
-        assert component_object_to_json(model)["relationships"] == wire["relationships"]
+        assert _edges_by_id(component_object_to_json(model)) == _edges_by_id(wire)
 
     @pytest.mark.parametrize("direction", [None, "", "DIRECTED", "bidirectional", False, []])
     def test_invalid_collaboration_direction_is_rejected(self, agentic_component_diagram, direction):
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
-        wire["relationships"]["rel-submits"].update(
-            stereotype="collaborates", collaborationDirection=direction,
-        )
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        _data_of(wire, "rel-submits").update(stereotype="collaborates", collaborationDirection=direction)
 
         with pytest.raises(ConversionError, match="rel-submits.*collaborationDirection"):
             process_component_diagram(agentic_component_diagram)
 
-    @pytest.mark.parametrize(("relationship_type", "stereotype"), [
+    @pytest.mark.parametrize(("edge_type", "stereotype"), [
         ("ComponentDependency", "submits"),
         ("ComponentDependency", "«use»"),
-        ("ComponentInterfaceProvided", "collaborates"),
+        ("ComponentProvidedInterface", "collaborates"),
     ])
     def test_collaboration_direction_is_rejected_on_other_relationships(
-        self, agentic_component_diagram, relationship_type, stereotype,
+        self, agentic_component_diagram, edge_type, stereotype,
     ):
-        rel = agentic_component_diagram["model"]["relationships"]["rel-submits"]
-        rel.update(type=relationship_type, stereotype=stereotype, collaborationDirection="directed")
+        edge = _edges_by_id(agentic_component_diagram["model"])["rel-submits"]
+        edge["type"] = edge_type
+        edge["data"].update(stereotype=stereotype, collaborationDirection="directed")
 
         with pytest.raises(ConversionError, match="rel-submits.*collaborationDirection.*COLLABORATES"):
             process_component_diagram(agentic_component_diagram)
@@ -584,12 +591,11 @@ class TestRoundTrip:
     def test_legacy_reverse_collaboration_pair_loads_as_one_collaboration(self, agentic_component_diagram):
         # The pre-direction editor derived a two-way BPMN hand-off as two direction-less edges.
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
-        edge = wire["relationships"]["rel-submits"]
-        edge["stereotype"] = "collaborates"
-        wire["relationships"]["rel-reverse"] = {
-            **edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
-        }
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        edge = _edges_by_id(wire)["rel-submits"]
+        edge["data"]["stereotype"] = "collaborates"
+        wire["edges"].append({**edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
+                              "data": dict(edge["data"])})
 
         model = process_component_diagram(agentic_component_diagram)
         collaboration, = model.agentic_edges()
@@ -600,12 +606,11 @@ class TestRoundTrip:
 
     def test_directed_reverse_collaboration_pair_is_still_a_duplicate(self, agentic_component_diagram):
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-worker-agent"]["stereotype"] = "solution"
-        edge = wire["relationships"]["rel-submits"]
-        edge.update(stereotype="collaborates", collaborationDirection="directed")
-        wire["relationships"]["rel-reverse"] = {
-            **edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
-        }
+        _data_of(wire, "elem-worker-agent")["stereotype"] = "solution"
+        edge = _edges_by_id(wire)["rel-submits"]
+        edge["data"].update(stereotype="collaborates", collaborationDirection="directed")
+        wire["edges"].append({**edge, "id": "rel-reverse", "source": edge["target"], "target": edge["source"],
+                              "data": dict(edge["data"])})
 
         model = process_component_diagram(agentic_component_diagram)
         assert len(model.agentic_edges()) == 2
@@ -618,9 +623,8 @@ class TestRoundTrip:
     ])
     def test_invalid_binding_reference_is_reported(self, real_component_diagram, binding):
         wire = real_component_diagram["model"]
-        wire["elements"]["c1"]["stereotype"] = "solution"
-        wire["relationships"]["r1"]["stereotype"] = "uses"
-        wire["relationships"]["r1"]["interfaceBinding"] = binding
+        _data_of(wire, "c1")["stereotype"] = "solution"
+        _data_of(wire, "r1").update(stereotype="uses", interfaceBinding=binding)
         with pytest.raises(ConversionError, match="r1.*interfaceBinding"):
             process_component_diagram(real_component_diagram)
 
@@ -634,68 +638,93 @@ class TestRoundTrip:
     ])
     def test_dependency_stereotype_round_trips(self, agentic_component_diagram, stereotype, source_role, target_stereotype):
         wire = agentic_component_diagram["model"]
-        wire["elements"]["elem-orchestrator-agent"]["stereotype"] = source_role
-        wire["elements"]["elem-worker-agent"]["stereotype"] = target_stereotype
-        dependency = wire["relationships"]["rel-submits"]
-        dependency["stereotype"] = stereotype
+        _data_of(wire, "elem-orchestrator-agent")["stereotype"] = source_role
+        _data_of(wire, "elem-worker-agent")["stereotype"] = target_stereotype
+        _data_of(wire, "rel-submits")["stereotype"] = stereotype
         model = process_component_diagram(agentic_component_diagram)
         edge, = model.agentic_edges()
         assert edge.kind is AgenticEdgeKind(stereotype)
         assert model.validate()["success"]
-        assert component_object_to_json(model)["relationships"] == wire["relationships"]
-
-    def _ids(self, json_dict, key):
-        """Return the sorted set of element ids from elements or relationships."""
-        return sorted((json_dict.get(key) or {}).keys())
-
+        assert _edges_by_id(component_object_to_json(model)) == _edges_by_id(wire)
     def test_real_diagram_ids_survive(self, real_component_diagram):
         model = process_component_diagram(real_component_diagram)
         out = component_object_to_json(model)
-        in_elements = self._ids(real_component_diagram["model"], "elements")
-        out_elements = self._ids(out, "elements")
-        assert in_elements == out_elements
-        in_rels = self._ids(real_component_diagram["model"], "relationships")
-        out_rels = self._ids(out, "relationships")
-        assert in_rels == out_rels
+        assert sorted(_nodes_by_id(out)) == sorted(_nodes_by_id(real_component_diagram["model"]))
+        assert sorted(_edges_by_id(out)) == sorted(_edges_by_id(real_component_diagram["model"]))
 
     def test_real_diagram_types_survive(self, real_component_diagram):
         model = process_component_diagram(real_component_diagram)
         out = component_object_to_json(model)
-        for elem_id, original in (
-            real_component_diagram["model"]["elements"].items()
-        ):
-            assert out["elements"][elem_id]["type"] == original["type"]
-        for rel_id, original in (
-            real_component_diagram["model"]["relationships"].items()
-        ):
-            assert out["relationships"][rel_id]["type"] == original["type"]
+        out_nodes, out_edges = _nodes_by_id(out), _edges_by_id(out)
+        for node_id, original in _nodes_by_id(real_component_diagram["model"]).items():
+            assert out_nodes[node_id]["type"] == original["type"]
+        for edge_id, original in _edges_by_id(real_component_diagram["model"]).items():
+            assert out_edges[edge_id]["type"] == original["type"]
 
-    def test_real_diagram_owner_chains_survive(self, real_component_diagram):
+    def test_real_diagram_parent_chains_survive(self, real_component_diagram):
         model = process_component_diagram(real_component_diagram)
-        out = component_object_to_json(model)
-        for elem_id, original in (
-            real_component_diagram["model"]["elements"].items()
-        ):
-            assert out["elements"][elem_id].get("owner") == original.get("owner")
+        out_nodes = _nodes_by_id(component_object_to_json(model))
+        for node_id, original in _nodes_by_id(real_component_diagram["model"]).items():
+            assert out_nodes[node_id].get("parentId") == original.get("parentId")
 
     def test_agentic_diagram_stereotype_resolves_and_re_emits(
         self, agentic_component_diagram,
     ):
         model = process_component_diagram(agentic_component_diagram)
         out = component_object_to_json(model)
-        rel = out["relationships"]["rel-submits"]
+        rel = _edges_by_id(out)["rel-submits"]
         assert rel["type"] == "ComponentDependency"
-        assert rel["stereotype"] == "submits"
+        assert rel["data"]["stereotype"] == "submits"
         # The OrchestratorAgent emits with `solution`.
-        orchestrator = out["elements"]["elem-orchestrator-agent"]
-        assert "solution" in orchestrator["stereotype"].split()
+        orchestrator = _nodes_by_id(out)["elem-orchestrator-agent"]
+        assert "solution" in orchestrator["data"]["stereotype"].split()
 
     def test_agentic_subsystem_children_survive(self, agentic_component_diagram):
         model = process_component_diagram(agentic_component_diagram)
-        out = component_object_to_json(model)
-        # The two child components must keep `owner: "elem-consensus-group"`.
+        out_nodes = _nodes_by_id(component_object_to_json(model))
+        # The two child components keep `parentId: "elem-consensus-group"` and
+        # their parent-relative positions.
         for child_id in ("elem-orchestrator-agent", "elem-worker-agent"):
-            assert out["elements"][child_id]["owner"] == "elem-consensus-group"
+            assert out_nodes[child_id]["parentId"] == "elem-consensus-group"
+        assert out_nodes["elem-orchestrator-agent"]["position"] == {"x": 40, "y": 80}
+
+    def test_editor_default_stereotypes_survive_the_buml_file(self):
+        """The editor writes «component» / «subsystem» on new elements; they must
+        come back as written, not as "" (direct and through the exported .py)."""
+        payload = _diagram("Defaults", [
+            _node("s", "componentSubsystem", 0, 0, 400, 300,
+                  {"name": "Core", "stereotype": "subsystem", "isComponentSubsystemHeaderShown": True}),
+            _node("c", "component", 40, 60, 160, 100,
+                  {"name": "Api", "stereotype": "component", "isComponentHeaderShown": True}, parent="s"),
+        ], [])
+        model = process_component_diagram(payload)
+        for out in (component_object_to_json(model), component_buml_to_json(component_model_to_code(model))):
+            nodes = _nodes_by_id(out)
+            assert nodes["s"]["data"]["stereotype"] == "subsystem"
+            assert nodes["c"]["data"]["stereotype"] == "component"
+
+    def test_required_interface_socket_variant_survives(self):
+        """A ComponentRequiredQuarterInterface edge reads as InterfaceRequired and
+        comes back with its drawn socket variant, also through a BUML file."""
+        payload = _diagram(
+            "Sockets",
+            [
+                _node("c", "component", 0, 0, 160, 100,
+                      {"name": "Client", "stereotype": "", "isComponentHeaderShown": True}),
+                _node("i", "componentInterface", 300, 40, 20, 20, {"name": "Port"}),
+            ],
+            [_edge("req", "ComponentRequiredQuarterInterface", "c", "i",
+                   [{"x": 160, "y": 50}, {"x": 300, "y": 50}])],
+        )
+        model = process_component_diagram(payload)
+        (rel,) = model.relationships
+        assert isinstance(rel, InterfaceRequired)
+
+        direct = _edges_by_id(component_object_to_json(model))["req"]
+        assert direct["type"] == "ComponentRequiredQuarterInterface"
+        via_file = _edges_by_id(component_buml_to_json(component_model_to_code(model)))["req"]
+        assert via_file["type"] == "ComponentRequiredQuarterInterface"
+        assert via_file["data"]["points"] == [{"x": 160, "y": 50}, {"x": 300, "y": 50}]
 
 
 # ---------------------------------------------------------------------------
@@ -760,17 +789,16 @@ LEGACY_READ_AS = {
 
 def _legacy_component_wire() -> dict:
     """The JSON diagram the legacy fixtures were exported from."""
-    def element(name, stereotype):
-        return {"id": name.lower(), "name": name, "type": "Component", "owner": None, "stereotype": stereotype,
-                "bounds": {"x": 0, "y": 0, "width": 100, "height": 80}}
+    def component(name, stereotype):
+        return _node(name.lower(), "component", 0, 0, 100, 80,
+                     {"name": name, "stereotype": stereotype, "isComponentHeaderShown": True})
 
-    def dependency(rel_id, source, target, stereotype):
-        return {"id": rel_id, "name": "", "type": "ComponentDependency", "owner": None, "stereotype": stereotype,
-                "source": {"element": source}, "target": {"element": target}}
+    def dependency(edge_id, source, target, stereotype):
+        return _edge(edge_id, "ComponentDependency", source, target, [], stereotype=stereotype)
 
-    elements = [element("Coder", "solution"), element("Tester", "solution"), element("Lead", "supervision"),
-                element("Search", "skill"), element("Git", "tool")]
-    relationships = [
+    nodes = [component("Coder", "solution"), component("Tester", "solution"), component("Lead", "supervision"),
+             component("Search", "skill"), component("Git", "tool")]
+    edges = [
         dependency("has", "coder", "search", "has"), dependency("revises", "coder", "lead", "revises"),
         dependency("revises-peer", "coder", "tester", "revises"), dependency("delegates", "lead", "coder", "delegates"),
         dependency("implements", "git", "search", "implements"),
@@ -779,12 +807,11 @@ def _legacy_component_wire() -> dict:
         dependency("uses", "coder", "git", "uses {permission: repo:write}"),
         dependency("supervises", "lead", "coder", "supervises"),
     ]
-    return {"title": "Legacy", "model": {"type": "ComponentDiagram", "elements": {e["id"]: e for e in elements},
-                                         "relationships": {r["id"]: r for r in relationships}}}
+    return _diagram("Legacy", nodes, edges)
 
 
 def _stereotypes_by_id(diagram: dict) -> dict:
-    return {rel_id: rel.get("stereotype") for rel_id, rel in diagram["relationships"].items()}
+    return {edge["id"]: edge["data"].get("stereotype") for edge in diagram["edges"]}
 
 
 class TestComponentBumlToJson:
@@ -794,11 +821,10 @@ class TestComponentBumlToJson:
         source = component_model_to_code(model)
         result = component_buml_to_json(source)
         assert result["type"] == "ComponentDiagram"
+        assert result["version"] == "4.0.0"
         # ids survive because component_object_to_json reuses layout["id"]
         # (which the builder emits in .layout = {...} round-trip).
-        in_ids = sorted(real_component_diagram["model"]["elements"].keys())
-        out_ids = sorted(result["elements"].keys())
-        assert in_ids == out_ids
+        assert sorted(_nodes_by_id(result)) == sorted(_nodes_by_id(real_component_diagram["model"]))
 
     def test_exec_failure_raises_conversion_error(self):
         with pytest.raises(ConversionError):
@@ -820,8 +846,8 @@ class TestComponentBumlToJson:
             "source=coder, target=git, kind=AgenticEdgeKind.HAS, name='to_tool'))\n"
         )
         warnings = []
-        relationships = component_buml_to_json(source, warnings)["relationships"].values()
-        assert {rel["name"]: rel["stereotype"] for rel in relationships} == {"to_skill": "knows", "to_tool": "has"}
+        edges = component_buml_to_json(source, warnings)["edges"]
+        assert {e["data"]["name"]: e["data"]["stereotype"] for e in edges} == {"to_skill": "knows", "to_tool": "has"}
         assert len(warnings) == 2
 
     def test_legacy_file_reads_like_the_json_importer(self):
@@ -851,7 +877,7 @@ class TestComponentBumlToJson:
         )
         warnings = []
         result = component_buml_to_json(source, warnings)
-        assert list(result["elements"]) and result["relationships"] == {}
+        assert result["nodes"] and result["edges"] == []
         assert ["merge" in w for w in warnings] == [True, True]
         assert "GRANTED dependency 'Lead' -> 'merge'" in warnings[1]
 
@@ -860,18 +886,18 @@ class TestComponentBumlToJson:
         project = project_to_json(LEGACY_PROJECT_FILE, warnings)
         component, = project["diagrams"]["ComponentDiagram"]
         assert _stereotypes_by_id(component["model"]) == LEGACY_READ_AS
-        classes = project["diagrams"]["ClassDiagram"][0]["model"]["elements"].values()
-        assert "Book" in {element["name"] for element in classes}
+        classes = project["diagrams"]["ClassDiagram"][0]["model"]["nodes"]
+        assert "Book" in {node["data"]["name"] for node in classes}
         assert len(warnings) == 8
 
     def test_a_component_section_that_does_not_load_is_skipped(self):
         broken = LEGACY_PROJECT_FILE.replace("AgenticEdgeKind.SUPERVISES", "AgenticEdgeKind.OVERSEES")
         warnings = []
         project = project_to_json(broken, warnings)
-        classes = project["diagrams"]["ClassDiagram"][0]["model"]["elements"].values()
-        assert "Book" in {element["name"] for element in classes}
+        classes = project["diagrams"]["ClassDiagram"][0]["model"]["nodes"]
+        assert "Book" in {node["data"]["name"] for node in classes}
         component, = project["diagrams"]["ComponentDiagram"]
-        assert component["model"]["elements"] == {}
+        assert component["model"]["nodes"] == []
         skipped, = warnings  # not what the section read before it failed
         assert skipped.startswith("Skipped the Component diagram")
         assert "'AgenticEdgeKind' has no attribute 'OVERSEES'" in skipped
@@ -904,6 +930,31 @@ class TestComponentBumlToJson:
         with pytest.raises(ConversionError, match="Top-level statement not allowed: Raise"):
             component_buml_to_json("raise RuntimeError('boom')")
 
+    def test_v3_layout_stash_from_older_exports_still_loads(self):
+        """`.py` files exported before the v4 migration carry the v3 layout stash
+        (``owner``, ``path`` relative to ``bounds``); they still convert, with the
+        edge points made absolute."""
+        source = (
+            "c1 = Component(name='A')\n"
+            "c1.layout = {'id': 'a', 'owner': None, 'bounds': {'x': 0, 'y': 0, 'width': 160, 'height': 100},"
+            " 'displayStereotype': True, 'wme_type': 'Component'}\n"
+            "c2 = Component(name='B')\n"
+            "c2.layout = {'id': 'b', 'owner': None, 'bounds': {'x': 300, 'y': 0, 'width': 160, 'height': 100},"
+            " 'displayStereotype': True, 'wme_type': 'Component'}\n"
+            "component_model = ComponentModel(name='M', components={c1, c2})\n"
+            "r = ComponentDependency(source=c1, target=c2)\n"
+            "r.layout = {'id': 'r', 'bounds': {'x': 160, 'y': 50, 'width': 140, 'height': 1},"
+            " 'path': [{'x': 0, 'y': 0}, {'x': 140, 'y': 0}], 'source_direction': 'Right',"
+            " 'target_direction': 'Left', 'isManuallyLayouted': False,"
+            " 'wme_type': 'ComponentDependency'}\n"
+            "component_model.add_relationship(r)\n"
+        )
+        result = component_buml_to_json(source)
+        edge = _edges_by_id(result)["r"]
+        assert edge["sourceHandle"] == "right" and edge["targetHandle"] == "left"
+        assert edge["data"]["points"] == [{"x": 160, "y": 50}, {"x": 300, "y": 50}]
+        assert sorted(_nodes_by_id(result)) == ["a", "b"]
+
 
 # ---------------------------------------------------------------------------
 # LLM / Database / RAG round-trip
@@ -911,79 +962,32 @@ class TestComponentBumlToJson:
 
 @pytest.fixture
 def llm_db_rag_component_diagram():
-    """WME diagram with llm/db/rag Components + uses edges from an agent.
+    """Diagram with llm/db/rag Components + uses edges from an agent.
 
-    Mirrors the WME BPMN→Component derivation output for an agent that calls
-    an LLM, queries a DB, and reads a RAG store.
+    Mirrors the editor's BPMN→Component derivation output for an agent that
+    calls an LLM, queries a DB, and reads a RAG store.
     """
-    return {
-        "title": "LLM DB RAG Diagram",
-        "model": {
-            "version": "3.0.0",
-            "type": "ComponentDiagram",
-            "size": {"width": 1200, "height": 600},
-            "elements": {
-                "agent-1": {
-                    "id": "agent-1", "name": "ResearchAgent", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 100, "y": 200, "width": 160, "height": 80},
-                    "stereotype": "solution", "displayStereotype": True,
-                },
-                "llm-1": {
-                    "id": "llm-1", "name": "GPT4", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 400, "y": 80, "width": 160, "height": 80},
-                    "stereotype": "llm", "displayStereotype": True,
-                },
-                "db-1": {
-                    "id": "db-1", "name": "OrdersDB", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 400, "y": 200, "width": 160, "height": 80},
-                    "stereotype": "db", "displayStereotype": True,
-                },
-                "rag-1": {
-                    "id": "rag-1", "name": "KnowledgeBase", "type": "Component",
-                    "owner": None,
-                    "bounds": {"x": 400, "y": 320, "width": 160, "height": 80},
-                    "stereotype": "rag", "displayStereotype": True,
-                },
-            },
-            "relationships": {
-                "uses-llm": {
-                    "id": "uses-llm", "name": "", "type": "ComponentDependency",
-                    "owner": None,
-                    "bounds": {"x": 260, "y": 120, "width": 140, "height": 1},
-                    "path": [{"x": 0, "y": 0}, {"x": 140, "y": 0}],
-                    "source": {"element": "agent-1", "direction": "Right"},
-                    "target": {"element": "llm-1", "direction": "Left"},
-                    "isManuallyLayouted": False,
-                    "stereotype": "uses",
-                },
-                "uses-db": {
-                    "id": "uses-db", "name": "", "type": "ComponentDependency",
-                    "owner": None,
-                    "bounds": {"x": 260, "y": 240, "width": 140, "height": 1},
-                    "path": [{"x": 0, "y": 0}, {"x": 140, "y": 0}],
-                    "source": {"element": "agent-1", "direction": "Right"},
-                    "target": {"element": "db-1", "direction": "Left"},
-                    "isManuallyLayouted": False,
-                    "stereotype": "uses",
-                },
-                "uses-rag": {
-                    "id": "uses-rag", "name": "", "type": "ComponentDependency",
-                    "owner": None,
-                    "bounds": {"x": 260, "y": 360, "width": 140, "height": 1},
-                    "path": [{"x": 0, "y": 0}, {"x": 140, "y": 0}],
-                    "source": {"element": "agent-1", "direction": "Right"},
-                    "target": {"element": "rag-1", "direction": "Left"},
-                    "isManuallyLayouted": False,
-                    "stereotype": "uses",
-                },
-            },
-            "interactive": {"elements": {}, "relationships": {}},
-            "assessments": {},
-        },
-    }
+    def uses(edge_id, target, y):
+        return _edge(edge_id, "ComponentDependency", "agent-1", target,
+                     [{"x": 260, "y": y}, {"x": 400, "y": y}], stereotype="uses")
+
+    return _diagram(
+        "LLM DB RAG Diagram",
+        [
+            _node("agent-1", "component", 100, 200, 160, 80,
+                  {"name": "ResearchAgent", "stereotype": "solution",
+                   "isComponentHeaderShown": True}),
+            _node("llm-1", "component", 400, 80, 160, 80,
+                  {"name": "GPT4", "stereotype": "llm", "isComponentHeaderShown": True}),
+            _node("db-1", "component", 400, 200, 160, 80,
+                  {"name": "OrdersDB", "stereotype": "db", "isComponentHeaderShown": True}),
+            _node("rag-1", "component", 400, 320, 160, 80,
+                  {"name": "KnowledgeBase", "stereotype": "rag",
+                   "isComponentHeaderShown": True}),
+        ],
+        [uses("uses-llm", "llm-1", 120), uses("uses-db", "db-1", 240),
+         uses("uses-rag", "rag-1", 360)],
+    )
 
 
 class TestLLMDBRAGRoundTrip:
@@ -1002,7 +1006,7 @@ class TestLLMDBRAGRoundTrip:
         assert type(components_by_id["rag-1"]) is RAG
 
     def test_uses_edges_survive_not_silently_dropped(self, llm_db_rag_component_diagram):
-        """Regression guard: before 04a the uses edges were silently dropped."""
+        """Regression guard: the uses edges were once silently dropped."""
         model = process_component_diagram(llm_db_rag_component_diagram)
         agentic_edges = [r for r in model.relationships
                          if isinstance(r, AgenticEdge)]
@@ -1013,14 +1017,14 @@ class TestLLMDBRAGRoundTrip:
     def test_export_emits_correct_subtype_tokens(self, llm_db_rag_component_diagram):
         """Round-trip: import then export must emit llm/db/rag, never 'tool'."""
         model = process_component_diagram(llm_db_rag_component_diagram)
-        out = component_object_to_json(model)
-        llm_elem = out["elements"]["llm-1"]
-        db_elem = out["elements"]["db-1"]
-        rag_elem = out["elements"]["rag-1"]
-        assert "llm" in llm_elem["stereotype"].split()
-        assert "db" in db_elem["stereotype"].split()
-        assert "rag" in rag_elem["stereotype"].split()
+        out_nodes = _nodes_by_id(component_object_to_json(model))
+        llm_tokens = out_nodes["llm-1"]["data"]["stereotype"].split()
+        db_tokens = out_nodes["db-1"]["data"]["stereotype"].split()
+        rag_tokens = out_nodes["rag-1"]["data"]["stereotype"].split()
+        assert "llm" in llm_tokens
+        assert "db" in db_tokens
+        assert "rag" in rag_tokens
         # Most-derived-first: none of these should emit as plain 'tool'.
-        assert "tool" not in llm_elem["stereotype"].split()
-        assert "tool" not in db_elem["stereotype"].split()
-        assert "tool" not in rag_elem["stereotype"].split()
+        assert "tool" not in llm_tokens
+        assert "tool" not in db_tokens
+        assert "tool" not in rag_tokens

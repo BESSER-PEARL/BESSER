@@ -112,3 +112,50 @@ def test_a_modified_click_on_a_page_link_is_left_to_the_browser(build_app):
     handler = f'(e) => {{ {plain_click_only}e.preventDefault(); navigate("/order-list"); }}'
     assert page.count("onClick={" + handler + "}") == 2
     assert page.count("e.preventDefault(); navigate(") == 2
+
+
+def _text_anchor(text, **attributes):
+    """An <a> stored as a GrapesJS text component, as the AI designer writes it."""
+    return {"type": "text", "tagName": "a", "content": text, "attributes": attributes}
+
+
+def test_a_text_component_written_as_an_anchor_is_a_link(build_app, jsx):
+    app = build_app(CLASSES, _pages(
+        _text_anchor("See orders", href="/order-list", **{"class": "ds-btn ds-btn-primary"}),
+        _text_anchor("Docs", href="https://example.org/docs"),
+    ))
+    page = app.page("Home")
+
+    assert {(link.label, link.url) for link in _elements(app.gui_model, Link)} == {
+        ("See orders", "/order-list"), ("Docs", "https://example.org/docs"),
+    }
+    assert '{...{"href"' not in page
+    button_link = jsx(page, "a", contains="ds-btn")
+    assert 'href="/order-list"' in button_link and 'navigate("/order-list")' in button_link
+    docs = jsx(page, "a", contains="example.org")
+    assert 'href="https://example.org/docs"' in docs and "navigate(" not in docs
+
+
+def test_a_text_element_with_an_anchor_tag_renders_as_a_link(tmp_path, jsx):
+    """A GUI model (not the editor) may hold a Text whose tag is ``a``: it is a link, not a <div href>."""
+    from besser.BUML.metamodel.gui import Text
+    from besser.generators.react import ReactGenerator
+    from besser.utilities.web_modeling_editor.backend.services.converters import (
+        process_class_diagram, process_gui_diagram,
+    )
+    from tests.generators.react.conftest import class_diagram, gui_json
+
+    class_json = class_diagram(CLASSES)
+    domain = process_class_diagram({"title": "Domain", "model": class_json})
+    gui_model = process_gui_diagram(gui_json(_pages(
+        {"type": "text", "tagName": "p", "content": "See orders", "attributes": {"id": "go"}},
+    )), class_json, domain)
+    text = next(element for element in _elements(gui_model, Text) if element.content == "See orders")
+    text.tag_name = "a"
+    text.custom_attributes = {"href": "/order-list"}
+    ReactGenerator(model=domain, gui_model=gui_model, output_dir=str(tmp_path)).generate()
+    page = (tmp_path / "src" / "pages" / "Home.tsx").read_text(encoding="utf-8")
+
+    anchor = jsx(page, "a", contains='id="go"')
+    assert 'href="/order-list"' in anchor and 'navigate("/order-list")' in anchor
+    assert "<div" not in anchor

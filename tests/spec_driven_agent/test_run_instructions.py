@@ -202,3 +202,71 @@ def test_the_compose_table_lists_the_app_s_own_services(tmp_path):
 def test_a_compose_file_compose_cannot_read_gets_no_readme(tmp_path):
     (tmp_path / "docker-compose.yml").write_text("services: [web, api\n", encoding="utf-8")
     assert ensure_run_instructions(str(tmp_path)) == []
+
+
+def test_a_rewrite_keeps_the_name_an_edit_gave_the_readme(tmp_path):
+    """An edit renamed the app in the README BESSER wrote; the next rewrite took the project's name
+    again and undid the rename the user asked for."""
+    _backend(tmp_path)
+    ensure_run_instructions(str(tmp_path), app_name="Order Desk")
+    readme = tmp_path / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8").replace("# Order Desk", "# Order Hub", 1), encoding="utf-8")
+    (tmp_path / "backend" / "main_api.py").write_text(
+        _MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+
+    assert ensure_run_instructions(str(tmp_path), app_name="Order Desk") == ["README.md"]
+    text = readme.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "# Order Hub" and "http://localhost:8100/docs" in text
+
+
+def test_a_readme_with_the_neutral_name_takes_the_project_s_name(tmp_path):
+    root = tmp_path / "besser_llm_run"  # a run folder names no app
+    _backend(root)
+    ensure_run_instructions(str(root))
+    assert (root / "README.md").read_text(encoding="utf-8").splitlines()[0] == "# Generated app"
+
+    ensure_run_instructions(str(root), app_name="Order Desk")
+    assert (root / "README.md").read_text(encoding="utf-8").splitlines()[0] == "# Order Desk"
+
+
+def _readme_named(root, name):
+    _backend(root)
+    ensure_run_instructions(str(root), app_name=name)
+    return root / "README.md"
+
+
+def test_renaming_the_project_renames_the_readme_the_previous_run_wrote(tmp_path):
+    """Review of ef9f2fe9a: every heading other than the neutral one was kept, so renaming the
+    project in the editor no longer renamed the README BESSER owns."""
+    readme = _readme_named(tmp_path, "Order Desk")
+
+    assert ensure_run_instructions(str(tmp_path), app_name="Order Hub", previous_app_name="Order Desk") == [
+        "README.md"]
+    assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Order Hub"
+
+
+def test_a_heading_someone_edited_stays_when_the_project_is_renamed(tmp_path):
+    readme = _readme_named(tmp_path, "Order Desk")
+    readme.write_text(readme.read_text(encoding="utf-8").replace("# Order Desk", "# Desk Pro", 1), encoding="utf-8")
+
+    ensure_run_instructions(str(tmp_path), app_name="Order Hub", previous_app_name="Order Desk")
+    assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Desk Pro"
+
+
+def test_an_edit_run_passes_the_name_its_seed_recorded_to_the_readme_rewrite(tmp_path):
+    """The orchestrator reads the seed's app name and its build repair renames the README with the project."""
+    import json
+
+    from tests.spec_driven_agent.test_phase3_toolchain import _build_orchestrator
+
+    orch = _build_orchestrator(tmp_path)
+    root = type(tmp_path)(orch.output_dir)
+    readme = _readme_named(root, "Order Desk")
+    (root / ".besser_recipe.json").write_text(json.dumps({"run": {"app_name": {
+        "name": "Order Desk", "source": "project"}}}), encoding="utf-8")
+    orch._seed_generator_files_from_recipe()
+    orch._source_project_export = {"name": "Order Hub"}
+
+    orch._repair_build_configuration()
+
+    assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Order Hub"

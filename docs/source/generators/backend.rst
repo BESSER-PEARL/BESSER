@@ -52,7 +52,7 @@ application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` end
 Invoke the generate method to produce the backend code.The generated files will be placed in the ``<<current_directory>>/output_backend``.
 This method will generate a modular project (rather than one large file) so each concern lives in its own module:
 
-   + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged.
+   + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
    + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
@@ -76,6 +76,93 @@ enumeration and attribute and each OCL constraint's validator in ``pydantic_clas
 Recording them does not change the generated files. The web editor turns them into a :doc:`trace
 <../buml_language/model_types/traceability>` of the run.
 
+Generated API tests
+-------------------
+With ``tests=True`` (off by default) the generator also writes
+the tests of the API it generates, regenerated with the model like every other file:
+
+   + ``tests/conftest.py``: a pytest fixture ``client``, a FastAPI ``TestClient`` on ``main_api.app``. It imports
+     ``main_api`` once, with ``DATABASE_URL`` set to a temporary SQLite file (never the application's database),
+     and drops and creates every table before each test, so each test starts from an empty database.
+     A second fixture, ``make``, creates sample objects on that client (see :ref:`backend-sample-objects`).
+   + ``tests/test_generated_api.py``: one test per class that creates an object, reads it back, finds it in the
+     list, updates one attribute and deletes it. The payload is derived from the model: a value of each
+     attribute's type (an enumeration by literal name), the association ends the create schema requires
+     (the objects they name are created first, a concrete subclass standing for an abstract class), and values
+     that satisfy the OCL constraints the API enforces (comparisons, ``matches``, expressions over several
+     attributes). When a related object needs at least one object of the class, the test expects the API to
+     refuse the delete (409). Responses are read in both shapes, the object or ``{"<class>": object, ...}``.
+     For each read-only attribute (``is_read_only``) of type text, number, boolean or enumeration, the test
+     also sends a value: on the update, and on a second create with the first payload once the object is
+     deleted. The value is chosen when the test runs, other than the one the server holds, and the test
+     expects that it is not the value stored. It expects nothing of what is stored instead, so a status your
+     code sets or a total it computes passes.
+   + ``tests/samples.py``: valid sample objects for your own tests, and a script that fills a running backend
+     (see :ref:`backend-sample-objects`).
+
+A class no valid payload can be derived for gets a skipped test whose reason says why, never a failing one:
+an abstract class (its subclasses' tests create it), an association class, a cycle of required association
+ends (``Node -> Node`` when every node needs a parent), a constraint no generated value satisfies. A valid
+model whose generated app does not run is skipped too, the reason naming the generator's limitation: a
+many-to-many self association, a to-one association between a class and its parent or child, or a class with two
+parent tables or two abstract bases (no mapper can be configured, so every test), and a one-to-one self
+association (creating that class or a subclass). The
+tests need ``pytest``, ``fastapi`` and ``httpx``; run them with ``python -m pytest`` from the backend folder or
+any folder above it. ``web_app`` takes the same option for the backend it writes in ``backend/``.
+
+.. code-block:: python
+
+    BackendGenerator(model=library_model, output_dir="backend", tests=True).generate()
+    # then: cd backend && python -m pytest -q
+
+.. _backend-sample-objects:
+
+Sample objects for your own tests
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A test of hand-written code usually needs a valid object first, and a valid object needs the objects its
+required association ends name. ``tests/samples.py`` builds them from the model, with the payloads the
+generated tests post. Put your tests in ``tests/``, in files of your own: generating again rewrites only
+``conftest.py``, ``samples.py`` and ``test_generated_api.py``.
+
+.. code-block:: python
+
+    # tests/test_bookings.py
+    def test_a_booking_can_be_cancelled(client, make):
+        booking = make("Booking")                   # makes the Room and the Guest it requires first
+        response = client.post(f"/booking/{booking['id']}/methods/cancel/")
+        assert response.status_code == 200
+
+
+    def test_a_booking_in_a_closed_room_is_refused(client, make):
+        room = make("Room", closed=True)            # your values replace the sample's
+        guest = make("Guest")
+        response = client.post("/booking/", json={"guest": guest["id"], "room": room["id"], "nights": 2})
+        assert response.status_code == 422
+
+- ``make("<Class>", **values)`` posts the object and returns it as the API answers it. The fixture is bound
+  to ``client``; outside a test, ``from samples import make`` and pass a client first:
+  ``make(client, "Booking")`` takes the ``TestClient`` or any client with ``post(path, json=...)``, such as
+  ``httpx.Client(base_url="http://localhost:8000")``.
+- A required end you pass (``room=room["id"]``) is used as given; the others are created, each with its own
+  required ends.
+- Every call uses new values: texts and numbers are numbered, dates are a day apart. An attribute that an OCL
+  constraint reads keeps the one value found to satisfy the constraint, so two objects with such an attribute
+  as a unique key need your own value for it.
+- A create that the API refuses raises ``AssertionError`` with the status, the answer and the payload sent.
+  A class without a sample (an abstract class, an association class, a class no valid payload can be
+  derived for) raises ``LookupError`` with the reason.
+
+To look at an application with data in it, start the backend and fill it with three objects of every class,
+linked to each other:
+
+.. code-block:: bash
+
+    python tests/samples.py http://localhost:8000
+
+The script needs ``httpx``. It numbers the new objects after those the database holds, so it can be run
+again, and it prints what the API refused, if anything. ``samples.seed(client)`` does the same in a test.
+
 
 .. image:: ../img/backend_generator_schema.png
   :width: 1000
@@ -91,17 +178,33 @@ This example showcases the usage of the Backend Generator with our :doc:`../exam
 
 Extending the Generated Backend
 -------------------------------
-Regenerating the backend overwrites the generated files, so keep your own code in separate files and
-plug it into the generated ``app`` with the standard FastAPI mechanisms. For example, a ``my_extensions.py``
-next to the generated code can add endpoints, middleware or authentication:
+Regenerating rewrites every generated file; one written by ``regenerate()`` starts with a line that says it
+is generated. Hand-written code goes
+in ``extensions.py`` beside ``main_api.py`` (or in a module of that name anywhere on ``PYTHONPATH``). No
+generation writes that file, ``regenerate()`` leaves it alone, and ``main_api.py``
+loads it when it is there and calls two optional functions:
+
+- ``before_routers(app)``, before the generated routers are added: a route added here wins over a generated
+  route with the same method and path, so it can replace one.
+- ``setup(app)``, after the generated routes: new routers, middleware, authentication, startup hooks.
+
+Routes are matched in the order they are added. A route added in ``setup`` that a route added before it
+already answers is never called: the same method and path as a generated route, the same path with another
+parameter name, or a fixed path such as ``/book/latest/`` under ``/book/{book_id}/``. The application starts
+and logs one warning for each at startup, with the route that answers instead:
+
+.. code-block:: text
+
+    WARNING:main_api:extensions.py: GET /book/latest/ is never called: GET /book/{book_id}/ was added before
+    it and answers the same requests. Add it in before_routers(app) instead of setup(app) to have it answer first.
 
 .. code-block:: python
 
+    # extensions.py
     from fastapi import APIRouter, Depends
     from sqlalchemy.orm import Session
 
     from database import get_db
-    from main_api import app
     from sql_alchemy import Library
 
     router = APIRouter(prefix="/custom", tags=["Custom"])
@@ -112,26 +215,71 @@ next to the generated code can add endpoints, middleware or authentication:
         return [library.name for library in database.query(Library).all()]
 
 
-    @app.middleware("http")
-    async def add_custom_header(request, call_next):
-        response = await call_next(request)
-        response.headers["X-Custom"] = "yes"
-        return response
+    def setup(app):
+        app.include_router(router)
+
+        @app.middleware("http")
+        async def add_custom_header(request, call_next):
+            response = await call_next(request)
+            response.headers["X-Custom"] = "yes"
+            return response
+
+Start the application as before (``python main_api.py``, which reads ``PORT``, or ``uvicorn main_api:app``);
+the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exists.
+
+- **Endpoints**: put them in your own ``APIRouter``, added in ``setup`` (or in ``before_routers`` to replace a
+  generated route). Use ``get_db`` from ``database.py`` for a database session and the models from
+  ``sql_alchemy.py`` to query it.
+- **Middleware and authentication**: register them on ``app`` in ``setup`` (``app.middleware()``,
+  ``app.add_middleware()``), or protect your own routes with FastAPI dependencies.
+- **Rules on a record**: listen to SQLAlchemy's ``before_insert`` and ``before_update`` events of a class of
+  ``sql_alchemy.py`` and raise ``HTTPException`` to refuse the change. The listener reads the foreign key of a
+  to-one end (``booking.room_id``) and the record it names (``booking.room``), on a create as on an update.
+
+  .. code-block:: python
+
+      # extensions.py
+      from fastapi import HTTPException
+      from sqlalchemy import event
+
+      from sql_alchemy import Booking
 
 
-    app.include_router(router)
+      @event.listens_for(Booking, "before_insert")
+      @event.listens_for(Booking, "before_update")
+      def no_booking_in_a_closed_room(mapper, connection, booking):
+          if booking.room is not None and booking.room.closed:
+              raise HTTPException(status_code=422, detail="The room is closed")
 
-Start the application from your file, so that your additions are loaded with the generated routes:
-``uvicorn my_extensions:app`` instead of ``python main_api.py``. If you use the generated ``Dockerfile``,
-copy your file into the image and change its start command the same way.
-
-- **Endpoints**: put them in your own ``APIRouter`` and add it with ``app.include_router()``. Use ``get_db``
-  from ``database.py`` for a database session and the models from ``sql_alchemy.py`` to query it.
-- **Middleware and authentication**: register them on ``app`` (``app.middleware()``, ``app.add_middleware()``),
-  or protect your own routes with FastAPI dependencies.
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
-  into code. The generated code already reads ``DATABASE_URL`` this way. With Docker, pass them at run time,
-  for example ``docker run --env-file .env ...``.
+  into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at
+  run time, for example ``docker run --env-file .env ...``.
+
+The Database After a Model Change
+---------------------------------
+Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
+folder it is started from. The file keeps that name when the backend is generated again, so the data of an
+application survives a regeneration. Starting the application creates the tables that are missing and never
+alters or deletes an existing one.
+
+After the model changed, a database made from the earlier model no longer matches: a table lacks the column of
+a new attribute (every request on that class fails), or still requires the column of an attribute that was
+removed (every create fails). The application checks this at startup for every table it finds. It starts
+anyway, logs one error line, and repeats that line as the ``detail`` of the ``500`` answers to requests that
+fail in the database:
+
+.. code-block:: text
+
+    The database ./data/Library.db was created from an earlier version of the model: table book
+    lacks column pages. Existing tables are never altered: delete the file ./data/Library.db to start with an
+    empty database (its data is lost), or alter them to match sql_alchemy.py, or set DATABASE_URL to another
+    database, then start the app again.
+
+The line names the SQLite file, or for another database its name, never the host or the credentials of
+``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; for data to keep,
+alter the tables (``ALTER TABLE``, or a migration tool such as Alembic). Only missing and left-over required
+columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
+shows as one column missing and, if it was required, one left over).
 
 Docker Image Generation
 -----------------------
@@ -230,11 +378,36 @@ How the model shapes these endpoints:
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.
+* No response carries a **password**: ``main_api.py`` answers through
+  ``PasswordFreeJSONResponse``, which drops every key whose name says password,
+  at any depth, from every route, including routes you add that return a
+  record (``{"access_token": ..., "user": user}``). A route that builds and
+  returns a ``Response`` itself bypasses it. A name says password when its last
+  word, or the word before one trailing ``hash``, ``hashed``, ``digest``,
+  ``confirm``, ``confirmation``, ``new`` or ``old``, is ``password``,
+  ``passwd``, ``pwd``, ``passphrase`` or ``passcode``, alone or glued to
+  ``hashed`` / ``encrypted`` before or ``hash`` / ``digest`` after
+  (``passwordHash``, ``hashed_password``, ``password_digest``,
+  ``newPassword``). ``passwordChangedAt``, ``password_reset_sent_at``,
+  ``passwordHint``, ``hasPassword``, ``pass``, ``passport`` and token names
+  are returned, and so is a flag or a number under a password name
+  (``mustChangePassword: true``): the rule is about text. A credential for
+  another system (``wifiPassword``, ``db_password``) is a password too.
+  ``api_contract.json`` and ``API.md`` leave a password attribute (one whose
+  type is not ``bool``, ``int`` or ``float``) out of the record.
+* ``PUT`` replaces every attribute and each to-one relation whose foreign key
+  the record holds (one left out of the body becomes empty or its default), and
+  keeps any other relation it is not sent.
+* ``POST`` requires a password attribute like any other, but ``PUT`` never
+  changes it: it takes ``<Class>Update``, where the password may be left out
+  and whatever it holds is ignored, so a form that reads a record and sends it
+  back keeps the stored hash. ``API.md`` and ``api_contract.json`` name that
+  body (``{"kind": "update", "unchanged": [...]}`` in the contract). Change a
+  password through a route of your own that hashes it.
 * The search endpoint does not filter by an attribute whose name marks a
   stored secret, since a partial match would reveal its value one character at
-  a time, but every other endpoint stores and returns it like any other
-  attribute: an application that stores credentials must leave them out of its
-  own responses. The name of a text attribute is read as camelCase or
+  a time, but every other endpoint stores it like any other attribute and
+  returns it unless its name says password (above). The name of a text attribute is read as camelCase or
   snake_case words, and marks a stored secret when its last word, or the word
   before a last ``hash``, is ``password``, ``passwd``, ``pwd``,
   ``passphrase``, ``passcode``, ``secret`` or ``salt`` (``passwordHash``,
@@ -250,9 +423,15 @@ How the model shapes these endpoints:
 * When an attribute and an **association end share a name**, the association
   end is generated and the attribute is left out (model validation warns about
   the clash).
+* An attribute named like a name SQLAlchemy reserves (``metadata``,
+  ``registry``) is mapped as ``metadata_`` in ``sql_alchemy.py`` (see
+  :doc:`alchemy`); the schemas, the search parameter, the link bodies and
+  every answer keep the model's name, which ``PasswordFreeJSONResponse``
+  restores in each answer. A model method or a route of your own that reads
+  the record uses the mapped name.
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
-  ``PUT`` takes the same schema as ``POST``, so a record stored blank before
+  ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before
   this rule (by an app generated before 8.11.0) is updated only with the
   field filled. An optional one accepts any value. A ``str`` attribute is stored as
   long text: unbounded on PostgreSQL and SQLite, up to 64 KB on MySQL, 4000
@@ -288,6 +467,62 @@ Known limits:
    type; otherwise generation raises ``InvalidDefaultValueError``. See the
    :doc:`release notes </releases/v8/v8.0.0>`.
 
+.. _backend-response-shapes:
+
+Response Shapes
+^^^^^^^^^^^^^^^
+
+For a class ``X`` (``x``: its name in lower case), an *object* is
+``{attributes, "id", "<end>_id" per to-one end}``. ``GET /x/`` answers a list of
+objects, and ``GET /x/{x_id}/`` answers the object with the ids of each to-many end
+beside it:
+
+.. code-block:: json
+
+   {"x": {"id": 1, "name": "...", "owner_id": 4}, "pets_ids": [2, 3], "course_ids": [5]}
+
+The key of a one-to-many end is ``"<end>_ids"``, that of a many-to-many end
+``"<other class>_ids"`` (the other class's name in lower case), and that of an end
+materialized by an association class ``"<end>_ids"``. A class without a to-many end
+answers ``{"x": object}``.
+
+What ``POST /x/`` and ``PUT /x/{x_id}/`` answer depends on the ``uniform_responses``
+option:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Route
+     - ``uniform_responses=False`` (default)
+     - ``uniform_responses=True``
+   * - ``POST /x/``, ``PUT /x/{x_id}/``
+     - what ``GET /x/{x_id}/`` answers if ``X`` has a to-many end, else the bare object
+     - what ``GET /x/{x_id}/`` answers
+   * - each item of ``GET /x/paginated/?detailed=true``
+     - the same split
+     - what ``GET /x/{x_id}/`` answers
+
+.. code-block:: python
+
+    backend = BackendGenerator(model=library_model, uniform_responses=True)
+
+Without the option, adding a to-many end to a class moves the object its ``POST``
+and ``PUT`` answer from the top level to ``"x"``, so a client of the API breaks on
+an unrelated model edit; with it, the object is always at ``"x"`` and a new end only
+adds a key. The default is off because deployed apps and their clients read the
+historical shapes, and the
+:doc:`full_web_app` (``web_app``) takes the same option and passes it to the backend it
+writes (its React frontend reads only the status of a create or update, then the list).
+
+The option changes nothing else: an association class is addressed by the ids of
+its two ends and answers the bare link on ``GET``, ``POST`` and ``PUT`` alike;
+``GET /x/`` and ``GET /x/paginated/`` without ``detailed`` answer bare objects;
+``POST /x/bulk/`` answers ``{"created_count", "created_ids", "message"}``; a method
+route answers ``{"method", "status", "result", "output"}`` with the class name or the
+instance id; the relationship routes under ``/x/{x_id}/<end>/`` answer a message or the
+related objects.
+
 Relationship Management (N:M)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -310,6 +545,45 @@ For many-to-many relationships, additional endpoints are generated:
      - ``/{entity}/{id}/{relationship}/{related_id}/``
      - Remove a relationship
 
+When an association class carries the association, the ``POST`` body holds the link's attributes
+(``{"savedAt": "2026-12-09T10:00:00"}``). Each is parsed as the same field of
+``<AssocClass>LinkCreate``, as the create and update routes parse links: a date or time arrives as ISO
+text, and a value that does not parse is refused with ``422`` naming the attribute.
+
+
+Model Rules Across Associations
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An OCL invariant that compares attributes of one record becomes a validator in ``pydantic_classes.py`` (see
+:doc:`pydantic`), and so does the value range (``min_value`` / ``max_value``) of an ``int`` or ``float``
+attribute, which the API refuses with HTTP 422 when a value falls outside it (``null`` on an optional attribute is
+accepted). One that navigates associations needs other records, so ``database.py`` checks it before each commit
+instead, and refuses a change that breaks it with HTTP 422 naming the rule:
+
+.. code-block:: text
+
+   context Result inv LabelBelongsToRequest:
+       self.request->isEmpty() or self.request.labels->includes(self.label)
+   context Request inv OneResultPerLabel:
+       self.results->isUnique(label)
+
+It checks the records the request changed and the records directly linked to them, so a change to a
+request's labels also re-checks that request's results. A record that already breaks a rule (for example
+in a database created before the rule was added) is refused again on any change that touches it or a
+record linked to it.
+
+The rules it can check navigate from ``self`` through attributes and association ends and use
+``isEmpty``, ``notEmpty``, ``size``, ``includes``, ``excludes``, ``isUnique`` (on an attribute or a
+single-valued end), comparisons of numbers, strings and booleans, ``and``, ``or``, ``xor``, ``implies``,
+``not`` and literals. An ordering comparison (``<``, ``<=``, ``>``, ``>=``) that meets an empty
+value leaves the rule undefined, so it is not applied to that record; ``=`` and ``<>`` treat an empty
+value as ``null``. Any other rule
+(``forAll``, ``select``, ``collect``, ``sum``, the length of a string, enumeration literals, dates, …)
+keeps a ``TODO`` comment in ``pydantic_classes.py``. So does a minimum on an end whose records each need
+a record of the rule's class (``self.items->notEmpty()`` when every item needs an order): checked at
+commit, it would refuse creating the first record. A rule
+``<Class>.allInstances()->isUnique(<attribute>)`` is a unique column of ``sql_alchemy.py`` (see
+:doc:`alchemy`): a duplicate value is refused with HTTP 409, and the comment says so.
 
 Class Methods Endpoints
 ^^^^^^^^^^^^^^^^^^^^^^^

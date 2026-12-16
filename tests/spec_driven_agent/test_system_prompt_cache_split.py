@@ -109,9 +109,14 @@ def test_an_openai_compatible_request_carries_the_prompt_as_one_string(base_url)
     with patch.dict("sys.modules", {"openai": module}):
         provider = OpenAIProvider(api_key="sk-test", model="gpt-4o", base_url=base_url)
     provider._client = MagicMock()
-    provider._client.chat.completions.create.return_value = SimpleNamespace(
+    plain = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
         usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
+    # A gateway's reply is read as a stream even by chat().
+    chunk = SimpleNamespace(usage=None, choices=[SimpleNamespace(
+        delta=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")])
+    provider._client.chat.completions.create.side_effect = (
+        lambda **kw: iter([chunk]) if kw.get("stream") else plain)
     provider.chat(system=SYSTEM, messages=[{"role": "user", "content": "go"}], tools=[TOOL])
     messages = provider._client.chat.completions.create.call_args.kwargs["messages"]
     assert messages[0] == {"role": "system", "content": SYSTEM}

@@ -402,12 +402,14 @@ class TestOrchestratorIntegration:
             llm_client=MockClient(),
             domain_model=simple_model,
             output_dir=str(tmp_path),
+            target_generator="generate_python_classes",
+            allow_shell_tools=True,
         )
 
         progress_log = []
         orchestrator.on_progress = lambda turn, tool, status: progress_log.append((turn, tool))
 
-        result_dir = orchestrator.run("Build me an app")
+        result_dir = orchestrator.run("Generate Python classes with Pydantic schemas and a runnable test")
 
         # Verify outputs
         assert os.path.isdir(os.path.join(result_dir, "pydantic"))
@@ -422,7 +424,8 @@ class TestOrchestratorIntegration:
         with open(os.path.join(result_dir, ".besser_recipe.json")) as f:
             recipe = json.load(f)
         assert recipe["model"]["name"] == "TestModel"
-        # Phase 1 adds generate_fastapi_backend (turn 0) + mock LLM adds 4 tool calls
+        assert any(call["tool"] == "run_command" and call["success"] for call in recipe["tool_calls"])
+        # Phase 1 generates classes, then the model adds schemas and tests.
         assert recipe["turns"] >= 4
         assert len(recipe["tool_calls"]) >= 4
 

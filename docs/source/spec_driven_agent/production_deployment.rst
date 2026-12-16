@@ -77,12 +77,14 @@ registry if yours differs. It is the ``besser-wme-smartgen`` block of
    :start-at: besser-wme-smartgen:
    :end-before: # Agent simulator:
 
-and, at the top level, its volume and network:
+and, at the top level, its volumes and network:
 
 .. code-block:: yaml
 
    volumes:
      smartgen_workspace:
+       driver: local
+     smartgen_run_store:
        driver: local
 
    networks:
@@ -98,6 +100,115 @@ the worker finds it when a modify run seeds from that repo. A read-only mount
 breaks import: the modify run cannot see the repo and rebuilds from scratch.
 The backend never runs generation, so it creates no other runs there.
 
+The durable run store (``BESSER_LLM_RUN_STORE_PATH``, the SQLite file every
+run's events are appended to) is on the worker's own volume,
+``smartgen_run_store:/var/lib/besser-run-store``, not under the run
+workspaces; the backend does not mount it. The sandbox masks that directory
+from every run, so keep the store in a directory of its own. On the default
+``local`` driver both volumes still sit on the host's Docker disk: a separate
+volume keeps the store out of the runs' tree, and only a separate filesystem
+(for example a ``local`` volume bound to another partition with
+``driver_opts``) keeps one run that fills the disk from stopping every run's
+events.
+
+.. note::
+
+   Moving the store from ``/workspace/runs/run_store.sqlite3`` (before this
+   layout) starts an empty store on the first deploy: the event history of
+   earlier runs, and their replay through ``?after=`` / ``Last-Event-ID``, is
+   not carried over. Their workspaces and downloads stay on
+   ``smartgen_workspace``. To keep the
+   history, stop the worker and copy ``run_store.sqlite3`` (with any
+   ``-wal`` / ``-shm`` files beside it) from the old volume into the new one
+   before starting it.
+
+To count the runs a server has served without reading their content, copy the
+store out of the volume and run
+``python -m tests.spec_driven_agent.scripts.run_counts COPY`` from a BESSER
+checkout. While the worker runs, take the copy with SQLite's backup (for
+example ``sqlite3 STORE ".backup COPY"``): copying the file and its ``-wal``
+one by one can catch a write between the two. With the worker stopped, copying
+the file with its ``-wal`` file is enough. It opens the copy read-only and prints one count per combination of
+target generator, class-count bucket, outcome, stop reason, interruption cause
+and key tier, each a fixed label: no request, file, message, name or run id.
+Runs whose events were already swept count with their status only.
+
+Container limits
+----------------
+
+The worker carries ``mem_limit``, ``pids_limit`` and ``cpus``, like the agent
+simulator, with defaults read from ``./.env``: ``SMARTGEN_MEMORY_MB`` (16384),
+``SMARTGEN_PIDS_LIMIT`` (4096) and ``SMARTGEN_CPU_CORES`` (4). They are sized
+for ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (8) runs building at once (npm and Vite,
+``javac`` / ``kotlinc``, ``cargo``, the screen check's browser) plus
+``BESSER_LLM_SHELL_SESSION_MAX`` (10) shell sessions' running apps. Threads
+count against ``pids_limit``, and a JVM build starts dozens. Limits set too low
+kill legitimate builds, so raise them together with those two settings, and
+keep ``SMARTGEN_CPU_CORES`` at or below the host's core count: Docker refuses
+to start a container asking for more CPUs than the host has.
+
+Each sandbox also has a process limit of its own. Before its command starts,
+the worker sets ``pid_max`` in the sandbox's PID namespace to 1024: the sandbox
+holds at most 1023 processes and threads at once (723 once its pid numbers
+have wrapped, because the kernel then skips the first 300), and a fork past
+that fails with ``EAGAIN`` in that sandbox only. A fork bomb in one run's shell
+therefore leaves the rest of ``pids_limit`` to the other runs and the worker.
+``pids_limit`` still bounds all runs together: bombs in four runs at once can
+take nearly all of the default 4096. ``/proc/sys`` is read-only inside the sandbox, so a
+run cannot raise its own limit.
+
+This needs Linux 6.14 or later, where ``pid_max`` is per PID namespace, and
+``nsenter`` and ``unshare`` (util-linux, in the worker image). On an older
+kernel the worker logs a warning once and sets no per-sandbox limit, because
+the same write would set the host's ``pid_max``; ``pids_limit`` is then the
+only bound on processes. A bomb holds the pids until its processes end: a
+command's timeout kills that command's process group, and the end of the run's
+shell session (the run ends, or the session is idle for
+``BESSER_LLM_SHELL_SESSION_IDLE_SECONDS``) kills every process in its sandbox.
+``RLIMIT_NPROC`` does not help: the kernel exempts root, and each sandbox's
+user is the worker's root.
+
+Every process the agent starts (the shell sessions' sandboxes, the validators'
+sandboxes and the other commands it runs) writes the maximum
+``oom_score_adj``, 1000, before it executes, and its children inherit it. When
+the container reaches ``mem_limit``, the kernel's OOM killer then kills a
+run's process rather than the worker that serves every run. Raising the score
+needs no privilege; on a host where it cannot be written, the command fails
+to start rather than run without it.
+
+The same processes also start under three per-process limits, inherited by
+everything they start and set with soft equal to hard, so a run cannot raise
+them back:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
+
+   * - Limit
+     - Value
+     - Why
+   * - ``RLIMIT_FSIZE``
+     - 1 GiB
+     - One file past it is a runaway (a ``dd``, a log loop) filling the volume
+       every run shares. The write fails (``EFBIG``, or ``SIGXFSZ`` kills the
+       writer).
+   * - ``RLIMIT_NOFILE``
+     - 8192
+     - Enough for npm, Vite and JVM builds; lowered to the worker's own hard
+       limit where that is smaller.
+   * - ``RLIMIT_CPU``
+     - 7200 s
+     - CPU time per process, three times the default run cap of 2400 s, so a
+       build or a process that lives as long as the run never reaches it. A
+       ``BESSER_LLM_MAX_RUNTIME_SECONDS_HARD_CAP`` above it needs a larger
+       ``CHILD_MAX_CPU_SECONDS``.
+
+The values are ``CHILD_MAX_*`` in
+``besser/spec_driven_agent/execution/process.py``; each is clamped to the
+worker's own hard limit. A test fails when a new process start under
+``besser/spec_driven_agent`` skips these limits without an allowlisted reason
+(``tests/spec_driven_agent/test_spawn_limits.py``).
+
 Environment
 -----------
 
@@ -109,10 +220,31 @@ block, whose values compose substitutes from the same ``./.env``.
 credentials ``BESSER_FREE_LLM_BASE_URL`` / ``_TOKEN`` / ``_MODEL`` /
 ``_ALT_MODELS``, the ``BESSER_FREE_LLM_FALLBACK_*`` and
 ``BESSER_SPONSORED_LLM_*`` triples, ``BESSER_DEMO_TOKEN``,
-``BESSER_PILOT_LLM_MODEL``, ``BESSER_TELEMETRY_ENABLED`` and, optionally, the
+``BESSER_PUBLIC_RUN_ID_SECRET``, ``BESSER_PILOT_LLM_MODEL``, ``BESSER_TELEMETRY_ENABLED`` and, optionally, the
 budget overrides (``BESSER_LLM_DEFAULT_MAX_COST_USD``,
 ``BESSER_LLM_DEFAULT_MAX_RUNTIME_SECONDS``,
 ``BESSER_LLM_MAX_RUNTIME_SECONDS_HARD_CAP``, ``BESSER_LLM_MAX_CONCURRENT_RUNS``).
+
+**Per-client run cap.** The worker passes ``BESSER_TRUSTED_PROXIES`` and
+``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` through from ``./.env``. While
+``BESSER_TRUSTED_PROXIES`` is empty, as it ships, the per-client cap is off and
+only ``BESSER_LLM_MAX_CONCURRENT_RUNS`` limits runs. To turn it on, set
+``BESSER_TRUSTED_PROXIES`` to the address the host proxy's connections arrive
+from inside the worker (with the published port ``127.0.0.1:9001``, usually the
+Docker bridge gateway). A wrong value either counts every user as one client
+(the cap then answers ``429`` to the whole site) or believes a header any
+client can forge; check a run start from two machines after setting it.
+
+**CORS.** Both the backend and the worker set
+``CORS_ORIGINS=${CORS_ORIGINS:-https://editor.besser-pearl.org}``, so they
+grant credentialed cross-origin requests to the editor's public origin only.
+Without it they fall back to the code default (``DEFAULT_CORS_ORIGINS``), which
+also allows six ``localhost`` / ``127.0.0.1`` development origins. A deployment
+served from another URL sets ``CORS_ORIGINS`` (comma-separated) in ``./.env``;
+compose substitutes it into both services. Local development and the local
+``docker-compose.yml`` keep the code default. A test sends a preflight from
+``http://localhost:5173`` to each service's production allow-list and fails if
+it is granted (``tests/utilities/web_modeling_editor/backend/test_prod_cors.py``).
 
 **Never put in ./.env**, because the backend would pick them up:
 
@@ -184,12 +316,20 @@ Sandbox and network
   are skipped and reported as unverified, never run unconfined. Tool results
   and findings then say only that the shell sandbox is unavailable; look in
   the worker's log for the cause.
-- Two steps need the network and get it, but are sandboxed all the same, so
-  package install scripts see read-only ``/usr/local``, no other runs and a
-  stripped environment: the Phase 1 ``npm install`` of a scaffolded frontend
-  and the ``pip install --dry-run`` dependency check. When the sandbox cannot
-  start, the install is skipped with a logged reason, and the frontend build
-  check then reports the frontend's dependencies as not installed.
+- Three steps need the network and get it, but are sandboxed all the same, so
+  what an install runs sees read-only ``/usr/local``, no other runs and a
+  stripped environment: the Phase 1 install of a scaffolded frontend, an edit
+  run's ``pip install -r requirements.txt`` and the ``pip install --dry-run``
+  dependency check. They follow ``BESSER_LLM_SHELL_NETWORK`` like a shell
+  session: on a private network an sdist's build code (which pip runs) cannot
+  reach the worker's API on ``127.0.0.1`` or the worker's own address, and an
+  install whose private network does not come up is refused. The frontend
+  install is ``npm ci`` when the folder has a lockfile, else ``npm install``,
+  and runs no package scripts (``--ignore-scripts``). pip is not limited to
+  wheels: the generated agent's framework pin needs a package published only
+  as an sdist. When the sandbox cannot start, the install is skipped with a
+  logged reason, and the frontend build check then reports the frontend's
+  dependencies as not installed.
 - Each run gets its own writable ``$HOME`` beside its workspace
   (``<run dir>.sandbox-home``), where installs and the npm / cargo caches go;
   ``/usr/local`` and ``/root`` are read-only. The telemetry folder and the
@@ -218,6 +358,12 @@ Sandbox and network
   ``/besser_api/spec-driven/import-generated-code``, which stay on the backend
   with the rest of ``/besser_api/``: they need the GitHub session, which only
   the backend holds, and the worker answers them with a 401.
+  ``/besser_api/run-principal`` is outside ``/spec-driven/`` so that it stays
+  on the backend too: a GitHub user's principal is keyed by
+  ``GITHUB_CLIENT_SECRET``, which the worker does not have. The worker only
+  compares hashes, so it needs no secret for run ownership; give both
+  services the same ``BESSER_RUN_ACCESS_MODE`` (see
+  :ref:`spec-driven-run-ownership`).
 - Give ``/besser_api/transform-agent-model-json`` (agent personalization) a
   ``proxy_read_timeout`` of about 600 s. It makes one LLM call per selected
   option in sequence, so several options exceed nginx's 60 s default and
@@ -293,3 +439,52 @@ Run these on the host, in the directory of its compose file:
 
 Expected: the same commit twice, the tool versions, ``sandbox OK``, ``private network``, both
 features ``true`` in the worker, ``False False`` in the backend, and ``200``.
+
+.. _spec-driven-tier-kill-switch:
+
+Switching a tier off, and rotating its token
+--------------------------------------------
+
+The keyless tiers (``free``, ``sponsored``) and the shell can be switched off
+without a redeploy or a restart, for example while one is being abused. Each
+service reads its kill-switch file (``BESSER_LLM_TIER_SWITCH_FILE``, see
+:doc:`configuration`) at every run start and resume. In the worker it is
+``/var/lib/besser-run-store/besser_tiers_off``, on the run-store volume, so it
+survives a watchtower recreate. The backend serves no runs through the editor,
+but its port answers too; there the file is in the container's temp directory
+and a recreate removes it.
+
+.. code-block:: bash
+
+   # Switch the free tier and the shell off (names: free, sponsored, shell)
+   docker compose exec -T besser-wme-smartgen sh -c 'echo "free shell" > /var/lib/besser-run-store/besser_tiers_off'
+   docker compose exec -T besser-wme-backend sh -c 'echo "free shell" > /tmp/besser_tiers_off'
+
+   # Switch everything back on
+   docker compose exec -T besser-wme-smartgen rm -f /var/lib/besser-run-store/besser_tiers_off
+   docker compose exec -T besser-wme-backend rm -f /tmp/besser_tiers_off
+
+From the next request, a run on a switched-off keyless tier answers ``503``
+with ``{"code": "tier_disabled", "tier": "free"}`` and ``Retry-After``; a run
+already going finishes. ``shell`` starts new runs without the shell tools and
+says so in the log and the run record. A file the service cannot read or
+parse switches all three tiers off and logs an error; each run start logs
+which tiers the file switches off (``Tier switch file ...`` in the worker's
+log).
+
+To rotate a keyless tier's token (``BESSER_FREE_LLM_TOKEN``, its ``_FALLBACK``
+and ``_SECONDARY`` variants, ``BESSER_SPONSORED_LLM_TOKEN``) or
+``BESSER_DEMO_TOKEN``:
+
+1. Switch the tier off as above, so no new run spends the old token.
+2. Issue a new token at the provider and revoke the old one there.
+3. Replace the value in the host's ``./.env``; never print it or paste it in
+   a ticket.
+4. ``docker compose up -d besser-wme-smartgen besser-wme-backend``: compose
+   substitutes ``./.env`` only when it creates a container, and this removes
+   the backend's switch file.
+5. Check that the tier works (``/besser_api/spec-driven/config`` lists the free
+   models; one short run on the tier), then remove the worker's switch file.
+
+A new ``BESSER_DEMO_TOKEN`` invalidates every demo link handed out with the
+old one.

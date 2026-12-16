@@ -38,12 +38,19 @@ def _classes(*names):
     class_json = None
     for name in names:
         one = class_diagram(name, [("title", "str"), ("done", "bool")])
-        one["elements"][f"attr-{name}-done"]["isOptional"] = True
+        for row in one["nodes"][0]["data"]["attributes"]:
+            row["isOptional"] = row["name"] == "done"
         if class_json is None:
             class_json = one
         else:
-            class_json["elements"].update(one["elements"])
+            class_json["nodes"].extend(one["nodes"])
     return class_json
+
+
+def _attributes(class_json, name):
+    """The attribute rows of the class node ``cls-<name>``."""
+    node, = [n for n in class_json["nodes"] if n["id"] == f"cls-{name}"]
+    return node["data"]["attributes"]
 
 
 def _form_of(gui):
@@ -80,8 +87,7 @@ def test_a_labelled_input_naming_an_attribute_still_chooses_the_class():
     assert _bound_class(form) is None
 
     classes = _classes("Task", "Note")
-    del classes["elements"]["attr-Note-done"]
-    classes["elements"]["cls-Note"]["attributes"].remove("attr-Note-done")
+    _attributes(classes, "Note")[:] = [a for a in _attributes(classes, "Note") if a["name"] != "done"]
     form = _form_of(import_gui([_form(_label(_input(type="checkbox", name="done"), " Done"))], classes))
     assert _bound_class(form) == "Task"
 
@@ -94,12 +100,7 @@ def test_a_labelled_input_naming_nothing_does_not_pick_a_class():
 
 def test_a_labelled_input_naming_another_class_does_not_unbind_the_form():
     classes = _classes("Task", "Note")
-    for attr in ("title", "done"):
-        del classes["elements"][f"attr-Note-{attr}"]
-    classes["elements"]["cls-Note"]["attributes"] = []
-    pinned = class_diagram("Note", [("pinned", "bool")])["elements"]
-    classes["elements"].update({k: v for k, v in pinned.items() if k != "cls-Note"})
-    classes["elements"]["cls-Note"]["attributes"] = ["attr-Note-pinned"]
+    _attributes(classes, "Note")[:] = _attributes(class_diagram("Note", [("pinned", "bool")]), "Note")
 
     form = _form_of(import_gui([_form(_label(_input(type="checkbox", name="pinned"), " Pinned"))], classes))
     # Read without the labelled input, as before such inputs were kept: Task

@@ -51,7 +51,7 @@ Choosing a Generator
    * - **Spring Boot**
      - Structural
      - ZIP (Maven project)
-     - You need a Java REST backend with JPA entities, repositories and controllers
+     - You need a Java REST backend with JPA entities, repositories, controllers and JUnit tests
    * - **REST API**
      - Structural
      - Python files
@@ -64,10 +64,11 @@ Choosing a Generator
      - Structural
      - .py
      - You need Pydantic validation models with OCL constraints
-   * - **Test Cases**
+   * - **Python Test Cases**
      - Structural
      - .py (pytest + Hypothesis)
-     - You want an auto-generated pytest + Hypothesis test suite for your model
+     - You want a pytest + Hypothesis test suite for the Python classes of your model (a Spring Boot project
+       gets its own JUnit tests)
    * - **Java**
      - Structural
      - .java files

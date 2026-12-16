@@ -25,6 +25,7 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
+from tests.utilities.web_modeling_editor.backend.spec_driven._fake_outcome import fake_run_outcome
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     SmartGenerateRequest,
@@ -109,6 +110,8 @@ class _StubOrchestrator:
     def resume(self, instructions: str) -> str:  # pragma: no cover - unused
         return self._finish("resume")
 
+    run_outcome = fake_run_outcome
+
 
 class _FakeUsage:
     def __init__(self):
@@ -149,7 +152,7 @@ async def _collect_frames(runner: SmartGenerationRunner) -> list[bytes]:
 
 def _parse(frame: bytes) -> dict:
     text = frame.decode("utf-8")
-    data_line = [l for l in text.splitlines() if l.startswith("data: ")][0]
+    data_line = [line for line in text.splitlines() if line.startswith("data: ")][0]
     return json.loads(data_line[len("data: "):])
 
 

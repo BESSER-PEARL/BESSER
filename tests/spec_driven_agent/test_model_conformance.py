@@ -486,3 +486,41 @@ def test_a_modify_run_on_another_stack_reports_the_check_as_not_run(tmp_path):
     [note] = orch._collect_model_conformance_issues()
     assert note.startswith("validation: the model conformance check did not run")
     assert _classify_issue(note).severity == "warning"
+
+
+# A column whose model name SQLAlchemy reserves is mapped under another attribute name (b05-n1's
+# Question.metadata, generated as ``metadata_ = mapped_column("metadata", ...)``).
+_RESERVED_ORM = _HEADER + '''
+class Question(Base):
+    __tablename__ = "question"
+    id: Mapped_[int] = mapped_column(Integer_, primary_key=True)
+    text: Mapped_[str] = mapped_column(String_(255))
+    metadata_: Mapped_[str] = mapped_column("metadata", String_(255))
+'''
+_RESERVED_SCHEMAS = '''
+from pydantic import BaseModel
+
+class QuestionCreate(BaseModel):
+    text: str
+    metadata: str
+'''
+
+
+def test_an_added_attribute_mapped_under_another_name_is_defined(tmp_path):
+    """After the generator fix, an edit run that added Question.metadata got the blocker "does not
+    define it on Question" from a backend that does."""
+    old = _summary({"Question": {"text": "str"}})
+    new = _summary({"Question": {"text": "str", "metadata": "str"}})
+    assert model_conformance_issues(_app(tmp_path, _RESERVED_ORM, _RESERVED_SCHEMAS), old, new) == []
+
+
+def test_a_column_mapped_under_another_name_is_still_judged(tmp_path):
+    """Removed, retyped and now optional: the column ``metadata`` answers for ``Question.metadata``."""
+    app = _app(tmp_path, _RESERVED_ORM, _RESERVED_SCHEMAS)
+    base = _summary({"Question": {"text": "str", "metadata": "str"}})
+    assert _rules(model_conformance_issues(app, base, _summary({"Question": {"text": "str"}}))) == [
+        "Question.metadata was removed [orm]", "Question.metadata was removed [schema]"]
+    assert "Question.metadata changed type str -> int [orm]" in _rules(model_conformance_issues(
+        app, base, _summary({"Question": {"text": "str", "metadata": "int"}})))
+    assert "Question.metadata is now optional [orm]" in _rules(model_conformance_issues(
+        app, base, _summary({"Question": {"text": "str", "metadata": "str"}}, optional={"Question.metadata"})))

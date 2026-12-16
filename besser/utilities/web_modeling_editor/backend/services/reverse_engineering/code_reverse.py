@@ -659,6 +659,7 @@ def _build_model(entities: list[_Entity], module: _Module) -> DomainModel:
     for entity in entities:
         owner = classes[entity.name]
         inherited = set().union(*(declared[a] for a in ancestors(entity.name)))
+        own = []
         for f in entity.fields:
             target = resolve(f.target) or (resolve(f.type_name) if f.type_name in classes else None)
             if not target and f.many and f.type_name in _KEY_TYPES:
@@ -670,8 +671,13 @@ def _build_model(entities: list[_Entity], module: _Module) -> DomainModel:
                 continue
             kind = enums.get(f.type_name) or _TYPE_BY_NAME.get(f.type_name.lower(), StringType)
             used[entity.name].add(f.name)
+            own.append((f, kind))
+        # A class has one id, so the columns of a composite primary key become its external ids.
+        composite = sum(f.is_id for f, _ in own) > 1
+        for f, kind in own:
             owner.add_attribute(Property(
-                name=f.name, type=kind, owner=owner, is_id=f.is_id,
+                name=f.name, type=kind, owner=owner, is_id=f.is_id and not composite,
+                is_external_id=f.is_id and composite,
                 multiplicity=Multiplicity(0 if f.optional else 1, 1),
             ))
 

@@ -19,13 +19,19 @@ HEADROOM = 0.06
 # saying in the commit what the extra prefix buys. Re-measure with
 # `python -m tests.spec_driven_agent.prompt_budget` from the repo root: it
 # prints chars per fixture, section and tool.
+# +458 tools_chars with a domain model: read_model (December 2026), the repair recap's way to the
+# rest of the model on a small window.
+# +1,088 tools_chars across all fixtures (December 2026): modify_file batched edits[], scoped
+# list_files (path/glob), and search_in_files (path/context_lines/output_mode) to cut multi-turn loops.
+# -192 tools_chars with a domain model (December 2026): test_api's description reworded without
+# dropping a rule (test_long_tool_descriptions.py); run_command, not in these shell-less fixtures, -316.
 BASELINES = {
-    "shelf": {"system_chars": 23_002, "tools_chars": 10_657},
+    "shelf": {"system_chars": 23_002, "tools_chars": 12_613},
     # shelf with the generated typed client: its section replaces the client's routes in the manifest.
-    "shelf_client": {"system_chars": 23_310, "tools_chars": 10_657},
-    "shelf_no_requirements": {"system_chars": 19_981, "tools_chars": 10_657},
-    "conference": {"system_chars": 44_028, "tools_chars": 10_657},
-    "state_machine": {"system_chars": 13_374, "tools_chars": 6_817},
+    "shelf_client": {"system_chars": 23_310, "tools_chars": 12_613},
+    "shelf_no_requirements": {"system_chars": 19_981, "tools_chars": 12_613},
+    "conference": {"system_chars": 44_028, "tools_chars": 12_613},
+    "state_machine": {"system_chars": 13_374, "tools_chars": 7_827},
 }
 
 # Per-section and per-tool sizes at the same point, only to name what grew.
@@ -48,8 +54,8 @@ BASELINE_SECTIONS = {
 }
 BASELINE_TOOLS = {
     "generate_python_classes": 195, "generate_java_classes": 170, "generate_rdf": 156, "generate_supabase": 358,
-    "list_files": 245, "read_file": 734, "write_file": 673, "modify_file": 1144, "replace_file_lines": 910,
-    "search_in_files": 701, "delete_file": 343, "test_api": 2745, "validate_app": 495, "task_list": 985,
+    "list_files": 493, "read_file": 734, "write_file": 780, "modify_file": 1403, "replace_file_lines": 998,
+    "search_in_files": 1282, "delete_file": 347, "read_model": 458, "test_api": 3422, "validate_app": 795, "task_list": 985,
 }
 
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import hashlib
+import hmac
 import logging
 import time
 from dataclasses import dataclass, field
@@ -22,11 +23,17 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from besser.generators.registry import GENERATORS
+from besser.spec_driven_agent.planning.requirements_ledger import INSTRUCTION_KIND
 from besser.spec_driven_agent.state import agent_trace
-from besser.spec_driven_agent.validation.issues import RUNTIME_NOT_CHECKABLE
+from besser.spec_driven_agent.validation.issues import (
+    RUNTIME_DEPENDENCIES_NOT_INSTALLED,
+    RUNTIME_NOT_CHECKABLE,
+    RUNTIME_NOT_RUNNABLE,
+)
 from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version, get_build_sha
 from besser.utilities.secret_redaction import redact_text
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 # The two lines per run. A logger of its own: the backend installs no handler for
 # the package's loggers, so an INFO record on them is written nowhere.
@@ -35,6 +42,23 @@ run_log = logging.getLogger("besser.spec_driven.runs")
 
 # The run whose worker thread is logging; None outside a run.
 _current_run_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("besser_run_id", default=None)
+
+
+# The key of ``public_run_id`` while ``BESSER_PUBLIC_RUN_ID_SECRET`` is unset: the run id is 128 random
+# bits, so even a known key never turns the public id back into it.
+_DEFAULT_PUBLIC_ID_KEY = b"besser-public-run-id"
+
+
+def public_run_id(run_id: Optional[str]) -> Optional[str]:
+    """The id a run's published files name it by: 32 hex digits of ``HMAC-SHA256(secret, run_id)``.
+
+    The run id opens the run's routes (download, events, cancel, push), so the
+    download, the GitHub push and the run trace carry this instead.
+    """
+    if not run_id:
+        return None
+    key = get_settings().public_run_id_secret.get_secret_value().encode("utf-8") or _DEFAULT_PUBLIC_ID_KEY
+    return hmac.new(key, run_id.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
 def with_run_id(run_id: str, func):
@@ -88,9 +112,14 @@ FINISHED, TIME_LIMIT, COST_LIMIT, TURN_LIMIT = "finished", "time limit", "cost l
 PROVIDER_ERROR, INTERNAL_ERROR, CANCELLED = "provider error", "internal error", "cancelled"
 STUCK, HANDED_OFF = "repeated edits did not land", "handed off to validation"
 OUTPUT_LIMIT = "output limit"
+CONTEXT_WINDOW = "context window"
+HARNESS_UNAVAILABLE = "harness unavailable"
+FINISHED_EARLY = "finished early at the user's request"
 _STOP_REASONS = {"max_turns": TURN_LIMIT, "api_error": PROVIDER_ERROR, "cancelled": CANCELLED,
                  "cost_cap": COST_LIMIT, "timeout": TIME_LIMIT, "stuck_edit_loop": STUCK,
-                 "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT}
+                 "validation_required": HANDED_OFF, "output_limit": OUTPUT_LIMIT,
+                 "context_window": CONTEXT_WINDOW, "harness_unavailable": HARNESS_UNAVAILABLE,
+                 "finished_early": FINISHED_EARLY}
 
 # ``stop_message``: the run card's sentence for each way a run ends, without its variable parts.
 _STOP_MESSAGES = {
@@ -102,8 +131,16 @@ _STOP_MESSAGES = {
     CANCELLED: "The run was cancelled before it finished.",
     STUCK: "The customization loop stopped because repeated edits to the same file were not landing.",
     HANDED_OFF: "The customization loop handed off to validation before finishing every requested change.",
+    FINISHED_EARLY: ("The run finished early at the user's request: it stopped working and ran its final "
+                     "checks on what it had."),
     OUTPUT_LIMIT: ("The model's replies were cut off at its output limit too often, so the customization "
                    "loop stopped before finishing every requested change."),
+    CONTEXT_WINDOW: ("The next request did not fit the model's context window, so the "
+                     "customization loop stopped before finishing every requested change. Use a model with "
+                     "a larger context window, or a smaller diagram or request."),
+    HARNESS_UNAVAILABLE: ("The server could not run the agent's commands (its shell sandbox or a required "
+                          "toolchain is unavailable), so the customization loop stopped before finishing every "
+                          "requested change. This is a server fault, not the model's; try again later."),
 }
 _UNRESOLVED = ("The app was generated, but unresolved implementation or verification issues remain; "
                "it is not verified complete.")
@@ -116,6 +153,8 @@ _GAP_CLAUSES = {
     "build": "its frontend was never built or type-checked ({})",
     "checks": "its checks could not be read ({})",
 }
+# The runtime class when the check could not be set up: nothing was learned about the app.
+_RUNTIME_NOT_SET_UP = "its runtime was not checked ({})"
 
 
 # The outcomes of a run that finished without being cut short, other than ``completed``: the run
@@ -141,16 +180,22 @@ def run_gaps(gaps) -> list[tuple[str, str, bool]]:
     return [gap for gap in map(as_gap, gaps or ()) if not gap[2]]
 
 
-def not_checkable(gaps) -> bool:
-    """Whether the run built a server no check can start (``RUNTIME_NOT_CHECKABLE``)."""
-    return any(kind == "runtime" and reason == RUNTIME_NOT_CHECKABLE for kind, reason, _ in map(as_gap, gaps or ()))
+def is_kind_limit(kind, reason) -> bool:
+    """A class no check can give evidence for on this kind of program: not a server setting."""
+    return kind == "runtime" and reason in (RUNTIME_NOT_CHECKABLE, RUNTIME_NOT_RUNNABLE)
+
+
+def not_checkable(gaps) -> Optional[str]:
+    """Why no check can start what the run built (``RUNTIME_NOT_CHECKABLE``, ``RUNTIME_NOT_RUNNABLE``), or None."""
+    return next((reason for kind, reason, _ in map(as_gap, gaps or ()) if is_kind_limit(kind, reason)), None)
 
 
 def not_verified_message(gaps, *, updated: bool = False) -> Optional[str]:
     """The sentence of a run whose classes of checks in ``gaps`` left no evidence, or None.
     A class the server has switched off is no event of the run and is not in it. ``updated``:
     a modify run, which updated an app rather than generating one."""
-    clauses = [_GAP_CLAUSES.get(kind, "{}").format(reason) for kind, reason, _ in run_gaps(gaps)]
+    clauses = [(_RUNTIME_NOT_SET_UP if kind == "runtime" and reason.startswith(RUNTIME_DEPENDENCIES_NOT_INSTALLED)
+                else _GAP_CLAUSES.get(kind, "{}")).format(reason) for kind, reason, _ in run_gaps(gaps)]
     return (f"The app was {'updated' if updated else 'generated'}, but {'; and '.join(clauses)}."
             if clauses else None)
 
@@ -175,6 +220,8 @@ _WARNINGS = (
     ("The customization loop handed off to validation", _STOP_MESSAGES[HANDED_OFF]),
     ("The run was cancelled before", _STOP_MESSAGES[CANCELLED]),
     ("The GUI diagram was left out of this run", GUI_LEFT_OUT_WARNING),
+    ("The plan's generator", "The generator the request named is not a BESSER generator: the run selected its own."),
+    ("The plan's primary model", "The primary model the request named was not used: the run picked its own."),
 )
 _ASSEMBLY_WARNING = "project diagram(s) could not be converted"
 
@@ -186,6 +233,8 @@ _PHASES = (("select", "select"), ("generate", "generate"), ("gap", "plan"), ("cu
 _GENERATOR_IDS = {spec.agent_tool.name: spec.id for spec in GENERATORS if spec.agent_tool is not None}
 _MAX_INPUT_DIAGRAMS = 16
 _MAX_TITLE_CHARS = 120
+# The checklist items a run finished early lists as not done.
+_MAX_NOT_DONE = 20
 _WRITE_TOOLS = frozenset({"write_file"})
 _EDIT_TOOLS = frozenset({"modify_file", "replace_file_lines"})
 
@@ -213,6 +262,18 @@ def _fixed_warning(message: str) -> Optional[str]:
     return next((sentence for start, sentence in _WARNINGS if message.startswith(start)), None)
 
 
+def _usage_counters(usage: Any) -> dict:
+    """The run tracker's calls, tokens and cost so far; zeros before the run has a client.
+    The cost leaves out what a resumed run was seeded with, which no phase of this one spent."""
+    counters = {name: getattr(usage, name, 0) or 0 for name in ("api_calls", *_TOKEN_FIELDS)}
+    try:
+        counters["estimated_cost_usd"] = (float(getattr(usage, "estimated_cost", 0) or 0)
+                                          - float(getattr(usage, "seeded_cost_usd", 0) or 0))
+    except (TypeError, ValueError):
+        counters["estimated_cost_usd"] = 0.0
+    return counters
+
+
 @dataclass
 class RunFacts:
     """What only the runner knows about a run, filled in as it goes."""
@@ -226,6 +287,8 @@ class RunFacts:
     started: float = field(default_factory=time.monotonic)
     started_at: str = field(default_factory=utc_now)
     phase_started: dict = field(default_factory=dict)
+    #: The usage counters at each phase's start (``_usage_counters``).
+    phase_usage_at: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
     #: ``PROVIDER_ERROR`` or ``INTERNAL_ERROR`` when the worker failed after writing files.
     late_error: Optional[str] = None
@@ -260,8 +323,10 @@ class RunFacts:
             return self.stop_message
         return " ".join(filter(None, (NO_CHANGE_MESSAGE, self.stop_message)))
 
-    def saw_phase(self, phase: str) -> None:
+    def saw_phase(self, phase: str, usage: Any = None) -> None:
+        """Note a phase's start: the time and the usage counters (``usage``, the run's tracker) then."""
         self.phase_started.setdefault(phase, time.monotonic())
+        self.phase_usage_at.setdefault(phase, _usage_counters(usage))
 
     def saw_warning(self, message: str) -> None:
         sentence = _fixed_warning(message)
@@ -275,10 +340,22 @@ class RunFacts:
         seconds = {name: round(end - at, 1) for (at, name), end in zip(starts, ends)}
         return {label: seconds[name] for name, label in _PHASES if name in seconds}
 
+    def phase_usage(self, usage: Any) -> dict:
+        """Each phase's calls, tokens and cost: the counters at its start to the next phase's (``usage`` now)."""
+        starts = [name for _, name in sorted((at, name) for name, at in self.phase_started.items())
+                  if name in self.phase_usage_at]
+        ends = [self.phase_usage_at[name] for name in starts[1:]] + [_usage_counters(usage)]
+        spent = {name: {key: end[key] - self.phase_usage_at[name][key] for key in end}
+                 for name, end in zip(starts, ends)}
+        for counters in spent.values():
+            counters["estimated_cost_usd"] = round(counters["estimated_cost_usd"], 6)
+        return {label: spent[name] for name, label in _PHASES if name in spent}
+
     def stop(self, *, stop_reason: str, cancelled: bool, cap_breach: bool, timed_out: bool,
              incomplete: bool, blocker_count: int, cost: float, not_confirmed: int = 0,
-             gaps=()) -> None:
-        """Record why a run that produced output ended, in the run card's fixed words."""
+             gaps=(), work_left: bool = False) -> None:
+        """Record why a run that produced output ended, in the run card's fixed words.
+        ``work_left``: a run finished early still had checklist items open when its checks ended."""
         if self.late_error:
             self.stopped_by = self.late_error
         elif cancelled or stop_reason == "cancelled":
@@ -290,7 +367,7 @@ class RunFacts:
         self.stop_message = (_STOP_MESSAGES.get(self.stopped_by) or (_UNRESOLVED if incomplete else None)
                              or not_verified_message(gaps, updated=self.mode == "modify") or (
             f"The app was {'updated' if self.mode == 'modify' else 'generated'}, but its runtime could not be "
-            f"checked: {RUNTIME_NOT_CHECKABLE}." if not_checkable(gaps) else None) or (
+            f"checked: {not_checkable(gaps)}." if not_checkable(gaps) else None) or (
             f"The app was generated; {not_confirmed} finding(s) could not be confirmed and are listed "
             "for review." if not_confirmed else None))
         self.blocker_count = blocker_count
@@ -301,12 +378,13 @@ class RunFacts:
             self.outcome = "cancelled"
         elif self.stopped_by in (TIME_LIMIT, COST_LIMIT, TURN_LIMIT):
             self.outcome = "budget_stop"
-        elif self.stopped_by in (PROVIDER_ERROR, INTERNAL_ERROR):
+        elif self.stopped_by in (PROVIDER_ERROR, INTERNAL_ERROR, HARNESS_UNAVAILABLE):
             self.outcome = "failed"
         else:
             self.outcome = ("completed_with_blockers" if incomplete or blocker_count
                             # Work handed off unfinished is never plain "completed".
                             else "completed_unverified" if run_gaps(gaps) or self.stopped_by == HANDED_OFF
+                            or (self.stopped_by == FINISHED_EARLY and work_left)
                             else "completed")
 
 
@@ -320,6 +398,13 @@ def _files(tool_calls: list) -> tuple[int, int]:
             elif call.get("tool") in _EDIT_TOOLS:
                 edited.add(path)
     return len(written), len(edited - written)
+
+
+def workflows_run(scenarios) -> int:
+    """The API workflows that ran against the app (passed or failed); the others could not be run.
+    No requirement is confirmed by running the app without one; the outcome does not count it."""
+    return sum(1 for scenario in scenarios or ()
+               if isinstance(scenario, dict) and (scenario.get("report") or {}).get("status") in ("passed", "failed"))
 
 
 def _generator_calls(tool_calls: list) -> list[dict]:
@@ -345,13 +430,29 @@ def _app_name(orchestrator: Any) -> dict:
     return {"name": redact_text(name)[0][:_MAX_TITLE_CHARS], "source": source}
 
 
+def _not_done(orchestrator: Any) -> list[dict]:
+    """The checklist items neither done nor dropped: ``{id, text}`` each, capped."""
+    executor = getattr(orchestrator, "executor", None)
+    tasks = executor.task_snapshot() if callable(getattr(executor, "task_snapshot", None)) else []
+    return [{"id": task.get("id"), "text": str(task.get("text") or "")} for task in tasks
+            if not task.get("done") and not task.get("dropped")][:_MAX_NOT_DONE]
+
+
+def _guard(orchestrator: Any, method: str, fallback: str | None) -> int | None:
+    """A limit the orchestrator enforces (``method()``), else its ``fallback`` attribute."""
+    read = getattr(orchestrator, method, None)
+    if callable(read):
+        return read()
+    return getattr(orchestrator, fallback, None) if fallback else None
+
+
 def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: list, request_chars: int,
-                request: Optional[str] = None, diagrams=()) -> dict:
+                request: Optional[str] = None, diagrams=(), usage: Any = None) -> dict:
     """The recipe's ``run`` section, from this run's own orchestrator: never from a recipe on disk,
     which is the base run's when this one failed before writing its own.
 
     ``models`` are the ids that ran; only their public labels are kept. ``request`` is kept as its hash.
-    ``diagrams`` are the run's ``AssembledDiagram`` reads.
+    ``diagrams`` are the run's ``AssembledDiagram`` reads. ``usage`` is the run's usage tracker.
     """
     labels = list(dict.fromkeys(label for label in (agent_trace.normalize_model_id(provider, m) for m in models)
                                 if label))
@@ -372,7 +473,7 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
     return {
         "mode": facts.mode,
         "mode_reason": facts.mode_reason,
-        "base_run_id": facts.base_run_id,
+        "base_run_id": public_run_id(facts.base_run_id),
         "target": getattr(target, "kind", None),
         "target_decided_by": decided_by,
         "frontend_requested": bool(asks_for_frontend()) if callable(asks_for_frontend) else None,
@@ -387,15 +488,20 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
         "limits": {
             "time_seconds": getattr(orchestrator, "max_runtime_seconds", None),
             "cost_usd": getattr(orchestrator, "max_cost_usd", None),
-            "turns": getattr(orchestrator, "max_turns", None),
+            # The loop's own guards (4 x max_turns each), not the max_turns the request sent.
+            "turns": _guard(orchestrator, "_turn_guard", "max_turns"),
+            "tool_calls": _guard(orchestrator, "_call_budget", None),
         },
         "stopped_by": facts.stopped_by,
         "stop_message": facts.recorded_stop_message(),
+        # A run finished early at the user's request: the checklist items it left not done.
+        "not_done": _not_done(orchestrator) if facts.stopped_by == FINISHED_EARLY else None,
         "outcome": facts.recorded_outcome(),
         "outcome_before_no_change": facts.outcome if facts.recorded_outcome() == NO_CHANGE else None,
         "warnings": list(facts.warnings),
         "duration_seconds": round(time.monotonic() - facts.started, 1),
         "phase_seconds": facts.phase_seconds(time.monotonic()),
+        "phase_usage": facts.phase_usage(usage),
         "estimated_cost_usd": facts.estimated_cost_usd,
         "counts": {
             "turns": getattr(orchestrator, "total_turns", None),
@@ -404,26 +510,39 @@ def run_section(facts: RunFacts, orchestrator: Any, *, provider: str, models: li
             "files_edited": edited,
             "blockers": facts.blocker_count,
             "not_confirmed": facts.not_confirmed,
+            **_instruction_count(orchestrator),
         },
         "changed_files": facts.changed_files,
-        "not_verified": [{"check": kind, "reason": reason, "configured_off": off}
+        "not_verified": [{"check": kind, "reason": reason, "configured_off": off and not is_kind_limit(kind, reason),
+                          **({"kind_limit": True} if is_kind_limit(kind, reason) else {})}
                          for kind, reason, off in facts.not_verified],
+        "workflows_run": workflows_run([*(getattr(orchestrator, "_api_scenarios", None) or {}).values(),
+                                        *(getattr(orchestrator, "_replayed_seed_workflows", None) or ())]),
         "lines": facts.lines,
         "attribution": dict(facts.attribution),
         "besser_version": get_besser_version(),
         "besser_build": get_build_sha(),
         "request_chars": request_chars,
         "request_sha256": "sha256:" + hashlib.sha256(request.encode("utf-8")).hexdigest() if request else None,
-        "run_id": facts.run_id,
+        "run_id": public_run_id(facts.run_id),
         "started_at": facts.started_at,
         "ended_at": utc_now(),
         "seed_source": facts.seed_source,
     }
 
 
+def _instruction_count(orchestrator: Any) -> dict:
+    """``{"instructions": n}``: the ledger items set aside as instructions to the builder (by the
+    extraction or the judge), never judged and never a finding; absent while there are none."""
+    count = sum(1 for verdict in getattr(orchestrator, "_requirement_verdicts", None) or ()
+                if isinstance(verdict, dict) and verdict.get("kind") == INSTRUCTION_KIND)
+    return {"instructions": count} if count else {}
+
+
 def start_line(run_id: str, facts: RunFacts, *, provider: str, model: Optional[str], generator: Optional[str]) -> str:
     """The log line of a run's start: ``key=value``, no request text, no key."""
-    return (f"spec-driven run start run_id={run_id} mode={facts.mode} base_run_id={facts.base_run_id or '-'} "
+    return (f"spec-driven run start run_id={run_id} public_run_id={public_run_id(run_id)} mode={facts.mode} "
+            f"base_run_id={facts.base_run_id or '-'} "
             f"key_tier={key_tier(provider).replace(' ', '_')} "
             f"model={agent_trace.normalize_model_id(provider, model) or provider} generator={generator or 'auto'}")
 
@@ -444,7 +563,8 @@ def end_line(run_id: str, facts: RunFacts, usage: Any = None) -> str:
             f"duration_seconds={time.monotonic() - facts.started:.1f} blockers={facts.blocker_count} "
             f"not_confirmed={facts.not_confirmed} "
             f"not_verified={','.join(kind for kind, _, off in facts.not_verified if not off) or '-'} "
-            f"checks_off={','.join(kind for kind, _, off in facts.not_verified if off) or '-'} "
+            f"checks_off={','.join(kind for kind, why, off in facts.not_verified if off and not is_kind_limit(kind, why)) or '-'} "
+            f"not_checkable={','.join(kind for kind, why, _ in facts.not_verified if is_kind_limit(kind, why)) or '-'} "
             f"estimated_cost_usd={facts.estimated_cost_usd:.4f} {tokens} {lines} "
             f"archive_written={str(facts.archive_written).lower()}")
 
@@ -466,7 +586,8 @@ def ai_tokens(usage) -> Optional[str]:
 
 
 def commit_trailers(recipe: dict, run_id: Optional[str]) -> list[tuple[str, Optional[str]]]:
-    """The trailers of a commit carrying the run ``recipe`` describes (``run_id`` when it names none)."""
+    """The trailers of a commit carrying the run ``recipe`` describes (``run_id``, its public id, when it
+    names none)."""
     history = recipe.get("history")
     modified = bool(history) and isinstance(history[-1], dict) and history[-1].get("mode") == "modify"
     run = recipe.get("run") if isinstance(recipe.get("run"), dict) else {}

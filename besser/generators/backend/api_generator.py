@@ -45,10 +45,16 @@ from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
+from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
+    NAME_WORDS_PATTERN,
+    PASSWORD_TRAILING_WORDS,
+    PASSWORD_WORD_PATTERN,
+    is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -156,6 +162,7 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
             "attributes": [
                 {
                     "name": attribute.name,
+                    "type_name": attribute.type.name,
                     "is_enum": attribute.type.__class__.__name__ == "Enumeration",
                     "is_id": attribute.is_id,
                     "is_optional": attribute.is_optional,
@@ -230,7 +237,12 @@ def _make_env() -> Environment:
                        # them off the payload and returned 500 on every create.
                        is_server_owned_attribute=is_server_owned_attribute,
                        is_secret_attribute=is_secret_attribute,
-                       is_shadowed_by_association_end=is_shadowed_by_association_end)
+                       is_shadowed_by_association_end=is_shadowed_by_association_end,
+                       # One password rule for the PUT body, the contract and the response filter.
+                       is_password_field=is_password_field,
+                       name_words_pattern=NAME_WORDS_PATTERN,
+                       password_word_pattern=PASSWORD_WORD_PATTERN,
+                       password_trailing_words=PASSWORD_TRAILING_WORDS)
     # Method-parameter defaults are unvalidated request JSON rendered into a
     # FastAPI app that /besser_api/deploy-app runs. Same sink the SQLAlchemy
     # template had: emit literals, never expressions.
@@ -253,9 +265,15 @@ def generate_modular_api(
     api_title: Optional[str] = None,
     api_description: Optional[str] = None,
     api_version: Optional[str] = None,
+    uniform_responses: bool = False,
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``.
+
+    With ``uniform_responses``, ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
+    ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers for
+    every class that is not an association class; without it they answer the bare
+    object unless the class has a to-many end.
 
     Every file is written with ``write(relative_path, rendered, *sources)``, which records what it
     was rendered from in the calling generator's ``traced_files``: a router is generated as a whole
@@ -286,9 +304,13 @@ def generate_modular_api(
         info["association"]: assoc_class_name
         for assoc_class_name, info in assoc_classes.items()
     }
-    pk_names = get_pk_names(model)
+    # Attributes named like a name SQLAlchemy's declarative base reserves are mapped under
+    # another name; `orm` gives the name routers read and write a record's attribute by.
+    orm_names = orm_attribute_names(model)
+    pk_names = {name: orm_names.get(pk, pk) for name, pk in get_pk_names(model).items()}
 
     env = _make_env()
+    env.filters['orm'] = lambda name: orm_names.get(name, name)
     env.globals['cross_router_calls'] = (
         lambda method_code, current_class_name: cross_router_calls(method_code, current_class_name, class_names)
     )
@@ -306,12 +328,17 @@ def generate_modular_api(
 
     # database.py: engine/session setup shared by main_api.py and every router.
     database_template = env.get_template("database.py.j2")
-    write("database.py", database_template.render(name=model.name))
+    # The OCL rules the schemas cannot check are checked by database.py before each commit.
+    invariants = [
+        {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(inv["expression"])}
+        for inv in collect_invariants(model)
+    ]
+    write("database.py", database_template.render(name=model.name, invariants=invariants))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    write("bal_stdlib.py", bal_stdlib_template.render())
+    write("bal_stdlib.py", bal_stdlib_template.render(link_routes=bool(assoc_classes)))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")
@@ -323,6 +350,7 @@ def generate_modular_api(
                 "classes": classes,
                 "http_methods": http_methods,
                 "nested_creations": nested_creations,
+                "uniform_responses": uniform_responses,
                 "fkeys": fkeys,
                 "deferred_fks": deferred_fks,
                 "model": model,
@@ -370,6 +398,8 @@ def generate_modular_api(
         api_title=repr(api_title or f"{NEUTRAL_APP_NAME if is_default_name(model.name) else model.name} API"),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
+        # Answers carry the model's names: {mapped name: model name}.
+        model_names={mapped: name for name, mapped in orm_names.items()},
     )
     write("main_api.py", main_api_code)
 

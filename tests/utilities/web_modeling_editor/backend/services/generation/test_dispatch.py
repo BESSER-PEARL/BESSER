@@ -29,12 +29,17 @@ from besser.utilities.web_modeling_editor.backend.services.generation import (
 )
 
 CLASS_MODEL = {
+    "version": "4.0.0",
     "type": "ClassDiagram",
-    "elements": {
-        "class-1": {"type": "Class", "name": "Book", "attributes": ["attr-1"], "methods": []},
-        "attr-1": {"type": "Attribute", "name": "+ title: str"},
-    },
-    "relationships": {},
+    "nodes": [{
+        "id": "class-1", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+        "data": {
+            "name": "Book",
+            "attributes": [{"id": "attr-1", "name": "title", "attributeType": "str", "visibility": "public"}],
+            "methods": [],
+        },
+    }],
+    "edges": [],
 }
 
 
@@ -89,6 +94,10 @@ def test_user_diagram_with_multiple_profiles_downloads_all_json_files(tmp_path, 
                 {'id': 'two', 'class': 'User', 'attributes': {'name': 'Bob'}, 'relationships': {}},
             ]}
             (tmp_path / 'profiles.json').write_text(json.dumps(document), encoding='utf-8')
+
+    # The handler builds its generator from the registry (build_generator), not from generator_info.
+    monkeypatch.setattr(dispatch, 'build_generator',
+                        lambda _type, models, output_dir, _options=None: FakeGenerator(models['object'], output_dir))
 
     output = asyncio.run(dispatch._handle_user_diagram_generation(
         {'id': 'diagram', 'title': 'profiles', 'model': {}}, 'jsonobject',

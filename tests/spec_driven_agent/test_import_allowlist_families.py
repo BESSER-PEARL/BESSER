@@ -173,6 +173,18 @@ def test_requirements_comments_and_flags_are_skipped(tmp_path):
     assert not any(r.startswith("#") or r.startswith("-") for r in roots)
 
 
+
+# Campaign run b16-a4 (2026-12-09) declared ``passlib[bcrypt]``: an extra is a
+# distribution the app installs, so its import must not read as undeclared.
+@pytest.mark.parametrize("manifest,body", [
+    ("requirements.txt", "celery[redis]==5.4\n"),
+    ("pyproject.toml", '[project]\nname = "app"\ndependencies = ["celery[redis]>=5"]\n'),
+])
+def test_requirement_extras_count_as_declared(tmp_path, manifest, body):
+    _write(tmp_path, manifest, body)
+    roots = _declared_dependency_roots(str(tmp_path))
+    assert {"celery", "redis"} <= roots
+
 # Review 2026-10-30 (R5, ``manifest_roots.py``): the manifest reader missed
 # Poetry tables, Pipfile and spellings such as ``psycopg2_binary``. The
 # spellings were masked by _EXTERNAL_IMPORT_ROOTS; a package outside that list

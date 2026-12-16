@@ -11,6 +11,7 @@ from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.spring._sub_generator import build_environment
 from besser.generators.spring.java_types import to_java_class_name, validate_java_package
 from besser.generators.spring.spring_controller_generator import SpringControllerGenerator
+from besser.generators.spring.spring_controller_test_generator import SpringControllerTestGenerator
 from besser.generators.spring.spring_entity_generator import SpringEntityGenerator
 from besser.generators.spring.spring_http_generator import SpringHttpGenerator
 from besser.generators.spring.spring_repository_generator import SpringRepositoryGenerator
@@ -57,6 +58,9 @@ def with_surrogate_ids(model: DomainModel) -> DomainModel:
     return model
 
 
+#: Written at the project root, only when the generated code leaves part of the model out.
+WARNINGS_FILE: str = "GENERATION_WARNINGS.md"
+
 #: Static (non-templated) files shipped with the generator.
 RESOURCES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 
@@ -96,6 +100,8 @@ class SpringBackendGenerator(GeneratorInterface):
         self.app_name: str = app_name
         self.group_id: str = group_id
         self.description: str = description
+        #: What the generated code leaves out of the model, one message each, after ``generate()``.
+        self.warnings: list[str] = []
 
     @property
     def project_dir(self) -> Path:
@@ -117,6 +123,7 @@ class SpringBackendGenerator(GeneratorInterface):
         # caller's model is never modified.
         original_model = self.model
         self.model = with_surrogate_ids(original_model)
+        self.warnings = []
         try:
             self._generate_pom_file()
             self._generate_mvn_files()
@@ -127,6 +134,8 @@ class SpringBackendGenerator(GeneratorInterface):
             self._generate_services()
             self._generate_controllers()
             self._generate_http()
+            self._generate_controller_tests()
+            self._write_warnings()
         finally:
             self.model = original_model
 
@@ -217,6 +226,16 @@ class SpringBackendGenerator(GeneratorInterface):
         # sub-generator is not a GeneratorInterface and has no LLM step, so only its traces are merged.
         folder = sub_generator.output_dir.relative_to(self.project_dir).as_posix()
         self.traced_files.update(prefixed_traces(sub_generator.traced_files, folder))
+        self.warnings.extend(sub_generator.warnings)
+
+    def _write_warnings(self):
+        """Write the warnings where an editor user sees them: a file at the root of the downloaded project."""
+        if not self.warnings:
+            return
+        lines = ["# Generation warnings", "",
+                 "The generated code leaves these parts of the model out:", "",
+                 *(f"- {warning}" for warning in self.warnings)]
+        self._write_file(WARNINGS_FILE, "\n".join(lines) + "\n")
 
     def _generate_entities(self):
         self._run_sub_generator(SpringEntityGenerator(
@@ -248,6 +267,14 @@ class SpringBackendGenerator(GeneratorInterface):
             f"{self.package_name}.entity",
             f"{self.package_name}.service",
             output_dir=self._source_dir("controller"),
+            package_name=f"{self.package_name}.controller",
+        ))
+
+    def _generate_controller_tests(self):
+        self._run_sub_generator(SpringControllerTestGenerator(
+            self.model,
+            f"{self.package_name}.entity",
+            output_dir=self.project_dir / Path("src", "test", "java") / self.package_dir / "controller",
             package_name=f"{self.package_name}.controller",
         ))
 

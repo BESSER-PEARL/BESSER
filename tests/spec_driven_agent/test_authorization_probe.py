@@ -6,8 +6,8 @@ entity still accepts, on every other router of the scaffold, a relationship
 list that re-parents that entity's records.
 
 Every finding is a warning in the run's report, worded as what was observed:
-it never blocks, never reaches repair, never ranks a tree or withholds
-verified completion. The observation logic is tested against a fake HTTP
+it never blocks or withholds verified completion. The ones that show their
+effect also go to repair (test_authorization_repair.py). The observation logic is tested against a fake HTTP
 layer; the generated-app tests boot the repository's own scaffold with a
 hand-written login beside it.
 """
@@ -140,6 +140,8 @@ def test_a_record_its_owner_cannot_read_is_not_tested():
 @pytest.mark.parametrize("field, value, leaked", [
     ("passwordHash", "pbkdf2_sha256$240000$c2FsdA==$ZGlnZXN0", True),
     ("password", "$2b$12$abcdefghijklmnopqrstuv", True),
+    # b16-a4's fallback when bcrypt is not installed (auth_utils.py): unsalted SHA-256.
+    ("passwordHash", "sha256$9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", True),
     ("password", "Probe-Passw0rd-2817", True),          # the password the account registered with
     ("apiKey", "sk4f9a0c2e7b1d4f6a8c0e2b4d", True),
     ("accessToken", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln", True),
@@ -303,6 +305,20 @@ def test_a_write_route_open_to_visitors_is_named(monkeypatch, tmp_path):
 
 _EXPOSED = [{"route": "GET /member/", "fields": ["email", "phone"], "credentials": []},
             {"route": "GET /book/", "fields": ["email"], "credentials": []}]
+
+
+def test_a_write_that_gets_past_the_apps_own_refusal_is_named_apart(monkeypatch, tmp_path):
+    """b06-a4 (worker run ad74edd8d1ca42e1bba6000ce4da3acb): POST /listing/ refused a caller who was not
+    logged in, and the generated POST /listing/bulk/ beside it created the listing anyway."""
+    report = _report(anonymous=[{"route": "POST /category/", "status": 200, "own": True},
+                                {"route": "POST /listing/bulk/", "status": 200, "own": True},
+                                {"route": "POST /listing/{listing_id}/view/", "status": 200, "own": False}],
+                     guarded=["POST /listing/", "PUT /listing/{listing_id}/"])
+    assert _said(monkeypatch, tmp_path, report) == [
+        f"{PREFIX} backend: a caller who is not logged in could successfully send POST /category/, "
+        "POST /listing/{listing_id}/view/",
+        f"{PREFIX} backend: a caller who is not logged in could successfully send POST /listing/bulk/, where "
+        "POST /listing/, PUT /listing/{listing_id}/ refused such a caller"]
 
 
 def test_contact_data_shown_to_visitors_is_named_unless_the_request_makes_it_public(monkeypatch, tmp_path):
@@ -555,6 +571,8 @@ def _login_scaffold(tmp_path, *, member_accounts: bool = False, own_tasks: bool 
     BackendGenerator(model=DomainModel(name="Board", types=types, associations=associations),
                      output_dir=str(backend)).generate()
     _write_login(backend, len(types), _REGISTER_AS_MEMBER if member_accounts else _REGISTER_IN_MEMORY)
+    if member_accounts:
+        _as_generated_before_passwords_were_kept(backend)
 
     if own_tasks:
         router = backend / "routers" / "task.py"
@@ -570,6 +588,22 @@ def _login_scaffold(tmp_path, *, member_accounts: bool = False, own_tasks: bool 
         assert (heads, checks, records) == (4, 2, 1) and ("for task_id in ids" in text) is own_bulk_delete
         router.write_text("from auth import OWNERS, get_current_user, require_owner\n" + text, encoding="utf-8")
     return str(tmp_path)
+
+
+def _as_generated_before_passwords_were_kept(backend) -> None:
+    """Undo the generator's password protection (2026-12-10), so these probes still meet the open
+    account they must catch: every app built before then (campaign b06-a4 .. m27-a4) answers with
+    the stored password and lets PUT /member/{id}/ replace it."""
+    main = backend / "main_api.py"
+    text = main.read_text(encoding="utf-8")
+    assert "    default_response_class=PasswordFreeJSONResponse,\n" in text
+    main.write_text(text.replace("    default_response_class=PasswordFreeJSONResponse,\n", ""), encoding="utf-8")
+    router = backend / "routers" / "member.py"
+    text = router.read_text(encoding="utf-8")
+    old_put = ("member_data: MemberUpdate", "    setattr(db_member, 'phone', member_data.phone)\n")
+    assert all(part in text for part in old_put)
+    router.write_text(text.replace(old_put[0], "member_data: MemberCreate").replace(
+        old_put[1], "    setattr(db_member, 'password', member_data.password)\n" + old_put[1]), encoding="utf-8")
 
 
 def _guard_members(backend) -> None:
@@ -859,6 +893,8 @@ def test_an_account_router_left_as_generated_is_reported(tmp_path):
         "a caller who is not logged in could read an account's email and phone through GET /member/, "
         "GET /member/paginated/, GET /member/search/, GET /member/{member_id}/",
         "another account could delete a Member account through DELETE /member/{member_id}/",
+        "another account could set an account's password through PUT /member/{member_id}/, and that account "
+        "then logged in with the password sent",
     ])
 
 
@@ -889,6 +925,9 @@ def test_a_password_shown_beside_a_username_account_is_named(tmp_path):
     backend = tmp_path / "web_app" / "backend"
     BackendGenerator(model=DomainModel(name="Board", types={member}), output_dir=str(backend)).generate()
     _write_login(backend, 1, _USERNAME_LOGIN)
+    main = backend / "main_api.py"
+    main.write_text(main.read_text(encoding="utf-8").replace(  # an app built before the response class
+        "    default_response_class=PasswordFreeJSONResponse,\n", ""), encoding="utf-8")
     _edit(str(tmp_path), "auth.py", lambda text: text.replace(
         "    email: str\n    password: str\n    phone: str\n", "    username: str\n    password: str\n"))
     _guard_members(backend)
@@ -915,6 +954,45 @@ def test_a_login_kept_in_a_secure_cookie_is_followed(tmp_path):
 
     assert _said_of(authorization_issues(workspace, collect_constructibility_report(workspace)["backends"])) \
         == _SIDE_DOORS
+
+
+def _hashed_member_passwords(workspace: str, *, open_to_visitors: bool) -> None:
+    """Store members' passwords hashed, as the a4 marketplace builds do: an update that sends a new
+    password stores its hash, so the record never reads back what was sent. ``open_to_visitors``:
+    the member router takes writes without a token, as the delivered ``PUT /user/{user_id}/`` did."""
+    _edit(workspace, "auth.py", lambda text: text.replace(
+        "TOKENS: dict = {}", "import hashlib\n\n\ndef hash_password(value):\n"
+        "    return 'h$' + hashlib.sha256(value.encode()).hexdigest()\n\n\nTOKENS: dict = {}").replace(
+        "password=data.password)", "password=hash_password(data.password))").replace(
+        "Member.password == data.password", "Member.password == hash_password(data.password)"))
+    _edit(workspace, "routers/member.py", lambda text: "from auth import hash_password\n" + text.replace(
+        "setattr(db_member, 'password', member_data.password)",
+        "setattr(db_member, 'password', hash_password(member_data.password))"))
+    if open_to_visitors:
+        _edit(workspace, "main_api.py", lambda text: text.replace(
+            "app.include_router(member_router.router, dependencies=[Depends(get_current_user)])",
+            "app.include_router(member_router.router)"))
+
+
+@pytest.mark.parametrize("open_to_visitors, who", [
+    (True, "a caller who is not logged in"),
+    (False, "another account"),
+])
+def test_a_password_reset_is_found_by_logging_in_with_it(tmp_path, open_to_visitors, who):
+    """Campaign 2026-12-09, b06-a4 (worker run ad74edd8d1ca42e1bba6000ce4da3acb) and b16-a4
+    (aababdf8caad4ad98259ee2e59794bdb): an anonymous ``PUT /user/{id}/`` with a new ``passwordHash``
+    was accepted and the victim's login with it succeeded, yet the check reported no takeover: the app
+    stored a hash of the value, so the read-back never showed what was sent."""
+    workspace = _login_scaffold(tmp_path, member_accounts=True)
+    _hashed_member_passwords(workspace, open_to_visitors=open_to_visitors)
+    assert (f"{who} could set an account's password through PUT /member/{{member_id}}/, and that account then "
+            "logged in with the password sent") in _said_of(_check(workspace))
+
+
+def test_a_password_only_its_owner_can_change_is_no_finding(tmp_path):
+    workspace = _club_scaffold(tmp_path)
+    _hashed_member_passwords(workspace, open_to_visitors=False)
+    assert not [line for line in _said_of(_check(workspace)) if "set an account's password" in line]
 
 
 def test_a_team_built_from_other_members_is_named_whatever_the_request_says(tmp_path):
@@ -1041,8 +1119,10 @@ def test_a_sign_up_limit_reads_as_not_covered_and_changes_nothing_else(tmp_path)
 
 
 def test_the_sweep_reports_an_account_route_once(tmp_path):
-    """The probe's own account check and this one both see PUT /member/{member_id}/."""
+    """The probe's own account check and this one both see PUT /member/{member_id}/: the change of the
+    record is named once; that the account then logs in with the password sent is a fact of its own."""
     orchestrator = _orchestrator(_login_scaffold(tmp_path, member_accounts=True))
     found, _score, _verified = _sweep(orchestrator)
-    named = [issue.message for issue in found if "PUT /member/{member_id}/" in issue.message]
+    named = [issue.message for issue in found if "PUT /member/{member_id}/" in issue.message
+             and "logged in with the password sent" not in issue.message]
     assert len(named) == 1 and named[0].startswith(OPEN_ACCOUNT_PREFIX), named

@@ -125,10 +125,17 @@ def _attribute_entry(attr) -> dict[str, Any]:
     if getattr(attr, "is_id", False):
         entry["is_id"] = True
     # The natural identifier the user says identifies the object ("every room
-    # is identified by its room number"): client-supplied, and unique. Without
-    # it the stated uniqueness rule reads as an ordinary string column.
+    # is identified by its room number"): client-supplied, and unique together
+    # with the class's other external ids. Without it the stated uniqueness
+    # rule reads as an ordinary string column.
     if getattr(attr, "is_external_id", False):
         entry["is_external_id"] = True
+    # The attribute's optional value range (int/float only): a bound the app
+    # must enforce, like the invariant self.<attr> >= min and self.<attr> <= max.
+    if attr.min_value is not None:
+        entry["min_value"] = attr.min_value
+    if attr.max_value is not None:
+        entry["max_value"] = attr.max_value
     # Computed by the server; without this the agent sees an ordinary field.
     if getattr(attr, "is_derived", False):
         entry["is_derived"] = True

@@ -57,6 +57,60 @@ the linked diagram from the project (the NN option lists the project's NN diagra
 The :doc:`Backend <../../generators/backend>` and :doc:`Web App <../../generators/full_web_app>`
 generators turn NN-implemented methods into endpoints that run the network.
 
+.. _buml-property-value-range:
+
+Attribute Value Ranges
+----------------------
+
+An ``int`` or ``float`` attribute can declare the values it accepts with the optional
+``min_value`` and ``max_value`` of its ``Property``. Both are inclusive and default to ``None``
+(unbounded), and either can be set alone. A range such as *age in [0..130]* is then part of the
+attribute instead of a separate OCL invariant.
+
+The setters fail fast with a ``ValueError`` when:
+
+- a bound is not a finite number (``bool`` is rejected too);
+- the attribute's type is not ``int`` or ``float`` (string, boolean, date, enumeration, class...);
+- the attribute is ``int`` and a bound is fractional (``1.5``); a whole float such as ``130.0``
+  is stored as ``130``;
+- ``min_value`` is greater than ``max_value``.
+
+Changing the type of an attribute that has a range re-checks the bounds against the new type,
+so ``age.type = StringType`` raises while ``age`` has a bound; clear the bounds first.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import (
+        Class, DomainModel, FloatType, IntegerType, Property,
+    )
+
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    price = Property(name="price", type=FloatType, min_value=0.0)   # lower bound only
+    person = Class(name="Person", attributes={age, price})
+    model = DomainModel(name="Shop", types={person})
+
+    age.value_range_constraint().expression
+    # 'context Person inv Person_age_range: self.age >= 0 and self.age <= 130'
+    [c.name for c in model.value_range_constraints()]
+    # ['Person_age_range', 'Person_price_range']
+
+``Property.value_range_constraint()`` returns the OCL invariant equivalent to the range (one side
+when one bound is set, ``None`` without a range), and ``DomainModel.value_range_constraints()``
+returns those invariants for every attribute with a range. They are derived from the attributes
+and are not stored in ``DomainModel.constraints``.
+
+A range is enforced on a stored, single-valued attribute only: a derived attribute or one with a
+multiplicity above 1 keeps its bounds but has no invariant (``value_range_constraint()`` returns
+``None``), so no generator checks it. A ``default_value`` outside the enforced range (a number, or
+the text of one, as the editor stores it) is reported by ``DomainModel.validate()`` as a warning.
+When the editor backend validates an object diagram, a slot outside its attribute's range is
+reported like a broken invariant. The values are compared as numbers and nothing is evaluated, so
+this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``.
+
+In the web modeling editor's class diagram JSON, the bounds are the optional ``minValue`` and
+``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
+rejects makes the conversion fail with a message naming the class and the attribute.
+
 Association Navigability
 ------------------------
 
@@ -99,6 +153,41 @@ In the web modeling editor, every plain association is drawn as an *Association*
 a *Navigable* toggle; compositions and aggregations carry the same per-end toggle. Diagrams saved with the
 former *Unidirectional* association type are loaded as an *Association* whose source end is not navigable.
 
+Editing a class
+---------------
+
+Use ``add_attribute()``, ``add_method()`` and ``add_parameter()`` to add individual
+members. These methods check names and set the member's owner. Mutating the
+underlying set or list directly bypasses those checks.
+
+Adding an existing attribute, method, or parameter to a new owner moves it
+from the previous owner. Assigning a complete collection follows the same
+rule. Create separate objects when two classes need a method with the same
+signature. A rejected transfer leaves the previous owner unchanged.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, IntegerType, Property, StringType
+
+    book = Class("Book")
+    book.add_attribute(Property("book_id", IntegerType, is_id=True))
+    title = Property("title", StringType)
+    book.add_attribute(title)
+    assert title.owner is book
+
+    subtitle = Property("subtitle", StringType)
+    subtitle.multiplicity.min = 0
+    book.add_attribute(subtitle)
+    assert subtitle.is_optional and not title.is_optional
+
+Assign a complete collection, such as ``book.attributes = {title, subtitle}``,
+to replace the existing members. A second identifier or a duplicate attribute
+name raises ``ValueError`` before the class takes ownership of the new attributes.
+
+When changing a generalization's parent or child, assign ``general`` or ``specific``.
+If the proposed change would introduce conflicting association roles, BESSER
+raises ``ValueError`` and keeps the original relationship.
+
 Validation
 ----------
 
@@ -107,7 +196,7 @@ The structural metamodel performs validation at multiple levels:
 - **Construction validation**: ``NamedElement.name`` setters reject ``None``, empty, or
   whitespace-only names and warn when the name is a Python keyword.
 - **Attribute shadowing**: ``DomainModel.validate()`` checks that subclass attributes do not
-  shadow inherited attributes from parent classes. A warning is raised if a subclass defines
+  shadow inherited attributes from parent classes. An error is reported if a subclass defines
   an attribute with the same name as one already present in a superclass.
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
@@ -117,8 +206,9 @@ The structural metamodel performs validation at multiple levels:
 
 .. code-block:: python
 
-    result = domain_model.validate()
-    # result contains errors and warnings about the model structure
+    result = domain_model.validate(raise_exception=False)
+    for error in result["errors"]:
+        print(error)
 
 Placeholders
 ~~~~~~~~~~~~

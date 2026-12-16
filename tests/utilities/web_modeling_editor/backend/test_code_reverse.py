@@ -157,7 +157,7 @@ def test_importing_a_non_besser_repo_proposes_a_model_the_editor_can_load(monkey
     assert body["analysis"]["entities"] == ["Booking", "Room"]
     diagram = body["proposed_diagram"]
     assert diagram["diagramType"] == "ClassDiagram" and diagram["model"]["type"] == "ClassDiagram"
-    names = {e.get("name") for e in diagram["model"]["elements"].values() if e.get("type") == "Class"}
+    names = {n["data"]["name"] for n in diagram["model"]["nodes"] if n["type"] == "class"}
     assert names == {"Booking", "Room"}
 
 
@@ -179,7 +179,19 @@ def test_a_finished_run_says_what_it_changed():
         "changedFiles": ["old.py", "web_app/backend/main_api.py", "web_app/frontend/src/Rooms.tsx"],
         "changedFileCount": 3,
         "modelChanges": ["class Room attribute capacity: int added"],
+        "leftToAgent": [],
     }
+
+
+def test_the_files_left_to_the_agent_reach_the_card():
+    recipe = {
+        "history": [{"mode": "modify"}],
+        "left_to_agent": [{"path": "web_app/backend/routers/book.py", "reason": "edits_conflict"},
+                          {"path": 7, "reason": "edits_conflict"}, "web_app/backend/API.md"],
+    }
+
+    assert run_changes(recipe)["leftToAgent"] == [
+        {"path": "web_app/backend/routers/book.py", "reason": "edits_conflict"}]
 
 
 def test_a_finished_run_counts_only_the_files_it_changed():
@@ -198,6 +210,16 @@ def test_a_finished_run_counts_only_the_files_it_changed():
     changes = run_changes(recipe)
     assert changes["changedFiles"] == ["app/main.py", "app/models.py", "app/schemas.py"]
     assert changes["changedFileCount"] == 3
+
+
+def test_the_files_a_shell_command_changed_are_changes_of_the_run():
+    """A repair edited routers through shell scripts after the agent's last message; the done event
+    listed only the files the edit tools wrote."""
+    recipe = {"history": [{"mode": "modify"}],
+              "tool_calls": [{"tool": "modify_file", "input": {"path": "app/main.py"}, "success": True}],
+              "shell_edited_files": ["app/security.py", "app/main.py"]}
+
+    assert run_changes(recipe)["changedFiles"] == ["app/main.py", "app/security.py"]
 
 
 def test_a_run_whose_changes_all_come_from_the_regeneration_counts_them():
@@ -568,6 +590,30 @@ def test_sqlalchemy_typed_columns_without_mapped_column_are_read(tmp_path):
     assert _attrs(model, "Vehicle") == {"id": ("int", True, 1), "model": ("str", False, 1),
                                         "year": ("int", False, 1), "retired_on": ("date", False, 0)}
     assert _attrs(model, "ServiceRecord") == {"id": ("int", True, 1), "cost_eur": ("float", False, 1)}
+
+
+def test_a_composite_primary_key_becomes_external_ids(tmp_path):
+    """A class has one id: a second one is refused, which would make the whole import fail."""
+    root = _repo(tmp_path, {"sensors/models.py": '''
+        from sqlalchemy import DateTime, Float, String
+        from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+        class Base(DeclarativeBase):
+            pass
+
+        class Reading(Base):
+            __tablename__ = "reading"
+            sensor_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+            taken_at: Mapped[DateTime] = mapped_column(DateTime, primary_key=True)
+            value: Mapped[float] = mapped_column(Float)
+        '''})
+
+    _analysis, model = analyze_repository(root)
+
+    reading = next(c for c in model.get_classes() if c.name == "Reading")
+    assert {a.name: (a.is_id, a.is_external_id) for a in reading.attributes} == {
+        "sensor_id": (False, True), "taken_at": (False, True), "value": (False, False)}
+    assert model.validate(raise_exception=False)["errors"] == []
 
 
 def test_the_stack_is_listed_in_the_same_order_on_every_filesystem(tmp_path, monkeypatch):

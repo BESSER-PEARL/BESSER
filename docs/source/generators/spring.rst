@@ -80,9 +80,68 @@ What is Generated
 - **HTTP request files**: a ``.http`` file per concrete class under
   ``src/test/resources/http``, ready to run against the started application from an
   IDE or REST client.
+- **Controller tests**: a JUnit 5 + MockMvc ``<Class>ControllerTests`` per concrete class
+  under ``src/test/java/<package>/controller``, run by ``./mvnw test``. Each one is a
+  create, read, update, delete round trip on ``/api/<class>``: it posts a sample entity
+  (every single-valued attribute set to a fixed value, inherited ones included; lists stay
+  empty), reads it back, updates a ``String`` attribute and checks the stored value, deletes
+  it and checks that it is gone. The model's OCL constraints are not tested: the generator
+  does not enforce them in the generated project, so there is nothing to test yet.
 
 Abstract classes take part in the entity hierarchy but get no repository, service,
-controller or ``.http`` file of their own.
+controller, controller test or ``.http`` file of their own.
+
+Methods
+-------
+
+Each method of a class becomes a method of its entity, with the modelled signature. Its body
+depends on how the method is implemented in the model:
+
+- **No implementation**: an empty body, returning ``null`` when the method returns a value.
+- **Python code or BAL**: the generator does not translate either to Java, and it never copies
+  them into the Java source. The method gets a ``// TODO`` and throws
+  ``UnsupportedOperationException``.
+- **State machine** (``Method(state_machine=sm)``): the entity gets a nested enum of the
+  machine's states (``<Method>State``) and a persisted field that holds the current state,
+  initialised to the initial state and readable with ``get<Method>State()``. Each call fires
+  one transition out of the current state: the first one whose event matches the call. When
+  the method has a parameter named ``event``, a transition matches if its event name equals
+  the argument (a transition without an event matches any argument); without that parameter,
+  every call fires the state's first transition. A call with no matching transition throws
+  ``IllegalStateException``. Guards and state bodies are Python code, which is not translated:
+  a guarded transition throws ``UnsupportedOperationException`` and a state body is left as a
+  ``// TODO`` where the transition enters the state. A method that returns a value returns
+  ``null`` after the transition.
+
+A method that throws or fires a transition is marked ``@JsonIgnore``, so that serializing the
+entity in a REST response never calls it, whatever its name.
+
+.. code-block:: java
+
+    public void advance(String event) {
+        switch (this.advanceState) {
+            case IDLE:
+                if ("start".equals(event)) {
+                    this.advanceState = AdvanceState.RUNNING;
+                    break;
+                }
+                throw new IllegalStateException("advance(): no transition out of state IDLE for event " + event);
+            ...
+        }
+    }
+
+Whatever the generated code leaves out of the model (an untranslated body, a guard, a state
+body, transitions a call can never fire) is logged as a warning, kept in the generator's
+``warnings`` list, and listed in ``GENERATION_WARNINGS.md`` at the project root. The file is
+written only when there is something to list, so a model without such methods generates the
+same project as before.
+
+.. note::
+
+   The web editor does not link a state machine diagram to a method for this generator yet: a
+   method drawn with a state machine implementation reaches it without its machine, and the
+   generated method throws ``UnsupportedOperationException`` (with a warning). The state
+   machine implementation is available from the Python API.
 
 Output
 ------
@@ -125,7 +184,10 @@ generated with ``app_name="LibraryApplication"`` and
         │       └── application.properties
         └── test/
             ├── java/com/example/library/
-            │   └── LibraryApplicationTests.java
+            │   ├── LibraryApplicationTests.java
+            │   └── controller/
+            │       ├── AuthorControllerTests.java
+            │       └── BookControllerTests.java
             └── resources/http/
                 ├── author.http
                 └── book.http
@@ -136,9 +198,11 @@ Trace Links
 After ``generate()``, ``generator.traced_files`` maps each Java file the generator rendered (path relative to the
 project root, e.g. ``src/main/java/com/example/entity/Book.java``) to what it was rendered from, for every
 element that has an ``id`` (as every element drawn in the web editor does). Each entity, repository, service
-interface, service implementation, controller and ``.http`` file is generated as a whole from its class, and each
+interface, service implementation, controller, controller test and ``.http`` file is generated as a whole from its
+class, and each
 enumeration file from its enumeration. Inside an entity, the field of an attribute and of an association, their
-getter/setter pair and each method are line ranges (regions) of their own; the derived ``findAllBy...`` methods of
+getter/setter pair and each method are line ranges (regions) of their own (a state-machine method also has its
+state enum and field, ``state``, and its state getter, ``state_accessor``); the derived ``findAllBy...`` methods of
 the repository and the services are regions of the attribute they search. The Maven files, ``application.properties``
 and the copied Maven wrapper are file-level only. Recording traces does not change the generated project; see
 :doc:`traceable_generator`.
@@ -156,6 +220,9 @@ Go to the project folder and run:
 
     # Start the application (use mvnw.cmd on Windows)
     ./mvnw spring-boot:run
+
+    # Run the generated tests
+    ./mvnw test
 
 The REST API is then served at `http://localhost:8080 <http://localhost:8080>`_, with
 each class exposed under ``/api/<class>`` — for example

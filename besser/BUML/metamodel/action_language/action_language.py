@@ -1342,6 +1342,7 @@ class This(Expression):
 class Reference(AssignTarget, Expression):
     def __init__(self, definition: NameDecl, symbol:str = None):
         self.__definition = definition
+        self.__symbol = symbol
 
     @property
     def definition(self) -> NameDecl:

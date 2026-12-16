@@ -15,22 +15,17 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 
 
 def _diagram(label):
-    elements = {
-        "init": {"id": "init", "type": "StateInitialNode", "name": ""},
-        "s-ask": {"id": "s-ask", "type": "AgentState", "name": "ask", "actions": ["a-opt"]},
-        "s-done": {"id": "s-done", "type": "AgentState", "name": "done", "actions": []},
-        "a-opt": {"id": "a-opt", "type": "AgentStateBody", "name": "Reply Options",
-                  "actionType": "WebSocketReplyOptionsAction", "ws_options": "Oui\nNon",
-                  **({"ws_options_label": label} if label is not None else {})},
-    }
-    relationships = {
-        "r-init": {"id": "r-init", "type": "AgentStateTransitionInit", "source": {"element": "init"},
-                   "target": {"element": "s-ask"}},
-        "r-next": {"id": "r-next", "type": "AgentStateTransition", "source": {"element": "s-ask"},
-                   "target": {"element": "s-done"}, "transitionType": "predefined",
-                   "predefined": {"predefinedType": "auto"}},
-    }
-    return {"title": "Quiz", "model": {"elements": elements, "relationships": relationships}}
+    def state(node_id, name, actions, initial=False):
+        return {"id": node_id, "type": "AgentState", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                "data": {"name": name, "initial": initial, "stateType": "standard",
+                         "bodies": actions, "fallbackBodies": []}}
+
+    options = {"id": "a-opt", "name": "Reply Options", "actionType": "WebSocketReplyOptionsAction",
+               "ws_options": "Oui\nNon", **({"ws_options_label": label} if label is not None else {})}
+    nodes = [state("s-ask", "ask", [options], initial=True), state("s-done", "done", [])]
+    edges = [{"id": "r-next", "type": "AgentStateTransition", "source": "s-ask", "target": "s-done",
+              "data": {"transitionType": "predefined", "predefined": {"predefinedType": "auto"}}}]
+    return {"title": "Quiz", "model": {"version": "4.0.0", "type": "AgentDiagram", "nodes": nodes, "edges": edges}}
 
 
 def _options_action(agent):
@@ -50,7 +45,8 @@ def test_label_survives_code_and_json_roundtrip(tmp_path):
     with open(code_path, encoding="utf-8") as handle:
         json_model = agent_buml_to_json(handle.read())
 
-    options = next(el for el in json_model["elements"].values() if el.get("actionType") == "WebSocketReplyOptionsAction")
+    rows = (row for node in json_model["nodes"] for row in node["data"].get("bodies", []))
+    options = next(row for row in rows if row.get("actionType") == "WebSocketReplyOptionsAction")
     assert options["ws_options"] == "Oui\nNon"
     assert options["ws_options_label"] == "Choisissez"
 

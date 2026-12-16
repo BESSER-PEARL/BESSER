@@ -137,6 +137,17 @@ def _requirement_name(line: str) -> str | None:
         return match.group(0) if match else None
 
 
+def _requirement_names(line: str) -> list[str]:
+    """The distribution a requirement line names and its extras: ``passlib[bcrypt]`` installs bcrypt."""
+    name = _requirement_name(line)
+    if name is None:
+        return []
+    try:
+        return [name, *sorted(Requirement(line.split(" #", 1)[0].strip()).extras)]
+    except InvalidRequirement:
+        return [name]
+
+
 def _table(data, key: str) -> dict:
     value = data.get(key) if isinstance(data, dict) else None
     return value if isinstance(value, dict) else {}
@@ -153,7 +164,7 @@ def _toml_dependency_names(data: dict) -> list[str]:
     names = [project["name"]] if isinstance(project.get("name"), str) else []
     for requirements in requirement_lists:
         if isinstance(requirements, list):
-            names += [n for r in requirements if isinstance(r, str) and (n := _requirement_name(r))]
+            names += [n for r in requirements if isinstance(r, str) for n in _requirement_names(r)]
     poetry = _table(_table(data, "tool"), "poetry")
     tables = [_table(poetry, "dependencies"), _table(poetry, "dev-dependencies"),
               _table(data, "packages"), _table(data, "dev-packages")]
@@ -166,7 +177,7 @@ def _toml_dependency_names(data: dict) -> list[str]:
 def _manifest_dependency_names(name: str, text: str) -> list[str]:
     """Distribution names one manifest declares; ``name`` is its lowercased file name."""
     if name.startswith("requirements") and name.endswith(".txt"):
-        return [n for line in text.splitlines() if (n := _requirement_name(line))]
+        return [n for line in text.splitlines() for n in _requirement_names(line)]
     # Deliberately loose: a false extra allowlist entry costs nothing; a
     # missed one costs a spurious blocker. The TOML tables add what it cannot
     # see, such as Poetry's unquoted keys.

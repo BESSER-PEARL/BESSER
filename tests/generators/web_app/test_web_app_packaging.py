@@ -164,11 +164,9 @@ def _isolate_cwd(tmp_path, monkeypatch):
 
 
 def test_the_editor_passes_the_project_name(_isolate_cwd):
-    class_model = {"version": "3.0.0", "type": "ClassDiagram", "size": {"width": 800, "height": 600},
-                   "interactive": {"elements": {}, "relationships": {}}, "relationships": {}, "assessments": {},
-                   "elements": {"c1": {"id": "c1", "name": "Book", "type": "Class", "owner": None,
-                                       "bounds": {"x": 0, "y": 0, "width": 200, "height": 100},
-                                       "attributes": [], "methods": []}}}
+    class_model = {"version": "4.0.0", "type": "ClassDiagram", "edges": [], "assessments": {},
+                   "nodes": [{"id": "c1", "type": "class", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                              "data": {"name": "Book", "stereotype": None, "attributes": [], "methods": []}}]}
     gui_model = {"pages": [{"id": "home", "name": "Home", "frames": [{"component": {
         "type": "wrapper", "components": [{"tagName": "p", "content": "Welcome"}]}}]}], "styles": []}
     project = ProjectInput(

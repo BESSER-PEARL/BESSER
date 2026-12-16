@@ -49,17 +49,18 @@ nor invents behaviour for them.  Body inference lives in each generator's
 ``templates/method_body.py.j2`` macro.
 """
 
-# ClaudeLLMClient imports ``anthropic`` only when instantiated, so exporting it
-# does not make that optional dependency required.
-from besser.spec_driven_agent.providers.llm_client import (
-    ClaudeLLMClient,
-    LLMProvider,
-    MistralProvider,
-    NebiusProvider,
-    OpenAIProvider,
-    create_llm_client,
-)
-from besser.spec_driven_agent.generator import LLMGenerator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .generator import LLMGenerator
+    from .providers.llm_client import (
+        ClaudeLLMClient,
+        LLMProvider,
+        MistralProvider,
+        NebiusProvider,
+        OpenAIProvider,
+        create_llm_client,
+    )
 
 __all__ = [
     "LLMGenerator",
@@ -70,3 +71,21 @@ __all__ = [
     "NebiusProvider",
     "create_llm_client",
 ]
+
+
+def __getattr__(name: str):
+    """Keep package imports such as execution.sandbox independent of the LLM pipeline."""
+    if name == "LLMGenerator":
+        from .generator import LLMGenerator
+        value = LLMGenerator
+    elif name in __all__:
+        from .providers import llm_client
+        value = getattr(llm_client, name)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))

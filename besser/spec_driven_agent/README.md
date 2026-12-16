@@ -7,7 +7,8 @@ not capture every requested behavior.
 
 User and API docs live under `docs/source/spec_driven_agent/`:
 `how_it_works.rst`, `api.rst`, and `validation.rst`. This README is the developer
-entry point.
+entry point. The [harness engineering record](ENGINEERING.md) tracks the cross-repository flow,
+reference revisions, regression scenarios and benchmark results.
 
 ## Pipeline
 

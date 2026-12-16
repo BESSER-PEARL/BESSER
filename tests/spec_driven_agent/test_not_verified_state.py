@@ -302,3 +302,121 @@ def test_a_modify_run_says_the_app_was_updated():
     facts.stop(stop_reason="completed", cancelled=False, cap_breach=False, timed_out=False,
                incomplete=False, blocker_count=0, cost=0.0, gaps=gap)
     assert facts.stop_message.startswith("The app was updated, but")
+
+
+_EXTRACTED = [{"id": 1, "text": "A book's title is required.", "kind": "validation"},
+              {"id": 2, "text": "A librarian can lend a book to a member.", "kind": "workflow"}]
+
+
+@pytest.mark.parametrize("finding, note", [
+    (None, "not judged: too little time was left"),
+    ("validation unverified: the requirements judge did not run completely (it returned no verdicts; coverage "
+     "of the original specification has not been verified) - required verification was SKIPPED",
+     "not judged: the requirements check returned no verdict"),
+])
+def test_requirements_no_judge_answered_are_recorded_unverified_not_dropped(orch, tmp_path, finding, note):
+    """Run 2a886baa: 26 requirements extracted, the judge call failed, and the recipe recorded
+    ``requirements: []``, so the report lost the list and the next edit had nothing to carry."""
+    import json
+
+    from besser.spec_driven_agent.planning.requirements_ledger import previous_run_verdicts
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+    )
+
+    orch._requirements = [dict(item) for item in _EXTRACTED]
+    if finding is None:
+        orch.deadline._time_left = lambda: 5.0
+        orch._validation_issues = [_classify_issue(m) for m in orch._collect_requirement_issues()]
+    else:
+        orch._validation_issues = [_classify_issue(finding)]
+    assert orch._requirement_verdicts == []
+
+    orch._save_recipe("Build a library app where every book has a title.", 1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+
+    recorded = {item["id"]: item for item in recipe["requirements"]}
+    for item in _EXTRACTED:
+        assert recorded[item["id"]]["text"] == item["text"]
+        assert recorded[item["id"]]["status"] == "unverified"
+        assert recorded[item["id"]]["note"] == note
+    report = build_verification_report(recipe)
+    assert {"R1", "R2"} <= {item.id for item in report.notVerified if item.kind == "requirement"}
+    carried = previous_run_verdicts(recipe["requirements"], str(tmp_path))
+    assert [(v["id"], v["status"]) for v in carried][:2] == [(1, "unverified"), (2, "unverified")]
+    assert orch._requirement_verdicts == []  # recorded only: no finding per requirement
+
+
+# Run d67da457 (b09-a1, 2026-12-10): 9 requirements extracted, then an api scenario failed,
+# so the judge was deferred until the blockers are fixed; the recipe recorded ``requirements: []``.
+_B09_BLOCKER = ("api scenario: geo_workflow_a failed: {\"assertion_failures\": [{\"index\": 3, \"message\": "
+                "\"JSON path '0.name' was not present; the top-level keys are 'brand_id', "
+                "'competitors_count', 'competitors'\"}], \"request_errors\": []}.")
+_B09_EXTRACTED = [{"id": 1, "text": "The app allows registering brands", "kind": "action"},
+                  {"id": 2, "text": "The app allows registering competitors of a brand", "kind": "action"}]
+
+
+def _deferred_sweep(orch, monkeypatch):
+    """The Phase 3 sweep with b09's blocker: the judge is deferred, never called."""
+    monkeypatch.setattr(orch, "_collect_execution_issues", lambda: [_B09_BLOCKER])
+    monkeypatch.setattr(orch, "_collect_requirement_issues",
+                        lambda: pytest.fail("a deferred judgment calls no judge"))
+    orch._validation_issues = orch._collect_validation_issues()
+    assert any(issue.message.startswith("validation: business-requirement judgment deferred")
+               for issue in orch._validation_issues)
+
+
+def _recorded(orch, tmp_path):
+    import json
+
+    orch._save_recipe("Track how AI engines cite my brand.", 1.0)
+    recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
+    return recipe, {item["id"]: item for item in recipe["requirements"]}
+
+
+def test_run_d67da457_requirements_of_a_deferred_judgment_are_recorded_never_judged(orch, tmp_path, monkeypatch):
+    from besser.spec_driven_agent.planning import requirements_ledger as ledger
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        build_verification_report,
+    )
+
+    orch._requirements = [dict(item) for item in _B09_EXTRACTED]
+    _deferred_sweep(orch, monkeypatch)
+
+    recipe, recorded = _recorded(orch, tmp_path)
+
+    assert sorted(recorded) == [1, 2]
+    for item in _B09_EXTRACTED:
+        assert recorded[item["id"]]["text"] == item["text"]
+        assert recorded[item["id"]]["status"] == "unverified"
+        assert recorded[item["id"]][ledger.NEVER_JUDGED] is True
+        assert recorded[item["id"]]["note"] == "not judged: the app must start and save data first"
+    report = build_verification_report(recipe)
+    assert {"R1", "R2"} <= {item.id for item in report.notVerified if item.kind == "requirement"}
+    assert orch._requirement_verdicts == []  # recorded only: no finding per requirement
+
+
+@pytest.mark.parametrize("tree_changed", [False, True])
+def test_verdicts_of_an_earlier_round_are_kept_or_marked_when_a_later_round_defers(
+        orch, tmp_path, monkeypatch, tree_changed):
+    """Judged in round 1, deferred in round 2: on the same tree the verdicts answer the delivered
+    app and stand; on a changed tree none is shown as this version's, and none is never_judged."""
+    from besser.spec_driven_agent.planning import requirements_ledger as ledger
+
+    orch._requirements = [dict(item) for item in _B09_EXTRACTED]
+    orch._requirement_verdicts = [
+        {**item, "status": "implemented", "evidence": "routers/brand.py"} for item in _B09_EXTRACTED]
+    orch._requirement_verdicts_key = orch._requirement_cache_key(orch._requirements_to_judge())
+    if tree_changed:
+        (tmp_path / "main_api.py").write_text("app = 2\n", encoding="utf-8")
+    _deferred_sweep(orch, monkeypatch)
+
+    _, recorded = _recorded(orch, tmp_path)
+
+    for item in _B09_EXTRACTED:
+        assert not recorded[item["id"]].get(ledger.NEVER_JUDGED)
+        if tree_changed:
+            assert (recorded[item["id"]]["status"], recorded[item["id"]]["note"]) == (
+                "unverified", orch._NOT_JUDGED_ON_DELIVERED)
+        else:
+            assert recorded[item["id"]]["status"] == "implemented"

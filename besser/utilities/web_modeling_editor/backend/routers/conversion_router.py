@@ -14,9 +14,11 @@ import json
 import requests
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, File, UploadFile, Body, Form
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 # Backend response models
 from besser.utilities.web_modeling_editor.backend.models.responses import (
@@ -55,11 +57,12 @@ from besser.utilities.web_modeling_editor.backend.models import (
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     # JSON to BUML converters
     process_class_diagram,
+    process_bpmn_diagram,
     process_state_machine,
     process_agent_diagram,
+    annotate_agent_with_a2a,
     process_object_diagram,
     process_nn_diagram,
-    process_bpmn_diagram,
     process_component_diagram,
     process_deployment_diagram,
     json_to_buml_project,
@@ -67,17 +70,18 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     # BUML to JSON converters
     class_buml_to_json,
     parse_buml_content,
+    bpmn_buml_to_json,
     state_machine_to_json,
     agent_buml_to_json,
     gui_buml_to_json,
     project_to_json,
     nn_buml_to_json,
-    bpmn_buml_to_json,
     kg_buml_to_json,
     component_buml_to_json,
     deployment_buml_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import adopt_element_ids
+from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import adopt_existing_layout
 
 # Backend services - Other services
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
@@ -113,7 +117,9 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     AGENT_TEMP_DIR_PREFIX,
     CSV_TEMP_DIR_PREFIX,
     OUTPUT_DIR_NAME,
+    BPMN_DIAGRAM_TYPES,
     BPMN_DIAGRAM_TYPE,
+    BPMN_PROJECT_DIAGRAM_KEY,
     DEPLOYMENT_DIAGRAM_TYPE,
     KG_DIAGRAM_TYPE,
     MAX_CSV_SIZE,
@@ -138,6 +144,9 @@ from besser.utilities.web_modeling_editor.backend.services.utils.upload_validati
 # Centralized error handling
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import (
     handle_endpoint_errors,
+)
+from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+    ensure_not_legacy_payload,
 )
 
 logger = logging.getLogger(__name__)
@@ -223,6 +232,11 @@ async def export_project_as_buml(settings: SettingsDep, input_data: ProjectInput
 @router.post("/export-buml")
 @handle_endpoint_errors("export_buml")
 async def export_buml(input_data: DiagramInput, settings: SettingsDep):
+    # Keep conversion, code generation and temporary file cleanup in one worker.
+    return await run_in_threadpool(_export_buml, input_data, settings)
+
+
+def _export_buml(input_data: DiagramInput, settings: SettingsDep):
     # Create unique temporary directory for this request
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
         json_data = input_data.model_dump()
@@ -231,7 +245,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             state_machine = process_state_machine(json_data)
             output_file_path = os.path.join(temp_dir, "state_machine.py")
             state_machine_to_code(model=state_machine, file_path=output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -244,7 +258,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             buml_model = process_class_diagram(json_data)
             output_file_path = os.path.join(temp_dir, "domain_model.py")
             domain_model_to_code(model=buml_model, file_path=output_file_path, emit_ids=settings.buml_emit_ids)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -268,7 +282,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             domain_model_to_code(
                 model=buml_model, file_path=output_file_path, objectmodel=object_model, emit_ids=settings.buml_emit_ids,
             )
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -278,9 +292,10 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
         elif elements_data.get("type") == "AgentDiagram":
             # An export keeps a transition the agent could not run, with a logged warning.
             agent_model = process_agent_diagram(json_data, warnings=[])
+            annotate_agent_with_a2a(agent_model, json_data)
             output_file_path = os.path.join(temp_dir, "agent_buml.py")
             agent_model_to_code(agent_model, output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -289,14 +304,14 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
                 },
             )
 
-        elif elements_data.get("type") == BPMN_DIAGRAM_TYPE:
+        elif elements_data.get("type") in BPMN_DIAGRAM_TYPES:
             try:
                 bpmn_model = process_bpmn_diagram(json_data)
             except (KeyError, TypeError, AttributeError) as exc:
                 raise ConversionError(f"Malformed BPMN diagram payload: {exc}") from exc
             output_file_path = os.path.join(temp_dir, "bpmn_model.py")
             bpmn_model_to_code(model=bpmn_model, file_path=output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -315,7 +330,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             # @handle_endpoint_errors — no explicit re-raise needed.
             output_file_path = os.path.join(temp_dir, "nn_model.py")
             nn_model_to_code(model=nn_model, file_path=output_file_path)
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -329,7 +344,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             # SECTION_CONFIG keys on that name, so any other value makes the
             # emitted section unreadable on the way back in.
             kg_model_to_code(model=kg_model, file_path=output_file_path, model_var_name="kg_model")
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -347,7 +362,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             component_model_to_code(
                 model=component_model, file_path=output_file_path,
             )
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -367,7 +382,7 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             deployment_model_to_code(
                 model=deployment_model, file_path=output_file_path,
             )
-            file_content = await read_file_async(output_file_path, "rb")
+            file_content = Path(output_file_path).read_bytes()
             return Response(
                 content=file_content,
                 media_type="text/plain",
@@ -382,10 +397,15 @@ async def export_buml(input_data: DiagramInput, settings: SettingsDep):
             )
 
 
-def _import_repair_warnings(repairs: list[str], trace_warnings: list[str] = ()) -> list[dict] | None:
-    """What the import changed or left out to load a BUML file, in the response's warning shape."""
-    return ([{"code": "buml-import-repaired", "message": message} for message in repairs]
-            + [{"code": "trace-not-imported", "message": message} for message in trace_warnings]) or None
+def _import_repair_warnings(
+    repairs: list[str], unread: list[str] | None = None, trace_warnings: list[str] = (),
+) -> list[dict] | None:
+    """What the import changed, could not read or left out in a BUML file, in the response's warning shape."""
+    return (
+        [{"code": "buml-import-repaired", "message": message} for message in repairs]
+        + [{"code": "buml-import-partial", "message": message} for message in unread or []]
+        + [{"code": "trace-not-imported", "message": message} for message in trace_warnings]
+    ) or None
 
 
 @router.post("/get-project-json-model", response_model=ProjectExportResponse)
@@ -400,7 +420,7 @@ async def get_project_json_model(buml_file: UploadFile = File(...)):
         repairs: list[str] = []
         parsed_project = project_to_json(buml_content, repairs)
         trace, trace_warnings = import_project_trace(buml_content, parsed_project)
-        return parsed_project, trace, _import_repair_warnings(repairs, trace_warnings)
+        return parsed_project, trace, _import_repair_warnings(repairs, trace_warnings=trace_warnings)
 
     # Loading a project and its trace is CPU work: off the event loop.
     parsed_project, trace, warnings = await asyncio.to_thread(convert)
@@ -414,10 +434,16 @@ async def get_project_json_model(buml_file: UploadFile = File(...)):
 
 @router.post("/get-json-model", response_model=DiagramExportResponse)
 @handle_endpoint_errors("get_single_json_model")
-async def get_single_json_model(buml_file: UploadFile = File(...)):
+async def get_single_json_model(buml_file: UploadFile = File(...), existing_model: str = Form(None)):
     """
     Convert a BUML Python file to JSON format for single diagram import.
     This endpoint handles both full project files and single diagram files.
+
+    When `existing_model` is provided (as a stringified v4 diagram JSON of the
+    diagram the file updates), the imported diagram is laid out like it:
+    matched elements keep their id, position and size, new ones are placed
+    next to a neighbour. `warnings` then reports what was kept, added and not
+    in the file. Class, Agent and State Machine diagrams only.
     """
     content = await buml_file.read()
     validate_upload(buml_file, max_size=MAX_BUML_SIZE, allowed_extensions=ALLOWED_BUML_EXTENSIONS, content=content)
@@ -429,6 +455,7 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
     diagram_type = None
     parse_error = None
     repairs: list[str] = []
+    unread: list[str] = []
     safe_filename = os.path.basename(buml_file.filename) if buml_file.filename else ""
     diagram_title = safe_filename.rsplit('.', 1)[0] if safe_filename else "Imported Diagram"
 
@@ -483,7 +510,8 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
         try:
             parsed_project = project_to_json(buml_content, repairs)
 
-            # project_to_json emits the schemaVersion=3 shape:
+            # project_to_json emits the schemaVersion=3 project envelope with
+            # v4 diagram models:
             #   { diagrams: { ClassDiagram: [ {id,title,model,...}, ... ], ... },
             #     currentDiagramType: "...",
             #     currentDiagramIndices: { ClassDiagram: 0, ... } }
@@ -495,12 +523,13 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
             current_type = parsed_project.get("currentDiagramType")
 
             def _entry_is_populated(entry):
+                # v4 and Knowledge Graph models carry {nodes, edges}; GUI
+                # models keep their bespoke {pages} shape.
                 model = (entry or {}).get("model") or {}
                 return bool(
-                    model.get("elements")
-                    or model.get("relationships")
+                    model.get("nodes")
+                    or model.get("edges")
                     or model.get("pages")
-                    or model.get("nodes")  # KnowledgeGraphDiagram
                 )
 
             def _pick_entry(dtype):
@@ -519,7 +548,7 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
             for dtype in (
                 "ClassDiagram", "ObjectDiagram", "StateMachineDiagram",
                 "AgentDiagram", "GUINoCodeDiagram", "NNDiagram",
-                "QuantumCircuitDiagram", BPMN_DIAGRAM_TYPE,
+                "QuantumCircuitDiagram", BPMN_PROJECT_DIAGRAM_KEY,
                 KG_DIAGRAM_TYPE, "ComponentDiagram",
                 DEPLOYMENT_DIAGRAM_TYPE,
             ):
@@ -530,7 +559,9 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
                 entry = _pick_entry(dtype)
                 if entry is not None:
                     diagram_data = entry
-                    diagram_type = dtype
+                    # The project bucket key is "BPMN"; the model type on
+                    # the wire is BPMN_DIAGRAM_TYPE ("BPMNDiagram").
+                    diagram_type = BPMN_DIAGRAM_TYPE if dtype == BPMN_PROJECT_DIAGRAM_KEY else dtype
                     break
 
             if diagram_data and diagram_data.get("title"):
@@ -543,11 +574,15 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
     elif is_agent:
         try:
             logger.info("Detected Agent diagram, parsing...")
-            agent_json = agent_buml_to_json(buml_content)
+            agent_json = agent_buml_to_json(buml_content, unread)
             diagram_data = {
                 "title": diagram_title,
                 "model": agent_json
             }
+            # The editor keeps the default LLM on the diagram config envelope;
+            # model.config stays too, the processor reads it underneath.
+            if isinstance(agent_json.get("config"), dict):
+                diagram_data["config"] = dict(agent_json["config"])
             diagram_type = "AgentDiagram"
         except Exception as agent_error:
             logger.error("Agent diagram parsing failed: %s", str(agent_error))
@@ -661,17 +696,20 @@ async def get_single_json_model(buml_file: UploadFile = File(...)):
             "KnowledgeGraphDiagram, ComponentDiagram, DeploymentDiagram, or Project."
         )
 
+    model = {**diagram_data.get("model", {}), "type": diagram_type}
+    warnings = _import_repair_warnings(repairs, unread) or []
+    if existing_model is not None:
+        model, layout_warnings = adopt_existing_layout(existing_model, model, diagram_type)
+        warnings.extend(layout_warnings)
+
     # Return the diagram in the format expected by the frontend
     return {
         "title": diagram_title,
-        "model": {
-            **diagram_data.get("model", {}),
-            "type": diagram_type
-        },
+        "model": model,
         "diagramType": diagram_type,
         "exportedAt": datetime.now(timezone.utc).isoformat(),
         "version": API_VERSION,
-        "warnings": _import_repair_warnings(repairs),
+        "warnings": warnings or None,
     }
 
 @router.post("/get-svg")
@@ -681,7 +719,7 @@ async def get_svg(buml_file: UploadFile = File(...)):
     Convert a B-UML class-diagram file to an auto-laid-out SVG image.
 
     Pipeline: parse the B-UML to a DomainModel, convert it to the editor JSON
-    model, then delegate rendering to the WME Node server (Apollon, headless),
+    model, then delegate rendering to the WME Node server (headless editor),
     which runs ELK auto-layout and exports SVG. The Node server base URL is read
     from the WME_NODE_SERVER_URL env var (default http://localhost:8080).
     """
@@ -749,45 +787,29 @@ async def csv_to_domain_model_endpoint(files: list[UploadFile] = File(...)):
             if ext == ".xlsx":
                 csv_name = os.path.splitext(safe_filename)[0] + ".csv"
                 file_path = os.path.join(temp_dir, csv_name)
-                _xlsx_bytes_to_csv_file(file_content, file_path)
+                await run_in_threadpool(_xlsx_bytes_to_csv_file, file_content, file_path)
             else:
                 file_path = os.path.join(temp_dir, safe_filename)
                 await write_file_async(file_path, file_content)
             file_paths.append(file_path)
 
-        # Generate DomainModel from CSVs
-        domain_model = csv_to_domain_model(file_paths, model_name="ClassDiagram")
+        return await run_in_threadpool(_convert_spreadsheets, file_paths)
 
-        # Parse domain model to JSON using the same logic as get_single_json_model
-        diagram_title = "ClassDiagram"
-        diagram_type = "ClassDiagram"
-        if domain_model and hasattr(domain_model, "types") and len(domain_model.types) > 0:
-            diagram_json = class_buml_to_json(domain_model)
-            diagram_data = {
-                "title": diagram_title,
-                "model": diagram_json
-            }
-        else:
-            raise ValueError("No types found in domain model")
 
-        # Check if we successfully parsed any diagram
-        if diagram_data is None or diagram_type is None:
-            raise ValueError(
-                "Could not parse BUML file. The file format was not recognized as a valid BUML diagram or project. "
-                "Supported formats: ClassDiagram, ObjectDiagram, StateMachineDiagram, AgentDiagram, GUINoCodeDiagram, or Project."
-            )
+def _convert_spreadsheets(file_paths: list[str]) -> dict:
+    """Parse and serialize while the request's temporary directory is still live."""
+    domain_model = csv_to_domain_model(file_paths, model_name="ClassDiagram")
+    if not domain_model or not getattr(domain_model, "types", None):
+        raise ValueError("No types found in domain model")
 
-        # Return the diagram in the format expected by the frontend
-        return {
-            "title": diagram_title,
-            "model": {
-                **diagram_data.get("model", {}),
-                "type": diagram_type
-            },
-            "diagramType": diagram_type,
-            "exportedAt": datetime.now(timezone.utc).isoformat(),
-            "version": API_VERSION
-        }
+    return {
+        "title": "ClassDiagram",
+        "model": {**class_buml_to_json(domain_model), "type": "ClassDiagram"},
+        "diagramType": "ClassDiagram",
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "version": API_VERSION,
+    }
+
 
 @router.get("/sdmx-providers", response_model=SdmxProvidersResponse)
 @handle_endpoint_errors("get_sdmx_providers")
@@ -848,7 +870,8 @@ async def get_json_model_from_image(
     if existing_model:
         try:
             existing_json = json.loads(existing_model)
-            if existing_json.get("model", {}).get("elements") or existing_json.get("elements"):
+            ensure_not_legacy_payload(existing_json, "ClassDiagram", "existing_model")
+            if existing_json.get("model", {}).get("nodes") or existing_json.get("nodes"):
                 payload = existing_json if "model" in existing_json else {"title": "Existing", "model": existing_json}
                 existing_domain_model = process_class_diagram(payload)
         except (json.JSONDecodeError, ValueError):
@@ -907,6 +930,7 @@ async def transform_agent_model_json(input_data: DiagramInput):
         logger.debug("[Agent transform] config: %s", json.dumps(sanitize_config(base_config), indent=2, default=str))
         config = deepcopy(base_config)
         user_profile_payload = config.get("userProfileModel") if isinstance(config, dict) else None
+        ensure_not_legacy_payload(user_profile_payload, "UserDiagram", "config.userProfileModel")
         if isinstance(user_profile_payload, dict):
             config["userProfileModel"] = generate_user_profile_document(user_profile_payload)
         elif isinstance(config, dict) and "userProfileModel" in config:

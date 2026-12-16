@@ -9,6 +9,7 @@ password hashing trying to satisfy the check.
 import ast
 import asyncio
 import logging
+import types
 
 import pytest
 
@@ -35,6 +36,8 @@ def _handler(src, name, logger):
                  "Request": Request, "ValueError": ValueError}
     from sqlalchemy.exc import SQLAlchemyError
     namespace["SQLAlchemyError"] = SQLAlchemyError
+    # database.py, as main_api.py imports it: no database made from an earlier model was found.
+    namespace["database_module"] = types.SimpleNamespace(SCHEMA_MISMATCH=None)
     exec(compile(ast.Module(body=[node], type_ignores=[]), "main_api.py", "exec"), namespace)
     return namespace[name]
 

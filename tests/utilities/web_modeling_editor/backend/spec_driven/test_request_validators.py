@@ -82,9 +82,11 @@ class TestRequestValidators:
         req = _build_request(target_generator_override="generate_fastapi_backend")
         assert req.target_generator_override == "generate_fastapi_backend"
 
-    def test_target_generator_override_rejects_unknown_name(self):
-        with pytest.raises(ValidationError, match="target_generator_override"):
-            _build_request(target_generator_override="generate_made_up")
+    def test_target_generator_override_ignores_unknown_name_with_a_warning(self):
+        # S33: narrow-only plan fields; an unknown name no longer refuses the run (422).
+        req = _build_request(target_generator_override="generate_made_up")
+        assert req.target_generator_override is None
+        assert "target_generator_override" in req.ignored_overrides[0]
 
     def test_target_generator_override_blank_normalizes_to_none(self):
         req = _build_request(target_generator_override="  ")

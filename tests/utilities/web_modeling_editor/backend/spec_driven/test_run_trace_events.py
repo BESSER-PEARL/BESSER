@@ -191,3 +191,83 @@ def test_each_validation_step_is_a_step_event_on_the_validate_row(monkeypatch):
     assert steps[0][1]["elapsedSeconds"] >= events[opened]["elapsedSeconds"]
     # A step is not a tool call: the fix attempt's calls are its repairs, nothing else.
     assert [e["tool"] for e in events if e.get("event") == "tool_call"] == ["read_file", "modify_file", "modify_file"]
+
+
+class _WorkingOrchestrator(_StubOrchestrator):
+    """Plans, then works: the planning and work steps the orchestrator reports."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._on_progress = kwargs["on_progress"]
+
+    def run(self, instructions: str) -> str:
+        progress = self._on_progress
+        progress(0, "gap_analysis", "analyzing")
+        progress(0, "__planning_step__", "Planning the work: making a checklist from the request")
+        progress(0, "__work_step__", "Starting the work")
+        self.total_turns = 1
+        progress(1, "__work_step__", "Editing backend/main.py")
+        progress(1, "modify_file", "executing", "path=backend/main.py")
+        progress(1, "__validating__", "")
+        return self._finish("run")
+
+
+def test_planning_and_work_steps_are_step_events_on_their_own_rows(monkeypatch):
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _WorkingOrchestrator)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    events = [_parse(frame) for frame in asyncio.run(_collect_frames(runner))]
+    rows = [(i, e["phase"]) for i, e in enumerate(events) if e.get("event") == "phase"]
+    steps = [(i, e["phase"], e["message"]) for i, e in enumerate(events) if e.get("event") == "step"]
+    assert [(phase, message) for _, phase, message in steps] == [
+        ("gap", "Planning the work: making a checklist from the request"),
+        ("customize", "Starting the work"), ("customize", "Editing backend/main.py")]
+    # Each step comes after the row it belongs to opened; the first work step opens the customize row.
+    for index, phase, _ in steps:
+        assert max(i for i, p in rows if i < index and p in ("gap", "customize")) == next(
+            i for i, p in reversed(rows) if i < index and p == phase)
+    assert [p for _, p in rows].count("customize") == 1
+
+
+def test_an_early_llm_step_and_model_switch_reach_the_card_in_the_select_row(monkeypatch):
+    """Routing / model sync run before any phase of their own: their step and an
+    outage fallback during them must arrive then, on the select row."""
+    class _Early(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._on_progress = kwargs["on_progress"]
+
+        def run(self, instructions: str) -> str:
+            self._on_progress(0, "__llm_step__", "Routing the request")
+            self._on_progress(0, "__model_switch__", "fallback-model")
+            self._on_progress(0, "__llm_step__", "Syncing the model")
+            return self._finish("run")
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Early)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    events = [_parse(frame) for frame in asyncio.run(_collect_frames(runner))]
+    steps = [(e["phase"], e["message"]) for e in events if e.get("event") == "step"]
+    assert steps == [("select", "Routing the request"), ("select", "Syncing the model")]
+    updates = [e for e in events if e.get("event") == "model_update"]
+    assert [e["model"] for e in updates] == ["fallback-model"]
+
+
+def test_the_checklist_is_a_checklist_event(monkeypatch):
+    class _Listing(_StubOrchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._on_checklist = kwargs["on_checklist"]
+
+        def run(self, instructions: str) -> str:
+            self._on_checklist([{"id": 1, "text": "Add a stats route.", "state": "done"},
+                                {"id": 2, "text": "Add a footer.", "state": "open"}])
+            return self._finish("run")
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _Listing)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _FakeClient())
+    runner = SmartGenerationRunner(_build_request(), runtime=current_runtime())
+    events = [_parse(frame) for frame in asyncio.run(_collect_frames(runner))]
+    [event] = [e for e in events if e.get("event") == "checklist"]
+    assert event["items"] == [{"id": 1, "text": "Add a stats route.", "state": "done"},
+                              {"id": 2, "text": "Add a footer.", "state": "open"}]

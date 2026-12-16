@@ -1,220 +1,33 @@
-from tests.BUML.metamodel.object.library_object import library_model, object_model
+"""Evaluate every named OCL constraint against the two books in the library."""
+
+import pytest
 from bocl.OCLWrapper import OCLWrapper
 
-def test1():
-    parser = OCLWrapper(library_model, object_model)
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[0]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
+from tests.BUML.metamodel.object.library_object import library_model, object_model
 
-def test2():
-    parser = OCLWrapper(library_model, object_model)
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[1]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
+# The library has books of 100 and 400 pages. Both page counts are integers,
+# and the library name differs from 'NI', so the else branch checks both books.
+EXPECTED = {
+    "BookIsTypeOfInt": True,
+    "BookIsTypeOfIntFalse": False,
+    "BookIsTypeOfStr": True,
+    "BookPageNumber": True,
+    "BookTitle": True,
+    "LibarayExistsConst": True,
+    "LibaraySize": True,
+    "LibaryCollect": True,
+    "LibaryElse": True,
+    "LibaryElseFalse": False,
+    "LibaryIf": True,
+    "libraryPageNumber": True,
+}
 
-def test3():
-    parser = OCLWrapper(library_model, object_model)
 
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[2]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
+def test_library_constraints_have_expected_outcomes():
+    assert {constraint.name for constraint in library_model.constraints} == set(EXPECTED)
 
-def test4():
-    parser = OCLWrapper(library_model, object_model)
 
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[3]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test5():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[4]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test6():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[4]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test7():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[5]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test8():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[6]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test9():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[7]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test10():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[8]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test11():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[9]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-def test12():
-    parser = OCLWrapper(library_model, object_model)
-
-    cons = sorted(list(library_model.constraints), key=lambda c: c.name)
-    constraint = cons[10]
-    print("Query: " + str(constraint.expression),end = ": ")
-    res = None
-    try:
-        res = parser.evaluate(constraint)
-    except Exception as error:
-            print('\x1b[0;30;41m' + 'Exception Occured! Info:' +str(error)  + '\x1b[0m')
-            res = None
-    if res is not None:
-            print('\x1b[6;30;42m' + 'Parsed Correctly' + '\x1b[0m')
-    else:
-            print('\x1b[0;30;41m' + 'Cannot be Parsed' + '\x1b[0m')
-    assert res is not None
-
-if __name__ == '__main__':
-    pass
+@pytest.mark.parametrize("name", EXPECTED)
+def test_library_constraint(name):
+    constraint = next(c for c in library_model.constraints if c.name == name)
+    assert OCLWrapper(library_model, object_model).evaluate(constraint) is EXPECTED[name]

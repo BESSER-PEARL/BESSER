@@ -16,6 +16,7 @@ from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
+from besser.spec_driven_agent.validation.issues import is_not_confirmed
 
 SERVICE = "backend/risk_service.py"
 RISK = "backend/routers/risk.py"
@@ -226,7 +227,9 @@ def _r9(issues):
 @pytest.mark.parametrize("answer, prefix", [
     pytest.param({**REFERENCE_RULE, "status": "missing", "evidence": [], "note": "nothing checks the code"},
                  "requirement: ", id="missing"),
-    pytest.param({**REFERENCE_RULE, "status": "partial", "evidence": [], "note": "only the type is declared"},
+    pytest.param({**REFERENCE_RULE, "status": "partial", "evidence": [], "note": "only the type is declared",
+                  "counterexample": {"operation": SCHEMA, "expected": "refuses a malformed reference",
+                                     "outcome": "accepts any reference"}},
                  "requirement partial: ", id="partial"),
 ])
 def test_a_refuted_verdict_takes_the_rejudges_missing_or_partial(refuted, monkeypatch, answer, prefix):
@@ -237,6 +240,20 @@ def test_a_refuted_verdict_takes_the_rejudges_missing_or_partial(refuted, monkey
     assert message.startswith(prefix), message
     verdict = next(v for v in refuted._requirement_verdicts if v["id"] == 9)
     assert verdict["status"] == answer["status"] and not verdict.get(ledger.EVIDENCE_REFUTED)
+
+
+def test_a_refuted_verdicts_rejudged_partial_without_a_counterexample_is_not_confirmed(refuted, monkeypatch):
+    """The mirror of the partial case above: the re-judge's status is taken, and without a
+    counterexample a tester could run it does not block."""
+    answer = {**REFERENCE_RULE, "status": "partial", "evidence": [], "note": "only the type is declared"}
+    _judge(monkeypatch, refuted, [NO_OP], [answer])
+
+    message = _r9(refuted._collect_requirement_issues())
+
+    assert message.startswith("requirement unverified: ") and is_not_confirmed(message), message
+    verdict = next(v for v in refuted._requirement_verdicts if v["id"] == 9)
+    assert verdict["status"] == "unverified" and verdict.get(ledger.GAP_NOT_SHOWN)
+    assert not verdict.get(ledger.EVIDENCE_REFUTED)
 
 
 def test_a_refuted_verdict_whose_rejudge_cites_working_code_is_implemented(with_codes, monkeypatch):

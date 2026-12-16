@@ -71,7 +71,7 @@ def test_backend_work_keeps_the_runbook(tmp_path, scope):
         orch._model_change = ModelChange("small", "full_model", 0.0, (), ("Order.total",),
                                          changes=("Order gains total",))
     elif scope == "model sync":
-        orch._model_sync_classes = [{"name": "Invoice"}]
+        orch._model_sync_deltas = {"new_classes": [{"name": "Invoice"}]}
     elif scope == "carried blocker":
         orch._seed_unresolved_issues = ["Unresolved from the previous run: application startup: boom"]
     elif scope == "opening blocker":

@@ -10,6 +10,7 @@ the ``tests/`` directory without explicit imports.
 """
 
 import os
+import sys
 
 import pytest
 
@@ -260,3 +261,13 @@ def assert_scales_linearly():
             "not linear")
 
     return check
+
+
+@pytest.fixture(autouse=True)
+def _no_route_memory_between_tests():
+    """What one test's fallback chain taught the process (the Spec-Driven Agent's
+    ``route_health``) must not steer the next test's. Reset only once imported."""
+    yield
+    route_health = sys.modules.get("besser.spec_driven_agent.providers.route_health")
+    if route_health is not None:
+        route_health.reset()

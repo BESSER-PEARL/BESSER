@@ -29,7 +29,7 @@ def test_the_redundant_tools_are_not_offered():
 @pytest.mark.parametrize("name", DROPPED)
 def test_a_call_to_a_dropped_tool_is_an_unknown_tool(tmp_path, name):
     payload = ToolExecutor(workspace=str(tmp_path)).execute_typed(name, {}).payload
-    assert payload == {"error": f"Unknown tool: {name}"}
+    assert payload["error"].startswith(f"Unknown tool: {name}. Available tools: ")
 
 
 def test_the_prompt_does_not_advertise_them(simple_library_book_model):
@@ -45,7 +45,7 @@ def test_installs_go_through_run_command(tmp_path):
     assert "install_dependencies" not in {tool["name"] for tool in get_tools_for(allow_shell=True)}
     payload = ToolExecutor(workspace=str(tmp_path), allow_shell=True).execute_typed(
         "install_dependencies", {}).payload
-    assert payload == {"error": "Unknown tool: install_dependencies"}
+    assert payload["error"].startswith("Unknown tool: install_dependencies. Available tools: ")
 
 
 def test_the_install_hints_use_the_probes_own_interpreter(tmp_path, monkeypatch):

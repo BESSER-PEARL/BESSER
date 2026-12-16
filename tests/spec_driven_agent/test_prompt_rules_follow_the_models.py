@@ -76,6 +76,16 @@ def test_a_request_that_names_its_screens_wins_over_per_entity_crud():
     assert "LOOSE HINT" in hinted and "Screens the request names come first" in hinted
 
 
+def test_the_loose_gui_hint_licenses_no_screen_the_request_or_model_does_not_need():
+    """Prompt audit F13: "freely restructure, merge, add, drop" contradicted
+    "Only ADD what the user asked for" in the hard constraints."""
+    gui = SimpleNamespace(modules=[SimpleNamespace(
+        name="Main", screens=[SimpleNamespace(name="Home", view_elements=set())])])
+    hinted = " ".join(_prompt(gui_model=gui).split())
+    assert "merge, add, drop" not in hinted
+    assert "add a screen only for what the request or the domain model needs" in hinted
+
+
 def test_the_planner_examples_name_no_single_application():
     prompt = _build_user_prompt("req", "generate_fastapi_backend", "{}", "inv").lower()
     for word in ("booking", "bill", "room"):

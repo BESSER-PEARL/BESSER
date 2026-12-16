@@ -283,3 +283,33 @@ def test_summary_names_every_generator_tool_by_its_label():
     assert _build_summary(assembled, "generate_unknown", []) == (
         "Generate generate_unknown from Class Diagram"
     )
+
+
+@pytest.mark.parametrize("value", ["deployment", 7])
+def test_preview_ignores_an_unknown_primary_kind_with_a_note(value):
+    """S33 review: generate and resume ignore an unknown ``primary_kind_override`` with a
+    warning (narrow-only); preview answered 422 to the same body."""
+    body = {
+        "project": _project({"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}]}),
+        "instructions": "Build a FastAPI backend",
+        "primary_kind_override": value,
+    }
+    resp = _preview(body)
+
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["primary_kind"] == "class"
+    assert any("primary_kind_override" in note and "ignored" in note for note in payload["notes"])
+
+
+def test_preview_keeps_a_known_primary_kind_and_notes_nothing_about_it():
+    body = {
+        "project": _project({"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}]}),
+        "instructions": "Build a FastAPI backend",
+        "primary_kind_override": " class ",
+    }
+    resp = _preview(body)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["primary_kind"] == "class"
+    assert not any("primary_kind_override" in note for note in resp.json()["notes"])

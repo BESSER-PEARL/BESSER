@@ -677,7 +677,9 @@ def test_the_lab_is_described_only_when_the_trees_hold_it(repos):
     for mode in ("plan", "build"):
         prompt = build_system_prompt(mode=mode, repos=repos)
         assert "## BESSER Bootstrapped itself" in prompt
-        assert "never try to reach, restart or reconfigure it" in prompt
+        assert "Never try to reach, restart or reconfigure the site" in prompt
+        # A live answer named the public editor's workflow (CLAUDE.md describes only that one).
+        assert "`deploy-wme.yml` and the images it builds are the public editor's" in prompt
 
 
 def test_every_place_the_lab_section_names_exists():

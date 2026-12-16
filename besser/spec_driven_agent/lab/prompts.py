@@ -215,8 +215,10 @@ chat, plans, checks or Try it is about this code:
 the parts you change, and keep them true.
 - Web editor: the lab's screens in `packages/webapp/src/main/features/lab/`, its chat cards in \
 `packages/webapp/src/components/chatbot-kit/ui/lab-*.tsx`, its API client in `.../shared/api/lab.ts`.
-- You edit a copy. The running site changes only once a maintainer merges the pull requests and deploys; never try to \
-reach, restart or reconfigure it. Try it starts the plain editor, so the lab's own screens are not shown there: say in \
+- You edit a copy. The running site changes only once a maintainer merges the pull requests and deploys: by hand, from \
+the branch `feature/besser-lab`, as one image (the `lab` target of the `Dockerfile`) with the editor commit that branch \
+pins. `deploy-wme.yml` and the images it builds are the public editor's, not this site's. Never try to reach, restart \
+or reconfigure the site. Try it starts the plain editor, so the lab's own screens are not shown there: say in \
 your summary what to look at after the deploy.
 - The sandbox, who may sign in, the spending caps and the handling of tokens and keys protect the repositories and the \
 people. A request that would weaken one goes into the plan's questions, with what it would expose."""

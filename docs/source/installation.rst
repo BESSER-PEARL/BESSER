@@ -5,6 +5,8 @@ BESSER requires Python **3.11 or newer**. CI tests Python **3.11 and 3.12**;
 use one of those versions for the documented setup. Optional dependencies may
 have additional platform or Python version constraints.
 
+To run the web editor on your own machine instead, see :doc:`web_editor_all_in_one`.
+
 Install from PyPI
 -----------------
 

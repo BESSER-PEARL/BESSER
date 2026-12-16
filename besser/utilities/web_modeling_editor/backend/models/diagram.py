@@ -23,6 +23,8 @@ class DiagramInput(BaseModel):
     config: Optional[dict] = None
     configYaml: Optional[str] = None
     referenceDiagramData: Optional[Dict[str, Any]] = None
+    # Public id of the Spec-Driven run that planned this Component diagram; a later run updates it.
+    plannedBy: Optional[str] = None
     references: Optional[Dict[str, str]] = None  # Per-diagram cross-references by ID (e.g. {"ClassDiagram": "uuid-..."})
 
     @model_validator(mode="after")

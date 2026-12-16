@@ -82,3 +82,22 @@ def test_xlsx_with_bad_magic_bytes_is_rejected():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_spreadsheet_conversion_runs_off_the_request_thread(monkeypatch):
+    import threading
+    from besser.utilities.web_modeling_editor.backend.routers import conversion_router
+
+    request_thread = threading.get_ident()
+    convert = conversion_router.csv_to_domain_model
+    workers = []
+
+    def record_thread(*args, **kwargs):
+        workers.append(threading.get_ident())
+        return convert(*args, **kwargs)
+
+    monkeypatch.setattr(conversion_router, "csv_to_domain_model", record_thread)
+    files = [("files", ("User.csv", _make_csv_bytes(), "text/csv"))]
+    response = _run(_post_files("/besser_api/csv-to-domain-model", files))
+    assert response.status_code == 200
+    assert workers and request_thread not in workers

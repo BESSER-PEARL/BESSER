@@ -426,13 +426,8 @@ class TestGenerateOutput:
         assert response.status_code == 200
 
     def test_generate_django_returns_zip(self, client, class_diagram_input):
-        """Django generator returns a ZIP archive.
-
-        Note: The Django generator may fail with a 500 on some platforms
-        if the generated project directory structure does not match the
-        expected layout (e.g., path separator differences). We accept
-        either 200 (success with ZIP) or 500 (known environment issue).
-        """
+        """The generated ZIP must contain a usable project and app layout."""
+        pytest.importorskip("django")
         payload = {
             **class_diagram_input,
             "generator": "django",
@@ -443,12 +438,11 @@ class TestGenerateOutput:
             },
         }
         response = client.post("/besser_api/generate-output", json=payload)
-        if response.status_code == 200:
-            assert "application/zip" in response.headers.get("content-type", "")
-        else:
-            # Django generation may fail in test environments due to
-            # temp directory cleanup timing or path issues.
-            assert response.status_code in (400, 500)
+        assert response.status_code == 200, response.text[:300]
+        assert "application/zip" in response.headers.get("content-type", "")
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert {"manage.py", "testproject/settings.py", "testapp/models.py"} <= set(archive.namelist())
+            compile(archive.read("testapp/models.py"), "models.py", "exec")
 
     def test_generate_backend_returns_zip(self, client, class_diagram_input):
         """Backend (FastAPI) generator returns a ZIP archive."""
@@ -2400,8 +2394,10 @@ class TestStandaloneChatbotDeploy:
 class TestFeedbackEndpoint:
     """Tests for the feedback submission endpoint."""
 
-    def test_submit_valid_feedback(self, client):
-        """Submit valid feedback returns success."""
+    def test_submit_valid_feedback(self, client, monkeypatch, tmp_path):
+        """With email disabled, feedback must be stored exactly once locally."""
+        monkeypatch.setenv("FEEDBACK_EMAIL", "")
+        monkeypatch.setenv("SMTP_PASSWORD", "")
         payload = {
             "satisfaction": "happy",
             "category": "usability",
@@ -2411,8 +2407,11 @@ class TestFeedbackEndpoint:
             "user_agent": "pytest-test-client",
         }
         response = client.post("/besser_api/feedback", json=payload)
-        # Should succeed (200) or depend on feedback service config
-        assert response.status_code in (200, 500)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "success"
+        [backup] = (tmp_path / "feedback_data").glob("*.jsonl")
+        [line] = backup.read_text(encoding="utf-8").splitlines()
+        assert json.loads(line) == payload
 
     def test_submit_feedback_invalid_satisfaction(self, client):
         """Invalid satisfaction value returns 422."""

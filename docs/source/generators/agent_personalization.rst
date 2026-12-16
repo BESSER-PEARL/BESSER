@@ -68,7 +68,7 @@ optional — unspecified fields fall back to the defaults defined in
         "system": {
             "agentPlatform": "streamlit",
             "intentRecognitionTechnology": "llm-based",
-            "llm": {"provider": "openai", "model": "gpt-5-mini"},
+            "llm": {"provider": "openai", "model": "gpt-5.5"},
         },
     }
 
@@ -96,7 +96,7 @@ The full list of allowed values is defined in
   (legacy spelling, still accepted), ``replicate``, ``ollama``,
   ``mistral``, ``deepseek``, ``google``, ``meta``, ``anthropic``,
   ``qwen``, ``xai``, ``groq``, ``together``, ``openrouter``
-- ``openaiModels``: ``gpt-5.5``, ``gpt-5``, ``gpt-5-mini``, ``gpt-5-nano``
+- ``openaiModels``: ``gpt-5.5``, ``gpt-5``, ``gpt-5-nano``
 - ``ollamaModels``: ``llama3``, ``llama3.1``, ``mistral``, ``qwen2.5``, ``gemma3``, ``phi4``, ``gemma3n:e2b``
 - ``mistralModels``: ``mistral-small-latest``, ``mistral-large-latest``, ``open-mistral-nemo``
 - ``deepseekModels``: ``deepseek-chat``, ``deepseek-reasoner``
@@ -248,7 +248,7 @@ and asks it to return a valid configuration JSON. The output is parsed by
 ``normalize_recommended_agent_config`` before being returned to the caller.
 
 The LLM backend requires an OpenAI API key. The model name is caller-selectable
-(``gpt-5.5``, ``gpt-5``, ``gpt-5-mini``, ``gpt-5-nano``).
+(``gpt-5.5``, ``gpt-5``, ``gpt-5-nano``).
 
 
 Variants

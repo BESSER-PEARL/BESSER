@@ -55,7 +55,11 @@ def runs(tmp_path_factory):
 
 def test_every_generator_is_either_covered_here_or_excluded_with_a_reason():
     ids = {spec.id for spec in GENERATORS}
-    assert set(NOT_REGENERABLE) | {*BUILDERS, "django"} == ids
+    expected = ids - set(NOT_REGENERABLE)
+    if importlib.util.find_spec("django") is None:
+        expected.remove("django")
+    assert set(NOT_REGENERABLE) <= ids
+    assert set(BUILDERS) == expected
 
 
 @pytest.mark.parametrize("spec", GENERATORS, ids=lambda spec: spec.id)
@@ -67,19 +71,23 @@ def test_regenerable_matches_the_list_above(spec):
     assert generator_class.regenerable is (spec.id not in NOT_REGENERABLE)
 
 
-@pytest.mark.skipif(importlib.util.find_spec("django") is None, reason="Django is not covered: needs Django")
-def test_django_is_among_the_generators_checked(runs):
-    assert "django" in runs[SEEDS[0]][0]
-
-
-def test_a_second_run_with_the_same_model_changes_nothing(runs):
-    reports, _ = runs[SEEDS[0]]
-    changed = {gid: report for gid, report in reports.items()
-               if any(report[key] for key in ("written", "merged", "conflicted", "deleted",
-                                              "kept_removed_from_model", "not_restored", "not_merged"))}
+@pytest.mark.integration
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_second_run_with_the_same_model_changes_nothing(runs, seed):
+    reports, files = runs[seed]
+    assert set(reports) == set(BUILDERS)
+    # A missing generator or a folder containing just the regeneration record
+    # would otherwise pass both the no-change and the byte comparison checks.
+    produced = {Path(name).parts[0] for name, content in files.items()
+                if content and Path(name).name != ".besser_generated.json"}
+    assert produced == set(BUILDERS)
+    changed = {gid: report for gid, report in reports.items() if any(report.values())}
     assert not changed
 
 
+@pytest.mark.integration
+@pytest.mark.slow
 def test_the_output_is_identical_across_hash_seeds(runs):
     first, second = (_without_secret(runs[seed][1]) for seed in SEEDS)
     assert first.keys() == second.keys()

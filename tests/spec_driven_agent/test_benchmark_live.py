@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 
 import pytest
 
@@ -237,20 +238,27 @@ def test_caps_that_admit_no_run_are_refused(monkeypatch):
     assert stop.value.code == 2
 
 
-def test_the_harness_budget_settings_carry_the_caps(monkeypatch, tmp_path):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
-    built = []
+class InspectBuild(Scripted):
+    """Observe CLI options after construction and variant selection, before generation."""
 
-    def failing_after_build(orchestrator):
-        built.append((orchestrator.max_cost_usd, orchestrator.max_turns, orchestrator.max_runtime_seconds))
+    def after_build(self, orchestrator):
+        super().after_build(orchestrator)
         raise RuntimeError("stop before any model call")
-    factory = Scripted()
+
+    def only_build(self):
+        [agent] = self.agents
+        assert not agent.transport.requests
+        return agent.orchestrator
+
+
+def test_the_harness_budget_settings_carry_the_caps(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+    factory = InspectBuild()
     code, _, _ = run_main(["--live", "--max-usd-per-run", "0.5", "--max-turns", "7", "--timeout-seconds", "90"],
                           factory)
     assert code == 0
-    bench.live_run("shelf", "anthropic", "m", 1, key=SECRET, max_usd=0.5, max_turns=7, timeout_seconds=90,
-                   client_factory=factory, after_build=failing_after_build)
-    assert built == [(0.5, 7, 90)]
+    orch = factory.only_build()
+    assert (orch.max_cost_usd, orch.max_turns, orch.max_runtime_seconds) == (0.5, 7, 90)
 
 
 class WithBlocker(Scripted):
@@ -315,36 +323,20 @@ def test_without_the_flag_nothing_is_kept(session):
 
 def test_variant_no_ledger_applies_the_override(monkeypatch, tmp_path):
     monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
-    seen = []
-    factory = Scripted()
-
-    def observe(orchestrator):
-        seen.append(orchestrator.enable_requirements_ledger)
-        factory.after_build(orchestrator)
+    factory = InspectBuild()
     out_file = tmp_path / "runs.jsonl"
-    code, out, err = run_main(["--live", "--variant", "no-ledger", "--max-turns", str(MAX_TURNS), "--out",
-                               str(out_file)], factory)
-    # run_main passes factory.after_build; call through bench directly to observe the override too.
+    code, out, _ = run_main(["--live", "--variant", "no-ledger", "--out", str(out_file)], factory)
     [record] = _records(out_file)
     assert code == 0 and record["variant"] == "no-ledger" and out.splitlines()[1].startswith("no-ledger")
-    orch = type("O", (), {"enable_requirements_ledger": True})()
+    assert factory.only_build().enable_requirements_ledger is False
+
+
+def test_only_no_ledger_disables_an_enabled_ledger():
+    orch = SimpleNamespace(enable_requirements_ledger=True)
+    bench.apply_variant(orch, "default")
+    assert orch.enable_requirements_ledger is True
     bench.apply_variant(orch, "no-ledger")
     assert orch.enable_requirements_ledger is False
-    bench.apply_variant(orch := type("O", (), {"enable_requirements_ledger": True})(), "default")
-    assert orch.enable_requirements_ledger is True and seen == []
-
-
-def test_the_override_is_in_place_before_the_run(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
-    seen = []
-    factory = Scripted()
-
-    def observe(orchestrator):
-        seen.append(orchestrator.enable_requirements_ledger)
-        raise RuntimeError("stop before any model call")
-    bench.live_run("shelf", "anthropic", "m", 1, key=SECRET, max_usd=0.5, max_turns=7, timeout_seconds=90,
-                   client_factory=factory, after_build=observe, variant="no-ledger")
-    assert seen == [False]
 
 
 def test_unknown_variant_exits_2(monkeypatch):

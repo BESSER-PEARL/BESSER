@@ -9,6 +9,10 @@ addopts = "--import-mode=importlib"
 # A bare `pytest` collects only the suite, not examples/ or docs/.
 testpaths = ["tests"]
 markers = [
+    "unit: isolated model and value checks",
+    "integration: multiple components or generated artifacts",
+    "stress: deliberately large inputs or deep hierarchies",
+    "e2e: complete offline generation workflows",
     "slow: tests that take noticeably long (subprocess or large-ontology runs); deselect with -m 'not slow'",
     "live_network: opt-in live test allowed past the tests/spec_driven_agent network guard (non-loopback sockets)",
 ]

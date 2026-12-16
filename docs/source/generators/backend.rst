@@ -78,7 +78,7 @@ Recording them does not change the generated files. The web editor turns them in
 
 Generated API tests
 -------------------
-With ``tests=True`` (``--option tests=true`` on the command line; off by default) the generator also writes
+With ``tests=True`` (off by default) the generator also writes
 the tests of the API it generates, regenerated with the model like every other file:
 
    + ``tests/conftest.py``: a pytest fixture ``client``, a FastAPI ``TestClient`` on ``main_api.app``. It imports
@@ -178,7 +178,8 @@ This example showcases the usage of the Backend Generator with our :doc:`../exam
 
 Extending the Generated Backend
 -------------------------------
-Every generated file starts with a line that says so, and regenerating rewrites it. Hand-written code goes
+Regenerating rewrites every generated file; one written by ``regenerate()`` starts with a line that says it
+is generated. Hand-written code goes
 in ``extensions.py`` beside ``main_api.py`` (or in a module of that name anywhere on ``PYTHONPATH``). No
 generation writes that file, ``besser build`` and ``besser regenerate`` leave it alone, and ``main_api.py``
 loads it when it is there and calls two optional functions:

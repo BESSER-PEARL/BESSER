@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import datetime, timezone
 from itertools import chain, zip_longest
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Iterable, Optional
 
 from pydantic import ValidationError as PydanticValidationError
 
@@ -166,6 +166,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment import rep
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
+    ArchitectureEvent,
     BaseSseEvent,
     ChecklistEvent,
     ChecklistItem,
@@ -1707,6 +1708,8 @@ class SmartGenerationRunner:
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
+        # What was handed over when the architecture was planned (``_planned_architecture``); ``done`` repeats it.
+        self._handed_architecture: Optional[tuple[PlannedArchitecture, Optional[dict]]] = None
         self._t_blockers_found: Optional[int] = None
         self._t_stream_aborted: Optional[str] = None
         # Set once the run is packaged: what ``release_disk`` may clear.
@@ -2322,6 +2325,11 @@ class SmartGenerationRunner:
             """The agent's checklist, for the run card."""
             _put(ChecklistEvent(items=[ChecklistItem(**item) for item in items if isinstance(item.get("id"), int)]))
 
+        def on_architecture(record: dict) -> None:
+            """The plan is settled: hand it to the editor now, while the run goes on."""
+            plan, diagram = self._handed_architecture = self._planned_architecture(record)
+            _put(ArchitectureEvent(plan=plan.model_copy(update={"url": None}), diagram=diagram))
+
         def on_findings(attempt: int, issues: list, restored: bool = False) -> None:
             """One Phase 3 validation round, for the run card's findings and repairs."""
             # The done event's definition, so the last round and the run's blocker count agree.
@@ -2602,7 +2610,7 @@ class SmartGenerationRunner:
             # ISO strings so the push can re-validate it as a ProjectInput.
             source_project_export=self._source_project_export_dict(),
             previous_domain_model=self._previous_domain_model(),
-            **self._architecture_options(),
+            **self._architecture_options(on_architecture),
         )
         self._t_orchestrator = orchestrator
 
@@ -3278,8 +3286,9 @@ class SmartGenerationRunner:
                 # request export. None for generate/resume runs (and modify
                 # runs whose instruction implied no new domain entities).
                 entry.updated_project_export = outcome.updated_project_export
-                done_event.architecture, entry.planned_diagram = await self._runtime.run_blocking(
-                    self._planned_architecture, outcome.architecture)
+                done_event.architecture, entry.planned_diagram = (
+                    self._handed_architecture
+                    or await self._runtime.run_blocking(self._planned_architecture, outcome.architecture))
                 await self._runtime.registry.put(self.run_id, entry)
                 self._facts.archive_written = is_plain_file(
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
@@ -3887,7 +3896,9 @@ class SmartGenerationRunner:
         """The diagram an earlier run planned in the request's project, and its model; (None, None)
         without one. One that does not convert is left alone: the run plans a new diagram."""
         diagrams = self.request.project.diagrams.get("ComponentDiagram") or []
-        diagram = next((d for d in reversed(diagrams) if d.plannedBy and d.id and d.model.get("nodes")), None)
+        # A resume sent with the project as it is now may hold this run's own: that is no earlier plan.
+        diagram = next((d for d in reversed(diagrams) if d.plannedBy and d.plannedBy != self.public_run_id
+                        and d.id and d.model.get("nodes")), None)
         if diagram is None:
             return None, None
         try:
@@ -3897,15 +3908,16 @@ class SmartGenerationRunner:
                            self.run_id, exc_info=True)
             return None, None
 
-    def _architecture_options(self) -> dict[str, Any]:
+    def _architecture_options(self, on_architecture: Callable[[dict], None]) -> dict[str, Any]:
         """The orchestrator's architecture planning arguments; none when the option is off."""
         if not self.request.planArchitecture:
             return {}
         _, model = self._planned_diagram_in_project()
-        return {"plan_architecture": True, "architecture": plan_of(model) if model is not None else None}
+        return {"plan_architecture": True, "architecture": plan_of(model) if model is not None else None,
+                "on_architecture": on_architecture}
 
     def _planned_architecture(self, record: Optional[dict]) -> tuple[Optional[PlannedArchitecture], Optional[dict]]:
-        """What the done event says of the run's plan (``RunOutcome.architecture``), and the Component
+        """What the events say of the run's plan (``RunOutcome.architecture``), and the Component
         diagram to keep for the editor. Never raises: a plan that gives no valid diagram reads as failed."""
         if record is None:
             return None, None
@@ -3926,7 +3938,8 @@ class SmartGenerationRunner:
                                self.run_id, exc_info=True)
                 held, model = None, self._planned_component_json(plan, None)
             diagram, _findings = redact_data({
-                "id": held.id if held is not None else str(uuid.uuid4()),
+                # The same for a resumed run, whose editor may hold the diagram already.
+                "id": held.id if held is not None else str(uuid.uuid5(uuid.NAMESPACE_OID, self.public_run_id)),
                 "title": held.title if held is not None else DIAGRAM_TITLE,
                 "model": model, "plannedBy": self.public_run_id,
             }, self._secrets())

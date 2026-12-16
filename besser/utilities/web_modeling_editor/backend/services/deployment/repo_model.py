@@ -156,7 +156,27 @@ def in_editor_envelope(run_export: dict, editor_export: Optional[dict]) -> dict:
     editor_project = project_of(editor)
     project = {k: v for k, v in project_of(run_export).items() if k not in ("trace", *_EDITOR_PROJECT_SIDECARS)}
     project.update({k: editor_project[k] for k in _EDITOR_PROJECT_SIDECARS if k in editor_project})
+    _take_planned_diagrams(project, editor_project)
     return _with_project(editor, project) if isinstance(editor.get("project"), dict) else project
+
+
+def _take_planned_diagrams(project: dict, editor_project: dict) -> None:
+    """Give ``project`` the editor's Component diagrams when one was planned by a run (``plannedBy``).
+
+    The editor adds it during the run, so the run's export, which is the project as the run received
+    it, lacks that diagram and the user's edits to it. The run reads no other Component diagram.
+    """
+    ours, theirs = project.get("diagrams"), editor_project.get("diagrams")
+    if not isinstance(ours, dict) or not isinstance(theirs, dict):
+        return
+    # The editor leaves out a type with no content: the user deleted the only one.
+    components = theirs.get("ComponentDiagram") or []
+    if not any(isinstance(diagram, dict) and diagram.get("plannedBy")
+               for diagram in [*(ours.get("ComponentDiagram") or ()), *components]):
+        return
+    project["diagrams"] = {**ours, "ComponentDiagram": components}
+    index = (editor_project.get("currentDiagramIndices") or {}).get("ComponentDiagram", 0)
+    project["currentDiagramIndices"] = {**(project.get("currentDiagramIndices") or {}), "ComponentDiagram": index}
 
 
 async def read_project_file(github, owner: str, repo: str, path: str, ref: str) -> Optional[dict]:

@@ -107,7 +107,8 @@ The three phases
 **Optional: plan the architecture.**
    When the request sets ``planArchitecture`` (opt-in per project, off by
    default), the run plans the app's architecture before any code is written by
-   the LLM, and records it as a Component diagram. See
+   the LLM, and hands it to the editor at once as a Component diagram. The run
+   does not wait for an answer. See
    :ref:`spec-driven-planned-architecture`.
 
 **Phase 2 — LLM customization loop.**

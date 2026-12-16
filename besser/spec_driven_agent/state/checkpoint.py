@@ -117,6 +117,8 @@ class Checkpoint:
     # What the workspace held when the run started (``None``: an older
     # checkpoint). The run never deletes these as files the app wrote.
     files_at_start: list[str] | None = None
+    # The READMEs BESSER wrote (``scaffold_repair.besser_readmes``): another one is the agent's.
+    own_readmes: list[str] = field(default_factory=list)
     # The paths the model has seen (``ToolExecutor.evidence_snapshot``).
     write_evidence: dict = field(default_factory=dict)
     # The requirements ledger (``None``: not extracted). Phase 2 and Phase 3
@@ -162,6 +164,7 @@ class Checkpoint:
             "modify": self.modify,
             "generator_files": self.generator_files,
             "files_at_start": self.files_at_start,
+            "own_readmes": self.own_readmes,
             "write_evidence": self.write_evidence,
             "requirements": self.requirements,
             "routed_stack": self.routed_stack,
@@ -479,6 +482,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             files_at_start=(
                 [p for p in data["files_at_start"] if isinstance(p, str)]
                 if isinstance(data.get("files_at_start"), list) else None),
+            own_readmes=[r for r in data.get("own_readmes") or [] if isinstance(r, str)],
             write_evidence=data.get("write_evidence") if isinstance(data.get("write_evidence"), dict) else {},
             requirements=(
                 [r for r in data["requirements"] if isinstance(r, dict)]

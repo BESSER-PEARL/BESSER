@@ -3368,7 +3368,8 @@ class SmartGenerationRunner:
         try:
             frontend_repairs = ensure_frontend_scaffold(
                 result_path, app_name=self.request.project.name,
-                previous_app_name=self._t_outcome.seed_app_name if self._t_outcome else "")
+                previous_app_name=self._t_outcome.seed_app_name if self._t_outcome else "",
+                own_readmes=getattr(self._t_orchestrator, "own_readmes", None))
             if frontend_repairs:
                 logger.info(
                     "spec-driven run %s frontend scaffold repairs: %s",

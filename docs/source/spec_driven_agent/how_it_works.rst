@@ -636,7 +636,8 @@ comment line saying so: a later run rewrites that README to match its output (a
 modify run that adds a frontend gets the two-service README) and removes it when
 no shape fits any more. Its heading follows the project's name, unless it was
 edited after the previous run wrote it. A README without that line is the user's
-and is never touched. The *This run* section then points to the README.
+and is never touched. One the agent rewrites during a run is the agent's: if it kept the
+line, BESSER removes the line and leaves the rest, in that run and in later ones. The *This run* section then points to the README.
 
 Every ``BESSER_LLM_*`` switch named above is collected in
 :doc:`configuration`.

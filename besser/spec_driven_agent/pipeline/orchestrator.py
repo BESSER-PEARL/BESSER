@@ -84,6 +84,7 @@ from besser.spec_driven_agent.repair.scaffold_repair import (
     _IMPORT_TO_REQUIREMENT as _IMPORT_TO_REQUIREMENT,
     _ensure_requirements_txt,
     _is_dockerfile,
+    besser_readmes,
     _project_has_npm_lockfile,
     _strip_missing_lockfile_copy,
     ensure_frontend_scaffold,
@@ -996,6 +997,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
+        # The README BESSER wrote, at the start and since: another text is the agent's (packaging reads it too).
+        self.own_readmes: set[str] = besser_readmes(self.output_dir)
         # Files the app wrote in its test runs that this run deleted from the output.
         self._runtime_files = RuntimeFileRemoval()
         # Files the agent wrote that name the run folder's path; deleted from the output.
@@ -1322,6 +1325,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.executor.lock_generators(checkpoint.locked_generators)
         self._compaction_count = checkpoint.compaction_count
         self.tool_calls_log = list(checkpoint.tool_calls_log)
+        if any(call.get("tool") in _WRITE_TOOLS_ON_RECORD and call.get("success") and not call.get("rolled_back")
+               and str((call.get("input") or {}).get("path")).lower().startswith("readme")
+               for call in self.tool_calls_log):
+            self.own_readmes.clear()  # the one on disk may be the agent's: only the recorded ones are BESSER's
+        self.own_readmes.update(checkpoint.own_readmes)
         # Phase 3 keeps only what ``_model_contract_issues`` holds; the
         # checkpoint's list, restored next, replaces what this appends.
         self._collect_model_contract_issues()
@@ -3673,6 +3681,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 modify=self._modify_checkpoint_state(),
                 generator_files=sorted(self.executor._generator_files),
                 files_at_start=sorted(self._files_at_start),
+                own_readmes=sorted(self.own_readmes),
                 write_evidence=self.executor.evidence_snapshot(),
                 requirements=self._requirements,
                 architecture=self._architecture,
@@ -4320,7 +4329,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         project_name = (self._source_project_export or {}).get("name") or ""
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
             repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
-                                               previous_app_name=self._seed_app_name)
+                                               previous_app_name=self._seed_app_name,
+                                               own_readmes=self.own_readmes)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 

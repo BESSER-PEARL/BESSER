@@ -67,8 +67,8 @@ keywords:
   - Language modeling
   - Smart software
 license: MIT
-version: 8.2.1
-date-released: '2026-10-20'
+version: 9.0.0
+date-released: '2026-12-16'
 preferred-citation:
   type: conference-paper
   authors:

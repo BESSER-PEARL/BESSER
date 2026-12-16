@@ -635,7 +635,7 @@ resumed run.
        (id ``<public id>:R<n>``), each linked from the prompt.
    * - Judge's verdicts
      - One LLM call whose log records are the verdicts. A requirement found
-       implemented is linked to the cited line (or file) with ``AIEvidence`` resting
+       implemented is linked to each cited line (or file) with ``AIEvidence`` resting
        on its verdict and confidence 1, one partly implemented with confidence 0.5;
        the confidence's explanation is the verdict. A requirement found missing, or
        that no verdict settled, has no link: as for a model element, a requirement

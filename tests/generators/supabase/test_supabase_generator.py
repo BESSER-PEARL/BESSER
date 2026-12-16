@@ -240,3 +240,16 @@ def test_filename_is_migration_style(user_rooted_model, tmp_path):
     assert name.endswith("_userrooteddemo.sql")
     timestamp = name.split("_", 1)[0]
     assert timestamp.isdigit() and len(timestamp) == 14
+
+
+def test_max_length_becomes_varchar(tmp_path):
+    person = Class(name="Person", attributes={
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    })
+    out = tmp_path / "out"
+    out.mkdir()
+    SupabaseGenerator(model=DomainModel(name="People", types={person}), output_dir=str(out)).generate()
+    sql = _read_generated_sql(str(out))
+    assert '"name" VARCHAR(50) NOT NULL' in sql
+    assert '"bio" TEXT NOT NULL' in sql

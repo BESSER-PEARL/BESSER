@@ -63,6 +63,9 @@ What is Generated
   attribute named ``id`` is promoted instead). The input model is not modified.
   An abstract class becomes a ``@MappedSuperclass``
   instead, and generalizations are emitted as Java ``extends``.
+- **Maximum length**: a ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is
+  annotated ``@Column(name = "...", length = n)``, so Hibernate creates a ``VARCHAR(n)`` column. Without one the
+  column keeps JPA's default length of 255.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
   it are annotated ``@Enumerated(EnumType.STRING)``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —

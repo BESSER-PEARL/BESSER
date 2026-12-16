@@ -136,6 +136,9 @@ def _attribute_entry(attr) -> dict[str, Any]:
         entry["min_value"] = attr.min_value
     if attr.max_value is not None:
         entry["max_value"] = attr.max_value
+    # The attribute's optional maximum length (str only): the app must reject longer values.
+    if attr.max_length is not None:
+        entry["max_length"] = attr.max_length
     # Computed by the server; without this the agent sees an ordinary field.
     if getattr(attr, "is_derived", False):
         entry["is_derived"] = True

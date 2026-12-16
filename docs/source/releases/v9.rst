@@ -5,3 +5,4 @@ Version 9
    :maxdepth: 1
 
    v9/v9.0.0
+   v9/v9.1.0

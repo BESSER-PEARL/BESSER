@@ -178,6 +178,46 @@ def _apply_value_range(property_: Property, attr: dict[str, Any], class_name: st
         raise ConversionError(f"Invalid value range in class '{class_name}': {e}") from e
 
 
+def _parse_max_length(value: Any, class_name: str, attr_name: str) -> Optional[int]:
+    """Read the optional ``maxLength`` of a ClassAttribute.
+
+    ``None`` and an empty string mean no length. A whole number is kept, and a numeric
+    string (an older or hand-written save) is parsed. Anything else is a ConversionError.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    message = (
+        f"Invalid maxLength {value!r} for attribute '{attr_name}' in class '{class_name}': "
+        f"it must be a whole number of at least 1."
+    )
+    if isinstance(value, bool):
+        raise ConversionError(message)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    elif isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise ConversionError(message) from None
+    if not isinstance(value, int) or value < 1:
+        raise ConversionError(message)
+    return value
+
+
+def _apply_max_length(property_: Property, attr: dict[str, Any], class_name: str) -> None:
+    """Set the optional maximum length of an attribute from its ``maxLength``.
+
+    Raises:
+        ConversionError: when the length is not a whole number of at least 1, or the
+            attribute is not of type str.
+    """
+    max_length = _parse_max_length(attr.get("maxLength"), class_name, property_.name)
+    try:
+        property_.max_length = max_length
+    except ValueError as e:
+        raise ConversionError(f"Invalid maximum length in class '{class_name}': {e}") from e
+
+
 def _rows(data: dict, key: str, owner: str) -> list[dict]:
     """``data[key]`` as a list of row objects; ``ConversionError`` for any other shape."""
     rows = data.get(key)
@@ -413,6 +453,7 @@ def _process_classes(
                     id=attr.get("id"),
                 )
                 _apply_value_range(property_, attr, class_name)
+                _apply_max_length(property_, attr, class_name)
                 cls.add_attribute(property_)
 
         for method in _rows(data, "methods", class_name):

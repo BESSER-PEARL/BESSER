@@ -109,3 +109,69 @@ def test_oracle_stores_plain_strings_as_comparable_varchar2(tmpdir):
     assert "VARCHAR2(4000" in title
     assert "CLOB" not in ddl
     assert "CHECK (title != 'draft')" in ddl
+
+
+def _length_model() -> DomainModel:
+    author = Class(name="Author")
+    author.attributes = {
+        Property(name="code", type=StringType, is_id=True, max_length=20),
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    }
+    book = Class(name="Book")
+    book.attributes = {
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=13),
+        Property(name="title", type=StringType, max_length=100),
+        Property(name="label", type=StringType, is_external_id=True),
+    }
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    return DomainModel(name="Lengths", types={author, book}, associations={writes})
+
+
+def _import_length_model(tmpdir, module_name: str, dbms: str = "sqlite"):
+    output_dir = tmpdir.mkdir(module_name)
+    SQLAlchemyGenerator(model=_length_model(), output_dir=str(output_dir)).generate(dbms=dbms)
+    spec = importlib.util.spec_from_file_location(module_name, os.path.join(str(output_dir), "sql_alchemy.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_max_length_gives_a_bounded_string(tmpdir):
+    module = _import_length_model(tmpdir, "string_length_module")
+    tables = module.Base.metadata.tables
+    for column, length in ((tables["author"].c.name, 50), (tables["book"].c.title, 100)):
+        assert isinstance(column.type, String) and not isinstance(column.type, Text)
+        assert column.type.length == length
+    assert isinstance(tables["author"].c.bio.type, Text)
+
+    for dialect in (postgresql.dialect(), mysql.dialect()):
+        ddl = str(CreateTable(tables["book"]).compile(dialect=dialect))
+        assert "title VARCHAR(100) NOT NULL" in ddl
+
+
+def test_key_columns_use_their_own_length_or_255(tmpdir):
+    module = _import_length_model(tmpdir, "string_key_length_module")
+    tables = module.Base.metadata.tables
+    assert tables["author"].c.code.type.length == 20
+    assert tables["book"].c.isbn.type.length == 13
+    assert tables["book"].c.label.type.length == 255  # a key without a length keeps the default
+    # The foreign key that references the key keeps its length
+    assert tables["book"].c.author_id.type.length == 20
+
+
+def test_max_length_applies_on_oracle_too(tmpdir):
+    # The module is imported with sqlite (no Oracle driver needed); the column types do not depend on the DBMS.
+    module = _import_length_model(tmpdir, "string_length_oracle_module")
+    tables = module.Base.metadata.tables
+    ddl = str(CreateTable(tables["book"]).compile(dialect=oracle.dialect()))
+    title = next(line for line in ddl.splitlines() if line.strip().startswith("title "))
+    assert "VARCHAR2(100" in title
+    author = str(CreateTable(tables["author"]).compile(dialect=oracle.dialect()))
+    bio = next(line for line in author.splitlines() if line.strip().startswith("bio "))
+    assert "VARCHAR2(4000" in bio

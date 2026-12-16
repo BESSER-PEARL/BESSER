@@ -58,6 +58,11 @@ into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by defa
 are translated is described in :ref:`sql-ocl-check-constraints`. The value range of an ``int`` or ``float``
 attribute (``min_value`` / ``max_value``) becomes an inclusive ``CheckConstraint`` as well, under the same flag.
 
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is a ``String(n)`` column
+(``VARCHAR(n)``) on every database, Oracle included, instead of the unbounded ``Text`` type. A primary key,
+unique or foreign-key ``str`` column uses its own ``max_length`` when it has one, and ``String(255)`` otherwise;
+a foreign key keeps the length of the key it references.
+
 Both can also be given to the generator when you create it, which is how
 :doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
 

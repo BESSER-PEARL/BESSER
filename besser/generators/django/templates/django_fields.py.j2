@@ -2,9 +2,10 @@
 {%- if is_id %}, primary_key=True{% endif %}
 {%- if unique and not is_id %}, unique=True{% endif %}
 {%- endmacro -%}
-{%- macro get_field(attr_type, enumerations, is_id=False, unique=False) %}
+{#- max_length: the attribute's maximum length (str only); a str field without one keeps 255. #}
+{%- macro get_field(attr_type, enumerations, is_id=False, unique=False, max_length=none) %}
     {%- set opts = _opts(is_id, unique) %}
-    {%- if attr_type.name == "str" %} models.CharField(max_length=255{{ opts }})
+    {%- if attr_type.name == "str" %} models.CharField(max_length={{ max_length if max_length is not none else 255 }}{{ opts }})
     {%- elif attr_type.name == "int" %} models.IntegerField({% if is_id %}primary_key=True{% elif unique %}unique=True{% endif %})
     {%- elif attr_type.name == "float" %} models.FloatField({% if is_id %}primary_key=True{% elif unique %}unique=True{% endif %})
     {%- elif attr_type.name == "date" %} models.DateField({% if is_id %}primary_key=True{% elif unique %}unique=True{% endif %})

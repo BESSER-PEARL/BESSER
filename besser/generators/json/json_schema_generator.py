@@ -127,6 +127,8 @@ class JSONSchemaGenerator(GeneratorInterface):
 
             if prop_format is not None:
                 prop_def["format"] = prop_format
+            if attr.max_length is not None:
+                prop_def["maxLength"] = attr.max_length
 
             # Use the proper description format
             prop_def["description"] = self._get_property_description(attr, prop_type)
@@ -255,6 +257,8 @@ class JSONSchemaGenerator(GeneratorInterface):
                     prop_def = ref(attr.type.name)
                 else:
                     prop_def = {"type": self.TYPES.get(attr.type.name, attr.type.name)}
+                    if attr.max_length is not None:
+                        prop_def["maxLength"] = attr.max_length
                 if attr.multiplicity.max > 1:
                     prop_def = {"type": "array", "items": prop_def}
                 properties[attr.name] = prop_def

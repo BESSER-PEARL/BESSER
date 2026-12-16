@@ -88,6 +88,8 @@ def _attribute_kwargs(attr) -> str:
         kwargs += f", min_value={attr.min_value!r}"
     if attr.max_value is not None:
         kwargs += f", max_value={attr.max_value!r}"
+    if attr.max_length is not None:
+        kwargs += f", max_length={attr.max_length!r}"
     return kwargs
 
 

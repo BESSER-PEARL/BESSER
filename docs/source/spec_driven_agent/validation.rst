@@ -937,7 +937,14 @@ Findings are classified into three severities:
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI
        without regenerating keeps it; the run report lists it as not
-       checked), the
+       checked), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
+       opens in a build folder, that the delivery lacks: the run did not build
+       it, it is too large, or it is or may hold private data. The run
+       report lists it as not met and it stays an open item. Not a blocker:
+       the app may still work, and a repair round could not always build it;
+       that a requested file is missing is the
+       requirements judge's to block on, which is told the built files the
+       delivery holds), the
        model-derived acceptance matrix (with
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a

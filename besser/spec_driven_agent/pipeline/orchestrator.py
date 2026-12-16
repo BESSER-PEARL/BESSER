@@ -223,6 +223,7 @@ from besser.utilities.provenance import get_besser_version
 from besser.utilities.secret_redaction import redact_trace_text
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 # Preserve established imports while lower-level consumers use these leaves.
+from besser.spec_driven_agent.state.built_results import find_built_results, not_delivered_issues
 from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
@@ -4075,8 +4076,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             ledger = [issue for issue in ledger if _classify_issue(issue).severity == "blocker"]
 
         # An install changes findings without changing the revision.
-        def cache_key() -> tuple:
-            return self._workspace_revision(), tuple(ledger), self._install_state(), fixing
+        def cache_key() -> tuple:  # nor does building a file the app names
+            return (self._workspace_revision(), tuple(ledger), self._install_state(), fixing,
+                    tuple(not_delivered_issues(self.output_dir)))
 
         if self._app_validation_cache and self._app_validation_cache[0] == cache_key():
             return self._app_validation_cache[1]
@@ -4386,6 +4388,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "correct the project input and regenerate",
             ) for issue in self._assembly_issues
         ]
+        raw_issues.extend(not_delivered_issues(self.output_dir))
 
         for fpath in _python_files(self.output_dir):
             syntax_error = python_syntax_error(
@@ -7627,23 +7630,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # In the workspace at the start (seed, imported repo) and not written by this run.
         seeded = self._files_at_start - self._written_paths()
         try:
+            built = find_built_results(self.output_dir)
+            delivered = [os.path.join(self.output_dir, *rel.split("/")) for rel in built.delivered]
             for root, dirs, fnames in walk_plain(self.output_dir):
                 dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
-                for f in fnames:
-                    if f.startswith(".besser_") or is_excluded_output_file(f):
-                        continue
-                    full = os.path.join(root, f)
-                    rel = os.path.relpath(full, self.output_dir).replace("\\", "/")
-                    entry = {
-                        "path": rel,
-                        "size": os.path.getsize(full),
-                        "source": "generator" if rel in generator_files else "llm",
-                    }
-                    if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
-                        entry["llm_modified"] = True
-                    if rel in seeded:
-                        entry["seeded"] = True
-                    output_files.append(entry)
+                delivered += [os.path.join(root, f) for f in fnames
+                              if not f.startswith(".besser_") and not is_excluded_output_file(f)]
+            for full in delivered:
+                rel = os.path.relpath(full, self.output_dir).replace("\\", "/")
+                if rel in built.withheld:
+                    continue
+                entry = {
+                    "path": rel,
+                    "size": os.path.getsize(full),
+                    "source": "generator" if rel in generator_files else "llm",
+                }
+                if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
+                    entry["llm_modified"] = True
+                if rel in seeded:
+                    entry["seeded"] = True
+                output_files.append(entry)
         except Exception:
             pass
 

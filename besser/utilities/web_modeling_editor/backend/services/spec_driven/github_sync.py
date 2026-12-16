@@ -32,7 +32,9 @@ from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
 from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
+from besser.spec_driven_agent.pipeline.constants import DELIVERABLES_DIR
 from besser.spec_driven_agent.state import agent_trace
+from besser.spec_driven_agent.state.built_results import copy_results
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     PROVENANCE_FILENAME,
@@ -99,6 +101,7 @@ def _scrub_secret_env_files(workdir: str) -> list[str]:
     return list(scrub_secret_files(workdir).removed_files)
 
 
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 # Files a download carries that describe the download itself.
 _DOWNLOAD_ONLY_FILES = frozenset({DELIVERY_FILE, COMMIT_MESSAGE_FILE})
 # The run's own files the push never sends; the import and the seed skip build
@@ -186,6 +189,21 @@ async def _restore_tracked(github, owner: str, repo: str, commit_sha: Optional[s
     return left_out
 
 
+def _remove_too_large(workdir: str) -> dict[str, str]:
+    """Take the files GitHub refuses for their size out of the push: ``path -> warning``."""
+    warnings = {}
+    for folder, _dirs, names in os.walk(workdir):
+        for path in (os.path.join(folder, name) for name in names):
+            size = os.path.getsize(path)
+            if size > GITHUB_MAX_FILE_BYTES:
+                rel = os.path.relpath(path, workdir).replace(os.sep, "/")
+                os.remove(path)
+                logger.warning("spec-driven push-to-github: left out %s, %d bytes", rel, size)
+                warnings[rel] = (f"{rel} was not pushed: it is {size / 1024 ** 2:.0f} MB and GitHub refuses files "
+                                 f"over {GITHUB_MAX_FILE_BYTES // 1024 ** 2} MB. The run's download has it.")
+    return warnings
+
+
 def _push_writes(workdir: str):
     """Credit the lines the enclosed push step writes to ``besser_push``; a tree without a state keeps none."""
     return agent_trace.harness_writes(workdir, agent_trace.PUSH_CONTRIBUTOR, _EXCLUDED_OUTPUT_DIRS, create=False)
@@ -257,8 +275,12 @@ async def push_run_to_github(
             entry.temp_dir, workdir, [*_EXCLUDED_OUTPUT_DIRS, _RUN_INTERNAL_FILES],
             dirs_exist_ok=True,
         )
-        # The app's own .gitignore applies too; the run records copied below are BESSER's.
+        # The app's own .gitignore applies too, but not to the built files its code opens, which lie
+        # in an ignored folder; the run records copied below are BESSER's.
         gitignored = _gitignored_files(workdir)
+        withheld = copy_results(entry.temp_dir, workdir)
+        too_large = _remove_too_large(workdir)
+        deploy_warnings = list(too_large.values())
         for _internal in CARRIED_RUN_FILES:
             _src = os.path.join(entry.temp_dir, _internal)
             if is_plain_entry(_src) and os.path.isfile(_src):
@@ -323,7 +345,7 @@ async def push_run_to_github(
         # ---- 5b. Keep the app's deploy files current ----
         # Lines the push writes are BESSER's, not a person's at the next seed.
         with _push_writes(workdir):
-            deploy_warnings = (
+            deploy_warnings += (
                 [] if is_first_push
                 else await _refresh_deploy_files(github, owner, repo_name, target_branch, workdir)
             )
@@ -409,6 +431,8 @@ async def push_run_to_github(
             )
             logger.info("spec-driven push-to-github: left out %d file(s) the app's .gitignore excludes: %s",
                         len(left_out), left_out[:20])
+            deploy_warnings += [f"{rel} was not pushed: the app's .gitignore excludes it. The run's download has it."
+                                for rel in left_out if rel.startswith(f"{DELIVERABLES_DIR}/")]
         # What the push adds over the commit it starts from is credited to whoever pushes.
         effective_export = await repo_model.attribute_new_elements(
             github, owner, repo_name, effective_export, login=login, ref=base_sha, branch=target_branch,
@@ -427,7 +451,7 @@ async def push_run_to_github(
             # such a run can have deleted one; any other run adds and updates.
             preserve_existing_files=seed_sha is None,
             base_commit_sha=base_sha,
-            keep_path=lambda path: (_hidden_from_run(path, scrubbed)
+            keep_path=lambda path: (path in too_large or path in withheld or _hidden_from_run(path, scrubbed)
                                     or (held_files is not None and path not in held_files)),
             model_merge=repo_model.ModelMerge(effective_export) if effective_export else None,
             base_hashes={path: digest for path, digest in (held_files or {}).items() if digest},

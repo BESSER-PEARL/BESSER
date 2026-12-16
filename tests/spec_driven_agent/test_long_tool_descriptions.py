@@ -19,6 +19,7 @@ RUN_COMMAND_RULES = (
     "exit_code", "';'", "earlier one failed", "Destructive or exfiltrating", "refused",
     "15k", "full_output_path", "missing_command=true", "failed, not", "git is not installed",
     "not a git repository", "in the order given",
+    "dist/, build/ and target/ are not delivered", "to deliverables/",
 )
 TEST_API_RULES = (
     "isolated copy", "fresh SQLite", "20 requests", "within this call only", "{{n.path}}",

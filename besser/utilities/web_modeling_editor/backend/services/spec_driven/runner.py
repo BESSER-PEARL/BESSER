@@ -65,6 +65,7 @@ from besser.spec_driven_agent.providers.llm_client import (
 from besser.llm.catalog import load_model_catalog
 from besser.spec_driven_agent.pipeline.constants import (
     EXCLUDED_OUTPUT_NAMES,
+    BUILD_OUTPUT_DIRS,
     INSTALLED_AND_BUILT_DIRS,
     is_excluded_output_file as _is_excluded_output_file,
 )
@@ -125,6 +126,7 @@ from besser.spec_driven_agent.validation.user_wording import (
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    NOT_DELIVERED,
     RUNTIME_NOT_RUNNABLE,
     _classify_issue,
     is_completion_issue,
@@ -133,6 +135,7 @@ from besser.spec_driven_agent.validation.issues import (
     required_check_unverified,
     unresolved_defects,
 )
+from besser.spec_driven_agent.state.built_results import copy_results, find_built_results
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
     TRACE_MAX_STORED_CONTENT_BYTES,
@@ -300,14 +303,32 @@ def drop_installed_dependencies(workspace: str) -> None:
     """Remove what a finished run installed and built: those folders and its sandbox ``$HOME``.
 
     Hundreds of MB that nothing reads once the run is packaged: the download, a
-    push and a modify run's seed leave them out.
+    push and a modify run's seed leave them out, but for the files there the app
+    opens (``built_results``), which stay.
     """
     close_sessions_for(workspace)
     shutil.rmtree(sandbox_home(workspace), ignore_errors=True)
+    workspace = os.path.realpath(workspace)
+    results = {os.path.join(workspace, *rel.split("/")) for rel in find_built_results(workspace).delivered}
     for root, dirs, _files in walk_plain(workspace):
         for name in [d for d in dirs if d in INSTALLED_AND_BUILT_DIRS]:
             dirs.remove(name)
-            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            folder = os.path.join(root, name)
+            if name in BUILD_OUTPUT_DIRS and any(path.startswith(folder + os.sep) for path in results):
+                _remove_all_but(folder, results)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def _remove_all_but(folder: str, kept: set[str]) -> None:
+    """Delete everything under ``folder`` but the files ``kept`` and the folders they are in."""
+    for root, dirs, files in os.walk(folder, topdown=False):
+        for path in (os.path.join(root, name) for name in dirs + files):
+            with contextlib.suppress(OSError):
+                if os.path.isdir(path) and not os.path.islink(path):
+                    os.rmdir(path)  # refused while it holds a kept file
+                elif path not in kept:
+                    os.unlink(path)
 
 
 def _expire_run(path: str, age: float) -> bool:
@@ -410,12 +431,12 @@ _SKIPPED_CHECK_RE = re.compile(
 )
 
 # Validator prefixes from _classify_issue, split by which of the three states
-# they report. A modeled operation left as an HTTP 501 placeholder, or a planned
-# change whose deterministic check fails, is something the delivered code does
-# not implement; a task nothing confirmed is the opposite — unknown, not absent. Other
+# they report. A modeled operation left as an HTTP 501 placeholder, a planned
+# change whose deterministic check fails, or a built file the app names and the
+# download lacks, is something the delivered code does not implement; a task nothing confirmed is the opposite — unknown, not absent. Other
 # prefixes (ruff, frontend/data contract, create contract) describe code that
 # was built and is defective, which is a different question.
-_UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:")
+_UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:", NOT_DELIVERED)
 # The ``why`` of a requirement the check could not confirm, and of a workflow that failed. A workflow
 # is a test the agent wrote for its own code, not a rule the user stated: when it fails, the test or the
 # app may be wrong, so it is a result to look at, not a rule shipped unenforced.
@@ -591,12 +612,16 @@ _MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of mo
                         "serialise_failed": "the updated class diagram could not be written"}
 
 
+# The recipe's list of built files a README names and the download leaves out.
+BUILT_LEFT_OUT = "built_left_out"
 # Paths ``excluded_from_delivery`` lists; ``count`` has them all.
 _MAX_EXCLUDED_PATHS = 50
 
 
 def _excluded_from_delivery(result_path: str) -> dict:
-    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files."""
+    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files.
+    A build folder is listed although a file the app opens there is delivered."""
+    results = set(find_built_results(result_path).delivered)
     paths: list[str] = []
     for root, dirs, files in walk_plain(result_path):
         rel = os.path.relpath(root, result_path).replace(os.sep, "/")
@@ -604,7 +629,8 @@ def _excluded_from_delivery(result_path: str) -> dict:
         excluded = [d for d in dirs if not d.startswith(".besser_") and _is_excluded_output_file(d)]
         dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d != agent_trace.TRACE_DIRNAME]
         paths += [f"{prefix}{d}/" for d in sorted(excluded)]
-        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)]
+        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)
+                  and prefix + f not in results]
     return {"paths": paths[:_MAX_EXCLUDED_PATHS], "count": len(paths)}
 
 
@@ -1058,6 +1084,12 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         advisory.append(_item("check", "", f"The class diagram has {', '.join(gone[:_MAX_DRIFT_NAMES])}{more}, "
                                            "which the code does not have, so the delivered model and the code "
                                            "differ there"))
+
+    # 4c. A built file the README names: seen in the workspace, and no part of the delivery.
+    left_out = [path for path in recipe.get(BUILT_LEFT_OUT) or [] if isinstance(path, str)]
+    if left_out:
+        advisory.append(_item("check", "", f"Built during the run and not in the download: "
+                                           f"{', '.join(left_out[:_MAX_DRIFT_NAMES])}. Build it again to get it"))
 
     # 5. The requirements ledger can fail before producing a single verdict
     #    (extraction failed, verification budget exhausted). Its finding then
@@ -1522,6 +1554,7 @@ def _seed_workspace_from_base(base_dir: str, dest_dir: str) -> None:
     can replay the previous run's generator-file tags.
     """
     copytree_plain(base_dir, dest_dir, _EXCLUDED_OUTPUT_DIRS, dirs_exist_ok=True)
+    copy_results(base_dir, dest_dir)
     _strip_seed(dest_dir)
 
 
@@ -3421,6 +3454,10 @@ class SmartGenerationRunner:
             "redacted_files": list(scrub.redacted_files), "kinds": list(scrub.kinds),
         }
         recipe.update(runtime_files)
+        built = find_built_results(result_path)
+        recipe.pop(BUILT_LEFT_OUT, None)
+        if built.left_out:
+            recipe[BUILT_LEFT_OUT] = list(built.left_out)
 
         # Agent Trace record (.agent-trace/<run id>.json): who wrote each line
         # of the delivered files. Built after the scrub, so a redacted line
@@ -3535,8 +3572,12 @@ class SmartGenerationRunner:
                 if name.startswith(".besser_") or _is_excluded_output_file(name):
                     continue
                 path = os.path.join(root, name)
-                if path != provenance_path and is_plain_entry(path):
+                withheld = os.path.relpath(path, result_path).replace(os.sep, "/") in built.withheld
+                if path != provenance_path and is_plain_entry(path) and not withheld:
                     user_files.append(path)
+        # What the app opens in a folder left out above.
+        user_files += [path for rel in built.delivered
+                       if is_plain_file(path := os.path.join(result_path, *rel.split("/")), root=result_path)]
 
         if not user_files:
             # Distinct from an LLM upstream failure — the orchestrator

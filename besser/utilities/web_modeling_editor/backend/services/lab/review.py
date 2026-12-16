@@ -483,9 +483,10 @@ async def _head_moved(github: GitHubService, owner: str, name: str, branch: str,
         await asyncio.sleep(_UPDATE_BRANCH_POLL_SECONDS)
 
 
-def _upstream_ref(workspace: LabWorkspace, repo: str) -> str:
-    # Where LabWorkspace.refresh_bases puts the upstream base branch.
-    return f"refs/remotes/upstream/{workspace.base_repos[repo].base_branch}"
+def _upstream_ref(workspace: LabWorkspace, change: LabChange, repo: str) -> str:
+    # Where LabWorkspace.refresh_bases puts the branch the change started from.
+    branch = change.base_branches.get(repo, workspace.base_repos[repo].base_branch)
+    return f"refs/remotes/upstream/{branch}"
 
 
 def _local_head(workspace: LabWorkspace, change: LabChange, repo: str) -> str:
@@ -494,14 +495,14 @@ def _local_head(workspace: LabWorkspace, change: LabChange, repo: str) -> str:
 
 def _has_upstream_base(workspace: LabWorkspace, change: LabChange, repo: str) -> bool:
     """Whether the change's branch already holds the upstream base as last fetched."""
-    upstream = workspace.run_git(repo, "rev-parse", _upstream_ref(workspace, repo)).strip()
+    upstream = workspace.run_git(repo, "rev-parse", _upstream_ref(workspace, change, repo)).strip()
     return workspace.run_git(repo, "merge-base", "HEAD", upstream, change=change).strip() == upstream
 
 
 def _record_merged_base(workspace: LabWorkspace, change: LabChange, repo: str) -> None:
     """After GitHub's merge: fetch the bases and record the newest base commit the branch now holds."""
     workspace.refresh_bases()
-    merged = workspace.run_git(repo, "merge-base", "HEAD", _upstream_ref(workspace, repo), change=change).strip()
+    merged = workspace.run_git(repo, "merge-base", "HEAD", _upstream_ref(workspace, change, repo), change=change).strip()
     if repo in change.bases:
         change.bases[repo] = replace(change.bases[repo], sha=merged)
         workspace.save_change(change)

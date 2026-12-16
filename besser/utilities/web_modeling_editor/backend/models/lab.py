@@ -44,6 +44,7 @@ CHANGE_ID_PATTERN = r"^[0-9a-f]{12}$"
 
 # A pull request title is a commit subject; its body is free text GitHub caps at 65,536 characters.
 _MAX_PR_TITLE_CHARS = 200
+_MAX_BRANCH_CHARS = 250
 _MAX_PR_BODY_CHARS = 65_536
 # A change starts from a few issues (the plan fetches at most 3 references); more is not a real request.
 _MAX_ISSUES = 20
@@ -139,6 +140,14 @@ class LabPullRequestRequest(BaseModel):
     #: Issues of the change the pull requests close ("Closes"); the others are listed as related. Each must be
     #: one of the change's issues.
     closesIssues: list[LabIssueRef] = Field(default_factory=list, max_length=_MAX_ISSUES)
+
+
+class LabCreateChangeRequest(BaseModel):
+    """Body of ``POST /besser_api/lab/change``."""
+
+    #: A branch to start from instead of the base branches (one of ``GET /lab/branches``): the change starts from
+    #: it, and its pull requests go to it, in every repository that has it. Null: the base branches.
+    baseBranch: Optional[str] = Field(default=None, min_length=1, max_length=_MAX_BRANCH_CHARS)
 
 
 class LabChangeRequest(BaseModel):
@@ -396,6 +405,22 @@ class LabBase(ResponseModel):
     fork: bool
 
 
+class LabBranch(ResponseModel):
+    """A branch a change can start from."""
+
+    name: str
+    #: The repositories that have it; the change starts from the base branch in the others.
+    repos: list[LabRepoKey]
+    #: The branch BESSER Bootstrapped itself is developed on.
+    isLab: bool
+
+
+class LabBranchesResponse(ResponseModel):
+    """Response of ``GET /lab/branches``: the lab's own branch first, then the others by name."""
+
+    branches: list[LabBranch]
+
+
 class LabMeter(ResponseModel):
     """Spending against one monthly cap, in USD."""
 
@@ -501,6 +526,8 @@ class LabChangeSummary(ResponseModel):
     title: str
     kind: ChangeKind
     status: LabChangeStatus
+    #: The branch the user chose to start from; None for the repositories' base branches.
+    baseBranch: Optional[str] = None
     #: How a closed change ended; None while it is not closed.
     outcome: Optional[Literal["merged", "closed"]]
     owner: str

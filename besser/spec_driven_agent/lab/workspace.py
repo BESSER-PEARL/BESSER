@@ -17,7 +17,8 @@ with explicit ``GIT_DIR`` and ``GIT_WORK_TREE``, and a worktree's git directory 
 from the git root (the ``worktrees/*/gitdir`` entry naming the tree), never from the
 ``.git`` file in the tree, which that code can rewrite. A change is a draft (state only;
 it works in ``<root>/base``) until :meth:`LabWorkspace.open_change` gives it a branch and a
-worktree in every repository. Writes to the shared refs of a git directory (worktrees,
+worktree in every repository. A draft that starts from another branch than the base has its
+worktrees from the beginning, detached at that branch. Writes to the shared refs of a git directory (worktrees,
 branches, fetch, base update) take that repository's lock, in ``REPO_ORDER``.
 
 Git always runs through an argv list with the scrubbed child environment. Paths are read
@@ -94,6 +95,9 @@ _UPSTREAM_RE = re.compile(r"^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)@([A-Za-z0-9._/-]+
 
 # Where refresh_bases puts each upstream base branch; base_status counts against it.
 _UPSTREAM_REFS = "refs/remotes/upstream/"
+
+# How long listing the branches of one repository may take: a user waits for it.
+_LIST_BRANCHES_TIMEOUT_SECONDS = 30
 
 # Where a pushed lab branch is recorded: open_change counts it as taken after the change is dropped.
 _PUSHED_REFS = "refs/remotes/github/"
@@ -286,7 +290,7 @@ class LabWorkspace:
 
     def _merge_base(self, spec: RepoSpec) -> str:
         """Where the change's branch left the upstream base (moved by a base merge)."""
-        return self._git(spec, "merge-base", "HEAD", _UPSTREAM_REFS + spec.base_branch).strip()
+        return self._git(spec, "merge-base", "HEAD", _upstream_ref(spec.base_branch)).strip()
 
     def _is_ancestor(self, spec: RepoSpec, ancestor: str, descendant: str) -> bool:
         return self._run(spec, ["merge-base", "--is-ancestor", ancestor, descendant]).returncode == 0
@@ -408,30 +412,32 @@ class LabWorkspace:
                                         keys.index(spec.key)))
 
     def change_root(self, change: LabChange) -> str:
-        """``<root>/changes/<id>``, the folder of the change's trees; ``<root>/base`` for a draft."""
-        if change.status == "draft":
+        """``<root>/changes/<id>``, the folder of the change's trees; ``<root>/base`` for a draft without any."""
+        if _without_trees(change):
             return self._base_root()
         return self._trees_root(change.id)
 
     def change_repos(self, change: LabChange) -> dict[str, RepoSpec]:
-        """The change's trees and their worktree git directories; the base clones for a draft."""
-        if change.status == "draft":
+        """The change's trees and their worktree git directories; the base clones for a draft without trees."""
+        if _without_trees(change):
             return dict(self.base_repos)
-        return {key: self._spec(key, change) for key in self._keys() if key in change.branches}
+        return {key: self._spec(key, change) for key in self._keys()
+                if change.status == "draft" or key in change.branches}
 
     def _spec(self, repo: str, change: Optional[LabChange] = None) -> RepoSpec:
         try:
             base = self.base_repos[repo]
         except KeyError:
             raise LabWorkspaceError(f"unknown repository {repo!r}") from None
-        if change is None or change.status == "draft":
+        if change is None or _without_trees(change):
             return base
         if change.status == "closed":
             raise LabWorkspaceError(f"change {change.id} is closed: its trees and branches were removed")
-        if repo not in change.branches:
+        if change.status != "draft" and repo not in change.branches:
             raise LabWorkspaceError(f"change {change.id} has no branch in {repo}")
         tree = self._tree(self._trees_root(change.id), base)
-        return replace(base, path=tree, git_dir=self._worktree_git_dir(base, tree))
+        return replace(base, path=tree, git_dir=self._worktree_git_dir(base, tree),
+                       base_branch=change.base_branches.get(repo, base.base_branch))
 
     def _worktree_git_dir(self, base: RepoSpec, tree: str) -> str:
         """The git directory of the worktree at ``tree``, from the git root's ``worktrees/*/gitdir`` entries."""
@@ -527,18 +533,48 @@ class LabWorkspace:
 
     # -- change lifecycle --------------------------------------------------------------------------
 
-    def create_draft(self, *, owner: str) -> LabChange:
-        """A new change with state only: no branch, its plan step reads the base clones."""
+    def create_draft(self, *, owner: str, base_branches: Optional[Mapping[str, str]] = None) -> LabChange:
+        """A new change without a branch. Its plan step reads the base clones, or with ``base_branches``
+        (repository -> a branch of it on GitHub) worktrees of its own, detached at those branches."""
         now = time.time()
-        change = LabChange(id=uuid.uuid4().hex[:12], slug="", title="", owner=owner, status="draft", created_at=now)
+        chosen = {key: name for key, name in (base_branches or {}).items()
+                  if name != self._spec(key).base_branch}
+        change = LabChange(id=uuid.uuid4().hex[:12], slug="", title="", owner=owner, status="draft", created_at=now,
+                           base_branches=chosen)
+        if chosen:
+            self._add_detached_trees(change)
         self.save_change(change)
         return change
+
+    def _add_detached_trees(self, change: LabChange) -> None:
+        """A worktree per repository at the tip of the branch the change starts from, fetched now; none is left on
+        a failure."""
+        for spec in self._creation_order():
+            self._fetch_upstream(spec, self._base_branch(change, spec))
+        trees_root = self._trees_root(change.id)
+        with self._all_repo_locks():
+            try:
+                for spec in self._creation_order():
+                    sha = self._rev(spec, _upstream_ref(self._base_branch(change, spec)))
+                    self._git(spec, "worktree", "add", "-q", "--detach", self._tree(trees_root, spec), sha)
+            except (LabWorkspaceError, OSError):
+                try:
+                    self._remove_worktrees(trees_root, [(spec, "") for spec in self._creation_order()])
+                except (LabWorkspaceError, OSError):
+                    logger.warning("BESSER Lab: the trees of draft %s could not all be removed", change.id,
+                                   exc_info=True)
+                raise
+
+    @staticmethod
+    def _base_branch(change: LabChange, spec: RepoSpec) -> str:
+        """The branch of ``spec``'s repository the change starts from and its pull request goes to."""
+        return change.base_branches.get(spec.key, spec.base_branch)
 
     def open_change(self, change: LabChange, *, title: str, kind: ChangeKind) -> LabChange:
         """Give a draft its branch ``lab/<owner>/<slug>`` and a worktree in every repository; returns it open.
 
-        The bases are refreshed first, and each branch starts from its base tip, recorded in
-        ``bases``. The slug is unique against every local branch, upstream's and those the lab
+        The bases are refreshed first, and each branch starts from the tip of the branch the change
+        starts from, recorded in ``bases``. A draft with trees keeps them and gets its branches there. The slug is unique against every local branch, upstream's and those the lab
         pushed (``record_pushed``). A failure part way removes the worktrees and branches made
         and leaves the draft as it was.
         """
@@ -547,6 +583,7 @@ class LabWorkspace:
         self.refresh_bases()
         trees_root = self._trees_root(change.id)
         made: list[tuple[RepoSpec, str]] = []
+        has_trees = not _without_trees(change)
         with self._all_repo_locks():
             taken = self._branch_names()
             prefix = f"{LAB_BRANCH_PREFIX}{_slug(change.owner, 'user')}/"
@@ -559,22 +596,36 @@ class LabWorkspace:
             try:
                 bases = {}
                 for spec in self._creation_order():
-                    sha = self._rev(spec, _base_ref(spec))
+                    base_branch = self._base_branch(change, spec)
+                    sha = self._rev(spec, _upstream_ref(base_branch))
                     made.append((spec, branch))  # before the add: a failing add can leave its branch behind
-                    self._git(spec, "worktree", "add", "-q", "-b", branch, self._tree(trees_root, spec), sha)
-                    bases[spec.key] = RepoBase(f"{spec.github_owner}/{spec.github_name}", spec.base_branch, sha)
+                    if has_trees:
+                        self._git(self._spec(spec.key, change), "checkout", "-q", "-b", branch, sha)
+                    else:
+                        self._git(spec, "worktree", "add", "-q", "-b", branch, self._tree(trees_root, spec), sha)
+                    bases[spec.key] = RepoBase(f"{spec.github_owner}/{spec.github_name}", base_branch, sha)
                 opened = replace(change, slug=slug, title=title, kind=kind, status="open",
                                  branches={key: branch for key in self._keys()},
                                  bases={key: bases[key] for key in self._keys()})
                 self.save_change(opened)
             except (LabWorkspaceError, OSError):
                 try:
-                    self._remove_worktrees(trees_root, made)
+                    if has_trees:
+                        self._back_to_detached(change, made)
+                    else:
+                        self._remove_worktrees(trees_root, made)
                 except (LabWorkspaceError, OSError):
                     logger.warning("BESSER Lab: change %s could not be opened and what it made could not all be "
                                    "removed", change.id, exc_info=True)
                 raise
         return opened
+
+    def _back_to_detached(self, change: LabChange, made: Sequence[tuple[RepoSpec, str]]) -> None:
+        """Take the branches of ``made`` away again from a draft's trees, which stay."""
+        for spec, branch in made:
+            self._git(self._spec(spec.key, change), "checkout", "-q", "--detach")
+            if self._has_ref(spec, f"refs/heads/{branch}"):
+                self._git(spec, "branch", "-q", "-D", branch)
 
     def repo_changes(self, change: LabChange) -> list[RepoChange]:
         """Committed and uncommitted changes of every repository against its merge-base with the base branch.
@@ -677,7 +728,7 @@ class LabWorkspace:
         if self._changed_files(spec, "HEAD", renames=False):
             raise LabWorkspaceError(f"{repo}: the change has uncommitted work; commit it before merging "
                                     f"{spec.base_branch} in")
-        upstream = self._rev(spec, _UPSTREAM_REFS + spec.base_branch)
+        upstream = self._rev(spec, _upstream_ref(spec.base_branch))
         merged = self._run(spec, ["merge", "-q", "--no-ff", "--no-edit", "-m",
                                   f"Merge {spec.base_branch} into {change.branches[repo]}", upstream],
                            config=_identity(change.owner))
@@ -752,7 +803,7 @@ class LabWorkspace:
                 continue
             spec = self._spec(key, change)
             pushed = _PUSHED_REFS + change.branches[key]
-            known = [_UPSTREAM_REFS + spec.base_branch, *([pushed] if self._has_ref(spec, pushed) else [])]
+            known = [_upstream_ref(spec.base_branch), *([pushed] if self._has_ref(spec, pushed) else [])]
             ahead = int(self._git(spec, "rev-list", "--count", "HEAD", "--not", *known).strip())
             if ahead or self._has_ref(spec, "MERGE_HEAD") or self._changed_files(spec, "HEAD", renames=False):
                 found.append(key)
@@ -794,7 +845,7 @@ class LabWorkspace:
         if common == theirs:
             self.record_pushed(repo, branch, theirs)
             return
-        if self._is_ancestor(spec, common, _base_ref(spec)):
+        if self._is_ancestor(spec, common, _upstream_ref(spec.base_branch)):
             raise LabWorkspaceError(f"{repo}: the branch {branch} on GitHub holds commits that are not part of this "
                                     "change (an earlier change of the same name left it); delete it on GitHub")
         merged = self._run(spec, ["merge", "-q", "--no-edit", theirs], config=_identity(change.owner))
@@ -837,7 +888,8 @@ class LabWorkspace:
         """
         trees_root = self._trees_root(change.id)
         with self._all_repo_locks():
-            made = [(spec, change.branches[spec.key]) for spec in self._creation_order() if spec.key in change.branches]
+            made = [(spec, change.branches.get(spec.key, "")) for spec in self._creation_order()
+                    if spec.key in change.branches or (change.status == "draft" and change.base_branches)]
             self._remove_worktrees(trees_root, made)
         home = sandbox_home(trees_root)
         if os.path.lexists(home):
@@ -848,7 +900,7 @@ class LabWorkspace:
                                exc)
 
     def _remove_worktrees(self, trees_root: str, made: Sequence[tuple[RepoSpec, str]]) -> None:
-        """Remove the worktrees under ``trees_root`` of ``made`` (in creation order) and their branches.
+        """Remove the worktrees under ``trees_root`` of ``made`` (in creation order) and their branches ("": none).
 
         Children go first. The caller holds the repository locks. A tree already gone only has
         its stale entry pruned.
@@ -862,7 +914,7 @@ class LabWorkspace:
             else:
                 self._git(spec, "worktree", "remove", "--force", tree)
             self._git(spec, "worktree", "prune")
-            if self._has_ref(spec, f"refs/heads/{branch}"):
+            if branch and self._has_ref(spec, f"refs/heads/{branch}"):
                 self._git(spec, "branch", "-q", "-D", branch)
         if os.path.isdir(trees_root):
             shutil.rmtree(trees_root)
@@ -872,21 +924,40 @@ class LabWorkspace:
     def refresh_bases(self) -> dict[str, RepoBase]:
         """Fetch each base branch from upstream, fast-forward the base clone to it and prune stale worktrees.
 
+        Also fetches the other branches that drafts and open changes started from. One that can no longer be
+        fetched (deleted on GitHub once merged) keeps its last commit, with a warning logged.
         Returns where each base now is. Open changes never move: their branches are their own.
         """
+        chosen = sorted({item for change in self.changes() for item in change.base_branches.items()})
         bases = {}
         for key in self._keys():
             spec = self.base_repos[key]
-            upstream_ref = _UPSTREAM_REFS + spec.base_branch
+            self._fetch_upstream(spec, spec.base_branch)
+            for branch in (name for repo, name in chosen if repo == key):
+                try:
+                    self._fetch_upstream(spec, branch)
+                except LabWorkspaceError as exc:
+                    logger.warning("BESSER Lab: the branch %s of %s was not fetched: %s", branch, key, exc)
             with self.repo_lock(key):
-                self._git(spec, "fetch", "-q", "--no-tags", upstream_url(spec),
-                          f"+refs/heads/{spec.base_branch}:{upstream_ref}",
-                          config=_ANONYMOUS, timeout=_FETCH_TIMEOUT_SECONDS)
-                self._git(spec, "merge", "-q", "--ff-only", upstream_ref)
+                self._git(spec, "merge", "-q", "--ff-only", _upstream_ref(spec.base_branch))
                 self._git(spec, "worktree", "prune")
                 bases[key] = RepoBase(f"{spec.github_owner}/{spec.github_name}", spec.base_branch,
                                       self._rev(spec, _base_ref(spec)))
         return bases
+
+    def _fetch_upstream(self, spec: RepoSpec, branch: str) -> None:
+        with self.repo_lock(spec.key):
+            self._git(spec, "fetch", "-q", "--no-tags", upstream_url(spec),
+                      f"+refs/heads/{branch}:{_upstream_ref(branch)}",
+                      config=_ANONYMOUS, timeout=_FETCH_TIMEOUT_SECONDS)
+
+    def upstream_branches(self, repo: str) -> list[str]:
+        """The names of ``repo``'s branches on GitHub now, sorted."""
+        spec = self._spec(repo)
+        listed = self._git(spec, "ls-remote", "--heads", upstream_url(spec), config=_ANONYMOUS,
+                           timeout=_LIST_BRANCHES_TIMEOUT_SECONDS)
+        refs = (line.split("\t", 1)[1] for line in listed.splitlines() if "\t" in line)
+        return sorted(ref[len("refs/heads/"):] for ref in refs)
 
     def base_status(self, change: LabChange) -> dict[str, int]:
         """Repository -> commits its upstream base gained since the change started (as of the last refresh)."""
@@ -900,6 +971,15 @@ class LabWorkspace:
 
 def _base_ref(spec: RepoSpec) -> str:
     return f"refs/heads/{spec.base_branch}"
+
+
+def _upstream_ref(branch: str) -> str:
+    return _UPSTREAM_REFS + branch
+
+
+def _without_trees(change: LabChange) -> bool:
+    """A draft that starts from the base branches: it reads the base clones."""
+    return change.status == "draft" and not change.base_branches
 
 
 def _check_id(change_id: str) -> None:

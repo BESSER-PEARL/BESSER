@@ -383,17 +383,26 @@ def _with_full_claude_md(repo_map_text: str, claude_md: str) -> str:
     return "\n\n".join([header, "#### CLAUDE.md (full text at the base commit)\n" + claude_md.strip(), *rest])
 
 
+def _on_branch(repo_map_text: str, base_branch: str, branch: Optional[str]) -> str:
+    """The map naming ``branch``: maps are cached by commit, under the repository's base branch."""
+    if branch is None:
+        return repo_map_text
+    return (repo_map_text.replace(f"@{base_branch}, base ", f"@{branch}, base ", 1)
+            .replace(f"#### Recent commits on {base_branch}\n", f"#### Recent commits on {branch}\n", 1))
+
+
 def _with_note(repo_map_text: str, note: str) -> str:
     header, _, rest = repo_map_text.partition("\n\n")
     return f"{header}\n{note}\n\n{rest}"
 
 
 def orientation(workspace: LabWorkspace, *, inline: Sequence[str], indexed: Sequence[str],
-                base_shas: Mapping[str, str]) -> str:
+                base_shas: Mapping[str, str], base_branches: Optional[Mapping[str, str]] = None) -> str:
     """The orientation for a step's first message: per repository its ``CLAUDE.md`` and its map.
 
     ``inline`` repositories get their full ``CLAUDE.md``, ``indexed`` ones its section index
-    (a repository in both is inlined); ``base_shas`` names the base commit of each. Over
+    (a repository in both is inlined); ``base_shas`` names the base commit of each, ``base_branches`` the
+    branch it is on where that is not the repository's base branch. Over
     :data:`ORIENTATION_MAX_CHARS`, the last inlined ``CLAUDE.md`` falls back to its index, with a
     note saying so, until it fits; what is still over is cut. Raises ``ValueError`` when a
     repository has no base commit.
@@ -402,7 +411,8 @@ def orientation(workspace: LabWorkspace, *, inline: Sequence[str], indexed: Sequ
     missing = [repo for repo in order if repo not in base_shas]
     if missing:
         raise ValueError(f"no base commit given for {', '.join(missing)}")
-    maps = {repo: repo_map(workspace, repo, base_shas[repo]) for repo in order}
+    maps = {repo: _on_branch(repo_map(workspace, repo, base_shas[repo]), workspace.base_repos[repo].base_branch,
+                             (base_branches or {}).get(repo)) for repo in order}
     full: dict[str, str] = {}
     for repo in dict.fromkeys(inline):
         sha = _resolve(workspace, repo, base_shas[repo])

@@ -29,7 +29,6 @@ from besser.spec_driven_agent.lab.github_tools import (
     parse_issue_refs,
 )
 from besser.spec_driven_agent.lab.tooling import LabToolExecutor
-from tests.spec_driven_agent.lab.conftest import git, write
 
 
 def _spec(key: str, owner: str = "BESSER-PEARL", name: str = "") -> RepoSpec:
@@ -377,18 +376,15 @@ def test_git_history_runs_git_with_the_safe_flags():
     assert repo == "besser"
     assert args[:4] == ["-c", "log.showSignature=false", "--literal-pathspecs", "log"]
     assert {"--no-color", "--no-ext-diff", "--no-textconv", "--max-count=20"} <= set(args)
-    assert args[-3:] == ["refs/heads/develop", "--", "docs/source"]
+    assert args[-3:] == ["refs/remotes/upstream/develop", "--", "docs/source"]
     tool.handler({"repo": "besser", "sha": "abc1234"})
     assert run_git.calls[1][1:5] == ("-c", "log.showSignature=false", "--literal-pathspecs", "show")
     assert {"--no-ext-diff", "--no-textconv"} <= set(run_git.calls[1])
 
 
 def test_git_history_reads_a_real_base_clone(lab_workspace, lab_layout):
-    base = lab_layout.base_path(REPO_BESSER)
-    write(f"{base}/docs/a.md", "a\n")
-    git(base, "add", "docs/a.md")
-    git(base, "commit", "-q", "-m", "docs: add a")
-    sha = git(base, "rev-parse", "HEAD").strip()
+    sha = lab_layout.push_upstream(REPO_BESSER, "docs/a.md", "a\n", message="docs: add a").strip()
+    lab_workspace.refresh_bases()
     tool = git_history_tool(lab_workspace.run_git, lab_workspace.base_repos)
     log = tool.handler({"repo": "besser", "path": "docs", "limit": 5})
     assert log.splitlines()[0].startswith(sha[:7]) and log.splitlines()[0].endswith(": docs: add a")

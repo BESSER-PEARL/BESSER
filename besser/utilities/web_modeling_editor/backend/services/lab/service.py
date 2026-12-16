@@ -32,7 +32,9 @@ import besser
 from besser.llm.catalog import load_model_catalog
 from besser.spec_driven_agent.execution.sandbox import SANDBOX_POLICY_ENV, sandbox_supported_platform
 from besser.spec_driven_agent.lab.contracts import (
+    LAB_BRANCH_PREFIX,
     LAB_CACHE_DIRNAME,
+    LAB_OWN_BRANCH,
     REPO_BESSER,
     REPO_FRONTEND,
     REPO_MODELING_AGENT,
@@ -58,6 +60,8 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     LabAuditEntry,
     LabAuditResponse,
     LabBase,
+    LabBranch,
+    LabBranchesResponse,
     LabChangeCost,
     LabChangeDetail,
     LabChangesResponse,
@@ -453,16 +457,48 @@ class LabService:
 
     # -- Change actions ------------------------------------------------------------------------------------------
 
-    def create_change(self, user: LabUser) -> LabChangeDetail:
-        """A new draft owned by ``user``.
+    def branches(self) -> LabBranchesResponse:
+        """The branches a change can start from, as GitHub has them now: not the base branches (the default) nor
+        the branches of the lab's own changes.
 
         Raises:
-            LabRefusal: ``user_cap`` or ``instance_cap`` when no run could start this month.
+            LabRefusal: ``state`` when GitHub cannot be read.
         """
+        repos_of: dict[str, list[str]] = {}
+        for repo in [key for key in REPO_ORDER if key in self.workspace.base_repos]:
+            try:
+                names = self.workspace.upstream_branches(repo)
+            except LabWorkspaceError as exc:
+                raise LabRefusal("state", f"The branches could not be read from GitHub: {exc}") from None
+            for name in names:
+                if name != self.workspace.base_repos[repo].base_branch and not name.startswith(LAB_BRANCH_PREFIX):
+                    repos_of.setdefault(name, []).append(repo)
+        return LabBranchesResponse(branches=[
+            LabBranch(name=name, repos=repos_of[name], isLab=name == LAB_OWN_BRANCH)
+            for name in sorted(repos_of, key=lambda name: (name != LAB_OWN_BRANCH, name.lower()))])
+
+    def create_change(self, user: LabUser, base_branch: Optional[str] = None) -> LabChangeDetail:
+        """A new draft owned by ``user``, starting from ``base_branch`` in every repository that has it.
+
+        Raises:
+            LabRefusal: ``user_cap`` or ``instance_cap`` when no run could start this month; ``state`` when no
+                repository has ``base_branch`` or its code cannot be fetched.
+        """
+        chosen: dict[str, str] = {}
+        if base_branch is not None:
+            branch = next((branch for branch in self.branches().branches if branch.name == base_branch), None)
+            if branch is None:
+                raise LabRefusal("state", f"There is no branch {base_branch} to start from on GitHub any more. "
+                                          "Choose another one.")
+            chosen = {repo: base_branch for repo in branch.repos}
         # A trial reservation, given back at once: the caps' one rule and wording.
         self.budget.settle(user.login, self.budget.reserve(user.login), 0.0)
-        change = self.workspace.create_draft(owner=user.login)
-        self._audit(user.login, "change_created", change_id=change.id)
+        try:
+            change = self.workspace.create_draft(owner=user.login, base_branches=chosen)
+        except LabWorkspaceError as exc:
+            raise LabRefusal("state", f"The change could not be started: {exc}") from None
+        self._audit(user.login, "change_created", change_id=change.id,
+                    detail=f"from {base_branch}" if base_branch else "")
         return self.change_detail(change.id)
 
     def drop(self, user: LabUser, change_id: str) -> LabChangesResponse:
@@ -908,7 +944,7 @@ class LabService:
         closed = change.status == "closed"
         return LabChangeSummary(
             changeId=change.id, title=change.title, kind=change.kind, status=change.status,
-            outcome=change.outcome if closed and change.outcome else None, owner=change.owner,
+            baseBranch=next(iter(change.base_branches.values()), None), outcome=change.outcome if closed and change.outcome else None, owner=change.owner,
             phase=self._phase(change, run, records), repos=[repo.repo for repo in repo_changes], behind=behind,
             run=run, pullRequests=self._pull_requests(change), cost=_cost(records),
             requestedBy=self._requested_by(change.id, records), createdAt=change.created_at,

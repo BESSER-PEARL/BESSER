@@ -1,6 +1,7 @@
 """The lab agent's prompts, the ``submit_plan`` tool and the outcome text."""
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -666,3 +667,24 @@ def test_short_notes_are_carried_as_they_are():
              "## Build request by jordi\nBuild it.\n\n## Build result (completed)\nDone.\n")
     assert recent_notes(notes) == notes.strip()
     assert recent_notes("## Request 1\nFree text without entries.") == "## Request 1\nFree text without entries."
+
+
+def test_the_lab_is_described_only_when_the_trees_hold_it(repos):
+    without = build_system_prompt(mode="plan", repos=repos)
+    assert "## BESSER Bootstrapped itself" not in without
+
+    os.makedirs(os.path.join(repos[REPO_BESSER].path, "besser", "spec_driven_agent", "lab"))
+    for mode in ("plan", "build"):
+        prompt = build_system_prompt(mode=mode, repos=repos)
+        assert "## BESSER Bootstrapped itself" in prompt
+        assert "never try to reach, restart or reconfigure it" in prompt
+
+
+def test_every_place_the_lab_section_names_exists():
+    root = Path(__file__).resolve().parents[3]
+    backend = root / "besser/utilities/web_modeling_editor/backend"
+    for path in (root / "besser/spec_driven_agent/lab", backend / "services/lab", backend / "routers/lab_router.py",
+                 backend / "models/lab.py", backend / "settings.py", root / "tests/spec_driven_agent/lab",
+                 root / "tests/utilities/web_modeling_editor/backend/lab",
+                 root / "docs/source/spec_driven_agent/lab.rst"):
+        assert path.exists(), path

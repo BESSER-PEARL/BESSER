@@ -24,7 +24,7 @@ from besser.spec_driven_agent.lab.github_tools import GitHubReadError
 from fastapi import FastAPI
 
 import besser
-from besser.spec_driven_agent.lab.contracts import ChangeKind
+from besser.spec_driven_agent.lab.contracts import LAB_OWN_BRANCH, REPO_BESSER, REPO_FRONTEND, ChangeKind
 from besser.spec_driven_agent.lab.workspace import LabWorkspace
 from besser.utilities.web_modeling_editor.backend import backend
 from besser.utilities.web_modeling_editor.backend.backend import app
@@ -38,6 +38,7 @@ from besser.utilities.web_modeling_editor.backend.services.lab.pull_requests imp
     PullRequestSignInError,
 )
 from tests.spec_driven_agent.lab.conftest import (  # noqa: F401
+    git,
     ScriptedClient,
     end_turn,
     lab_layout,
@@ -629,3 +630,28 @@ def test_settings_and_audit(client, lab):
     audit = client.get("/besser_api/lab/audit", headers=session("ana")).json()
     assert [entry["action"] for entry in audit["entries"]] == ["change_created"]
     assert client.get("/besser_api/lab/audit", params={"month": "2026-13"}, headers=session("ana")).status_code == 422
+
+
+def test_a_change_starts_from_a_branch_the_list_offers(client, lab, lab_layout):  # noqa: F811
+    for repo, names in ((REPO_BESSER, ("feature/x", LAB_OWN_BRANCH, "lab/ana/old")), (REPO_FRONTEND, ("feature/x",))):
+        for name in names:
+            git(lab_layout.upstream[repo], "branch", name)
+
+    listed = client.get("/besser_api/lab/branches", headers=session("ana")).json()["branches"]
+
+    # Neither the base branches nor the lab's own changes; the branch of Bootstrapped itself first.
+    assert listed == [{"name": LAB_OWN_BRANCH, "repos": [REPO_BESSER], "isLab": True},
+                      {"name": "feature/x", "repos": [REPO_FRONTEND, REPO_BESSER], "isLab": False}]
+
+    created = client.post("/besser_api/lab/change", json={"baseBranch": "feature/x"}, headers=session("ana"))
+    assert created.status_code == 200 and created.json()["baseBranch"] == "feature/x"
+    plain = client.post("/besser_api/lab/change", headers=session("ana")).json()
+    assert plain["baseBranch"] is None
+    for name in ("feature/gone", "development", "lab/ana/old", "--upload-pack=x"):
+        refused = client.post("/besser_api/lab/change", json={"baseBranch": name}, headers=session("ana"))
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "state", name
+
+
+def test_the_branches_need_a_signed_in_member(client, lab):
+    assert client.get("/besser_api/lab/branches").status_code == 401
+    assert client.get("/besser_api/lab/branches", headers=session("mallory")).status_code == 403

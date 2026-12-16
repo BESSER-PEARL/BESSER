@@ -149,6 +149,19 @@ working trees, its conversation and its records.
   every repository, each from its base's tip, after a base refresh. A plan
   that touches nothing keeps the draft a draft. Later plans revise the change
   and keep its branches.
+- **From another branch.** :guilabel:`Start from another branch` on the home
+  lists the branches on GitHub (``GET /lab/branches``, without the lab's own
+  ``lab/`` branches). The change starts from the chosen name in every
+  repository that has it, and from the base branch in the others; its pull
+  requests go back into the same branches. Such a draft has its worktrees from
+  the beginning, detached at those branches, so its plan reads the right code.
+  The base refresh also fetches the branches changes started from.
+- **Bootstrapped itself.** ``feature/besser-lab`` holds the lab's own source.
+  When a change's trees hold it, the system prompt says where the lab's code,
+  tests and documentation are, that the running site changes only after a merge
+  and a deploy, and that weakening the sandbox, sign-in, spending caps or key
+  handling is a question for the plan. **Try it** runs the plain editor, so the
+  lab's own screens are not shown there.
 - **Closed.** Once its pull requests are merged, or closed unmerged, a change
   can be closed: its trees and branches are removed, its state folder and
   thread stay, and the list of changes shows it under "Recently merged" (the

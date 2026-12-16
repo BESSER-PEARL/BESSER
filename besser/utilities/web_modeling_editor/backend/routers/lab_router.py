@@ -32,7 +32,9 @@ from besser.utilities.web_modeling_editor.backend.models.lab import (
     CHANGE_ID_PATTERN,
     LabAuditResponse,
     LabChangeDetail,
+    LabBranchesResponse,
     LabChangeRequest,
+    LabCreateChangeRequest,
     LabChangesResponse,
     LabDiffResponse,
     LabHomeResponse,
@@ -150,13 +152,21 @@ async def lab_changes(user: LabUserDep, lab: LabServiceDep) -> LabChangesRespons
     return await _call(lab.changes)
 
 
-@router.post("/lab/change", response_model=LabChangeDetail, responses=_refusals("user_cap", "instance_cap"))
-async def lab_create_change(user: LabUserDep, lab: LabServiceDep) -> LabChangeDetail:
+@router.get("/lab/branches", response_model=LabBranchesResponse, responses=_refusals("state"))
+async def lab_branches(user: LabUserDep, lab: LabServiceDep) -> LabBranchesResponse:
+    """The branches on GitHub a change can start from, besides the repositories' base branches."""
+    return await _call(lab.branches)
+
+
+@router.post("/lab/change", response_model=LabChangeDetail,
+             responses=_refusals("user_cap", "instance_cap", "state"))
+async def lab_create_change(user: LabUserDep, lab: LabServiceDep,
+                            body: LabCreateChangeRequest = LabCreateChangeRequest()) -> LabChangeDetail:
     """Start a change as a draft owned by the user: a thread and no branches until its first plan is submitted.
 
-    Refused when the user's or the lab's monthly budget is spent.
+    Refused when the user's or the lab's monthly budget is spent, and when the branch to start from is gone.
     """
-    return await _call(lab.create_change, user)
+    return await _call(lab.create_change, user, body.baseBranch)
 
 
 @router.get("/lab/change", response_model=LabChangeDetail, responses=_refusals("not_found"))

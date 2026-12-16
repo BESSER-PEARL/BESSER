@@ -56,6 +56,10 @@ class ChangeKind(str, enum.Enum):
     OTHER = "other"
 
 
+#: The branch of BESSER and of the editor that BESSER Bootstrapped itself is developed on and deployed from.
+LAB_OWN_BRANCH = "feature/besser-lab"
+
+
 @dataclass(frozen=True)
 class RepoSpec:
     """One repository of the lab workspace: a working tree and the git directory the lab runs git with."""
@@ -116,6 +120,9 @@ class LabChange:
     updated_at: float = 0.0
     #: repository key -> branch name, for the repositories the change has a branch in (none while a draft)
     branches: dict[str, str] = field(default_factory=dict)
+    #: repository key -> the branch the user chose to start from, where it is not the repository's base branch. A
+    #: draft with one has its own trees already (detached, at that branch), so its plan reads the right code.
+    base_branches: dict[str, str] = field(default_factory=dict)
     #: repository key -> where the change started
     bases: dict[str, RepoBase] = field(default_factory=dict)
     #: True once the user confirmed the plan, so later messages build

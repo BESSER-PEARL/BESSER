@@ -36,7 +36,9 @@ UNAVAILABLE = "BESSER_LAB_WORKSPACE_ROOT is not set."
 ROUTES = [
     ("GET", "/besser_api/lab/home", None, None, None, "LabHomeResponse"),
     ("GET", "/besser_api/lab/changes", None, None, None, "LabChangesResponse"),
-    ("POST", "/besser_api/lab/change", None, None, None, "LabChangeDetail"),
+    ("GET", "/besser_api/lab/branches", None, None, None, "LabBranchesResponse"),
+    ("POST", "/besser_api/lab/change", None, {"baseBranch": "feature/x"}, "LabCreateChangeRequest",
+     "LabChangeDetail"),
     ("GET", "/besser_api/lab/change", {"changeId": CHANGE_ID}, None, None, "LabChangeDetail"),
     ("POST", "/besser_api/lab/message", None, {"message": "Add a note element", "changeId": CHANGE_ID},
      "LabMessageRequest", None),

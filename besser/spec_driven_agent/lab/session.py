@@ -203,7 +203,7 @@ class LabSession:
             # Fail before the model is paid for, not when the change's branches are made.
             self.workspace.ensure_ready()
         repos = self.workspace.change_repos(change)
-        # Read-only: a draft's sandbox holds the base trees, which every change starts from.
+        # Read-only: a draft's sandbox holds the base trees, or its own at the branch it starts from.
         mounts = self.sandbox_policy(repos, writable=False)
         issue_texts = self._prefetch_issues(change, message, issues)
         self.callbacks.on_phase("plan", "Planning the change"
@@ -433,9 +433,7 @@ class LabSession:
 
     def _reading_tools(self, run: _Run, change: LabChange, repos: Mapping[str, RepoSpec]) -> list[ExtraTool]:
         """The read-only tools of both steps: GitHub (when it can be read), git history, team notes."""
-        run_git = self.workspace.run_git if change.status == "draft" else functools.partial(
-            self.workspace.run_git, change=change)
-        tools = [*run.github, git_history_tool(run_git, repos)]
+        tools = [*run.github, git_history_tool(functools.partial(self.workspace.run_git, change=change), repos)]
         if self.memory is not None and self.memory.enabled:
             tools.append(read_lab_note_tool(self.memory))
         return tools
@@ -456,19 +454,19 @@ class LabSession:
 
     def _orientation(self, change: LabChange, *, inline: Sequence[str]) -> str:
         """The orientation of the change's first message: the ``CLAUDE.md`` of ``inline`` in full, the others' as
-        an index, and every repository's map, from the commits the change started from (a draft: the base clones).
+        an index, and every repository's map, from the commits the change started from (a draft: its trees now).
 
         When it cannot be built, the message says so (and the log), so the agent reads the ``CLAUDE.md`` files.
         """
         try:
             if change.status == "draft":
-                shas = {key: self.workspace.run_git(key, "rev-parse", "HEAD").strip()
+                shas = {key: self.workspace.run_git(key, "rev-parse", "HEAD", change=change).strip()
                         for key in self.workspace.base_repos}
             else:
                 shas = {key: base.sha for key, base in change.bases.items()}
             inline = [key for key in inline if key in shas]
             return orientation(self.workspace, inline=inline, indexed=[key for key in shas if key not in inline],
-                               base_shas=shas)
+                               base_shas=shas, base_branches=change.base_branches)
         except (LabWorkspaceError, ValueError, OSError) as exc:
             logger.warning("BESSER Lab: no orientation for change %s: %s", change.id, exc)
             return (f"## Orientation\nNot available in this run ({exc}): read the CLAUDE.md of each repository "

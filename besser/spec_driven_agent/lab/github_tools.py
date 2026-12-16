@@ -533,7 +533,8 @@ def git_history_tool(run_git: Callable[..., str], repos: Mapping[str, RepoSpec])
                           "ask with path to see one area]")
             return output
         limit = _int_arg(arguments, "limit", default=DEFAULT_HISTORY_LIMIT, low=1, high=MAX_HISTORY_LIMIT)
-        base = f"refs/heads/{repos[repo].base_branch}"
+        # Where LabWorkspace.refresh_bases keeps the branch a change starts from.
+        base = f"refs/remotes/upstream/{repos[repo].base_branch}"
         output = run_git(repo, *_SAFE_GIT_OPTIONS, "log", *_SAFE_DIFF_FLAGS, _LOG_FORMAT, "--date=short",
                          f"--max-count={limit}", base, "--", *((path,) if path else ()))
         where = f" touching {path}" if path else ""

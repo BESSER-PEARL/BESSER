@@ -375,3 +375,112 @@ def test_git_errors_are_raised_with_secrets_redacted(lab_workspace):
     with pytest.raises(LabWorkspaceError) as error:
         lab_workspace.run_git(REPO_BESSER, "switch", own_secret, env_extra={"LAB_EXTRA": own_secret})
     assert own_secret not in str(error.value)
+
+
+# -- Starting from another branch ------------------------------------------------------------------------------
+
+
+def _branch_upstream(layout, repo, branch, path, text):
+    """``branch`` of ``repo``'s upstream, one commit (``path`` = ``text``) ahead of its base branch."""
+    tree = layout.upstream[repo]
+    base = git(tree, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    git(tree, "checkout", "-q", "-B", branch)
+    sha = layout.push_upstream(repo, path, text).strip()
+    git(tree, "checkout", "-q", base)
+    return sha
+
+
+def _read(spec, path):
+    with open(os.path.join(spec.path, *path.split("/")), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def test_a_draft_from_another_branch_reads_that_branch_and_opens_on_it(lab_workspace, lab_layout):
+    workspace = lab_workspace
+    sha = _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/x.md", "from x\n")
+    assert "feature/x" in workspace.upstream_branches(REPO_BESSER)
+
+    draft = workspace.create_draft(owner="ana", base_branches={REPO_BESSER: "feature/x"})
+
+    repos = workspace.change_repos(draft)
+    assert workspace.change_root(draft).endswith(draft.id)
+    assert _read(repos[REPO_BESSER], "docs/x.md") == "from x\n"  # what the plan step reads
+    assert {key: spec.base_branch for key, spec in repos.items()} == {
+        REPO_FRONTEND: "develop", REPO_BESSER: "feature/x", REPO_MODELING_AGENT: "develop"}
+    assert not os.path.exists(os.path.join(lab_layout.base_path(REPO_BESSER), "docs", "x.md"))
+
+    moved = _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/y.md", "later\n")
+    opened = workspace.open_change(workspace.get_change(draft.id), title="Note element", kind=ChangeKind.OTHER)
+
+    assert moved != sha and opened.bases[REPO_BESSER].sha == moved  # the branch's tip when the plan was submitted
+    assert opened.bases[REPO_BESSER].branch == "feature/x"
+    assert opened.bases[REPO_MODELING_AGENT].branch == "develop"
+    spec = workspace.change_repos(opened)[REPO_BESSER]
+    assert git(spec.path, "rev-parse", "--abbrev-ref", "HEAD").strip() == "lab/ana/note-element"
+    assert workspace.repo_changes(opened) == []  # the branch's own commits are not the change's
+    write(os.path.join(spec.path, "docs", "mine.md"), "mine\n")
+    (changed,) = workspace.repo_changes(opened)
+    assert (changed.base, [file.path for file in changed.files]) == ("feature/x", ["docs/mine.md"])
+
+
+def test_a_change_follows_the_branch_it_started_from_not_the_base(lab_workspace, lab_layout):
+    workspace = lab_workspace
+    _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/x.md", "1\n")
+    draft = workspace.create_draft(owner="ana", base_branches={REPO_BESSER: "feature/x"})
+    change = workspace.open_change(draft, title="Note", kind=ChangeKind.OTHER)
+
+    lab_layout.push_upstream(REPO_BESSER, "docs/base.md", "base\n")
+    workspace.refresh_bases()
+    assert workspace.base_status(change)[REPO_BESSER] == 0
+
+    _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/x2.md", "2\n")
+    workspace.refresh_bases()
+    assert workspace.base_status(change)[REPO_BESSER] >= 1
+    assert workspace.begin_base_merge(change, REPO_BESSER) == []
+    assert _read(workspace.change_repos(change)[REPO_BESSER], "docs/x2.md") == "2\n"
+
+
+def test_a_chosen_branch_deleted_on_github_does_not_stop_the_refresh(lab_workspace, lab_layout, caplog):
+    workspace = lab_workspace
+    _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/x.md", "1\n")
+    draft = workspace.create_draft(owner="ana", base_branches={REPO_BESSER: "feature/x"})
+    change = workspace.open_change(draft, title="Note", kind=ChangeKind.OTHER)
+    git(lab_layout.upstream[REPO_BESSER], "branch", "-q", "-D", "feature/x")
+
+    workspace.refresh_bases()
+
+    assert "the branch feature/x of besser was not fetched" in caplog.text
+    assert workspace.base_status(change)[REPO_BESSER] == 0
+
+
+def test_dropping_a_draft_from_another_branch_removes_its_trees(lab_workspace, lab_layout):
+    workspace = lab_workspace
+    _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/x.md", "1\n")
+    draft = workspace.create_draft(owner="ana", base_branches={REPO_BESSER: "feature/x"})
+    root = workspace.change_root(draft)
+    assert os.path.isdir(root)
+
+    workspace.drop(draft)
+
+    assert not os.path.exists(root)
+    assert draft.id not in workspace.run_git(REPO_BESSER, "worktree", "list")
+
+
+def test_a_branch_that_cannot_be_fetched_leaves_no_draft_behind(lab_workspace, lab_layout):
+    with pytest.raises(LabWorkspaceError):
+        lab_workspace.create_draft(owner="ana", base_branches={REPO_BESSER: "feature/gone"})
+    assert lab_workspace.changes() == []
+
+
+def test_an_open_that_fails_keeps_the_trees_the_draft_had(lab_workspace, lab_layout, monkeypatch):
+    workspace = lab_workspace
+    _branch_upstream(lab_layout, REPO_BESSER, "feature/x", "docs/x.md", "1\n")
+    draft = workspace.create_draft(owner="ana", base_branches={REPO_BESSER: "feature/x"})
+    save = workspace.save_change
+    monkeypatch.setattr(workspace, "save_change", lambda change: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        workspace.open_change(draft, title="Note", kind=ChangeKind.OTHER)
+    monkeypatch.setattr(workspace, "save_change", save)
+
+    assert _read(workspace.change_repos(draft)[REPO_BESSER], "docs/x.md") == "1\n"
+    assert workspace.open_change(draft, title="Note", kind=ChangeKind.OTHER).slug == "note"

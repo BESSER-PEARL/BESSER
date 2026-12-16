@@ -728,10 +728,14 @@ its owner or an admin.
      -
      - ``LabChangesResponse``: open changes and drafts, last updated first, then
        the 10 most recently closed
-   * - ``POST /lab/change``
+   * - ``GET /lab/branches``
      -
+     - ``LabBranchesResponse``: the branches on GitHub a change can start from
+       besides the base branches (``state``)
+   * - ``POST /lab/change``
+     - optional ``LabCreateChangeRequest`` (``baseBranch``)
      - ``LabChangeDetail``: a new draft owned by the user (``user_cap``,
-       ``instance_cap``)
+       ``instance_cap``, ``state``)
    * - ``GET /lab/change``
      - ``changeId``
      - ``LabChangeDetail``: files, last run, branches, bases, thread, run

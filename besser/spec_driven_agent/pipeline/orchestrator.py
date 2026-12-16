@@ -222,6 +222,7 @@ from besser.utilities.provenance import get_besser_version
 from besser.utilities.secret_redaction import redact_trace_text
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 # Preserve established imports while lower-level consumers use these leaves.
+from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
@@ -713,6 +714,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._snapshot_calls: int | None = None
         self._snapshot_task_writes: dict[int, list[str]] = {}
         self._snapshot_check_credits: set[int] = set()
+        # The test_api workflows at that snapshot (kept, retired), and those the last restore took back.
+        self._snapshot_workflows: tuple[dict[str, dict], list[dict]] = ({}, [])
+        self._undone_workflows: list[str] = []
         self.total_turns = 0
         # (loop key, succeeded) per non-readonly call. Success matters: counting
         # names alone flags a run of SUCCESSFUL edits as a loop.
@@ -7429,7 +7433,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             booted, reports = self._runtime_evidence()
             entities = [entry for backend in booted for entry in (backend.get("entities") or {}).values()]
-            if (entities and not any(entry.get("verdict") == "created" for entry in entities)
+            if (entities and not any(entry.get("verdict") in CONSTRUCTED for entry in entities)
                     and not any(confirmed_create_paths(report) for report in reports)):
                 gaps.append(("records", "every create the check tried was refused", False))
             elif not booted and self._django_started():

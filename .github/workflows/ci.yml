@@ -22,7 +22,8 @@ jobs:
     # Quick runs separately, with only the base package and test tools.
     name: test (${{ matrix.python-version }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The command-line tests start a process each, which takes `other` past 15 minutes.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

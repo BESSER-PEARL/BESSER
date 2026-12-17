@@ -693,7 +693,7 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
         reply_text = str(db_result)
     {% else %}
     {% if has_default_llm %}
-    {% if action.llm_name %}{% set chosen_db_llm = action.llm_name | replace('-', '_') | replace('.', '_') | replace(' ', '_') %}{% else %}{% set chosen_db_llm = 'default_llm' %}{% endif %}
+    {% if action.llm_name %}{% set chosen_db_llm = safe_var_name(action.llm_name) %}{% else %}{% set chosen_db_llm = 'default_llm' %}{% endif %}
     {% set db_input_ns = namespace(expr='session.event.message') %}
     {% if action.input_prompt_mode == 'custom' and action.custom_input_prompt %}
     {{ assign_text('_db_input', action.custom_input_prompt,
@@ -751,7 +751,9 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
     {% endif %}
     {% for action in actions %}
     # Action {{ loop.index }}
-    {% if is_class(action, 'AgentReply') %}
+    {% if is_class(action, 'CustomCodeAction') %}
+    {{ extract_function_name(action.code) }}(session)
+    {% elif is_class(action, 'AgentReply') %}
     {% if action.use_session_vars %}
     {{ assign_text('reply_text', action.message, true) | trim | indent(4) }}
     {% elif use_personalized_messages %}
@@ -764,7 +766,7 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
     speech_messages.append(reply_text)
     {% endif %}
     {% elif is_class(action, 'LLMReply') %}
-    {% set llm_ns = namespace(name='default_llm') %}{% if action.llm_name %}{% set llm_ns.name = action.llm_name | replace('-', '_') | replace('.', '_') | replace(' ', '_') %}{% endif %}
+    {% set llm_ns = namespace(name='default_llm') %}{% if action.llm_name %}{% set llm_ns.name = safe_var_name(action.llm_name) %}{% endif %}
     {% set input_ns = namespace(expr='session.event.message') %}
     {% if action.input_prompt_mode == 'custom' and action.custom_input_prompt %}
     {{ assign_text('_llm_input', action.custom_input_prompt,
@@ -794,7 +796,7 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
     {% endif %}
     {% endif %}
     {% elif is_class(action, 'LLMChatReply') %}
-    {% set llm_ns = namespace(name='default_llm') %}{% if action.llm_name %}{% set llm_ns.name = action.llm_name | replace('-', '_') | replace('.', '_') | replace(' ', '_') %}{% endif %}
+    {% set llm_ns = namespace(name='default_llm') %}{% if action.llm_name %}{% set llm_ns.name = safe_var_name(action.llm_name) %}{% endif %}
     {% if action.prompt %}
     {% if action.system_prompt_use_session_vars %}
     {{ assign_text('_chat_sys', action.prompt, true) | trim | indent(4) }}
@@ -859,7 +861,7 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
     {% elif is_class(action, 'DBReply') %}
 {{ render_db_reply_actions([action], speech_enabled) }}
     {% elif is_class(action, 'WebCrawlLLMReply') %}
-    {% set web_crawl_llm_ns = namespace(name='default_llm') %}{% if action.llm_name %}{% set web_crawl_llm_ns.name = action.llm_name | replace('-', '_') | replace('.', '_') | replace(' ', '_') %}{% endif %}
+    {% set web_crawl_llm_ns = namespace(name='default_llm') %}{% if action.llm_name %}{% set web_crawl_llm_ns.name = safe_var_name(action.llm_name) %}{% endif %}
     {% if action.run_crawl %}
     webpages = crawl_website(
         initial_url='{{ action.initial_url | replace('\\', '\\\\') | replace("'", "\\'") }}',
@@ -966,13 +968,17 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
 
 {% if state.body != None %}
 {% trace state.body, "body" %}
-{% set body_name = state.body.name ~ suffix_part %}
+{% set body_name = body_function_name(state.body) ~ suffix_part %}
 {% set body_has_custom_ns = namespace(value=false, func_name='') %}
 {% if body_name not in ns.bodies %}
-{% for action in state.body.actions %}{% if is_class(action, 'CustomCodeAction') %}{% set body_has_custom_ns.value = true %}{% set body_has_custom_ns.func_name = extract_function_name(action.code) %}{% endif %}{% endfor %}
+{% for action in state.body.actions %}{% if is_class(action, 'CustomCodeAction') and state.body.actions | length == 1 %}{% set body_has_custom_ns.value = true %}{% set body_has_custom_ns.func_name = extract_function_name(action.code) %}{% endif %}{% endfor %}
 {% if state.body.actions and body_has_custom_ns.value %}
 {{ replace_bot_session_with_session_in_signature(state.body) | replace(state.body.name, body_name) }}
 {% elif state.body.actions %}
+{% for action in state.body.actions %}{% if is_class(action, 'CustomCodeAction') %}
+{{ session_typed(action.code | replace('AgentSession', 'Session')) }}
+
+{% endif %}{% endfor %}
 def {{ body_name }}(session: Session):
     {% if inject_profile_context and has_default_llm %}
     default_llm.add_user_context(
@@ -998,13 +1004,17 @@ def {{ body_name }}(session: Session):
 {% endif %}
 {% if state.fallback_body != None %}
 {% trace state.fallback_body, "fallback_body" %}
-{% set fallback_name = state.fallback_body.name ~ suffix_part %}
+{% set fallback_name = body_function_name(state.fallback_body) ~ suffix_part %}
 {% set fallback_has_custom_ns = namespace(value=false, func_name='') %}
 {% if fallback_name not in ns.bodies %}
-{% for action in state.fallback_body.actions %}{% if is_class(action, 'CustomCodeAction') %}{% set fallback_has_custom_ns.value = true %}{% set fallback_has_custom_ns.func_name = extract_function_name(action.code) %}{% endif %}{% endfor %}
+{% for action in state.fallback_body.actions %}{% if is_class(action, 'CustomCodeAction') and state.fallback_body.actions | length == 1 %}{% set fallback_has_custom_ns.value = true %}{% set fallback_has_custom_ns.func_name = extract_function_name(action.code) %}{% endif %}{% endfor %}
 {% if state.fallback_body.actions and fallback_has_custom_ns.value %}
 {{ replace_bot_session_with_session_in_signature(state.fallback_body) | replace(state.fallback_body.name, fallback_name) }}
 {% elif state.fallback_body.actions %}
+{% for action in state.fallback_body.actions %}{% if is_class(action, 'CustomCodeAction') %}
+{{ session_typed(action.code | replace('AgentSession', 'Session')) }}
+
+{% endif %}{% endfor %}
 def {{ fallback_name }}(session: Session):
 {{ render_body_actions(state.fallback_body.actions, speech_enabled, false) -}}
 {% endif %}
@@ -1033,7 +1043,7 @@ def {{ fallback_name }}(session: Session):
 {{ state_name }}.when_intent_matched({{ intent_name }}).go_to({{ dest_name }})
 {% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}
-{{ state_name }}.when_variable_matches_operation('{{ primary_condition.var_name }}', operator.{{ primary_condition.operation.__name__ }}, '{{ primary_condition.target }}').go_to({{ dest_name }})
+{{ state_name }}.when_variable_matches_operation('{{ primary_condition.var_name }}', operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }}).go_to({{ dest_name }})
 {% elif transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'FileTypeMatcher') %}
 {{ state_name }}.when_file_received({% if primary_condition.allowed_types %}{% if is_type(primary_condition.allowed_types, 'list') %}[{% for t in primary_condition.allowed_types %}{{ t | string | tojson }}{% if not loop.last %}, {% endif %}{% endfor %}]{% else %}{{ primary_condition.allowed_types | string | tojson }}{% endif %}{% endif %}).go_to({{ dest_name }})
 {% elif transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'FormSubmitMatcher') %}

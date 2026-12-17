@@ -122,10 +122,11 @@ Limits
 - **Spec-Driven Agent apps are refused.** They keep their own record of who wrote each
   line, so change their model through a :doc:`modify run <../spec_driven_agent/regeneration>`.
 - **Some generators do not take part**, because their output is not the same on every
-  run for one model: Supabase (a timestamp in the file name), Flutter, Terraform, the BESSER
-  Agentic Framework generator and Docker Compose. Neither does a ``BackendGenerator`` set to push
-  a Docker image, which would not hold your edits, or a ``WebAppGenerator`` with a
-  personalized agent, which calls an LLM. Calling ``regenerate()`` on these raises
+  run for one model: Supabase (a timestamp in the file name), Flutter, Terraform and
+  Docker Compose. Neither does a ``BackendGenerator`` set to push
+  a Docker image, which would not hold your edits, or a ``BAFGenerator`` or ``WebAppGenerator``
+  with a personalized agent, which calls an LLM. A ``BAFGenerator`` given its ``config_yaml`` does not
+  either: the record would hold a copy of its keys. Calling ``regenerate()`` on these raises
   ``RegenerationError``.
 - **Options go on the generator.** ``regenerate()`` runs ``generate()`` with no arguments, so
   give ``SQLAlchemyGenerator`` its ``dbms`` and ``ocl_check_constraints`` when you create it.

@@ -1370,7 +1370,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                     elif kw.arg == "var_name" and isinstance(kw.value, ast.Constant):
                                         transition_payload["variable"] = kw.value.value
                                     elif kw.arg == "target" and isinstance(kw.value, ast.Constant):
-                                        transition_payload["targetValue"] = kw.value.value
+                                        transition_payload["targetValue"] = str(kw.value.value)  # text in the editor
                             elif chain_attr == "when_file_received":
                                 condition_name = "when_file_received"
                                 _reverse_mime = {

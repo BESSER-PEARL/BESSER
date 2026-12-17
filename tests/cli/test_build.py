@@ -128,16 +128,15 @@ def test_an_output_that_fails_does_not_stop_the_others(besser, write, model):
     assert run.json["files"] == ["generated/db/sql_alchemy.py"]
 
 
-def test_a_generator_without_regenerate_needs_overwrite_for_a_second_build(besser, write):
-    besser("new", "agent.py", "--kind", "agent")
-    write("besser.toml", '[output.bot]\ngenerator = "agent"\nmodel = "agent.py"\ndir = "bot"\n')
+def test_a_generator_without_regenerate_needs_overwrite_for_a_second_build(besser, write, model):
+    write("besser.toml", '[output.spec]\ngenerator = "alloy"\nmodel = "library.py"\ndir = "spec"\n')
 
     first = besser("build")
     second = besser("build", "--json")
 
     assert first.returncode == 0, first.stderr
     assert second.returncode == 2
-    assert second.json["errors"][-1] == "bot: to overwrite it on every build, set 'overwrite = true' in [output.bot]"
+    assert second.json["errors"][-1] == "spec: to overwrite it on every build, set 'overwrite = true' in [output.spec]"
 
 
 def test_outputs_whose_dirs_are_one_directory_spelled_two_ways_are_refused(besser, write, model, tmp_path):

@@ -329,3 +329,94 @@ def my_custom_body(session: {annotation}):
         assert target == "my_custom_body" or f"{target} = my_custom_body" in code, (
             f"'{target}' passed to set_body() is never defined in the generated code"
         )
+
+
+@pytest.mark.parametrize("name, variable", [("qwen3:8b", "qwen3_8b"), ("openai/GPT-4o", "openai_gpt_4o")])
+def test_a_reply_calls_its_llm_by_the_variable_that_holds_it(tmp_path, name, variable):
+    """The definition used safe_var_name and the calls another rule: qwen3:8b.predict(...) is no Python."""
+    from besser.BUML.metamodel.state_machine.agent import DBReply, LLMChatReply, LLMReply, WebCrawlLLMReply
+
+    agent = Agent("namer")
+    agent.new_llm(name, provider="ollama")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[
+        LLMReply(prompt="Be brief", llm_name=name), LLMChatReply(llm_name=name), DBReply(llm_name=name),
+        WebCrawlLLMReply(initial_url="https://example.org", llm_name=name)]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "namer.py").read_text(encoding="utf-8")
+
+    compile(code, "namer.py", "exec")
+    assert f"{variable} = LLMOllama(" in code
+    assert f"{variable}.predict(" in code and f"{variable}.chat(" in code and f"llm={variable}" in code
+
+
+@pytest.mark.parametrize("target, literal", [(18, "18"), (0.5, "0.5"), (True, "True"), ("it's", '"it\'s"'), ("18", "'18'")])
+def test_a_variable_is_compared_with_a_value_of_its_own_type(tmp_path, target, literal):
+    """BAF runs operator.ge(session value, target): a number written as text raised a TypeError."""
+    import operator
+
+    from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
+
+    agent = Agent("comparer")
+    start = agent.new_state("start", initial=True)
+    start.when_variable_matches_operation("age", operator.ge, target).go_to(agent.new_state("adult"))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "comparer.py").read_text(encoding="utf-8")
+    agent_model_to_code(agent, str(tmp_path / "model.py"))
+
+    compile(code, "comparer.py", "exec")
+    assert f"when_variable_matches_operation('age', operator.ge, {literal})" in code
+    assert f"target={literal}\n" in (tmp_path / "model.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("options, reason", [
+    ({"config": {"agentLanguage": "french"}}, "personalization calls an LLM"),
+    ({"config_yaml": "nlp:\n  openai:\n    api_key: sk-mine\n"}, "a copy of the keys"),
+])
+def test_regenerate_refuses_an_agent_it_cannot_write_twice_or_record(tmp_path, options, reason):
+    from besser.generators.regeneration import RegenerationError
+
+    agent = Agent("plain")
+    agent.new_state("start", initial=True)
+
+    with pytest.raises(RegenerationError, match=reason):
+        BAFGenerator(agent, output_dir=str(tmp_path / "out"), **options).regenerate()
+    assert not (tmp_path / "out" / ".besser_generated.json").exists()
+
+
+def _functions(code: str) -> dict:
+    return {node.name: node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.FunctionDef)}
+
+
+@pytest.mark.parametrize("annotation", ["", ": Session", ": AgentSession", ": 'Session'"])
+def test_a_body_function_has_the_signature_baf_compares(tmp_path, annotation):
+    """BAF raises BodySignatureError at start for any annotation but Session: the starter agent did not run."""
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("typed")
+    start = agent.new_state("start", initial=True)
+    start.set_body(Body("b", actions=[CustomCodeAction(source=f"def save(session{annotation}):\n    pass\n")]))
+    start.set_fallback_body(Body("f", actions=[CustomCodeAction(source=f"def again(session{annotation}):\n    pass\n")]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    functions = _functions((tmp_path / "typed.py").read_text(encoding="utf-8"))
+
+    assert [ast.unparse(functions[name].args) for name in ("save", "again")] == ["session: Session"] * 2
+
+
+@pytest.mark.parametrize("body_name", ["start_body", "save"])  # besser convert names both alike
+def test_a_body_runs_its_replies_and_its_functions_in_order(tmp_path, body_name):
+    """Only the function was generated: the replies beside it were lost."""
+    from besser.BUML.metamodel.state_machine.agent import AgentReply
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("mixed")
+    agent.new_state("start", initial=True).set_body(Body(body_name, actions=[
+        AgentReply("One"), CustomCodeAction(source="def save(session):\n    session.reply('Two')\n"), AgentReply("Three")]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "mixed.py").read_text(encoding="utf-8")
+
+    said = []
+    target = code.split("start.set_body(", 1)[1].split(")", 1)[0]
+    namespace = {"Session": object}
+    exec(compile(ast.Module(list(_functions(code).values()), []), "mixed.py", "exec"), namespace)
+    namespace[target](type("Session", (), {"reply": lambda self, text: said.append(text)})())
+    assert said == ["One", "Two", "Three"]

@@ -297,7 +297,8 @@ def test_reading_a_large_source_is_linear(tmp_path, unit):
         return time.process_time() - started
 
     cost(1_000)  # imports and caches
-    assert cost(400_000) < 9 * max(cost(100_000), 0.02)  # 4 when linear, 16 when quadratic
+    small = max(cost(50_000), 0.02)
+    assert cost(400_000) < 24 * small  # 8 when linear, 64 when quadratic
 
 
 def test_a_link_in_a_build_folder_is_not_followed(tmp_path):

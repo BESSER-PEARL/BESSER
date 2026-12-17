@@ -10,7 +10,8 @@ URL, a package import, a build script or a web page's own assets, which its buil
 included, once the private-data check passed it.
 
 A file that is absent, too large or holds private data is ``missing``: the run says so
-(``not delivered:``). A built file only a README names is ``left_out``: the run mentions it.
+(``not delivered:``). A built file only a README names is ``left_out``: the run mentions it,
+unless a delivered file has the same contents.
 
 Worked out from the files alone, so packaging, a push and the seed of an edit agree, also
 once the other built files are removed.
@@ -21,6 +22,7 @@ from __future__ import annotations
 import codecs
 import functools
 import gzip
+import hashlib
 import io
 import mimetypes
 import os
@@ -138,7 +140,28 @@ def find_built_results(workspace: str) -> BuiltResults:
     left_out = sorted(path for path in [*archives, *(paths[0] for paths in built.values())]
                       if (name := posixpath.basename(path)) not in elsewhere and "." in name
                       and {name, name + "."} & readme_words and not _is_bundle_part(name))
+    if left_out:
+        shipped = [*passed, *(rel for rel in others if not _left_out_by_name(rel))]
+        left_out = [path for path in left_out if not _has_copy(workspace, path, shipped)]
     return BuiltResults(tuple(filter(_left_out_by_name, passed)), tuple(missing), tuple(left_out), tuple(passed))
+
+
+def _has_copy(workspace: str, rel: str, shipped: list[str]) -> bool:
+    """Whether one of the ``shipped`` files has the contents of ``rel``; only those of its size are read."""
+    def size(path: str) -> int:
+        return os.path.getsize(os.path.join(workspace, *path.split("/")))
+
+    try:
+        wanted = size(rel)
+        same_size = [path for path in shipped if wanted and size(path) == wanted]
+        return bool(same_size) and _digest(workspace, rel) in {_digest(workspace, path) for path in same_size}
+    except OSError:  # gone since the walk
+        return False
+
+
+def _digest(workspace: str, rel: str) -> bytes:
+    with open_plain(os.path.join(workspace, *rel.split("/")), "rb", root=workspace) as handle:
+        return hashlib.file_digest(handle, "sha256").digest()
 
 
 def _left_out_by_name(rel: str) -> bool:

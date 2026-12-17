@@ -46,7 +46,9 @@ from besser.utilities.provenance import get_besser_version
 # dispatch gate can never disagree about which tools are shell tools.
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
 from besser.spec_driven_agent.agent.model_inspection import inspect_model
-from besser.spec_driven_agent.agent.runbook import ShellEdits, backend_files, files_the_app_wrote, probe_input_files
+from besser.spec_driven_agent.agent.runbook import (
+    ShellEdits, backend_files, files_the_app_wrote, large_folders_from_commands, probe_input_files,
+)
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
 from besser.spec_driven_agent.agent.tools import (
@@ -64,6 +66,7 @@ from besser.spec_driven_agent.execution.process import (
 from besser.spec_driven_agent.execution.sandbox import (
     SandboxUnavailable,
     run_confined,
+    shell_home_is_the_runs,
 )
 from besser.spec_driven_agent.execution.shell_session import ShellSession
 from besser.utilities.workspace_fs import (
@@ -1204,6 +1207,10 @@ class ToolExecutor:
         self.probe_inputs: set[str] = set()
         # Delivered files a shell command changed by hand (reported, never a blocker).
         self.shell_edits = ShellEdits(workspace)
+        # The app's files a generator, a write tool or the start gave it; set by the orchestrator.
+        self.app_files: Callable[[], set[str]] | None = None
+        # Folders ``_large_folders_note`` already named.
+        self._large_folders_named: set[str] = set()
         # Called with each generator call's files and traced regions (the run
         # log's ``generator_output`` record); set by the orchestrator.
         self.on_generated: Callable[[dict], None] | None = None
@@ -4557,6 +4564,8 @@ class ToolExecutor:
                                 os.path.relpath(start_dir, self.workspace)))
         self.probe_inputs |= probe_input_files(command, os.path.relpath(start_dir, self.workspace))
         self.shell_edits.after_command(sources)
+        if note := self._large_folders_note():
+            extra["large_folders_note"] = note
         self.drop_stale_check_credits()  # a command can edit the source as write_file does
         restored, not_restored = self._restore_guarded_records(records)
         if restored:
@@ -4643,6 +4652,23 @@ class ToolExecutor:
                 "is run-internal and is not part of the generated project."
             )
         return payload
+
+    def _large_folders_note(self) -> str:
+        """What a command is answered, once per folder, when commands filled a large one that is delivered.
+        Nothing where ``$HOME`` is not the run's own: tools moved there would outlive the run."""
+        if self.app_files is None or not shell_home_is_the_runs():
+            return ""
+        large = {path: text for path, text in large_folders_from_commands(self.workspace, self.app_files()).items()
+                 if path not in self._large_folders_named}
+        if not large:
+            return ""
+        self._large_folders_named.update(large)
+        held = ", ".join(large.values())
+        logger.warning("run_command: commands filled folders that are delivered: %s", held)
+        return (f"Commands put this in the workspace, so it is delivered with the app: {held}. If it holds tools "
+                "for this run (an SDK, a build tool, a cache), move them to $HOME now. $HOME is deleted after the "
+                "run, so no delivered file may name it: pass the tool's path in the command or its environment. "
+                "Keep what the app itself needs.")
 
     def _guarded_record(self, name: str) -> "bytes | _LargeRecord | str | None":
         """Run record ``name`` as a command must leave it: its bytes, its stat when over

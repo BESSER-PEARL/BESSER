@@ -113,6 +113,25 @@ def test_a_built_file_only_the_readme_names_is_one_line_and_no_open_item(tmp_pat
     assert not [entry for entry in done.recipe["open_items"] if "shelf-0.1.jar" in entry["what"]]
 
 
+def test_a_built_file_in_the_download_under_another_name_is_not_called_missing(tmp_path):
+    """The recipe, the report and the README of the download say the same, as does the edit that starts from it."""
+    result = tmp_path / "besser_llm_example"
+    put(result, "README.md", "The build writes `target/shelf-0.1.jar`.\n")
+    put(result, "src/Shelf.java", "class Shelf {}\n")
+    put(result, "target/shelf-0.1.jar", _BINARY)
+    put(result, "deliverables/shelf.jar", _BINARY)
+    names, done = _packaged_names(result)
+    assert "deliverables/shelf.jar" in names and "target/shelf-0.1.jar" not in names
+    assert runner_module.BUILT_LEFT_OUT not in done.recipe
+    assert done.verification.advisory == []
+    assert "not in the download" not in (result / "BESSER_GENERATION.md").read_text(encoding="utf-8")
+
+    edit = tmp_path / "besser_llm_edit"
+    runner_module._seed_workspace_from_base(str(result), str(edit))
+    _names, done = _packaged_names(edit)
+    assert runner_module.BUILT_LEFT_OUT not in done.recipe
+
+
 def test_the_deliverables_folder_is_an_ordinary_one(monkeypatch, tmp_path):
     """The prompt sends a finished file there: it reaches every place, an archive too, and a key none."""
     from besser.spec_driven_agent.agent.tools import EXECUTION_TOOLS

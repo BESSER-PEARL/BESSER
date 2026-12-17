@@ -784,8 +784,12 @@ def run_summary_markdown(
                      + ", ".join(one_line(path) for path in scratch[:10]))
     bound = recipe.get("temporary_path_files")
     if isinstance(bound, list) and bound:
-        lines.append("- Names a temporary path: the run's folder, which does not exist after the run; "
-                     "replace it with a relative path: " + ", ".join(one_line(path) for path in bound[:10]))
+        lines.append("- Names a temporary path: the run's folder or its tools, which do not exist after the run; "
+                     "replace it with a relative path or your own: " + ", ".join(one_line(path) for path in bound[:10]))
+    large = recipe.get("large_folders_from_commands")
+    if isinstance(large, list) and large:
+        lines.append("- Large folder(s) the agent's commands added, delivered with the app: " + ", ".join(
+            one_line(folder) for folder in large[:10]) + ". One that only holds tools the run installed for itself can be deleted")
     findings = {finding.sentence: finding for finding in map(user_finding, _issue_messages(recipe))}
     for title, items, total in ((_NOT_MET, verification.shippedUnenforced, counts.shippedUnenforced),
                                 ("Ran and failed", verification.failed, counts.failed),

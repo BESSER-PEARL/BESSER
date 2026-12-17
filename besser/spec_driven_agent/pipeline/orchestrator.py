@@ -164,6 +164,7 @@ from besser.spec_driven_agent.planning.stack_metadata import (
 from besser.spec_driven_agent.agent.runbook import (
     RuntimeFileRemoval,
     app_runtime_files,
+    large_folders_from_commands,
     remove_app_runtime_files,
     reached_new_files,
     remove_run_folder_bound_files,
@@ -998,6 +999,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
+        self.executor.app_files = lambda: self._written_paths() | self._files_at_start
         # The README BESSER wrote, at the start and since: another text is the agent's (packaging reads it too).
         self.own_readmes: set[str] = besser_readmes(self.output_dir)
         # Files the app wrote in its test runs that this run deleted from the output.
@@ -7555,8 +7557,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             result.note or earlier.note)
         outcome = self._runtime_files
         written = self._written_paths() - self._files_at_start
+        # Any file can name the folder, one a command wrote too: only this run can have written that path.
+        # Only what a write tool wrote is ever deleted.
         scratch, bound = remove_run_folder_bound_files(
-            self.output_dir, written, written - self.executor._generator_files, self.executor.probe_inputs)
+            self.output_dir, self._workspace_file_list(), written - self.executor._generator_files,
+            self.executor.probe_inputs)
         if scratch:
             logger.warning("Removed %d helper file(s) the agent wrote that name the run folder's path or "
                            "run .besser_probe.py, or bodies only those sent it; they work only inside this "
@@ -7564,6 +7569,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                            len(scratch), ", ".join(scratch[:20]))
         self._scratch_files_removed += scratch
         temporary_paths = bound[:self._MAX_RECIPE_RUNTIME_FILES]
+        large_folders = large_folders_from_commands(self.output_dir, self._written_paths() | self._files_at_start)
         return {
             # Written by the app while the agent test-ran it, and deleted: not output.
             "runtime_files_removed": list(outcome.removed[:self._MAX_RECIPE_RUNTIME_FILES]),
@@ -7579,6 +7585,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Kept: part of the app or used by it, but they name that temporary folder.
             "temporary_path_files": list(temporary_paths),
             "temporary_path_files_count": len(bound),
+            # Advisory: delivered, and perhaps tools the run installed for itself.
+            "large_folders_from_commands": list(large_folders.values())[:self._MAX_RECIPE_RUNTIME_FILES],
             # Advisory: changed by a shell command, not by a write tool.
             "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
             # Created, renamed or deleted by a shell command.

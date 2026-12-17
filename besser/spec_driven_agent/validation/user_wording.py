@@ -128,6 +128,8 @@ _NOT_SHOWN = re.compile(r"^screen warning: \[[^\]]*\] created an? (?P<entity>\w+
 # What the screen check could not look at (ui_probe.COVERAGE), as opposed to what it saw.
 _SCREEN_COVERAGE = re.compile(r"^screen warning: \[[^\]]*\](?: route \S+(?: \([^)]*\))?)?:? not checked: ")
 
+_NOT_DELIVERED = re.compile(r"^not delivered: (?P<path>\S+): (?P<detail>.+?)\.(?: Put the finished file.*)?$", re.S)
+
 # Prefixes whose finding needs no detail to be said plainly.
 _SIMPLE = (
     ("syntax error in", "A source file does not parse, so the app cannot run."),
@@ -398,6 +400,8 @@ def user_finding(message: str) -> Finding:
     if lower.startswith("model contract:"):
         return Finding("The class diagram has a problem the generated code cannot resolve: "
                        + _cut(text[len("model contract:"):], _MAX_REQUIREMENT))
+    if undelivered := _NOT_DELIVERED.match(text):
+        return Finding(f"{undelivered.group('path')} is not in the download: {undelivered.group('detail')}.")
     if lower.startswith("agent left out:"):
         # Written for the user already: the message after its prefix.
         return Finding(text[len("agent left out:"):].strip())

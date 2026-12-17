@@ -285,23 +285,25 @@ EXECUTION_TOOLS: list[dict[str, Any]] = [
     {
         "name": "run_command",
         "description": (
-            "Run a shell command and return stdout + stderr, to test code, run linters and "
-            "verify builds. Each command starts in the workspace root, or in working_dir: a "
+            "Run a shell command and return stdout + stderr, to test, lint and build. "
+            "dist/, build/ and target/ are not delivered: copy a finished file the user asked for "
+            "to deliverables/, and serve it from there. Each command starts in the workspace root, "
+            "or in working_dir: a "
             "`cd` lasts for its own command only. One shell session serves the whole run: "
             "exported variables (`export X=1`, `source .venv/bin/activate`) carry over, and a "
-            "background process (`python app.py > app.log 2>&1 &`) keeps running after its "
-            "command returns, so a server started in one command can be tested with curl in "
-            "the next; what it prints later is discarded, so redirect it to a file. A command "
-            "still running at its 120-second timeout (or the `timeout` it sets) is killed with "
+            "background process (`python app.py > app.log 2>&1 &`) keeps running, so curl "
+            "in the next command can test a server; what it prints later is discarded, so "
+            "redirect it to a file. A command "
+            "still running at its 120-second timeout (or its `timeout`) is killed with "
             "everything it started; the session and earlier background processes survive, so "
-            "start servers in the background. A note that the session was restarted or the command "
-            "ran in a one-off sandbox means earlier background processes are gone. For "
+            "start servers in the background. After a note that the session was restarted or a "
+            "one-off sandbox was used, earlier background processes are gone. For "
             "commands joined with ';', a note says when exit_code is the last one's and an "
             "earlier one failed. Destructive or exfiltrating commands are refused. Output is "
             "cut at ~15k chars; full_output_path then holds all of it. A runtime that is not "
             "installed gives success=false, missing_command=true: the check failed, not "
             "passed. git is not installed and the workspace is not a git repository. Several "
-            "run_command calls in one turn run one after another, in the order given."
+            "calls in one turn run in the order given."
         ),
         "input_schema": {
             "type": "object",

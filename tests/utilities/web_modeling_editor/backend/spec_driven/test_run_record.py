@@ -981,6 +981,37 @@ def test_the_packaging_readme_rewrite_follows_a_renamed_project(tmp_path, monkey
         assert fh.readline().strip() == "# Order Hub"
 
 
+def test_packaging_keeps_the_readme_the_agent_wrote(tmp_path, monkeypatch):
+    """A run stopped before its first check meets the README rewrite in packaging only."""
+    from besser.spec_driven_agent.repair.scaffold_repair import README_MARKER, besser_readmes, ensure_run_instructions
+    from tests.spec_driven_agent.test_run_instructions import _backend
+
+    class _RewritesTheReadme(_Orchestrator):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.own_readmes = besser_readmes(self.output_dir)
+
+        def _finish(self, method):
+            with open(os.path.join(self.output_dir, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write(f"# Order Desk\n\nPrint labels with F8.\n\n{README_MARKER}\n")
+            return super()._finish(method)
+
+    monkeypatch.setattr(runner_module, "LLMOrchestrator", _RewritesTheReadme)
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _Client())
+    base_dir = _make_base_dir(tmp_path)
+    _backend(type(tmp_path)(base_dir))
+    ensure_run_instructions(base_dir, app_name="Order Desk")
+    asyncio.run(current_runtime().registry.put("a" * 32, SmartRunEntry(
+        file_path=os.path.join(base_dir, "app", "main.py"), file_name="main.py", is_zip=False,
+        temp_dir=base_dir, created_at=time.time())))
+    runner = SmartGenerationRunner(_build_request(mode="modify", base_run_id="a" * 32), runtime=current_runtime(),
+                                   base_run_id="a" * 32, mode="modify")
+    _run(runner)
+
+    with open(os.path.join(runner.temp_dir, "README.md"), encoding="utf-8") as fh:
+        assert fh.read() == "# Order Desk\n\nPrint labels with F8.\n"
+
+
 class _FinishedEarly(_Orchestrator):
     """Phase 2 ended by "Finish now" with one checklist item done, one open and one dropped."""
 

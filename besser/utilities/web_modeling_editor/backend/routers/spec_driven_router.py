@@ -44,6 +44,7 @@ from besser.utilities.web_modeling_editor.backend.models.spec_driven import (
     ImportGitHubRunResponse,
     PushSmartToGitHubRequest,
     PushSmartToGitHubResponse,
+    RunArchitectureResponse,
     RunModelResponse,
     RunPrincipalResponse,
     SmartGenerateRequest,
@@ -79,6 +80,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     archived_recipe_text,
     modify_base,
     run_download_dir,
+    run_planned_diagram,
     run_updated_project_export,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import ServerStopping
@@ -1237,6 +1239,30 @@ async def download_smart_model(
     if export is None:
         raise HTTPException(status_code=404, detail="This run changed no model, or it has expired")
     return {"run_id": run_id, "project_export": export}
+
+
+@router.get("/spec-driven/download/{run_id}/architecture", response_model=RunArchitectureResponse)
+@handle_endpoint_errors("download_planned_architecture")
+async def download_planned_architecture(
+    runtime: SpecDrivenRuntimeDep,
+    settings: SettingsDep,
+    principal: RunPrincipalDep,
+    run_id: str = Path(
+        ...,
+        pattern=r"^[a-f0-9]{32}$",
+        description="Hex run ID of a `done` SSE event whose `architecture` carried a `url`",
+    ),
+) -> dict:
+    """The Component diagram a run planned before writing code, for the editor to add to the project.
+
+    Kept as long as the run's download. 404 when the run is unknown or expired, or planned none.
+    """
+    _require_run_access(runtime, settings, run_id, principal, "download")
+    entry = await runtime.registry.get(run_id)
+    diagram = await asyncio.to_thread(run_planned_diagram, entry) if entry is not None else None
+    if diagram is None:
+        raise HTTPException(status_code=404, detail="This run planned no architecture, or it has expired")
+    return {"run_id": run_id, "diagram": diagram}
 
 
 # ---------------------------------------------------------------------

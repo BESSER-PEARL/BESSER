@@ -104,6 +104,13 @@ The three phases
    Phase-1 output is validated so any pre-existing issue is handed to Phase 2
    as context rather than discovered later.
 
+**Optional: plan the architecture.**
+   When the request sets ``planArchitecture`` (opt-in per project, off by
+   default), the run plans the app's architecture before any code is written by
+   the LLM, and hands it to the editor at once as a Component diagram. The run
+   does not wait for an answer. See
+   :ref:`spec-driven-planned-architecture`.
+
 **Phase 2 — LLM customization loop.**
    The main agent loop. The LLM works through a constrained
    :doc:`tool surface <tools>` — reading and writing files, querying the domain
@@ -572,6 +579,27 @@ reading a trace and wondering why a run did what it did.
        directories such as ``node_modules`` and ``target``, and the run's own
        ``.besser_*`` bookkeeping except the files a later run carries forward
        (the recipe, the attribution and generator-output records).
+   * - Files built for the user
+     - The agent is told to copy a finished file the user asked for into
+       ``deliverables/``, an ordinary folder, delivered with its archives (a
+       ``.zip`` is left out elsewhere). A file it leaves in ``dist``,
+       ``build`` or ``target`` is delivered only when the app's own code opens
+       it there, as a download route does: a string literal of a source file
+       that also names a build folder ends in the file's name. Comments, URLs, package imports, shell, build and
+       ``scripts/`` files, Docker, compose and CI files do not count, nor do the
+       pages, scripts, images and fonts a web build writes. Such a file is then
+       in the download, the recipe's ``output_files``, the GitHub push (also when
+       ``.gitignore`` names its folder) and the seed of a later edit. It stays
+       out, and is reported (``not delivered:``, see :doc:`validation`), when it
+       is absent, over 250 MB in all, or private: a database, an ``.env`` file or
+       a key by name or content, the same inside a zip, an archive that is
+       damaged, nested, of another format or longer to check than 24 MB of text.
+       That check covers ``deliverables/`` too. A built file only
+       a README names stays out; the report mentions it in one line among the
+       findings that block nothing. The push warns of any file over GitHub's
+       100 MB and of a file in ``deliverables/`` the app's ``.gitignore`` excludes:
+       both are left out, and a version the repository holds stays. A key store outside these folders is delivered as
+       before: without it the user could not sign an update.
    * - Link-free workspace access
      - The workspace is written by model-authored code, so a symbolic link in
        it could point at a file outside the run. The download ZIP, the seed
@@ -629,7 +657,8 @@ comment line saying so: a later run rewrites that README to match its output (a
 modify run that adds a frontend gets the two-service README) and removes it when
 no shape fits any more. Its heading follows the project's name, unless it was
 edited after the previous run wrote it. A README without that line is the user's
-and is never touched. The *This run* section then points to the README.
+and is never touched. One the agent rewrites during a run is the agent's: if it kept the
+line, BESSER removes the line and leaves the rest, in that run and in later ones. The *This run* section then points to the README.
 
 Every ``BESSER_LLM_*`` switch named above is collected in
 :doc:`configuration`.

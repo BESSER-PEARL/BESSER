@@ -95,6 +95,12 @@ Endpoints
        in the repository's model files. Kept, like the download, for ``BESSER_LLM_ARCHIVE_TTL_SECONDS``
        and served by any process that shares the run workspace; ``404`` when
        the run is unknown or expired, or changed no model.
+   * - ``/spec-driven/download/{run_id}/architecture``
+     - GET
+     - The Component diagram the run planned, for a run whose ``done`` event
+       carried an ``architecture.url``: ``{"run_id", "diagram"}``, with the
+       diagram's ``id``, ``title``, ``model`` and ``plannedBy``. Kept and served
+       like the model; ``404`` when the run is unknown or expired, or planned none.
    * - ``/spec-driven/push-to-github``
      - POST
      - Push a finished run's code — plus the re-importable model under
@@ -103,7 +109,9 @@ Endpoints
        paths the run never held (build output, ``*.db``, symlinks, secret
        ``.env`` files) are left as they are. A file the app's own
        ``.gitignore`` files exclude is sent only when the repository already
-       tracks it, as ``git add`` does. ``deploy_config.owner`` is the
+       tracks it, as ``git add`` does, or when it is a built file the app's
+       code opens. ``warnings`` names each file over GitHub's 100 MB,
+       which is left out. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``
        is the commit the run's code came from: commits made on the branch
@@ -195,7 +203,7 @@ principal.
 
 The run-scoped routes are ``runs/{run_id}``, its ``events`` and
 ``events.json``, ``resume``, ``cancel``, ``finish``, ``download`` and
-``download/{run_id}/model``, ``generate`` and ``preview`` with a
+``download/{run_id}/model``, ``download/{run_id}/architecture``, ``generate`` and ``preview`` with a
 ``base_run_id``, a ``generate`` retry that replays a run by its
 ``Idempotency-Key``, and ``push-to-github``. On each, a request whose principal
 is missing or is not the run's is a mismatch. ``BESSER_RUN_ACCESS_MODE``
@@ -267,6 +275,12 @@ Request body
      - Whether the project records traces (opt-in, default ``false``). Only
        when true does the run build its trace, send it as ``done.trace`` and
        ship it in the ZIP (see :ref:`spec-driven-run-trace`).
+   * - ``planArchitecture``
+     - boolean (optional)
+     - Whether the run first plans the architecture, writes the code to it and
+       hands it over as a Component diagram (opt-in, default ``false``; one more
+       model call; see :ref:`spec-driven-planned-architecture`). A project's
+       planned diagram is recognised by its ``plannedBy``.
    * - ``api_key``
      - string (secret)
      - BYOK. Required for ``anthropic`` / ``openai`` / ``mistral`` / ``nebius``
@@ -476,6 +490,14 @@ SSE event types
        events are that fix attempt's repairs. ``restored: true`` marks a last
        round after the run went back to a better earlier tree; it describes
        the delivered app.
+   * - ``architecture``
+     - Only when the request set ``planArchitecture``: the architecture plan,
+       sent once it is settled and before the LLM writes code. ``plan`` is the
+       ``done`` event's ``architecture`` with a null ``url``; ``diagram`` is the
+       Component diagram (``id``, ``title``, ``model``, ``plannedBy``) of a
+       ``planned`` or ``updated`` plan, else null. A resumed run sends it again,
+       with the same ``diagramId``. Additive: a client that ignores it finds the
+       plan in ``done``. See :ref:`spec-driven-planned-architecture`.
    * - ``text``
      - A streaming text delta from the LLM.
    * - ``tool_call``
@@ -501,7 +523,7 @@ SSE event types
        ``elapsedSeconds``, and ``servedModel`` when the provider reports
        which model answered). ``droppedEvents`` counts the text deltas and
        cost ticks left out because the reader fell behind; ``lostEvents``
-       counts run, phase, tool, findings or model events lost the same way.
+       counts run, phase, tool, findings, architecture or model events lost the same way.
        Each is absent while zero.
    * - ``done``
      - Success. Carries ``downloadUrl``, ``fileName``, the run recipe, a file
@@ -554,6 +576,12 @@ SSE event types
        and ``changes``, what it adds (the ``modelChanges`` lines model sync
        wrote). The editor offers it on the run card instead of loading it
        unasked; an older editor ignores the field.
+       ``architecture`` (additive) is null unless the request set
+       ``planArchitecture``: ``status`` (``planned``, a new diagram;
+       ``updated``, the project's planned diagram changed; ``unchanged``; or
+       ``failed``, no usable plan) and ``components`` (names), and for the
+       first two ``url``, ``diagramId``, ``plannedBy`` and, for an update,
+       ``replaces``, the ``plannedBy`` of the version it changes.
 
        ``blockerCount`` is 0 on a run cut short (by a limit, an error or a
        cancel). On an ``incomplete`` run it is the unresolved blockers. On a run

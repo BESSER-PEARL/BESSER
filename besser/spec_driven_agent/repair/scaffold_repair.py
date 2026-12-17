@@ -15,6 +15,7 @@ rather than under ``validation/``.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import re as _re
@@ -477,7 +478,7 @@ targets in `{frontend}/{vite_config}` to `http://localhost:8080`.
 
 
 # The last line of a README BESSER wrote: with it, a later generation rewrites the
-# README to match the output; without it, the README is the user's.
+# README to match the output; without it, the README is the user's or the agent's.
 README_MARKER = ("<!-- Run instructions written by BESSER and rewritten on each generation. "
                  "Delete this line to keep your own edits. -->")
 _README_HEADING_RE = _re.compile(r"# ([^\n]+)")
@@ -1470,7 +1471,22 @@ def _compose_readme(output_dir: str, app_name: str):
         vite_note=_COMPOSE_VITE_NOTE if "VITE_API_URL" in _read_text(found[0]) else "")
 
 
-def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "") -> list:
+def _readme_body(text: str) -> str:
+    """Digest of a README's words without its heading, which follows the project's name."""
+    heading = _README_HEADING_RE.match(text)
+    words = text[heading.end() if heading else 0:].split()
+    return hashlib.sha256(" ".join(words).encode("utf-8")).hexdigest()
+
+
+def besser_readmes(output_dir: str) -> set[str]:
+    """The README BESSER wrote in ``output_dir``, as ``ensure_run_instructions``' ``own_readmes``; empty without one."""
+    path = _root_readme(output_dir)
+    text = _read_text(path) if path is not None else ""
+    return {_readme_body(text)} if README_MARKER in text else set()
+
+
+def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "",
+                            own_readmes: set[str] | None = None) -> list:
     """A README at the output root saying how to run what was generated.
 
     Shapes, from the files delivered: the backend + Vite frontend deployed by
@@ -1480,11 +1496,17 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     later run adds a frontend), or removed when no shape fits any more; any
     other README is the user's and is never touched. Returns what it changed.
     ``previous_app_name`` is the name the previous run gave the app, when known.
+    ``own_readmes`` (``besser_readmes`` at the start of a run) makes a README the run's
+    agent rewrote the agent's, marker or not: one that carries the marker and whose body
+    is not in the set loses the marker and stays. What is written here joins the set.
     """
     path = _root_readme(output_dir)
     existing = _read_text(path) if path is not None else ""
     if path is not None and README_MARKER not in existing:
         return []
+    if path is not None and own_readmes is not None and _readme_body(existing) not in own_readmes:
+        kept = existing.replace(README_MARKER, "").rstrip() + "\n"
+        return [f"{os.path.basename(path)} (kept as the agent wrote it)"] if _write_text(path, kept) else []
     # A heading other than the one BESSER wrote last (neutral or the previous name) was edited and stays;
     # BESSER's own follows the project's current name.
     heading = _README_HEADING_RE.match(existing)
@@ -1503,6 +1525,8 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
         return []
     text += f"\n{README_MARKER}\n"
     path = path or os.path.join(output_dir, "README.md")
+    if own_readmes is not None:
+        own_readmes.add(_readme_body(text))
     if _read_text(path) != text and _write_text(path, text):
         return [os.path.basename(path)]
     return []
@@ -1536,7 +1560,8 @@ def rewritten_build_scripts(output_dir: str) -> dict:
     return rewritten
 
 
-def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_name: str = "") -> list:
+def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_name: str = "",
+                             own_readmes: set[str] | None = None) -> list:
     """Make an LLM-authored React frontend actually render, deterministically.
 
     Writes the build configuration the frontend checklist never asks for: a
@@ -1552,7 +1577,8 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
 
     Idempotent, and never overwrites an existing Vite config, Dockerfile,
     ``.dockerignore``, compose file or README - a project that already has one keeps it.
-    ``app_name`` is the project's name, for the README title; ``previous_app_name`` the previous run's.
+    ``app_name`` is the project's name, for the README title; ``previous_app_name`` the previous run's;
+    ``own_readmes`` as in ``ensure_run_instructions``.
     Returns one description per repair, for the run log.
     """
     repairs: list = []
@@ -1579,5 +1605,5 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
         repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
         repairs.extend(_ensure_frontend_server(output_dir, frontend_dir, label))
     repairs.extend(_ensure_dockerignores(output_dir))
-    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name))
+    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name, own_readmes))
     return repairs

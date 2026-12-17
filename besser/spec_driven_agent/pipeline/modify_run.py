@@ -30,6 +30,7 @@ from besser.spec_driven_agent.execution.deadline import under_deadline
 from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
 from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, generate_new_screens, regenerate
+from besser.spec_driven_agent.planning.architecture import recorded_plan
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
     FULL_MODEL,
@@ -548,6 +549,8 @@ class ModifyRunMixin:
         phase1_issues = self._validate_phase1_output()
         for issue in phase1_issues:
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="phase1_5", message=issue)
+
+        self._plan_architecture(instructions)
 
         # -- Phase 2: LLM edits the seeded files in place ------------------
         # Forward the seed run's unresolved blockers: they ride along
@@ -1347,6 +1350,7 @@ class ModifyRunMixin:
         name = app_name.get("name") if isinstance(app_name, dict) else None
         self._seed_app_name = name if isinstance(name, str) else ""
         self._seed_target = self.target = Target.from_payload(recipe.get("target"))
+        self._seed_architecture = recorded_plan(recipe.get("architecture"))
         if isinstance(recipe.get("routed_stack"), str):
             self._routed, self._unsupported_stack = True, recipe["routed_stack"]
         converted = (recipe.get("model") or {}).get("converted_rules")
@@ -1761,6 +1765,8 @@ class ModifyRunMixin:
                     continue
                 if entry.get("verdict") == "created":
                     return f"the boot-and-create probe created {name} on the delivered tree"
+                if entry.get("verdict") == "registered":
+                    return f"the boot-and-create probe signed up as a {name} on the delivered tree"
                 routes.append((backend.get("backend"), entry.get("path"), name))
         for record in self._api_scenarios.values():
             report = record["report"]

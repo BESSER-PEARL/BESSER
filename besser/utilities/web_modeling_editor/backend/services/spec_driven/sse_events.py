@@ -298,6 +298,36 @@ class UpdatedModel(BaseModel):
     changes: list[str] = Field(default_factory=list)
 
 
+class PlannedArchitecture(BaseModel):
+    """The architecture a run planned before writing code, for the card and the editor (opt-in)."""
+
+    # ``planned``: a new diagram; ``updated``: the project's planned diagram, changed;
+    # ``unchanged``: that diagram still holds; ``failed``: no usable plan, the run went on without one.
+    status: Literal["planned", "updated", "unchanged", "failed"]
+    components: list[str] = Field(default_factory=list)
+    # ``planned`` and ``updated`` only. ``GET`` ``url`` (``done`` only) for ``{run_id, diagram}``, kept as long as the
+    # download; ``diagramId`` and ``plannedBy`` are the diagram's, to tell whether the project holds it.
+    url: Optional[str] = None
+    diagramId: Optional[str] = None
+    plannedBy: Optional[str] = None
+    # ``updated`` only: the ``plannedBy`` of the version it replaces.
+    replaces: Optional[str] = None
+
+
+class ArchitectureEvent(BaseSseEvent):
+    """The architecture plan, sent as soon as it is settled, before the LLM writes code (opt-in).
+
+    ``plan`` is the ``done`` event's ``architecture`` without ``url``. ``diagram`` is the Component
+    diagram itself for a ``planned`` or ``updated`` one (``{id, title, model, plannedBy}``): a run that
+    is stopped or fails keeps no download to fetch it from, while its events are replayed. A resumed
+    run sends it again, with the same ``diagramId``.
+    """
+
+    event: Literal["architecture"] = "architecture"
+    plan: PlannedArchitecture
+    diagram: Optional[dict[str, Any]] = None
+
+
 class LeftToAgentFile(BaseModel):
     """A generated file a modify run's regeneration could not bring up to the model change, so
     the agent applied it by hand. ``reason``: ``edits_conflict`` (earlier edits overlap the change),
@@ -431,6 +461,8 @@ class DoneEvent(BaseSseEvent):
     leftToAgent: list[LeftToAgentFile] = Field(default_factory=list)
     # Set only when model sync changed the project model; older editors ignore it. Additive.
     updatedModel: Optional[UpdatedModel] = None
+    # Set only when the request asked for it (``planArchitecture``). Additive.
+    architecture: Optional[PlannedArchitecture] = None
 
 
 ErrorCode = Literal[

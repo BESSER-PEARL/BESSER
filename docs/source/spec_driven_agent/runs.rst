@@ -278,7 +278,7 @@ saved checkpoint". Likewise a run that fails or is cancelled after writing a
 checkpoint keeps its workspace, so an abandoned run that reports
 ``resumeAvailable: true`` can be resumed.
 
-Every run, phase, tool, findings and model event of a run reaches its event
+Every run, phase, tool, findings, architecture and model event of a run reaches its event
 log: when the store falls behind, the worker waits for it (up to 30 seconds per
 event) instead of dropping one. Only text deltas and cost ticks are dropped when
 it is full; the ``cost`` frames then carry ``droppedEvents``, the number left
@@ -528,6 +528,62 @@ the same way: ``POST /besser_api/spec-driven/import-github-run`` re-imports it
 as a run whose ``run_id`` can then seed a ``mode: "modify"`` run. See
 :doc:`api` for both request shapes.
 
+.. _spec-driven-planned-architecture:
+
+The planned architecture
+------------------------
+
+When the request sets ``planArchitecture`` (the project's *Plan the architecture before
+generating* option; opt-in, off by default), a run plans the parts of the app and what each
+one uses, before the LLM writes code: frontends, backends, databases, external services,
+agents, language models. Without it there is no such call and the prompts are the same as
+before.
+
+**What is asked.** One forced call (``submit_architecture``, on the planning model, the primary
+one if that fails) after Phase 1 and before the gap analysis. What is known is not asked for:
+the plan starts from the components the generator wrote (a React frontend, a FastAPI backend
+and a database for a web app, plus the project's agent), and the model answers only with the
+components and connections to add and the components to remove. It has its own call because the
+gap analysis does not run when the app is written from scratch, and so that a bad plan cannot
+cost the run its checklist.
+
+**What it is used for.** The plan is a section of the planner's and the coding agent's prompts,
+and what the app does not have yet becomes a checklist item. Nothing checks afterwards that
+the code matches the plan: the diagram shows what was planned, not what was built.
+
+**The diagram.** The plan becomes a Component diagram: a component per part (a ``Database`` or
+``LLM`` of the agentic profile, an ``AgenticComponent``, an external component, or a plain one),
+a provided and a required interface where the connection names one ("REST API"), else a
+dependency, and a «uses» edge from an agent to its model or database. The diagram carries
+``plannedBy``, the public id of the run.
+
+**When it is sent.** As soon as the plan is settled, in an ``architecture`` event that carries the
+diagram itself, while the run goes on. The event is kept and replayed like the run's others, so
+a client that reconnects, or follows a run that was stopped or failed, still gets it. A resumed
+run sends it again with the same diagram id. The ``done`` event's ``architecture`` repeats the plan
+and says where to fetch the diagram, for a client that missed the event. The run never waits for
+the user and never reads the diagram back: changes made to it during the run count from the
+next run.
+
+**In the editor.** A ``planned`` diagram is put in the project once per run; one the user edited or
+deleted since is left as it is. An ``updated`` one is offered on the run card. Neither counts as a
+change to the model the run started from.
+
+**On GitHub.** The push does not add the diagram: it is saved with the project's model once the
+project holds it. A push of a run that changed the class model writes the project as the run
+received it, with the editor's Component diagrams when one of them was planned by a run.
+
+**Edits.** A modify run starts from the project's diagram that carries ``plannedBy`` (the last
+one when there are several), with the changes the user made to it, else from the plan in the
+previous run's recipe. Most edits change nothing (``unchanged``). When one does, the new version
+keeps the diagram's other elements, ids and positions. A Component diagram without ``plannedBy``
+is the user's: it is neither read nor changed.
+
+**Failures.** A plan that cannot be had (no answer, no budget left, no component in it, or no
+valid Component model) is logged, recorded as ``failed`` and said on the run card
+at that moment. The run goes on as if the option were off. The recipe's ``architecture`` holds ``status`` and, unless it
+failed, the ``components`` and ``connections``; a resume takes the plan from the checkpoint.
+
 .. _spec-driven-run-trace:
 
 The run's trace
@@ -592,7 +648,7 @@ resumed run.
        (id ``<public id>:R<n>``), each linked from the prompt.
    * - Judge's verdicts
      - One LLM call whose log records are the verdicts. A requirement found
-       implemented is linked to the cited line (or file) with ``AIEvidence`` resting
+       implemented is linked to each cited line (or file) with ``AIEvidence`` resting
        on its verdict and confidence 1, one partly implemented with confidence 0.5;
        the confidence's explanation is the verdict. A requirement found missing, or
        that no verdict settled, has no link: as for a model element, a requirement
@@ -924,7 +980,9 @@ keys, always in this order:
   name (dependency and build folders, caches such as ``.ruff_cache`` and
   ``.mypy_cache``, ``.coverage``, databases, logs, archives), as
   ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
-  ``count`` has them all. Files the app wrote while it was test-run are listed
+  ``count`` has them all. A build folder is
+  listed although a file the app opens there is delivered. The recipe's ``built_left_out`` lists the
+  built files there that a README names (absent when there is none). Files the app wrote while it was test-run are listed
   apart, in the recipe's ``runtime_files_removed``.
 
 The section is built from the run's own counters, never from a recipe on disk: a

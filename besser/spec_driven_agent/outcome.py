@@ -71,3 +71,5 @@ class RunOutcome:
     gap_analysis: Optional[str] = None
     #: Items in the Phase 2 checklist when the loop started (planner tasks and the harness's own).
     checklist_size: int = 0
+    #: The architecture this run planned: ``{"status", "plan"}`` (``planning/architecture.py``); None when not asked to.
+    architecture: Optional[dict] = None

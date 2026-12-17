@@ -76,6 +76,7 @@ from besser.spec_driven_agent.validation.frontend_contract import (
     collect_frontend_contract_issues,
 )
 from besser.spec_driven_agent.agent.design_system import design_system_section
+from besser.spec_driven_agent.planning import architecture as _architecture_planning
 from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.repair.scaffold_repair import (
@@ -83,6 +84,7 @@ from besser.spec_driven_agent.repair.scaffold_repair import (
     _IMPORT_TO_REQUIREMENT as _IMPORT_TO_REQUIREMENT,
     _ensure_requirements_txt,
     _is_dockerfile,
+    besser_readmes,
     _project_has_npm_lockfile,
     _strip_missing_lockfile_copy,
     ensure_frontend_scaffold,
@@ -221,6 +223,8 @@ from besser.utilities.provenance import get_besser_version
 from besser.utilities.secret_redaction import redact_trace_text
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 # Preserve established imports while lower-level consumers use these leaves.
+from besser.spec_driven_agent.state.built_results import find_built_results, not_delivered_issues
+from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
@@ -507,8 +511,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         assembly_issues: list[dict] | None = None,
         gui_left_out: bool = False,
         on_tool_activity: Callable[[int, str, str, str, str | None], None] | None = None,
+        # Opt-in: plan the architecture before the code (``planning/architecture.py``), starting
+        # from ``architecture``, the plan the project's diagram already shows.
+        plan_architecture: bool = False,
+        architecture: dict | None = None,
+        # Given this run's plan record (``_architecture``) as soon as it is settled, and again by a resume.
+        on_architecture: Callable[[dict], None] | None = None,
     ):
         self.client = llm_client
+        self.plan_architecture = plan_architecture
+        self._project_architecture = architecture
+        self.on_architecture = on_architecture
+        # The seed recipe's plan (modify runs), for a project that does not hold the diagram.
+        self._seed_architecture: dict | None = None
+        # This run's: ``{"status": "planned" | "unchanged" | "failed", "plan", "to_build"}``; None when the option is off.
+        self._architecture: dict | None = None
         self.domain_model = domain_model
         # The model as the user sent it, for the recipe: a modify run's
         # model-sync adds classes to self.domain_model that the editor never sees.
@@ -699,6 +716,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._snapshot_calls: int | None = None
         self._snapshot_task_writes: dict[int, list[str]] = {}
         self._snapshot_check_credits: set[int] = set()
+        # The test_api workflows at that snapshot (kept, retired), and those the last restore took back.
+        self._snapshot_workflows: tuple[dict[str, dict], list[dict]] = ({}, [])
+        self._undone_workflows: list[str] = []
         self.total_turns = 0
         # (loop key, succeeded) per non-readonly call. Success matters: counting
         # names alone flags a run of SUCCESSFUL edits as a loop.
@@ -978,6 +998,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
+        # The README BESSER wrote, at the start and since: another text is the agent's (packaging reads it too).
+        self.own_readmes: set[str] = besser_readmes(self.output_dir)
         # Files the app wrote in its test runs that this run deleted from the output.
         self._runtime_files = RuntimeFileRemoval()
         # Files the agent wrote that name the run folder's path; deleted from the output.
@@ -1112,6 +1134,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         phase1_issues = self._validate_phase1_output()
         for issue in phase1_issues:
             self._trace.write(EVENT_VALIDATION_ISSUE, phase="phase1_5", message=issue)
+
+        self._plan_architecture(instructions)
 
         # -- Phase 2: LLM customization -----------------------------------
         self._trace.write(EVENT_PHASE_ENTER, phase="phase2", compact_threshold=self._compact_threshold())
@@ -1302,6 +1326,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.executor.lock_generators(checkpoint.locked_generators)
         self._compaction_count = checkpoint.compaction_count
         self.tool_calls_log = list(checkpoint.tool_calls_log)
+        if any(call.get("tool") in _WRITE_TOOLS_ON_RECORD and call.get("success") and not call.get("rolled_back")
+               and str((call.get("input") or {}).get("path")).lower().startswith("readme")
+               for call in self.tool_calls_log):
+            self.own_readmes.clear()  # the one on disk may be the agent's: only the recorded ones are BESSER's
+        self.own_readmes.update(checkpoint.own_readmes)
         # Phase 3 keeps only what ``_model_contract_issues`` holds; the
         # checkpoint's list, restored next, replaces what this appends.
         self._collect_model_contract_issues()
@@ -1310,6 +1339,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             for i in checkpoint.validation_issues
         ]
         self._requirements = checkpoint.requirements
+        self._architecture = checkpoint.architecture
         if checkpoint.routed_stack is not None:
             self._routed, self._unsupported_stack = True, checkpoint.routed_stack
         self._project_fingerprint = checkpoint.project_fingerprint
@@ -1332,6 +1362,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             resume_phase=checkpoint.phase,
             saved_at=checkpoint.saved_at,
         )
+        self._report_architecture()  # the events of the interrupted attempt are gone
 
         # -- Budget: same rule as the run being resumed (``_generator_used``
         # was just restored from the checkpoint above). Resuming is the
@@ -2232,6 +2263,68 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         except OSError:
             logger.debug("could not write .gitignore", exc_info=True)
 
+    def _plan_architecture(self, instructions: str) -> None:
+        """Opt-in: plan the architecture, which the prompts then carry (``_architecture_section``).
+
+        One call of its own: gap analysis does not run on every build (no scaffold) and its text
+        fallback could not carry a plan. Runs after the generator, whose parts are known then. A
+        failure is logged and recorded; the run goes on without a plan.
+        """
+        if not self.plan_architecture:
+            return
+        self._settle_architecture(instructions)
+        self._report_architecture()
+
+    def _report_architecture(self) -> None:
+        """Hand the plan to ``on_architecture``, so the user can look at it while the run goes on."""
+        if self.on_architecture is None or self._architecture is None:
+            return
+        try:
+            self.on_architecture(self._architecture)
+        except Exception:
+            logger.warning("on_architecture callback raised; continuing", exc_info=True)
+
+    def _settle_architecture(self, instructions: str) -> None:
+        """Set ``self._architecture``: the plan, or ``failed``."""
+        self._architecture = {"status": "failed", "plan": None, "to_build": []}
+        if stop := self._budget_stop_reason():
+            logger.warning("Architecture planning skipped: %s", stop)
+            return
+        try:
+            scaffold = _architecture_planning.scaffold_plan(
+                self._generator_used, getattr(self._app_agent(), "name", None) or "")
+            base = self._project_architecture or self._seed_architecture or scaffold
+            with self._traced_llm_call("architecture", step=_architecture_planning.PLANNING_STEP) as call:
+                answer = _architecture_planning.plan_architecture(
+                    self.client, request=user_request(instructions),
+                    target=self.target.description if self.target else "",
+                    generator=self._generator_used, inventory=self._inventory, plan=base,
+                    edit=_requirements_ledger.latest_user_message(instructions) if self._modify_mode else "",
+                    can_call=self._verification_call_allowed,
+                )
+                call["outcome"] = "failed" if answer is None else "ok"
+            if answer is None:
+                logger.warning("Architecture planning gave no usable answer; the run goes on without a plan")
+                return
+            plan = _architecture_planning.changed_plan(base, answer)
+            _architecture_planning.component_model(plan)  # raises when it is no valid Component model
+        except Exception:
+            logger.warning("Architecture planning failed; the run goes on without a plan", exc_info=True)
+            return
+        # What the app has: the plan it was last built to, so a component the user added to the diagram
+        # since is still to build. With nothing known the whole app is, which needs no item.
+        built = {c["name"] for c in (
+            self._seed_architecture or (base if self._modify_mode else scaffold))["components"]}
+        self._architecture = {
+            "status": "unchanged" if plan == self._project_architecture else "planned", "plan": plan,
+            "to_build": [c["name"] for c in plan["components"] if c["name"] not in built] if built else [],
+        }
+
+    def _architecture_section(self) -> str:
+        """The planned architecture for a prompt; "" without a plan."""
+        plan = self._architecture and self._architecture["plan"]
+        return _architecture_planning.plan_section(plan) if plan else ""
+
     def _run_phase2(self, instructions: str, extra_issues: list[str] | None = None) -> None:
         """Run Phase 2 with Phase 3's share of the clock held back until it returns."""
         self.deadline.hold(self.max_runtime_seconds * _PHASE3_BUDGET_SHARE)
@@ -2303,7 +2396,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     assistant_notes=_requirements_ledger.assistant_notes(planner_instructions),
                     generator_used=self._generator_used,
                     domain_model=self.domain_model,
-                    inventory=self._inventory,
+                    # The plan first: a long inventory is cut at its end.
+                    inventory="\n\n".join(filter(None, (self._architecture_section(), self._inventory))),
                     llm_client=self.client,
                     on_progress=self._planning_progress if self.on_progress else None,
                     on_phase_details=self.on_phase_details,
@@ -3588,8 +3682,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 modify=self._modify_checkpoint_state(),
                 generator_files=sorted(self.executor._generator_files),
                 files_at_start=sorted(self._files_at_start),
+                own_readmes=sorted(self.own_readmes),
                 write_evidence=self.executor.evidence_snapshot(),
                 requirements=self._requirements,
+                architecture=self._architecture,
                 routed_stack=self._unsupported_stack if self._routed else None,
             )
             path = save_checkpoint(self.output_dir, ckpt)
@@ -3980,8 +4076,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             ledger = [issue for issue in ledger if _classify_issue(issue).severity == "blocker"]
 
         # An install changes findings without changing the revision.
-        def cache_key() -> tuple:
-            return self._workspace_revision(), tuple(ledger), self._install_state(), fixing
+        def cache_key() -> tuple:  # nor does building a file the app names
+            return (self._workspace_revision(), tuple(ledger), self._install_state(), fixing,
+                    tuple(not_delivered_issues(self.output_dir)))
 
         if self._app_validation_cache and self._app_validation_cache[0] == cache_key():
             return self._app_validation_cache[1]
@@ -4234,7 +4331,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         project_name = (self._source_project_export or {}).get("name") or ""
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
             repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
-                                               previous_app_name=self._seed_app_name)
+                                               previous_app_name=self._seed_app_name,
+                                               own_readmes=self.own_readmes)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 
@@ -4290,6 +4388,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "correct the project input and regenerate",
             ) for issue in self._assembly_issues
         ]
+        raw_issues.extend(not_delivered_issues(self.output_dir))
 
         for fpath in _python_files(self.output_dir):
             syntax_error = python_syntax_error(
@@ -4876,6 +4975,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # The requirements judge checks it in Phase 3 (agent_data); a modify
             # run's app already has an agent, so only the judge applies there.
             tasks.append(AGENT_DOMAIN_TASK.format(agent=self.agent_model.name))
+        if self._architecture and self._architecture["to_build"]:
+            tasks.append(_architecture_planning.BUILD_TASK.format(
+                components=", ".join(self._architecture["to_build"])))
         # Its check only shows the handler is no longer a stub; the item asks for a test of it.
         tasks.extend({**task, "evidence": lambda key=task["_action_contract"]: self._action_route_tested(key)}
                      for task in action_gap_tasks(self.output_dir, self._expected_action_endpoints()))
@@ -6456,6 +6558,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # flips it to prepend the "preserve what works" directive.
             modify_mode=self._modify_mode,
             design_system=design_system,
+            architecture=self._architecture_section(),
             target=self.target,
             previous_target=self._previous_target,
             routed_stack=self._unsupported_stack if self._routed else None,
@@ -7290,6 +7393,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             phase3_seconds=self.phase3_seconds,
             gap_analysis=self._gap_analysis_kind,
             checklist_size=self._checklist_size,
+            architecture=self._architecture,
         )
 
     def settle_open_setup(self) -> None:
@@ -7342,7 +7446,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             booted, reports = self._runtime_evidence()
             entities = [entry for backend in booted for entry in (backend.get("entities") or {}).values()]
-            if (entities and not any(entry.get("verdict") == "created" for entry in entities)
+            if (entities and not any(entry.get("verdict") in CONSTRUCTED for entry in entities)
                     and not any(confirmed_create_paths(report) for report in reports)):
                 gaps.append(("records", "every create the check tried was refused", False))
             elif not booted and self._django_started():
@@ -7526,23 +7630,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # In the workspace at the start (seed, imported repo) and not written by this run.
         seeded = self._files_at_start - self._written_paths()
         try:
+            built = find_built_results(self.output_dir)
+            delivered = [os.path.join(self.output_dir, *rel.split("/")) for rel in built.delivered]
             for root, dirs, fnames in walk_plain(self.output_dir):
                 dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
-                for f in fnames:
-                    if f.startswith(".besser_") or is_excluded_output_file(f):
-                        continue
-                    full = os.path.join(root, f)
-                    rel = os.path.relpath(full, self.output_dir).replace("\\", "/")
-                    entry = {
-                        "path": rel,
-                        "size": os.path.getsize(full),
-                        "source": "generator" if rel in generator_files else "llm",
-                    }
-                    if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
-                        entry["llm_modified"] = True
-                    if rel in seeded:
-                        entry["seeded"] = True
-                    output_files.append(entry)
+                delivered += [os.path.join(root, f) for f in fnames
+                              if not f.startswith(".besser_") and not is_excluded_output_file(f)]
+            for full in delivered:
+                rel = os.path.relpath(full, self.output_dir).replace("\\", "/")
+                if rel in built.withheld:
+                    continue
+                entry = {
+                    "path": rel,
+                    "size": os.path.getsize(full),
+                    "source": "generator" if rel in generator_files else "llm",
+                }
+                if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
+                    entry["llm_modified"] = True
+                if rel in seeded:
+                    entry["seeded"] = True
+                output_files.append(entry)
         except Exception:
             pass
 
@@ -7701,6 +7808,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # recipe's flattened summaries.
             "trace_file": TRACE_FILENAME if self._trace.path else None,
         }
+        if self._architecture is not None:
+            # A failed plan is recorded without one; the next edit starts from a recorded plan.
+            recipe["architecture"] = {"status": self._architecture["status"], **(self._architecture["plan"] or {})}
         recipe["model_sync"] = self._model_sync
         recipe["model_drift"] = self._model_drift()
         if self._model_sync_error:

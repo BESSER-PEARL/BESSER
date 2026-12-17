@@ -1,0 +1,77 @@
+Version 9.0.1
+=============
+
+Bug-fix release: **generated diagrams that open readable, and Spec-Driven runs
+that deliver what was asked for.** It ships with modeling agent v8.3.1. The
+project format and the API requests of 9.0.0 do not change.
+
+Before you upgrade
+------------------
+
+Deploy the editor before the modeling agent, or both together. Agent 8.3.1 no
+longer places the elements of a generated diagram: the editor does. The 9.0.0
+editor puts a generated object, state machine, agent or user diagram on a plain
+grid.
+
+Diagrams made by the assistant
+------------------------------
+
+- **The editor arranges every generated diagram.** Object, state machine, agent
+  and user diagrams now use the editor's own auto-layout, as class diagrams
+  already did. Agents and state machines run top to bottom, or left to right
+  where that opens larger beside the assistant. "Keep and add alongside"
+  arranges only the added part
+  (editor `#358 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/358>`_,
+  `#361 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/361>`_,
+  `#364 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/364>`_;
+  agent `#133 <https://github.com/BESSER-PEARL/modeling-agent/pull/133>`_).
+- **Agent states have a normal width.** A state was as wide as its longest
+  reply. It is now at most 320 pixels; a longer reply ends in an ellipsis and is
+  shown in full on hover and in the properties panel. Arrows between stacked
+  states bend around them
+  (`#357 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/357>`_).
+- **The "Changed by the assistant" box no longer covers the properties panel,
+  the palette or the open assistant**, and no mark is drawn over the panel. A
+  wholly new diagram no longer gets a "New" label on every element
+  (`#357 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/357>`_,
+  `#363 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/363>`_,
+  `#366 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/366>`_).
+- **Object links reach their boxes.** The assistant gave object boxes more
+  height than they are drawn with
+  (`#358 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/358>`_).
+
+Other editor fixes
+------------------
+
+- A state's action row shows its own keyword (``entry``, ``do``, ``exit``,
+  ``on``) once, instead of ``entry / entry / ...``
+  (`#365 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/365>`_).
+- A tab left open over several deployments reloads after each of them. From the
+  second one on it showed "Failed to fetch dynamically imported module"
+  (`#362 <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor/pull/362>`_).
+
+Spec-Driven Agent
+-----------------
+
+- **A file you ask for reaches the download.** An installer built into ``dist/``
+  was left out without a word. The agent now puts finished files in
+  ``deliverables/``, and a built file that the app itself serves is delivered
+  too. A file that is missing or refused is reported. Files holding keys,
+  databases or other private data are never delivered this way
+  (`#937 <https://github.com/BESSER-PEARL/BESSER/pull/937>`_).
+- **The README the agent wrote is kept.** It was replaced by BESSER's run
+  instructions when it still had their marker line
+  (`#937 <https://github.com/BESSER-PEARL/BESSER/pull/937>`_).
+- **A repair that puts a login on an open route is kept.** It was undone when
+  BESSER's own check could then no longer create records. A crash hidden behind
+  a login does not count as fixed
+  (`#937 <https://github.com/BESSER-PEARL/BESSER/pull/937>`_).
+- **Requirements link to their code.** The trace now has a link from each
+  requirement to every place its verdict cites
+  (`#933 <https://github.com/BESSER-PEARL/BESSER/pull/933>`_).
+- **Planned architecture (optional).** With *Plan the architecture before
+  generating* switched on for a project, the agent draws the architecture it
+  plans as a Component diagram, shown as soon as it is planned. Off by default;
+  see :doc:`../../spec_driven_agent/runs`
+  (`#931 <https://github.com/BESSER-PEARL/BESSER/pull/931>`_,
+  `#934 <https://github.com/BESSER-PEARL/BESSER/pull/934>`_).

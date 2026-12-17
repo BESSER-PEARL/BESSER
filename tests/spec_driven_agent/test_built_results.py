@@ -278,19 +278,26 @@ def test_the_check_reads_a_bounded_amount(tmp_path, monkeypatch):
     """A 250 KB zip of repeated text unpacks to 100 MB; scanning all of it took 35 s."""
     monkeypatch.setattr(built_results, "MAX_SCANNED_BYTES", 4 * 1024 * 1024)
     bomb = _zip({f"{n}.txt": "word = value ; x\n" * 60_000 for n in range(40)})
-    started = time.monotonic()
+    read = []
+    redact = built_results.redact_text
+    monkeypatch.setattr(built_results, "redact_text", lambda text, **kw: read.append(len(text)) or redact(text, **kw))
     assert _serves(tmp_path, "dist/shelf.zip", bomb).delivered == ()
-    assert time.monotonic() - started < 15
+    assert sum(read) <= 4 * 1024 * 1024
 
 
 @pytest.mark.parametrize("unit", ['"word1234", ', '", "', "a/", "dist/", "a.", '"' + " " * 50])
 def test_reading_a_large_source_is_linear(tmp_path, unit):
-    """One pattern over a 900 KB word list took 130 s."""
-    put(tmp_path, "data.py", 'X = "dist/a.bin"\nY = [' + unit * (900_000 // len(unit)))
-    put(tmp_path, "README.md", unit * (900_000 // len(unit)))
-    started = time.monotonic()
-    find_built_results(str(tmp_path))
-    assert time.monotonic() - started < 15
+    """One pattern over a 900 KB word list took 130 s. Compared by size: a time limit fails on a slow machine."""
+    def cost(size: int) -> float:
+        root = tmp_path / str(size)
+        put(root, "data.py", 'X = "dist/a.bin"\nY = [' + unit * (size // len(unit)))
+        put(root, "README.md", unit * (size // len(unit)))
+        started = time.process_time()
+        find_built_results(str(root))
+        return time.process_time() - started
+
+    cost(1_000)  # imports and caches
+    assert cost(400_000) < 9 * max(cost(100_000), 0.02)  # 4 when linear, 16 when quadratic
 
 
 def test_a_link_in_a_build_folder_is_not_followed(tmp_path):

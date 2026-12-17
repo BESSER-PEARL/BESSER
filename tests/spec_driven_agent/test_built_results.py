@@ -169,6 +169,51 @@ def test_an_archive_left_out_by_its_name_is_mentioned_wherever_it_is(tmp_path):
     assert find_built_results(str(tmp_path)) == BuiltResults(left_out=("plugin/plugin.zip",))
 
 
+@pytest.mark.parametrize("copy", ["deliverables/bookshelf.bin", "public/downloads/bookshelf.bin"])
+def test_a_built_file_delivered_under_another_name_is_not_left_out(tmp_path, copy):
+    put(tmp_path, "README.md", "The build writes `desktop/build/shelf-unsigned.bin`.\n")
+    put(tmp_path, "desktop/build/shelf-unsigned.bin", _BINARY)
+    left_out = BuiltResults(left_out=("desktop/build/shelf-unsigned.bin",))
+    assert find_built_results(str(tmp_path)) == left_out
+    put(tmp_path, copy, _BINARY[:-1] + b"\x02")  # an older build: as large, other contents
+    assert find_built_results(str(tmp_path)).left_out == left_out.left_out
+    put(tmp_path, copy, _BINARY)
+    assert find_built_results(str(tmp_path)).left_out == ()
+
+
+@pytest.mark.parametrize("copy", ["deliverables/signed.keystore", "plugin/shelf.zip", "logs/shelf.log"])
+def test_a_copy_that_is_not_delivered_either_leaves_the_built_file_named(tmp_path, copy):
+    put(tmp_path, "README.md", "The build writes `target/shelf.jar`.\n")
+    put(tmp_path, "target/shelf.jar", _BINARY)
+    put(tmp_path, copy, _BINARY)
+    assert copy not in find_built_results(str(tmp_path)).finished
+    assert find_built_results(str(tmp_path)).left_out == ("target/shelf.jar",)
+
+
+def test_a_built_file_is_read_for_that_only_beside_a_delivered_one_of_its_size(tmp_path, monkeypatch):
+    put(tmp_path, "README.md", "The build writes `target/shelf.jar`.\n")
+    put(tmp_path, "target/shelf.jar", _BINARY)
+    put(tmp_path, "data/shelf.bin", _BINARY + b"\x00")
+    monkeypatch.setattr(built_results, "_digest", lambda *args: pytest.fail("compared files of two sizes"))
+    assert find_built_results(str(tmp_path)).left_out == ("target/shelf.jar",)
+
+
+def test_a_copy_rewritten_within_one_tick_of_the_file_clock_is_read_again(tmp_path):
+    put(tmp_path, "README.md", "The build writes `target/shelf.jar`.\n")
+    put(tmp_path, "target/shelf.jar", _BINARY)
+    for content, left_out in ((_BINARY, ()), (_BINARY[:-1] + b"\x02", ("target/shelf.jar",))):
+        put(tmp_path, "deliverables/shelf.bin", content)
+        os.utime(tmp_path / "deliverables" / "shelf.bin", ns=(10 ** 18, 10 ** 18))
+        assert find_built_results(str(tmp_path)).left_out == left_out
+
+
+def test_an_empty_file_is_no_copy_of_another(tmp_path):
+    put(tmp_path, "README.md", "The build writes `target/shelf.jar`.\n")
+    put(tmp_path, "target/shelf.jar", b"")
+    put(tmp_path, "shelf/__init__.py", b"")
+    assert find_built_results(str(tmp_path)).left_out == ("target/shelf.jar",)
+
+
 def test_deliverables_hold_archives_and_pass_the_private_data_check(tmp_path):
     put(tmp_path, "deliverables/plugin.zip", _zip({"plugin.txt": "x\n"}))
     put(tmp_path, "deliverables/shelf.apk", _zip({"classes.dex": _BINARY}))

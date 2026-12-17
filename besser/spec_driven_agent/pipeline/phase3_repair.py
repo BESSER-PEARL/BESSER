@@ -27,6 +27,7 @@ import re
 import shutil
 import time
 from collections import Counter
+from collections.abc import Callable
 
 from besser.spec_driven_agent.agent.compaction import _count_tokens, estimate_prefix_tokens, served_window
 from besser.spec_driven_agent.agent.model_inspection import model_recap
@@ -91,6 +92,7 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
+from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
     OPEN_SINCE_PREVIOUS,
     PHASE3_SKIPPED,
@@ -137,6 +139,9 @@ _POST_ROUTE_RE = re.compile(r": (?:POST|GET) (\S+) - ")
 _RUNTIME_TARGET_RE = re.compile(
     r"(?:runtime unverified: )?(create contract|action call|create unverified|action unverified|read contract): "
     r"(\S+): (?:POST|GET) (\S+) - ")
+# A probe verdict that says nothing about the create itself: the app refused the probe's account,
+# or the create needs a record of an entity the probe could not create.
+_NOT_REACHED = ("unauthorized", "unresolved")
 # The probe's generated input, quoted in a runtime finding: not part of the error.
 _PROBE_INPUT_RE = re.compile(r"attempted input: .*?(?=\. Th(?:is|ese) )", re.S)
 # An object's memory address in an exception text (``<Order at 0x7f...>``): new in every process.
@@ -635,6 +640,8 @@ class Phase3RepairMixin:
             probe_before = (getattr(self, "_runtime_probe_cache", None), getattr(self, "_runtime_probe_facts", None))
             booted_before = self._booted(current_blockers, revision_before)
             reports_before = {key: record.get("report") for key, record in self._api_scenarios.items()}
+            # A rollback undoes this attempt only: an earlier one may have corrected a workflow and no file.
+            self._keep_workflows()
             checkpoint_progress()
             log_before = len(self.tool_calls_log)
             try:
@@ -722,17 +729,18 @@ class Phase3RepairMixin:
 
             hidden = self._hidden_before(current_issues, probe_before[1], revision_before)
             facts_after = getattr(self, "_runtime_probe_facts", None)
+            facts_after = (facts_after[1] if facts_after and facts_after[0] == self._workspace_revision() else None)
+            facts_before = probe_before[1][1] if probe_before[1] and probe_before[1][0] == revision_before else None
+            out_of_reach = self._behind_a_refusal(current_blockers, facts_before, facts_after)
             not_kept = self._attempt_not_kept(
                 current_blockers, blockers_after, hidden, judge_ran(issues_after),
                 booted_before, self._booted(blockers_after, self._workspace_revision()),
                 current_score, score_after,
-                before_facts=probe_before[1][1] if probe_before[1] and probe_before[1][0] == revision_before else None,
-                after_facts=facts_after[1] if facts_after and facts_after[0] == self._workspace_revision() else None,
-                after_issues=issues_after)
+                before_facts=facts_before, after_facts=facts_after, after_issues=issues_after)
             if not_kept and source_changed:
                 progressed = (self._retired(current_blockers, blockers_after, judge_ran(issues_after),
-                                            after_issues=issues_after)
-                              or self._still_failing(current_blockers, blockers_after))
+                                            after_issues=issues_after, out_of_reach=out_of_reach)
+                              or self._still_failing(current_blockers, blockers_after) or out_of_reach)
                 restored = self._revert_attempt(attempts_run, not_kept, issues_after, probe_before)
                 if restored and progressed and not retried_revert:
                     # It moved some blockers but broke something: one more attempt from the
@@ -775,7 +783,7 @@ class Phase3RepairMixin:
                     if rejudged else "")
                 break
             retired = self._retired(current_blockers, blockers_after, judge_ran(issues_after),
-                                    after_issues=issues_after)
+                                    after_issues=issues_after, out_of_reach=out_of_reach)
             # Kept (or evidence that retired a blocker): the next attempt starts
             # from, and can only be rolled back to, this tree.
             if source_changed and not self._create_snapshot():
@@ -901,11 +909,13 @@ class Phase3RepairMixin:
 
     def _retired(self, before: list[ValidationIssue], after: list[ValidationIssue],
                  judged_after: bool = True,
-                 after_issues: list[ValidationIssue] | None = None) -> list[str]:
+                 after_issues: list[ValidationIssue] | None = None,
+                 out_of_reach: frozenset[str] = frozenset()) -> list[str]:
         """The blockers of ``before`` an attempt retired: gone from ``after``, or a requirement
         whose status rose (missing -> partial is progress, though it still blocks). A
         blocker whose check did not run on ``after`` (or whose family is in
-        ``hidden_families(after)``) is never counted as retired."""
+        ``hidden_families(after)``, or in ``out_of_reach``, see ``_behind_a_refusal``) is
+        never counted as retired."""
         all_after = after if after_issues is None else after_issues
         hidden, unrun_scenarios, ruff_unrun = self._unrun_on_after(all_after)
         remaining = Counter(self._blocker_key(issue) for issue in after)
@@ -918,7 +928,8 @@ class Phase3RepairMixin:
                 continue
             if requirement and not judged_after and requirement[0] not in statuses:
                 continue  # left only because no judge looked
-            if self._blocker_check_did_not_run(issue.message, hidden, unrun_scenarios, ruff_unrun):
+            if (issue.message in out_of_reach
+                    or self._blocker_check_did_not_run(issue.message, hidden, unrun_scenarios, ruff_unrun)):
                 continue  # check did not run on the after tree (S22b)
             retired.append(issue.message)
         return retired
@@ -953,7 +964,7 @@ class Phase3RepairMixin:
         if not before_facts or not after_facts:
             return (lambda message: False), (lambda entity: False)
         created = {name for backend in before_facts for name, entry in (backend.get("entities") or {}).items()
-                   if entry.get("verdict") == "created"}
+                   if entry.get("verdict") in CONSTRUCTED}
         entity_of = {}
         for backend in after_facts:
             for name, entry in (backend.get("entities") or {}).items():
@@ -973,6 +984,58 @@ class Phase3RepairMixin:
 
         return finding, (lambda entity: entity is not None and entity not in created)
 
+    def _confirmed_creates(self) -> Callable[[str | None, str | None], bool]:
+        """``(backend, create route)`` predicate: a ``test_api`` workflow on the current source
+        created a record through that route and read it back."""
+        revision = self._workspace_revision()
+        confirmed = {(record["report"].get("backend"), path)
+                     for record in self._api_scenarios.values()
+                     if record["revision"] == revision
+                     for path in confirmed_create_paths(record["report"])}
+        return lambda backend, route: bool(route) and any(
+            backend == where and route_serves(route, path) for where, path in confirmed)
+
+    def _behind_a_refusal(self, before: list[ValidationIssue], before_facts: list | None,
+                          after_facts: list | None) -> frozenset[str]:
+        """The runtime findings of ``before`` whose request no longer reaches its handler: the app now
+        refuses the probe's account there, and no workflow shows the route working. A crash put
+        behind a login is hidden, not fixed."""
+        if not before_facts or not after_facts:
+            return frozenset()
+        action_entity = {(backend.get("backend"), call.get("route")): call.get("entity")
+                         for backend in before_facts
+                         for call in [*(backend.get("action_calls") or []), *(backend.get("actions") or [])]}
+        entities = {backend.get("backend"): backend.get("entities") or {} for backend in after_facts}
+        confirmed = self._confirmed_creates()
+
+        def exercised(method: str, where: str, route: str) -> bool:
+            return any(called == method and backend == where and route_serves(route, path)
+                       for backend, called, path in self._exercised_calls())
+
+        hidden = set()
+        for issue in before:
+            target = _RUNTIME_TARGET_RE.match(issue.message)
+            if not target:
+                continue
+            kind, where, route = target.groups()
+            found = entities.get(where) or {}
+            if kind == "action call":
+                entry = found.get(action_entity.get((where, route)))
+                tested = exercised("POST", where, route)
+            else:  # a read route is the create route or lies under it
+                under = [item for item in found.values() if item.get("path") and route.startswith(item["path"])]
+                entry = max(under, key=lambda item: len(item["path"]), default=None)
+                tested = (exercised("GET", where, route) if kind == "read contract"
+                          else confirmed(where, route))
+            if entry is None or tested:
+                continue
+            refused_read = kind == "read contract" and any(
+                read.get("route") == route and read.get("status") in (401, 403) for read in entry.get("reads") or [])
+            if refused_read or entry.get("verdict") in _NOT_REACHED or (
+                    kind != "read contract" and entry.get("verdict") == "registered"):
+                hidden.add(issue.message)
+        return frozenset(hidden)
+
     def _attempt_not_kept(self, before: list[ValidationIssue], after: list[ValidationIssue],
                           hidden: set, judged_after: bool, booted_before: bool, booted_after: bool,
                           score_before: tuple, score_after: tuple, *, before_facts: list | None = None,
@@ -982,7 +1045,8 @@ class Phase3RepairMixin:
 
         Never kept when the probe no longer finds an entity it measured before
         (``_removed_entities``): a removed create is failing, not fixed. Else kept
-        only if (1) it retired a blocker it faced (``_retired``), or a runtime
+        only if (1) it retired a blocker it faced (``_retired``; a crash the app now refuses
+        the probe at is not retired, ``_behind_a_refusal``), or a runtime
         blocker now fails with another error (``_still_failing``); (2) every
         observed failure it added (``unresolved_defects``, compared by what it
         tests) belongs to a check
@@ -1003,7 +1067,14 @@ class Phase3RepairMixin:
         removed = self._removed_entities(before_facts, after_facts)
         if removed:
             return f"the probe no longer finds what it tested before: {', '.join(removed)[:300]}"
-        if not self._retired(before, after, judged_after, after_issues=after_issues) and not self._still_failing(before, after):
+        out_of_reach = self._behind_a_refusal(before, before_facts, after_facts)
+        if (not self._retired(before, after, judged_after, after_issues=after_issues, out_of_reach=out_of_reach)
+                and not self._still_failing(before, after)):
+            if out_of_reach:
+                routes = sorted({_POST_ROUTE_RE.search(message).group(1) for message in out_of_reach})
+                return (f"the app now refuses {', '.join(routes)} with 401/403, so whether what crashed there is "
+                        "fixed or only hidden was not shown. Make the same repair and prove it with a test_api "
+                        "scenario that signs in as an account the route accepts, creates the record and reads it back")
             return f"it retired none of the {counted(len(before), 'blocker')} it faced"
         # A requirement verdict is a judgment, never an observed failure. An authorization warning
         # names every route it saw, so closing one route rewrites it: the count below weighs those.
@@ -1189,7 +1260,10 @@ class Phase3RepairMixin:
         without this component that tree would outrank every measured one.
 
         The next two come from the probe's own per-entity and per-action
-        records where it measured THIS tree. Counting issue strings instead
+        records where it measured THIS tree. A create the app refused to the probe's
+        account, or that needs such a record, counts as confirmed when a workflow
+        created and read one back, or, for the entity the register route creates,
+        signed up and logged in: the refusal alone does not excuse it. Counting issue strings instead
         would re-derive facts already held and count what was rendered: an
         action the probe silently confirmed effective and one it never reached
         would score the same. Strings remain the fallback for a tree
@@ -1202,13 +1276,26 @@ class Phase3RepairMixin:
         unmeasured = 0
         if facts and facts[0] == self._workspace_revision():
             entities = actions = 0
+            confirmed = self._confirmed_creates()
+            calls = self._exercised_calls()
+
+            def signed_up(where: str | None, entry: dict) -> bool:
+                """A workflow opened an account and logged in: how this entity's records are made."""
+                return bool(entry.get("registered_by") and entry.get("login")) and all(
+                    any(method == "POST" and backend == where and route_serves(route, path)
+                        for backend, method, path in calls)
+                    for route in (entry["registered_by"], entry["login"]))
+
             for backend in facts[1]:
                 if backend.get("boot") != "ok":
                     unmeasured += 1
                     continue
                 measured = True
                 for entry in (backend.get("entities") or {}).values():
-                    entities += int(entry.get("verdict") != "created")
+                    entities += int(entry.get("verdict") not in CONSTRUCTED and not (
+                        entry.get("verdict") in _NOT_REACHED
+                        and (confirmed(backend.get("backend"), entry.get("path"))
+                             or signed_up(backend.get("backend"), entry))))
                 for call in backend.get("action_calls") or []:
                     actions += int(call.get("verdict") != "effective")
         if measured is None:
@@ -1339,6 +1426,7 @@ class Phase3RepairMixin:
             "validated tree ships."
             + (f" {len(reopened)} checklist item(s) verified during that attempt are "
                "open again." if reopened else "")
+            + self._undone_workflows_note()
         )]
         self._trace.write(EVENT_ROLLBACK, phase="phase3_interrupted",
                           attempt=attempt, reason=reason)
@@ -1376,6 +1464,7 @@ class Phase3RepairMixin:
                      else "none - every finding in the discarded tree is also in this one")
         undone = (f" The restore also undid completed work: {len(reopened)} checklist "
                   f"item(s) verified during the attempt are open again." if reopened else "")
+        undone += self._undone_workflows_note()
         self._validation_issues = self._with_model_contract(restored) + [_classify_issue(
             f"validation: Phase 3 fix attempt {attempt} was rolled back - {reason} - to the tree "
             f"from before it.{undone} Findings seen only in the discarded tree (they may "
@@ -1806,15 +1895,9 @@ class Phase3RepairMixin:
 
     def _unconfirmed_creates(self, blockers: list[ValidationIssue]) -> set[tuple[str, str]]:
         """Listed ``create unverified`` (backend, path) pairs no current scenario read back."""
-        revision = self._workspace_revision()
-        confirmed = {(record["report"].get("backend"), path)
-                     for record in self._api_scenarios.values()
-                     if record["revision"] == revision
-                     for path in confirmed_create_paths(record["report"])}
+        confirmed = self._confirmed_creates()
         listed = (_CREATE_UNVERIFIED.search(issue.message) for issue in blockers)
-        return {(match.group(1), match.group(2)) for match in listed
-                if match and not any(backend == match.group(1) and route_serves(match.group(2), path)
-                                     for backend, path in confirmed)}
+        return {match.groups() for match in listed if match and not confirmed(*match.groups())}
 
     def _may_save_phase3_checkpoint(self) -> bool:
         """Whether a repair checkpoint may be written now.
@@ -2021,6 +2104,7 @@ class Phase3RepairMixin:
             self._snapshot_calls = len(self.tool_calls_log)
             self._snapshot_task_writes = self.executor.task_writes()
             self._snapshot_check_credits = self.executor.check_credits()
+            self._keep_workflows()
             # The snapshot copied the sealed records: a restore puts their seal back with them.
             keep_snapshot_seal(self.output_dir)
             logger.info("Snapshot created at %s", snapshot_path)
@@ -2097,8 +2181,32 @@ class Phase3RepairMixin:
                 call["rolled_back"] = True
             self.executor.restore_task_writes(self._snapshot_task_writes)
             self.executor.restore_check_credits(self._snapshot_check_credits)
+            self._restore_workflows(*self._snapshot_workflows)
         logger.info("Restored from snapshot")
         return True
+
+    def _keep_workflows(self) -> None:
+        """Take the ``test_api`` workflows as a rollback puts them back."""
+        self._snapshot_workflows = ({key: dict(record) for key, record in self._api_scenarios.items()},
+                                    list(self._retired_api_scenarios))
+
+    def _restore_workflows(self, workflows: dict[str, dict], retired: list[dict]) -> None:
+        """Put back the ``test_api`` workflows of the snapshot: one the discarded attempt added or
+        changed tests behaviour the restored code never had. ``_undone_workflows`` names those, and
+        the ones it had retired."""
+        self._undone_workflows = sorted(
+            str(record.get("scenario_id") or "unnamed") for key, record in self._api_scenarios.items()
+            if key not in workflows or record["scenario"] != workflows[key]["scenario"]) + sorted(
+            str(record.get("scenario_id") or "unnamed") for key, record in workflows.items()
+            if key not in self._api_scenarios)
+        self._api_scenarios = {key: dict(record) for key, record in workflows.items()}
+        self._retired_api_scenarios = list(retired)
+
+    def _undone_workflows_note(self) -> str:
+        if not self._undone_workflows:
+            return ""
+        return (f" What the attempt did to these test workflows was undone with it: "
+                f"{', '.join(self._undone_workflows[:10])}.")
 
     def _carry_over_ignored_dirs(self, discard_path: str) -> None:
         """Move installed dependencies (``_SNAPSHOT_IGNORED_DIRS``) from the

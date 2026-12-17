@@ -84,6 +84,7 @@ from besser.spec_driven_agent.repair.scaffold_repair import (
     _IMPORT_TO_REQUIREMENT as _IMPORT_TO_REQUIREMENT,
     _ensure_requirements_txt,
     _is_dockerfile,
+    besser_readmes,
     _project_has_npm_lockfile,
     _strip_missing_lockfile_copy,
     ensure_frontend_scaffold,
@@ -222,6 +223,8 @@ from besser.utilities.provenance import get_besser_version
 from besser.utilities.secret_redaction import redact_trace_text
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
 # Preserve established imports while lower-level consumers use these leaves.
+from besser.spec_driven_agent.state.built_results import find_built_results, not_delivered_issues
+from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
@@ -713,6 +716,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._snapshot_calls: int | None = None
         self._snapshot_task_writes: dict[int, list[str]] = {}
         self._snapshot_check_credits: set[int] = set()
+        # The test_api workflows at that snapshot (kept, retired), and those the last restore took back.
+        self._snapshot_workflows: tuple[dict[str, dict], list[dict]] = ({}, [])
+        self._undone_workflows: list[str] = []
         self.total_turns = 0
         # (loop key, succeeded) per non-readonly call. Success matters: counting
         # names alone flags a run of SUCCESSFUL edits as a loop.
@@ -992,6 +998,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
+        # The README BESSER wrote, at the start and since: another text is the agent's (packaging reads it too).
+        self.own_readmes: set[str] = besser_readmes(self.output_dir)
         # Files the app wrote in its test runs that this run deleted from the output.
         self._runtime_files = RuntimeFileRemoval()
         # Files the agent wrote that name the run folder's path; deleted from the output.
@@ -1318,6 +1326,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.executor.lock_generators(checkpoint.locked_generators)
         self._compaction_count = checkpoint.compaction_count
         self.tool_calls_log = list(checkpoint.tool_calls_log)
+        if any(call.get("tool") in _WRITE_TOOLS_ON_RECORD and call.get("success") and not call.get("rolled_back")
+               and str((call.get("input") or {}).get("path")).lower().startswith("readme")
+               for call in self.tool_calls_log):
+            self.own_readmes.clear()  # the one on disk may be the agent's: only the recorded ones are BESSER's
+        self.own_readmes.update(checkpoint.own_readmes)
         # Phase 3 keeps only what ``_model_contract_issues`` holds; the
         # checkpoint's list, restored next, replaces what this appends.
         self._collect_model_contract_issues()
@@ -3669,6 +3682,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 modify=self._modify_checkpoint_state(),
                 generator_files=sorted(self.executor._generator_files),
                 files_at_start=sorted(self._files_at_start),
+                own_readmes=sorted(self.own_readmes),
                 write_evidence=self.executor.evidence_snapshot(),
                 requirements=self._requirements,
                 architecture=self._architecture,
@@ -4062,8 +4076,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             ledger = [issue for issue in ledger if _classify_issue(issue).severity == "blocker"]
 
         # An install changes findings without changing the revision.
-        def cache_key() -> tuple:
-            return self._workspace_revision(), tuple(ledger), self._install_state(), fixing
+        def cache_key() -> tuple:  # nor does building a file the app names
+            return (self._workspace_revision(), tuple(ledger), self._install_state(), fixing,
+                    tuple(not_delivered_issues(self.output_dir)))
 
         if self._app_validation_cache and self._app_validation_cache[0] == cache_key():
             return self._app_validation_cache[1]
@@ -4316,7 +4331,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         project_name = (self._source_project_export or {}).get("name") or ""
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
             repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
-                                               previous_app_name=self._seed_app_name)
+                                               previous_app_name=self._seed_app_name,
+                                               own_readmes=self.own_readmes)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 
@@ -4372,6 +4388,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "correct the project input and regenerate",
             ) for issue in self._assembly_issues
         ]
+        raw_issues.extend(not_delivered_issues(self.output_dir))
 
         for fpath in _python_files(self.output_dir):
             syntax_error = python_syntax_error(
@@ -7429,7 +7446,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         else:
             booted, reports = self._runtime_evidence()
             entities = [entry for backend in booted for entry in (backend.get("entities") or {}).values()]
-            if (entities and not any(entry.get("verdict") == "created" for entry in entities)
+            if (entities and not any(entry.get("verdict") in CONSTRUCTED for entry in entities)
                     and not any(confirmed_create_paths(report) for report in reports)):
                 gaps.append(("records", "every create the check tried was refused", False))
             elif not booted and self._django_started():
@@ -7613,23 +7630,26 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # In the workspace at the start (seed, imported repo) and not written by this run.
         seeded = self._files_at_start - self._written_paths()
         try:
+            built = find_built_results(self.output_dir)
+            delivered = [os.path.join(self.output_dir, *rel.split("/")) for rel in built.delivered]
             for root, dirs, fnames in walk_plain(self.output_dir):
                 dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
-                for f in fnames:
-                    if f.startswith(".besser_") or is_excluded_output_file(f):
-                        continue
-                    full = os.path.join(root, f)
-                    rel = os.path.relpath(full, self.output_dir).replace("\\", "/")
-                    entry = {
-                        "path": rel,
-                        "size": os.path.getsize(full),
-                        "source": "generator" if rel in generator_files else "llm",
-                    }
-                    if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
-                        entry["llm_modified"] = True
-                    if rel in seeded:
-                        entry["seeded"] = True
-                    output_files.append(entry)
+                delivered += [os.path.join(root, f) for f in fnames
+                              if not f.startswith(".besser_") and not is_excluded_output_file(f)]
+            for full in delivered:
+                rel = os.path.relpath(full, self.output_dir).replace("\\", "/")
+                if rel in built.withheld:
+                    continue
+                entry = {
+                    "path": rel,
+                    "size": os.path.getsize(full),
+                    "source": "generator" if rel in generator_files else "llm",
+                }
+                if os.path.normcase(os.path.normpath(full)) in llm_edited or rel in self._seed_llm_modified:
+                    entry["llm_modified"] = True
+                if rel in seeded:
+                    entry["seeded"] = True
+                output_files.append(entry)
         except Exception:
             pass
 

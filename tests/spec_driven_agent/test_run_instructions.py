@@ -7,7 +7,11 @@ how to start it. The commands asserted here are read back from the output.
 """
 import re
 
-from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold, ensure_run_instructions
+import pytest
+
+from besser.spec_driven_agent.repair.scaffold_repair import (
+    README_MARKER, ensure_frontend_scaffold, ensure_run_instructions,
+)
 from tests.spec_driven_agent.test_frontend_scaffold_repair import _MAIN_API_PY, _flat_app
 
 
@@ -259,9 +263,9 @@ def test_an_edit_run_passes_the_name_its_seed_recorded_to_the_readme_rewrite(tmp
 
     from tests.spec_driven_agent.test_phase3_toolchain import _build_orchestrator
 
+    root = tmp_path
+    readme = _readme_named(root, "Order Desk")  # the seed is in the workspace before the run starts
     orch = _build_orchestrator(tmp_path)
-    root = type(tmp_path)(orch.output_dir)
-    readme = _readme_named(root, "Order Desk")
     (root / ".besser_recipe.json").write_text(json.dumps({"run": {"app_name": {
         "name": "Order Desk", "source": "project"}}}), encoding="utf-8")
     orch._seed_generator_files_from_recipe()
@@ -270,3 +274,141 @@ def test_an_edit_run_passes_the_name_its_seed_recorded_to_the_readme_rewrite(tmp
     orch._repair_build_configuration()
 
     assert readme.read_text(encoding="utf-8").splitlines()[0] == "# Order Hub"
+
+
+# ------------------------------------------------------- a README the run's agent rewrote
+
+_AGENTS_README = "# Order Desk\n\nInstall the desktop app from `installer/`, then start the backend.\n"
+
+
+def _run_on(root, name="Order Desk"):
+    """A run started on ``root`` as it is now."""
+    from tests.spec_driven_agent.test_phase3_toolchain import _build_orchestrator
+
+    orch = _build_orchestrator(root)
+    orch._source_project_export = {"name": name}
+    return orch
+
+
+@pytest.mark.parametrize("marker", [README_MARKER, ""], ids=["marker kept", "marker dropped"])
+def test_a_readme_the_agent_rewrote_is_not_replaced(tmp_path, marker):
+    """Production run bf3e7b1d: the agent read the README, rewrote it around the app it built and kept
+    the last line; the next check wrote the run instructions over it."""
+    readme = _readme_named(tmp_path, "Order Desk")
+    orch = _run_on(tmp_path)
+    readme.write_text(_AGENTS_README + (f"\n{marker}\n" if marker else ""), encoding="utf-8")
+
+    orch._repair_build_configuration()
+    assert readme.read_text(encoding="utf-8") == _AGENTS_README
+
+    # Nor by a later run, which started from it.
+    _run_on(tmp_path, "Order Hub")._repair_build_configuration()
+    assert readme.read_text(encoding="utf-8") == _AGENTS_README
+
+
+def test_a_small_edit_of_the_agent_stays_too(tmp_path):
+    readme = _readme_named(tmp_path, "Order Desk")
+    orch = _run_on(tmp_path)
+    readme.write_text(readme.read_text(encoding="utf-8").replace("## Run it", "Print labels with F8.\n\n## Run it", 1),
+                      encoding="utf-8")
+    (tmp_path / "backend" / "main_api.py").write_text(
+        _MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+    orch._repair_build_configuration()
+    assert "Print labels with F8." in readme.read_text(encoding="utf-8")
+
+
+def test_a_readme_the_agent_only_renamed_still_follows_the_output(tmp_path):
+    readme = _readme_named(tmp_path, "Order Desk")
+    orch = _run_on(tmp_path)
+    readme.write_text(readme.read_text(encoding="utf-8").replace("# Order Desk", "# Desk Pro", 1), encoding="utf-8")
+    (tmp_path / "backend" / "main_api.py").write_text(
+        _MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+    orch._repair_build_configuration()
+    text = readme.read_text(encoding="utf-8")
+    assert text.startswith("# Desk Pro\n") and "http://localhost:8100/docs" in text and README_MARKER in text
+
+
+def test_bessers_own_readme_is_refreshed_on_every_check_of_a_run(tmp_path):
+    """Also after a rollback put back the README of an earlier check."""
+    orch = _run_on(tmp_path)
+    _backend(tmp_path)
+    readme, main = tmp_path / "README.md", tmp_path / "backend" / "main_api.py"
+    orch._repair_build_configuration()
+    first = readme.read_text(encoding="utf-8")
+    main.write_text(_MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+    orch._repair_build_configuration()
+    assert "http://localhost:8100/docs" in readme.read_text(encoding="utf-8")
+
+    readme.write_text(first, encoding="utf-8")
+    main.write_text(_MAIN_API_PY.replace("port=8000", "port=8200"), encoding="utf-8")
+    orch._repair_build_configuration()
+    assert "http://localhost:8200/docs" in readme.read_text(encoding="utf-8")
+
+    main.unlink()
+    orch._repair_build_configuration()
+    assert not readme.exists()  # no run instructions fit any more
+
+
+def test_a_rolled_back_rewrite_leaves_the_readme_bessers(tmp_path):
+    readme = _readme_named(tmp_path, "Order Desk")
+    orch = _run_on(tmp_path)
+    assert orch._create_snapshot()
+    readme.write_text(_AGENTS_README + f"\n{README_MARKER}\n", encoding="utf-8")
+    orch._repair_build_configuration()
+    assert orch._restore_snapshot()
+    (tmp_path / "backend" / "main_api.py").write_text(
+        _MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+    orch._repair_build_configuration()
+    text = readme.read_text(encoding="utf-8")
+    assert README_MARKER in text and "http://localhost:8100/docs" in text
+
+
+def test_a_resumed_run_keeps_the_readme_the_interrupted_attempt_wrote(tmp_path, simple_library_book_model):
+    """The resumed run starts on the agent's README: what is on disk then is not what BESSER wrote."""
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+    from tests.spec_driven_agent.test_resume import _ScriptedClient, _end_turn, _tool_use
+
+    class _Crasher(_ScriptedClient):
+        def chat(self, *args, **kwargs):
+            reply = super().chat(*args, **kwargs)
+            if len(self.calls) >= 2:
+                raise RuntimeError("crash")
+            return reply
+
+    def run(client):
+        return LLMOrchestrator(llm_client=client, domain_model=simple_library_book_model,
+                               output_dir=str(tmp_path), max_turns=10, use_streaming=False)
+
+    written = _AGENTS_README + f"\n{README_MARKER}\n"
+    run(_Crasher([_tool_use("c1", "write_file", path="README.md", content=written), _tool_use("c2")])).run("Build it")
+    (tmp_path / "README.md").write_text(written, encoding="utf-8")  # as before any check ran
+
+    run(_ScriptedClient([_end_turn()])).resume("Build it")
+    assert (tmp_path / "README.md").read_text(encoding="utf-8") == _AGENTS_README
+
+
+@pytest.mark.parametrize("calls", [
+    [{"tool": "write_file", "input": {"path": "README.md"}, "success": True, "rolled_back": True}],
+    [{"tool": "modify_file", "input": {"path": "README.md"}, "success": True}],
+], ids=["rewrite rolled back", "heading renamed"])
+def test_a_resumed_run_still_refreshes_bessers_readme(tmp_path, simple_library_book_model, calls):
+    """The log names a write of the README; what is on disk is the text BESSER wrote."""
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+    from tests.spec_driven_agent.test_resume import _ScriptedClient, _end_turn
+
+    def run():
+        return LLMOrchestrator(llm_client=_ScriptedClient([_end_turn()]), domain_model=simple_library_book_model,
+                               output_dir=str(tmp_path), max_turns=10, use_streaming=False)
+
+    first = run()
+    backend = _backend(tmp_path)
+    first._repair_build_configuration()
+    first._instructions = "Build it"
+    first._project_fingerprint = first._compute_project_fingerprint("Build it")
+    first.tool_calls_log = calls
+    first._save_checkpoint_for_turn(turn=1, messages=[], instructions="Build it")
+    (backend / "main_api.py").write_text(_MAIN_API_PY.replace("port=8000", "port=8100"), encoding="utf-8")
+
+    run().resume("Build it")
+    text = (tmp_path / "README.md").read_text(encoding="utf-8")
+    assert README_MARKER in text and "http://localhost:8100/docs" in text

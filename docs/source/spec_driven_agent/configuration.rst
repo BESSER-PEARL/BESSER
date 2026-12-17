@@ -528,7 +528,8 @@ Storage and lifecycle
   ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
   run has freed its concurrency slot, what it installed and built (the folders
   the download leaves out: ``node_modules``, virtual environments, ``dist``,
-  ``build``, ``target``, ``.next``, ...) and its sandbox ``$HOME`` are removed,
+  ``build``, ``target``, ``.next``, ..., but for a file the app's code
+  opens there) and its sandbox ``$HOME`` are removed,
   so what stays is the source tree and the run's own files, a few MB. This
   includes a run that kept its checkpoint: its checkpoint records the removal,
   and if it is resumed (``POST /spec-driven/resume``, which the editor does not

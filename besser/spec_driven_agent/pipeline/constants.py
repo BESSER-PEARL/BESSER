@@ -60,9 +60,15 @@ _ROLLBACK_PRESERVED = {
 # A run's temporary workspace folder starts with this; it is removed after the run.
 RUN_DIR_PREFIX = "besser_llm_"
 
+# Where the agent is told to put a finished file the user asked for: an ordinary folder.
+DELIVERABLES_DIR = "deliverables"
+# Where a build writes. Left out of the delivery, except a file the app's own
+# code opens there (``state/built_results.py``).
+BUILD_OUTPUT_DIRS = frozenset({"dist", "build", "target"})
+
 # Dependency, build and run-internal directories that are not part of the app.
 _RECIPE_EXCLUDED_DIRS = {
-    "target", "node_modules", "__pycache__", ".git", "dist", "build",
+    *BUILD_OUTPUT_DIRS, "node_modules", "__pycache__", ".git",
     ".next", ".gradle", "venv", ".venv", ".pytest_cache", ".ruff_cache", ".mypy_cache",
     _SNAPSHOT_DIR, _SNAPSHOT_STAGING_DIR, _ROLLBACK_DISCARD_DIR, COMMAND_OUTPUT_DIR,
 }

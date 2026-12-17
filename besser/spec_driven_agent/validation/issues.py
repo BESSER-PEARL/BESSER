@@ -82,6 +82,10 @@ OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
 SEED_REGRESSION = "regression: "
 
+# A built file the app's code opens that the delivery does not hold
+# (``state/built_results.py``). A warning the report lists as open, never a blocker.
+NOT_DELIVERED = "not delivered: "
+
 # The judge said implemented, but the code it cited is not an implementation (a
 # stub, a no-op validator, a comment or import, a declaration where behaviour is
 # needed) or the cited file does not exist: a blocker, repaired like a missing one.
@@ -454,7 +458,7 @@ _TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac|go) \[[^
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
 _WARNING_PREFIXES = (
     "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
-    "endpoint coherence:", "entity coverage:", "frontend dependency:", "open account writes:",
+    "endpoint coherence:", "entity coverage:", "frontend dependency:", NOT_DELIVERED.strip(), "open account writes:",
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.

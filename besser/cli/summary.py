@@ -7,6 +7,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, DomainModel
+from besser.cli.agent_text import agent_lines, describe_agent
 from besser.cli.loading import LoadedModel
 from besser.utilities import sort_by_timestamp
 from besser.utilities.utils import display_order_key
@@ -229,6 +230,8 @@ def describe_model(loaded: LoadedModel, current: bool = False) -> dict[str, Any]
         entry["elements"] = _elements(loaded.kind, loaded.model)
     if loaded.kind == "gui":
         entry["screens"] = _gui_screens(loaded.model)
+    if loaded.kind == "agent":
+        entry["agent"] = describe_agent(loaded.model)
     return entry
 
 
@@ -286,9 +289,10 @@ def screen_text(screen: dict[str, Any]) -> str:
     return f"screen {screen['name']}{main}, {screen['route']}: {'; '.join(shown) or 'no table'}"
 
 
-def summary_lines(entry: dict[str, Any], overview: bool = False) -> list[str]:
+def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = False) -> list[str]:
     """The lines of the text report for one ``describe_model`` entry. ``overview``: the names only (the
-    classes and enumerations of a domain model, the screens of a GUI model with their routes)."""
+    classes and enumerations of a domain model, the screens of a GUI model with their routes).
+    ``full``: the long texts of an agent whole."""
     counts = ", ".join(
         f"{count} {_SINGULAR.get(noun, noun[:-1]) if count == 1 else noun}".replace("_", " ")
         for noun, count in entry["counts"].items() if count
@@ -310,11 +314,13 @@ def summary_lines(entry: dict[str, Any], overview: bool = False) -> list[str]:
                 for screen in entry["screens"]))
         return lines
     for collection, names in entry.get("elements", {}).items():
-        if collection == "screens" and "screens" in entry:
-            continue  # a line per screen, below
+        if collection in entry or "agent" in entry:
+            continue  # a line each, below
         lines.append(f"    {collection.replace('_', ' ')}: {', '.join(names)}")
     for screen in entry.get("screens", []):
         lines.append(f"    {screen_text(screen)}")
+    if "agent" in entry:
+        lines += [f"    {line}" for line in agent_lines(entry["agent"], full)]
     for cls in entry.get("classes", []):
         header = f"{'abstract ' if cls['is_abstract'] else ''}class {cls['name']}"
         if cls["parents"]:

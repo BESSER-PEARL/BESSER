@@ -127,7 +127,8 @@ def test_it_lists_the_commands_as_tools(serve):
 
     assert server.initialize["result"]["serverInfo"]["name"] == "besser"
     assert {name: tool["inputSchema"]["required"] for name, tool in tools.items()} == {
-        "new": ["path"], "schema": [], "validate": ["paths"], "info": ["model"], "generators": [],
+        "new": ["path"], "schema": [], "validate": ["paths"], "info": ["model"],
+        "model": ["model", "operations"], "generators": [],
         "generate": ["generator", "model", "output_dir"], "regenerate": ["generator", "model", "output_dir"],
         "convert": ["input", "output"],
     }
@@ -154,7 +155,7 @@ def test_the_tool_list_and_the_results_are_read_by_a_model_so_they_stay_small(se
     # the CLI's (the instructions say it once), and the root is in the instructions, not in each path.
     described = "".join(tool["name"] + tool["description"] + json.dumps(tool["inputSchema"]) for tool in tools)
     assert "the CLI's 'besser" not in described and "under the server's root" not in described
-    assert len(described) < 7600
+    assert len(described) < 8300
     # The JSON text is read on every call: no indentation.
     assert "\n" not in result["content"][0]["text"]
 
@@ -473,3 +474,38 @@ def test_convert_imports_another_notation(serve, write):
 
     assert converted["ok"] and converted["models"] == [{"name": "DomainModel", "kind": "domain", "type": "DomainModel"}]
     assert server.call("info", model="library.json")["models"][0]["classes"][0]["name"] == "Book"
+
+
+def test_model_changes_a_py_model_in_place(serve, write):
+    server = serve("--exec-py")
+    server.call("new", path="agent.py", kind="agent")
+    write("library.py", LIBRARY_MODEL)
+
+    changed = server.call("model", model="agent.py", operations=[
+        'add-state returning --reply "Use the box."', "add-transition idle returning --no-match"])
+    classes = server.call("model", model="library.py", operations=["add-class Author name:str"])
+    unknown = server.call("model", model="agent.py", operations=["add-transition idle nowhere"])
+
+    assert changed["ok"] and changed["changes"][1] == "added transition idle -> returning when no intent matches"
+    assert classes["ok"] and classes["files"] == ["library.py"]
+    assert not unknown["ok"] and "no state 'nowhere'" in unknown["errors"][0]
+    assert "returning" in [state["name"] for state in server.call("info", model="agent.py")["models"][0]["agent"]["states"]]
+
+
+def test_model_takes_no_code_the_next_load_would_execute(serve, tmp_path):
+    server = serve("--exec-py")
+    server.call("new", path="agent.py", kind="agent")
+    before = (tmp_path / "agent.py").read_text(encoding="utf-8")
+
+    for operation in ('add-reply welcome --code "def f(session): pass"',
+                      'add-transition welcome idle --condition "def f(session): pass"'):
+        refused = server.call("model", model="agent.py", operations=[operation])
+        assert not refused["ok"] and "this server does not take it" in refused["errors"][0]
+    assert (tmp_path / "agent.py").read_text(encoding="utf-8") == before
+
+
+def test_model_needs_a_server_that_loads_py_models(serve, write):
+    write("library.py", LIBRARY_MODEL)
+    refused = serve().call("model", model="library.py", operations=["add-class Author"])
+
+    assert not refused["ok"] and "besser mcp --exec-py" in refused["errors"][0]

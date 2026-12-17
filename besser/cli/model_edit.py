@@ -139,7 +139,8 @@ class Edited:
 
     text: str
     summary: str
-    check: Callable[[DomainModel], str | None]
+    # The model the operation changed, reloaded: a domain model, or an agent.
+    check: Callable[[Any], str | None]
     warnings: list[str] = field(default_factory=list)
     # How to check that the reloaded GUI models (all of the file's) hold the change, when it touches them.
     gui_check: Callable[[list[Any]], str | None] | None = None
@@ -472,7 +473,10 @@ def multiplicity_text(low: int, high: int) -> str:
 class ModelEditor:
     """One operation on the domain model of a ``.py`` model file's text."""
 
-    def __init__(self, path: Path, text: str, use: Sequence[str] = ()):
+    # The kind of model edited; ``besser.cli.agent_edit`` edits an agent.
+    kind = "domain"
+
+    def __init__(self, path: Path, text: str, use: Sequence[str] = (), required: bool = True):
         self.path = path
         self.use = use
         self.src = _Text(text)
@@ -482,9 +486,10 @@ class ModelEditor:
             raise EditError(str(exc)) from exc
         self.loaded = loaded
         self.namespace = namespace
-        loaded_model = pick_domain_model(loaded, use)
-        self.model: DomainModel = loaded_model.model
-        self.model_var = loaded_model.name
+        # None, for an operation that adds it, when the file has no such model and it is not ``required``.
+        loaded_model = pick_model(loaded, use, self.kind) if required or loaded.of_kind(self.kind) else None
+        self.model: Any = loaded_model.model if loaded_model else None
+        self.model_var = loaded_model.name if loaded_model else ""
         self.vars: dict[int, str] = {}
         for name, value in namespace.items():
             if not name.startswith("__") and id(value) not in self.vars and self.src.assignment(name) is not None:
@@ -957,20 +962,21 @@ def _tokens(text: str) -> list[tokenize.TokenInfo]:
         return []
 
 
-def pick_domain_model(loaded: LoadedModels, use: Sequence[str]) -> Any:
-    """The domain model to edit: the one ``use`` names, or the file's only one (``use`` may name only a
+def pick_model(loaded: LoadedModels, use: Sequence[str], kind: str = "domain") -> Any:
+    """The model of ``kind`` to edit: the one ``use`` names, or the file's only one (``use`` may name only a
     model of another kind, such as the GUI model ``add-screen`` adds to)."""
-    domains = loaded.of_kind("domain")
-    named = [model for model in domains if model.names & set(use)]
-    names_other = any(model.names & set(use) for model in loaded.models if model.kind != "domain")
+    models = loaded.of_kind(kind)
+    named = [model for model in models if model.names & set(use)]
+    names_other = any(model.names & set(use) for model in loaded.models if model.kind != kind)
     if use and (named or not names_other):
-        domains = named
-    if len(domains) == 1:
-        return domains[0]
-    if not domains:
-        raise EditError(f"{loaded.path} has no domain model{' named ' + ', '.join(use) if use else ''}")
-    raise EditError(f"{loaded.path} holds {len(domains)} domain models; name one with --use "
-                    f"({', '.join(model.name for model in domains)})")
+        models = named
+    if len(models) == 1:
+        return models[0]
+    noun = f"{kind} model" if kind == "domain" else kind
+    if not models:
+        raise EditError(f"{loaded.path} has no {noun}{' named ' + ', '.join(use) if use else ''}")
+    raise EditError(f"{loaded.path} holds {len(models)} {noun}s; name one with --use "
+                    f"({', '.join(model.name for model in models)})")
 
 
 # ── the operations ───────────────────────────────────────────────────────────
@@ -3802,7 +3808,7 @@ def _remove_gui_element(editor: ModelEditor, element: Any, drops: dict[int, tupl
 
 
 # Operation name -> what it does, the arguments it takes (for help and batch lines) and its function.
-OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
+DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-class": ("add a class: NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen [--title TITLE] "
                   "[--route /PATH] [--rows N]]", add_class),
     "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived] [--read-only]", add_attribute),
@@ -3841,13 +3847,3 @@ OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "set-abstract": ("make a class abstract (true) or concrete (false): CLASS true|false", set_abstract),
     "remove-parent": ("make a class no longer specialize a parent (the class stays): CLASS PARENT", remove_parent),
 }
-
-
-def run_operation(path: Path, text: str, operation: Operation, use: Sequence[str] = ()) -> Edited:
-    """Apply ``operation`` to the text of the model file at ``path``.
-
-    Raises:
-        EditError: The operation does not apply to this model, or the file cannot be edited where it is needed.
-    """
-    editor = ModelEditor(path, text, use)
-    return OPERATIONS[operation.name][1](editor, **operation.args)

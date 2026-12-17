@@ -20,7 +20,7 @@ def test_without_a_topic_it_lists_the_topics(besser):
     topics = [entry["topic"] for entry in run.json["topics"]]
 
     assert run.returncode == 0
-    assert topics == [*(kind for kind, _ in MODEL_KINDS), "project", "result", "config"]
+    assert topics == [*(kind for kind, _ in MODEL_KINDS), "project", "result", "config", "operations"]
     assert "besser schema TOPIC" in besser("schema").stdout
 
 

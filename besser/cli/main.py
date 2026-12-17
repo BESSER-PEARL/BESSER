@@ -13,13 +13,15 @@ import re
 import shlex
 import sys
 import traceback
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from besser.cli import commands
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
 from besser.cli.config import CONFIG_FILENAME
 from besser.cli.importing import IMPORT_FORMATS
-from besser.cli.model_edit import OPERATIONS, Operation
+from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
+from besser.cli.model_edit import Operation
+from besser.cli.operations import OPERATIONS
 from besser.cli.starters import DEFAULT_KIND, STARTERS
 from besser.cli.output import (
     EXIT_FAILED,
@@ -136,12 +138,45 @@ examples:
   besser model set-multiplicity book_authors.authors "[*]"   (also Class.end)
   besser model set-abstract Party true
   besser model remove-parent Customer Party     (the class stays)
+
+a conversational agent (besser new agent.py --kind agent, or add-agent to a file without one):
+  besser model add-intent opening_hours "When are you open?" "What are your hours?"
+  besser model add-state hours --reply "We are open from 9:00 to 18:00."
+  besser model add-transition idle hours --intent opening_hours
+  besser model add-transition hours idle        (no trigger: at once, after the reply)
+  besser model set-reply idle "Sorry, I did not understand." --fallback
+  besser model add-llm gpt-4o-mini --provider openai
+  besser model add-reply advice "You are a friendly librarian." --as llm
+  besser model add-transition idle adult --when "age >= 18"      (a variable of the session)
+  besser model add-tool --code "$(cat find_book.py)"             (a function reasoning states call)
+  besser model add-reasoning-state helper --prompt "Help the user find a book."
+  besser model rename hours opening             (also remove; state.x or intent.x when two share a name)
 """
 
-# What rename and remove take.
-_MODEL_PATH_HELP = "Class, Enumeration, association, association.end, constraint, Class.member or Enumeration.LITERAL"
+# The arguments of add-reply and set-reply.
+_REPLY_ARGUMENTS: list[tuple[tuple[str, ...], dict]] = [
+    (("state",), {"metavar": "STATE", "help": "the state"}),
+    (("text",), {"nargs": "?", "help": "what it says; for llm, chat and rag the instructions to the LLM, for db what "
+                                       "to ask the database, for web the URL, for options the line above the buttons"}),
+    (("--as",), {"dest": "as_kind", "choices": REPLY_KINDS, "help":
+                 "the kind of reply (default: text). llm: an LLM answers the user's message; chat: the same with the "
+                 "conversation so far; rag: from the documents of a RAG; db: from a database; web: from a web page; "
+                 "options: buttons"}),
+    (("--llm",), {"metavar": "NAME", "help": "the LLM that answers (default: the agent's default LLM)"}),
+    (("--rag",), {"metavar": "NAME", "help": "the RAG that answers"}),
+    (("--options",), {"nargs": "+", "metavar": "OPTION", "help": "the buttons to offer"}),
+    (("--sql",), {"metavar": "QUERY", "help": "the query a db reply runs, in place of one an LLM writes"}),
+    (("--code",), {"help": "a Python function to run instead: def name(session): ..."}),
+    (("--fallback",), {"action": "store_true", "help": "what the state does when no transition matches"}),
+    (("--session-vars",), {"action": "store_true", "help": "fill {name} in the text from the user's session"}),
+    (("--save-as",), {"metavar": "KEY", "help": "also keep the answer in the session under this name"}),
+]
 
-# Operation -> its arguments, named as the function of besser.cli.model_edit takes them.
+# What rename and remove take.
+_MODEL_PATH_HELP = ("Class, Enumeration, association, association.end, constraint, Class.member or Enumeration.LITERAL; "
+                    "of an agent: a state, intent, LLM, tool, skill, workspace or RAG")
+
+# Operation -> its arguments, named as the function of besser.cli.model_edit or agent_edit takes them.
 _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "add-class": [
         (("name",), {"help": "the class name"}),
@@ -287,6 +322,93 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
         (("parent",), {"metavar": "PARENT", "help": "the parent it no longer specializes"}),
     ],
+    "add-agent": [
+        (("name",), {"help": "the agent's name, also that of its generated file"}),
+    ],
+    "add-intent": [
+        (("name",), {"help": "the intent: what a user may want"}),
+        (("sentences",), {"nargs": "*", "metavar": "SENTENCE", "help": "sentences a user may say it with"}),
+        (("--description",), {"help": "what it means, for an LLM that recognizes intents"}),
+    ],
+    "add-sentences": [
+        (("intent_name",), {"metavar": "INTENT", "help": "the intent"}),
+        (("sentences",), {"nargs": "+", "metavar": "SENTENCE", "help": "sentences to add"}),
+    ],
+    "set-sentences": [
+        (("intent_name",), {"metavar": "INTENT", "help": "the intent"}),
+        (("sentences",), {"nargs": "+", "metavar": "SENTENCE", "help": "all its training sentences"}),
+    ],
+    "add-state": [
+        (("name",), {"help": "the state"}),
+        (("--reply",), {"metavar": "TEXT", "help": "what it says (other kinds of reply: add-reply)"}),
+    ],
+    "add-reasoning-state": [
+        (("name",), {"help": "the state"}),
+        (("--llm",), {"metavar": "NAME", "help": "the LLM that reasons (default: the agent's default LLM)"}),
+        (("--prompt",), {"metavar": "TEXT", "help": "the instructions to the LLM"}),
+        (("--max-steps",), {"metavar": "N", "type": int, "help": "LLM turns for one message, at most (default: 8)"}),
+    ],
+    "set-initial": [
+        (("state_name",), {"metavar": "STATE", "help": "the state a conversation starts in"}),
+    ],
+    "add-reply": _REPLY_ARGUMENTS,
+    "set-reply": _REPLY_ARGUMENTS,
+    "remove-reply": [
+        (("state",), {"metavar": "STATE", "help": "the state"}),
+        (("--fallback",), {"action": "store_true", "help": "what it does when no transition matches"}),
+    ],
+    "add-transition": [
+        (("source",), {"metavar": "FROM", "help": "the state it leaves"}),
+        (("dest",), {"metavar": "TO", "help": "the state it goes to"}),
+        (("--intent",), {"metavar": "INTENT", "help": "when the user's message has this intent"}),
+        (("--no-match",), {"action": "store_true", "help": "when it has none of the intents the state expects"}),
+        (("--when",), {"metavar": "CONDITION", "help": "when a session variable compares: 'age >= 18' (== != > >= < <=)"}),
+        (("--on-file",), {"nargs": "*", "metavar": "TYPE", "help": "when the user sends a file (of one of these types)"}),
+        (("--condition",), {"metavar": "CODE", "help": "when this Python function answers true: def name(session): ..."}),
+    ],
+    "remove-transition": [
+        (("source",), {"metavar": "FROM", "help": "the state it leaves"}),
+        (("dest",), {"metavar": "TO", "help": "the state it goes to"}),
+        (("--intent",), {"metavar": "INTENT", "help": "the one on this intent, when several go there"}),
+    ],
+    "add-llm": [
+        (("name",), {"help": "the model, as its provider names it: gpt-4o-mini"}),
+        (("--provider",), {"choices": PROVIDERS, "default": "openai", "help": "who serves it (default: openai)"}),
+        (("--parameter",), {"dest": "parameters", "action": "append", "default": [], "metavar": "NAME=VALUE",
+                            "help": "a parameter of its calls (temperature=0.2); repeat for several"}),
+        (("--default",), {"action": "store_true", "help": "use it where no LLM is named (the first one is)"}),
+    ],
+    "set-default-llm": [
+        (("name",), {"help": "the LLM"}),
+    ],
+    "add-tool": [
+        (("--code",), {"required": True, "help": "the function, whose name is the tool's: def find_book(title: str): ..."}),
+        (("--description",), {"metavar": "TEXT", "help": "what it does, for the LLM (default: the docstring's first line)"}),
+    ],
+    "add-skill": [
+        (("name",), {"help": "the skill"}),
+        (("content",), {"help": "the instructions, in Markdown"}),
+        (("--description",), {"metavar": "TEXT", "help": "what it is for, in a line"}),
+    ],
+    "add-workspace": [
+        (("name",), {"help": "the workspace"}),
+        (("path",), {"help": "the folder, absolute or from where the agent runs"}),
+        (("--description",), {"metavar": "TEXT", "help": "what it holds, for the LLM"}),
+        (("--read-only",), {"action": "store_true", "help": "the agent cannot change its files"}),
+    ],
+    "add-rag": [
+        (("name",), {"help": "the RAG"}),
+        (("--llm",), {"metavar": "NAME", "help": "the LLM that writes the answers (default: the agent's default LLM)"}),
+        (("--embedding",), {"choices": ["openai", "ollama"], "default": "openai",
+                            "help": "who computes the embeddings (default: openai)"}),
+        (("--prompt",), {"metavar": "TEXT", "help": "instructions for every answer"}),
+    ],
+    "set-option": [
+        (("path",), {"metavar": "NAME", "help": "the LLM, reasoning state, tool, skill, workspace, RAG or intent"}),
+        (("options",), {"nargs": "+", "metavar": "OPTION=VALUE",
+                        "help": "system_prompt=..., max_steps=12, llm=..., provider=..., parameters.temperature=0.2, "
+                                "description=...; none unsets one"}),
+    ],
 }
 
 
@@ -295,8 +417,8 @@ def _add_model_file_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-f", "--file", default=argparse.SUPPRESS, metavar="MODEL",
                         help="the .py model file (default: the model of besser.toml, else model.py)")
     parser.add_argument("--use", action="append", default=argparse.SUPPRESS, metavar="NAME",
-                        help="the domain model to change, or the GUI model add-screen adds to, when the file "
-                             "holds several; repeat to name one of each")
+                        help="the domain model or agent to change, or the GUI model add-screen adds to, when the "
+                             "file holds several; repeat to name one of each")
 
 
 class _UsageError(Exception):
@@ -455,7 +577,7 @@ def build_parser() -> argparse.ArgumentParser:
                            "constraints, the backend's routes and code names for it, and its page")
     info.add_argument("--all", dest="everything", action="store_true",
                       help="print a large model in full (by default one with more than 20 classes is "
-                           "summarised by its names)")
+                           "summarised by its names, and the long texts of an agent are cut)")
 
     add_command(
         "generators", "list the generators and their options",
@@ -531,8 +653,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")
 
     model = add_command(
-        "model", "change the domain model of a .py file: add, rename, remove; add screens",
-        "Change the domain model of a B-UML .py file with one command per change, instead of\n"
+        "model", "change the classes, screens or agent of a .py file: add, rename, remove",
+        "Change the domain model, screens or agent of a B-UML .py file with one command per change, instead of\n"
         "reading the file and editing it. Only the characters of the change are written: the\n"
         "rest of the file, comments and layout, stays as it is. The file is written only when\n"
         "the result loads, holds the change and is as valid as before; one line says what changed.\n"
@@ -596,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = add_command(
         "mcp", "serve the commands to an AI agent over MCP (stdio)",
         "Run a Model Context Protocol server on standard input and output, exposing new,\n"
-        "schema, validate, info, generators, generate, regenerate and convert as tools to an\n"
+        "schema, validate, info, model, generators, generate, regenerate and convert as tools to an\n"
         "MCP client (an AI coding agent).\n\n"
         "Tools only read and write files under --root. A .py model is Python code: the tools\n"
         "load .json models only, unless --exec-py is given.\n\n"
@@ -610,7 +732,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # The arguments of the operations that are a text, of several words when it is quoted.
-_TEXT_ARGUMENTS = ("title", "label")
+_TEXT_ARGUMENTS = ("title", "label", "text")
 
 
 def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: List[str], words: List[str]) -> str:
@@ -724,7 +846,8 @@ def _route_argument(value: object) -> object:
 
 def _model_operation(args: argparse.Namespace) -> Operation:
     """The operation ``args`` (parsed by an operation's parser) names."""
-    names = [argument[0].lstrip("-").replace("-", "_") for argument, _ in _MODEL_OPERATION_ARGUMENTS[args.operation]]
+    names = [options.get("dest") or argument[0].lstrip("-").replace("-", "_")
+             for argument, options in _MODEL_OPERATION_ARGUMENTS[args.operation]]
     values = {name: getattr(args, name) for name in names}
     for name in ("route", "screen"):  # a screen is named by its route too
         if name in values:
@@ -736,44 +859,54 @@ def _model_operation(args: argparse.Namespace) -> Operation:
 _BATCH_OPTIONS = ("file", "use", "json", "quiet", "verbose")
 
 
+def parse_operations(lines: Iterable[str], source: str, parser: argparse.ArgumentParser) -> List[Operation]:
+    """The operations written one per line, as after 'besser model'; ``source`` names them in a message.
+
+    Raises:
+        UsageError: A line is not an operation, or there is none.
+    """
+    operation_parsers = _subparsers(_subparsers(parser).choices["model"]).choices
+    operations = []
+    for number, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        where = f"{source}: line {number}"
+        try:
+            words = shlex.split(line)
+        except ValueError as exc:
+            raise _UsageError(f"{where}: {exc}", "model") from None
+        if words[0] not in OPERATIONS:
+            raise _UsageError(f"{where}: '{words[0]}' is not an operation ({', '.join(OPERATIONS)})", "model")
+        if "-h" in words or "--help" in words:  # argparse would print the help and apply nothing
+            raise _UsageError(f"{where}: a batch line takes no -h ('{PROG} model {words[0]} --help')", "model")
+        try:
+            parsed, unknown = operation_parsers[words[0]].parse_known_args(words[1:])
+            if unknown:
+                operation_parsers[words[0]].error(_unrecognized(words[0], parsed, unknown, words))
+        except _UsageError as exc:
+            raise _UsageError(f"{where}: {exc}", "model") from None
+        whole_batch = sorted(option for option in _BATCH_OPTIONS if option in vars(parsed))
+        if whole_batch:
+            raise _UsageError(f"{where}: {', '.join('--' + option for option in whole_batch)} applies to the "
+                              f"whole batch: give it before 'batch'", "model")
+        parsed.operation = words[0]
+        operations.append(_model_operation(parsed))
+    if not operations:
+        raise _UsageError(f"{source}: no operation", "model")
+    return operations
+
+
 def _model(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Result:
     if not args.operation:
         raise _UsageError(f"an operation is required (see '{PROG} model --help')", "model")
     if args.operation != "batch":
         operations = [_model_operation(args)]
     else:
-        operation_parsers = _subparsers(_subparsers(parser).choices["model"]).choices
         try:
             text = sys.stdin.read() if args.source == "-" else open(args.source, encoding="utf-8").read()
         except (OSError, UnicodeDecodeError) as exc:
             raise _UsageError(f"cannot read {args.source}: {exc}", "model") from None
-        operations = []
-        for number, line in enumerate(text.splitlines(), 1):
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            try:
-                words = shlex.split(line)
-            except ValueError as exc:
-                raise _UsageError(f"{args.source}: line {number}: {exc}", "model") from None
-            where = f"{args.source}: line {number}"
-            if words[0] not in OPERATIONS:
-                raise _UsageError(f"{where}: '{words[0]}' is not an operation ({', '.join(OPERATIONS)})", "model")
-            if "-h" in words or "--help" in words:  # argparse would print the help and apply nothing
-                raise _UsageError(f"{where}: a batch line takes no -h ('{PROG} model {words[0]} --help')", "model")
-            try:
-                parsed, unknown = operation_parsers[words[0]].parse_known_args(words[1:])
-                if unknown:
-                    operation_parsers[words[0]].error(_unrecognized(words[0], parsed, unknown, words))
-            except _UsageError as exc:
-                raise _UsageError(f"{where}: {exc}", "model") from None
-            whole_batch = sorted(option for option in _BATCH_OPTIONS if option in vars(parsed))
-            if whole_batch:
-                raise _UsageError(f"{where}: {', '.join('--' + option for option in whole_batch)} applies to the "
-                                  f"whole batch: give it before 'batch'", "model")
-            parsed.operation = words[0]
-            operations.append(_model_operation(parsed))
-        if not operations:
-            raise _UsageError(f"{args.source}: no operation", "model")
+        operations = parse_operations(text.splitlines(), args.source, parser)
     return commands.model(operations, getattr(args, "file", None), getattr(args, "use", []))
 
 

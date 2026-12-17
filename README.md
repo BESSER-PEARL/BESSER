@@ -34,7 +34,7 @@ BESSER is a [low-modeling](https://modeling-languages.com/welcome-to-the-low-mod
 
 **In Python:**
 
-    pip install besser
+    pip install besser          # or, to try the command without installing: uvx besser init
 
 ```python
 from besser.BUML.metamodel.structural import DomainModel, Class, Property, StringType, IntegerType
@@ -66,6 +66,13 @@ That's a working REST API with a database, CRUD endpoints and validation, genera
     besser convert model.py -o model.json           # B-UML <-> editor project
     besser convert diagram.plantuml -o model.py     # import PlantUML, draw.io, CSV, RDF/OWL, SDMX, Python code
     eval "$(besser completion bash)"                # tab completion (bash, zsh, fish)
+
+A chatbot is a model too: `besser init --kind agent` starts one, and the same command adds its intents, states, replies and LLMs.
+
+    besser model add-intent opening_hours "When are you open?" "What are your hours?"
+    besser model add-state hours --reply "We are open from 9:00 to 18:00."
+    besser model add-transition idle hours --intent opening_hours
+    besser apply                                    # validate, generate, keep your edits
 
 `generate` records what it wrote; `regenerate` (or `generate --keep-edits`) then merges the model's changes into code you have edited and lists the conflicts, and needs `pip install "besser[regen]"`. `--dry-run` on `generate`, `regenerate` and `convert` shows what would change and writes nothing. `besser mcp` serves the same commands to an AI agent as MCP tools (`pip install "besser[mcp]"`).
 
@@ -102,6 +109,10 @@ See the [full list of generators](https://besser.readthedocs.io/en/latest/genera
 
     npx skills add BESSER-PEARL/besser-skills --all
     npx skills add BESSER-PEARL/uml-drawing --all
+
+Without skills, `besser init` writes the rules an agent needs to `AGENTS.md` (and `CLAUDE.md`), and `besser mcp` serves the commands as MCP tools (`--exec-py` lets them load and change `.py` models, which executes them):
+
+    claude mcp add besser -- uvx --from "besser[mcp]" besser mcp --root . --exec-py
 
 ## Contributing
 

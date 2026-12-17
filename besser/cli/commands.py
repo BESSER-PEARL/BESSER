@@ -17,10 +17,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from besser.cli import loading
 from besser.cli import schema as schema_module
+from besser.cli.agent_edit import AGENT_OPERATIONS, loose_ends
+from besser.cli.agent_text import lost_in
 from besser.cli.agent_files import GeneratedDir, guide_for, sync_guide, sync_ignore, write_agent_files
 from besser.cli.config import (
     CONFIG_EXAMPLE,
@@ -55,8 +57,9 @@ from besser.cli.output import (
     plural,
     stdout_to_stderr,
 )
-from besser.cli.model_edit import EditError, Edited, Operation, pick_domain_model, run_operation
+from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
+from besser.cli.operations import OPERATIONS, model_kind_of, run_operation
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
@@ -440,7 +443,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                      "current": is_current, "counts": {}}
             warnings.append(f"{model.name}: cannot be summarised: {type(exc).__name__}: {exc}")
         models.append(entry)
-        lines.extend(summary_lines(entry, overview))
+        lines.extend(summary_lines(entry, overview, full=everything))
     if overview:
         lines.append(f"A large model: names only. 'besser info {loaded.path} --class X' shows a class in full with "
                      f"its page; --all shows everything.")
@@ -1690,8 +1693,20 @@ def _write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     warnings.extend(repairs)
 
     export = {"project": project, "exportedAt": _EDITOR_JSON_TIMESTAMP, "version": API_VERSION}
-    output_path.write_text(json.dumps(export, indent=2) + "\n", encoding="utf-8")
-    return warnings
+    text = json.dumps(export, indent=2) + "\n"
+    output_path.write_text(text, encoding="utf-8")
+    return warnings + _lost_agent_parts(loaded, output_path, text)
+
+
+def _lost_agent_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
+    """A warning per agent whose states do something the editor's diagram does not hold, read back from it."""
+    agents = loaded.of_kind("agent")
+    if not agents:
+        return []
+    written = {model.model.name: model.model for model in loading.load_json_text(output_path, text).of_kind("agent")}
+    return [f"{output_path.name} does not hold all of {agent.label}, the editor's diagram has no place for it: "
+            + "; ".join(lost) for agent in agents if agent.model.name in written
+            for lost in [lost_in(agent.model, written[agent.model.name])] if lost]
 
 
 def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
@@ -2412,12 +2427,19 @@ def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]
     return warnings
 
 
+def _errors_of(loaded: LoadedModels, kinds: Iterable[str], use: Sequence[str]) -> list[str]:
+    """The validation errors of the file's model of each of ``kinds`` (none for a kind it has no model of)."""
+    return [error for kind in kinds if loaded.of_kind(kind)
+            for error in _validate_model(pick_model(loaded, use, kind))["errors"]]
+
+
 def _cut(line: str, width: int = 140) -> str:
     return line if len(line) <= width else line[:width - 3] + "..."
 
 
 def model(operations: Sequence[Operation], model_path: str | None = None, use: Sequence[str] = ()) -> Result:
-    """Make ``operations`` on the domain model of a ``.py`` model file, and write it if the result is valid.
+    """Make ``operations`` on the domain model and the agent of a ``.py`` model file, and write it if the
+    result is valid.
 
     The file is written once, after every operation: when the new text loads, holds each change
     and has no validation error the old text did not have. Otherwise nothing is written.
@@ -2436,7 +2458,9 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     text = raw.replace("\r\n", "\n")
     try:
         loaded_before = load_python_text(path, text)[0]
-        before = _validate_model(pick_domain_model(loaded_before, use))
+        kind = model_kind_of(operations[0], loaded_before, use)
+        if operations[0].name != "add-agent":
+            pick_model(loaded_before, use, kind)
     except (ModelLoadError, EditError) as exc:
         return failure("model", f"{exc} ({path} not changed)", data=data, cause=exc)
     # The project's generators that check a model (GeneratorInterface.check_model): what one cannot
@@ -2445,19 +2469,23 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     check_warnings: list[str] = []
     refused_before = _generator_refusals(path, loaded_before, checked, check_warnings) if checked else []
     edits: list[Edited] = []
+    # The model of each kind the operations changed, as the last of them left it.
+    changed: dict[str, LoadedModel] = {}
+    all_after = loaded_before
     for operation in operations:
         try:
-            edited = run_operation(path, text, operation, use)
+            kind = model_kind_of(operation, all_after, use)
+            edited = run_operation(path, text, operation, kind, use)
         except (ModelLoadError, EditError) as exc:
             return failure("model", f"{operation.line}: {exc} ({path} not changed)", data=data, cause=exc)
         try:
             all_after = load_python_text(path, edited.text)[0]
-            loaded_after = pick_domain_model(all_after, use)
+            changed[kind] = pick_model(all_after, use, kind)
         except (ModelLoadError, EditError) as exc:
             return failure("model", f"{operation.line}: the change would break {path} ({exc}); not changed: "
                                     "make it by hand", EXIT_FAILED, data, exc)
         # Checked on the model of this step: a later operation of a batch may rename or remove what it added.
-        missed = edited.check(loaded_after.model)
+        missed = edited.check(changed[kind].model)
         if not missed and edited.gui_check is not None:
             missed = edited.gui_check([gui.model for gui in all_after.of_kind("gui")])
         if missed:
@@ -2465,8 +2493,9 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
                                     "not changed: make it by hand", EXIT_FAILED, data)
         edits.append(edited)
         text = edited.text
-    after = _validate_model(loaded_after)
-    new_errors = [error for error in after["errors"] if error not in before["errors"]]
+    errors_after = _errors_of(all_after, changed, use)
+    errors_before = _errors_of(loaded_before, changed, use)
+    new_errors = [error for error in errors_after if error not in errors_before]
     data["changes"] = [edited.summary for edited in edits]
     if new_errors:
         return Result(command="model", exit_code=EXIT_FAILED, data=data,
@@ -2479,8 +2508,13 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
                                              "the model"])
     path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
     warnings = [warning for edited in edits for warning in edited.warnings]
-    warnings += _left_behind(path, operations)
-    warnings += [f"still invalid: {error}" for error in after["errors"]]
+    if "domain" in changed:
+        warnings += _left_behind(path, operations)
+    if "agent" in changed:
+        held = loaded_before.of_kind("agent")
+        before = loose_ends(pick_model(loaded_before, use, "agent").model) if held else []
+        warnings += [problem for problem in loose_ends(changed["agent"].model) if problem not in before]
+    warnings += [f"still invalid: {error}" for error in errors_after]
     # What a generator refused before the change and still does: the change was not the cause.
     warnings += [*refused, *check_warnings]
     line = f"{path}: {'; '.join(edited.summary for edited in edits)}"
@@ -2494,6 +2528,7 @@ _SCHEMA_TOPICS = {
     "project": "an editor project file (.json), as a JSON Schema, and the Project class of a .py file",
     "result": "the object every command prints with --json, as a JSON Schema",
     "config": f"{CONFIG_FILENAME}, the file 'besser build' reads",
+    "operations": "the operations of 'besser model' and their arguments",
 }
 
 
@@ -2530,6 +2565,18 @@ def schema(topic: str | None = None) -> Result:
     elif topic == "config":
         data["example"] = CONFIG_EXAMPLE
         text = CONFIG_EXAMPLE.rstrip("\n")
+    elif topic == "operations":
+        data["operations"] = [
+            {"operation": name, "summary": summary, "model": "agent" if name in AGENT_OPERATIONS else "domain"}
+            for name, (summary, _) in OPERATIONS.items()]
+        width = max(map(len, OPERATIONS))
+        text = "\n".join([
+            "The operations of 'besser model', which changes a .py model file in place ('besser model OPERATION "
+            "--help' explains the arguments):",
+            *(line for kind, title in (("domain", "classes and screens"), ("agent", "a conversational agent (rename and "
+                                                                                    "remove work on it too)"))
+              for line in ["", f"{title}:", *(f"  {entry['operation'].ljust(width)}  {entry['summary']}"
+                                              for entry in data["operations"] if entry["model"] == kind)])])
     elif topic == "project":
         try:
             data["schema"] = schema_module.project_schema()

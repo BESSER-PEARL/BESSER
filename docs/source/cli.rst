@@ -399,6 +399,8 @@ argument name. Without a topic it lists the topics:
        (see :ref:`cli-json`).
    * - ``config``
      - An example ``besser.toml`` (see :ref:`besser build <cli-build>`).
+   * - ``operations``
+     - The operations of :ref:`besser model <cli-model>` with their arguments.
 
 .. code-block:: console
 
@@ -715,7 +717,10 @@ buttons open) and, for a domain model, ``classes``
 for create, read, update, delete, bulk, count, paginated, search and each
 method, as the class has them; empty when the project's own generators
 describe every output); for the other kinds ``elements``, the
-names of what the model holds per collection, as in ``states: created, paid``)
+names of what the model holds per collection, as in ``states: created, paid``);
+for a conversational agent also ``agent``: its ``intents``, ``llms``, ``tools``,
+``skills``, ``workspaces``, ``rags`` and ``states``, each state with its ``replies``,
+``fallback`` and ``transitions`` (``to``, ``trigger``)
 and ``generators``; with ``--class``, ``classes`` (see :ref:`cli-json`).
 
 .. _cli-model:
@@ -734,7 +739,8 @@ and ``generators``; with ``--class``, ``classes`` (see :ref:`cli-json`).
    add-association tagged tags:Tag[*] books:Book[*]
    EOF
 
-Changes the domain model of a B-UML ``.py`` file with one command per change,
+Changes the domain model, the screens or the :ref:`conversational agent
+<cli-model-agent>` of a B-UML ``.py`` file with one command per change,
 so that a coding agent does not read the file or write a script that patches
 it. The file is the one named by ``-f FILE`` (``--file``), else the ``model`` of
 ``besser.toml``, else ``model.py``; ``--use NAME`` picks the domain model when
@@ -1058,7 +1064,126 @@ make the model invalid or break the file, or when :ref:`a generator of the
 project <cli-own-generator>` says it cannot generate what the change adds
 (``check_model``). ``--json`` adds ``model`` and
 ``changes`` (what each operation did). Editor JSON is not edited: convert it
-to ``.py`` first.
+to ``.py`` first. ``besser schema operations`` lists every operation.
+
+.. _cli-model-agent:
+
+A conversational agent
+~~~~~~~~~~~~~~~~~~~~~~
+
+The same command changes the :doc:`agent model <buml_language/model_types/agent>`
+of a file: the chatbot that the ``agent`` generator writes for the BESSER Agentic
+Framework (BAF). A project of its own starts with ``besser init --kind agent``:
+
+.. code-block:: console
+
+   $ besser init --kind agent
+   $ besser model add-intent returns "How do I return a book?" "I want to give a book back"
+   model.py: added intent 'returns' (2 training sentences)
+   $ besser model add-state returning --reply "Use the box at the entrance."
+   model.py: added state 'returning' replying 'Use the box at the entrance.'
+   warning: no transition leads to state 'returning': besser model add-transition FROM returning --intent INTENT
+   $ besser model add-transition idle returning --intent returns
+   model.py: added transition idle -> returning on returns
+   $ besser model add-transition returning idle
+   model.py: added transition returning -> idle at once
+   $ besser apply
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - Operation
+     - What it does
+   * - ``add-agent NAME``
+     - An agent with its initial state, in a file that has none (a class diagram,
+       for example). A ``Project`` in the file lists it.
+   * - ``add-intent NAME [SENTENCE...] [--description TEXT]``
+     - What a user may want, with sentences that say it.
+   * - ``add-sentences INTENT SENTENCE...``, ``set-sentences INTENT SENTENCE...``
+     - Adds training sentences, or replaces them all.
+   * - ``add-state NAME [--reply TEXT]``
+     - A state. The first one of an agent is its initial state.
+   * - ``set-initial STATE``
+     - Makes a state the one a conversation starts in. BAF takes the first state
+       created, so its statement moves before the others.
+   * - ``add-reply STATE [TEXT]``, ``set-reply STATE [TEXT]``,
+       ``remove-reply STATE``
+     - Adds to what a state does, replaces it all, or empties it. With
+       ``--fallback``: what the state does when no transition matches. The kinds
+       are below.
+   * - ``add-transition FROM TO``
+     - One trigger: ``--intent INTENT``; ``--no-match`` (none of the state's
+       intents); ``--when "age >= 18"``, a comparison (``== != > >= < <=``) on a
+       variable of the user's session; ``--on-file [TYPE...]``; ``--condition
+       CODE``, a function of the session. Without one the agent goes on at once,
+       after the replies, and it is then the only transition of the state.
+   * - ``remove-transition FROM TO [--intent INTENT]``
+     - ``--intent`` says which one when several lead there.
+   * - ``add-llm NAME [--provider PROVIDER] [--parameter NAME=VALUE]
+       [--default]``, ``set-default-llm NAME``
+     - An LLM, named as its provider names it (``gpt-4o-mini``, ``qwen3:8b``). The
+       first one is the default, used where none is named and to recognize intents.
+       Its key goes in the generated ``config.yaml``, never in the model.
+   * - ``add-reasoning-state NAME [--llm NAME] [--prompt TEXT] [--max-steps N]``
+     - A state where an LLM plans and calls the agent's tools.
+   * - ``add-tool --code CODE [--description TEXT]``
+     - A Python function reasoning states can call, described to the LLM by its
+       docstring's first line unless ``--description`` is given.
+   * - ``add-skill NAME CONTENT``, ``add-workspace NAME PATH [--read-only]``
+     - Instructions in Markdown, and a folder to work in, for reasoning states.
+   * - ``add-rag NAME [--llm NAME] [--embedding openai|ollama] [--prompt TEXT]``
+     - Answers from PDF files, put in the generated folder of its name.
+   * - ``set-option NAME OPTION=VALUE...``
+     - Changes options in place: ``max_steps``, ``system_prompt`` and ``llm`` of a
+       reasoning state, ``provider`` and ``parameters.NAME`` of an LLM, ``k`` of a
+       RAG, a ``description``. ``none`` unsets one. An unknown option lists them.
+   * - ``rename NAME NEW_NAME``, ``remove NAME``
+     - A state or an intent goes with the transitions that use it; the functions
+       and bodies only it used go too, and a warning names those functions. When
+       two elements share a name, write ``state.NAME``, ``llm.NAME``...
+
+``add-reply`` and ``set-reply`` take the kind of reply with ``--as``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Kind
+     - ``TEXT``, and the options of the kind
+   * - ``text`` (default), ``markdown``, ``html``, ``speech``
+     - What the agent says. ``--session-vars`` fills ``{name}`` from the user's
+       session.
+   * - ``options``
+     - The line above the buttons that ``--options Yes No`` gives.
+   * - ``llm``, ``chat``
+     - The instructions to the LLM that answers the user's message (``chat``: with the
+       conversation so far). ``--llm`` names one that is not the default.
+   * - ``rag``
+     - The instructions for an answer from ``--rag NAME``.
+   * - ``db``
+     - What to ask the database of ``config.yaml``, or the query itself with
+       ``--sql``.
+   * - ``web``
+     - The URL of the pages an LLM answers from.
+
+``--save-as KEY`` also keeps the answer of the last five in the session.
+``--code`` gives a function in place of a reply: ``--code "def save(session):
+session.set('name', session.event.message)"``; the imports it needs go inside it. In a
+batch line, and in any text without a line break, ``\n`` stands for one.
+
+A state nothing leads to, and tools without a reasoning state, are warnings: judged
+after the whole batch, so a state and its transition in one batch give none.
+``besser info`` prints the whole conversation: intents with their sentences, LLMs,
+tools, and each state with what it says and where it goes (texts over 100 characters are cut;
+``--all`` prints them whole). The editor's diagram holds less than the file: when a state has
+something ``besser convert`` cannot write there, such as a second function or the type of the
+``18`` in ``age >= 18`` (text in the editor), a warning names it.
+
+Not covered, to write in the file: entities and intent parameters, platforms other than
+WebSocket, configuration properties, GUIs sent in the chat
+and the transitions on their forms, custom events, and what a loop or a helper
+function of yours builds (the command names the line).
 
 ``besser generators``
 ---------------------
@@ -1859,7 +1984,8 @@ Each command adds its own:
    * - ``schema``
      - ``topic``; ``topics`` without one; ``description`` for a model kind
        (and ``project``); ``schema`` for ``project`` and ``result``;
-       ``example`` for ``config``.
+       ``example`` for ``config``, ``operations`` (each ``operation``,
+       ``summary`` and ``model``) for ``operations``.
    * - ``build``
      - ``config``, ``dry_run`` and ``outputs``: per output its ``name`` and
        the object of the run that built it.
@@ -1973,9 +2099,11 @@ MCP SDK:
        ``.json`` exports only, and only parse their OCL constraints and check
        their value ranges.
 
-The tools are ``new``, ``schema``, ``validate``, ``info``, ``generators``,
+The tools are ``new``, ``schema``, ``validate``, ``info``, ``model``, ``generators``,
 ``generate``, ``regenerate`` and ``convert`` (``besser build`` is not one: a
-client passes each output's arguments itself). Each takes the command's arguments by name
+client passes each output's arguments itself). ``model`` takes ``operations``, a list of
+changes written as after ``besser model`` (``schema`` with the topic ``operations``
+lists them), and needs ``--exec-py``, since it edits ``.py`` models. Each takes the command's arguments by name
 (``generate``: ``generator``, ``model``, ``output_dir``, and optionally
 ``options``, ``use``, ``force``, ``dry_run``; ``validate`` takes ``paths``, a
 list, where the others take one ``model``) and returns the command's
@@ -2000,7 +2128,9 @@ The server confines the tools:
 * ``-`` (standard input) is not a model file: standard input is the protocol;
 * a ``.py`` model is refused unless the server was started with ``--exec-py``;
 * ``generate`` refuses a non-empty ``output_dir`` unless ``force`` is true,
-  as the command does.
+  as the command does;
+* ``model`` refuses the ``--code`` of a reply and the ``--condition`` of a transition:
+  they are functions of the model file, which the next load would execute.
 
 .. warning::
 

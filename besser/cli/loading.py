@@ -209,6 +209,11 @@ def load_python_text(path: Path, text: str) -> tuple[LoadedModels, dict[str, Any
     return _load_python(path, namespace), namespace
 
 
+def load_json_text(path: Path, text: str) -> LoadedModels:
+    """The models of the editor JSON ``text`` of the file at ``path``."""
+    return _load_json(path, text)
+
+
 def _read_text(path: Path, read: Callable[[], bytes]) -> str:
     try:
         return read().decode("utf-8")

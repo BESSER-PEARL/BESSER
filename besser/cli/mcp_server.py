@@ -77,6 +77,8 @@ class _Refused(Exception):
     """A tool argument the server does not accept; carries the message."""
 
 
+# The operations of 'besser model' whose --code or --condition is a function of the model file.
+_RUN_CODE = frozenset({"add-reply", "set-reply", "add-transition"})
 # The tools that do not write files but load the model files they are given.
 _LOADS_MODELS = frozenset({"validate", "info"})
 
@@ -88,7 +90,7 @@ class ToolSpec:
     name: str
     description: str
     input_schema: dict[str, Any]
-    # The tool writes files (new, generate, regenerate, convert).
+    # The tool writes files (new, model, generate, regenerate, convert).
     writes: bool
     run: Callable[[Tools, dict[str, Any]], Result]
 
@@ -299,6 +301,23 @@ def _info(tools: Tools, args: dict[str, Any]) -> Result:
     return commands.info(str(tools.model_path(args["model"])), args.get("class"))
 
 
+def _model(tools: Tools, args: dict[str, Any]) -> Result:
+    from besser.cli.main import _UsageError, build_parser, parse_operations  # it imports this module to serve
+
+    path = tools.model_path(args["model"])
+    try:
+        operations = parse_operations(args["operations"], "operations", build_parser())
+    except _UsageError as exc:
+        raise _Refused(str(exc)) from None
+    for operation in operations:
+        # These two put the client's code at the top level of the model file, which the next load executes.
+        given = [name for name in ("code", "condition") if operation.name in _RUN_CODE and operation.args.get(name)]
+        if given:
+            raise _Refused(f"{operation.name} --{given[0]} writes Python code that loading the model executes: "
+                           "this server does not take it; run 'besser model' yourself, or edit the file")
+    return commands.model(operations, str(path), args.get("use", []))
+
+
 def _generators(tools: Tools, args: dict[str, Any]) -> Result:
     return commands.generators()
 
@@ -396,6 +415,19 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
             False, _info,
         ),
         ToolSpec(
+            "model",
+            "Change the classes, screens or conversational agent of a B-UML .py model in place (convert makes one "
+            "of a .json model); written only when the result is valid. schema 'operations' lists the operations.",
+            _object({
+                "model": {**_MODEL, "description": "the .py model file to change"},
+                "operations": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                               "description": "e.g. 'add-class Invoice number:str total:float', "
+                                              "'add-state hours --reply \"We open at 9.\"'"},
+                "use": _USE,
+            }, ["model", "operations"]),
+            True, _model,
+        ),
+        ToolSpec(
             "generators",
             "List the generators: id, the models each reads, its options as JSON Schema, and whether "
             "regenerate supports it.",
@@ -465,7 +497,7 @@ def _instructions(tools: Tools) -> str:
     loads = ".json and .py models" if tools.exec_py else ".json models only (.py models need --exec-py)"
     return (
         "BESSER's command line as tools of the same names, on B-UML model files: new, schema, validate, info, "
-        f"generators, generate, regenerate, convert. Start with new (a starter model) and schema (its classes). Paths are under {tools.root}. This server loads {loads}. "
+        f"model (changes one in place), generators, generate, regenerate, convert. Start with new (a starter model) and schema (its classes). Paths are under {tools.root}. This server loads {loads}. "
         "Each tool returns the CLI's --json object: ok, errors, warnings, notes, files and its own keys."
     )
 

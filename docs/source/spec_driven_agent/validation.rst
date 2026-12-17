@@ -425,12 +425,20 @@ mounted, a ``<BrowserRouter>`` inside another). It names the error, the routes
 and their page files. One failing screen among working ones stays a warning. A
 repair that leaves the screens unchecked (the build fails, the check does not
 run or stops early) does not count as retiring it. The second is ``screen api
-route:``, a blocker: the delivered server answered the screens' data requests
-(fetch, XHR, EventSource) with ``index.html`` and none of them reached the
-backend, so once deployed no screen gets data. It names the requests and the
-server, and says to list the paths in ``server.proxy`` (BESSER's image) or
-forward them in the author's server, or read the API address from
-``VITE_API_URL``. A finding names the route
+route:``, a blocker: none of the screens' data requests (fetch, XHR,
+EventSource) reached the backend, so no screen gets data. Either
+the delivered server answered them with ``index.html``: the finding names the
+requests and the server, and says to list the paths in ``server.proxy``
+(BESSER's image) or forward them in the author's server, or read the API address
+from ``VITE_API_URL``. Or they asked an address no public service can have (a
+private, link-local or reserved address, a name without a dot, ``.local`` or
+``.internal``) only for routes the backend's OpenAPI document declares, with the
+backend up and every screen opened: the finding asks for ``VITE_API_URL`` in every
+request, and for that address in ``.env.production`` when the user wants it by
+default. An address a ``.env`` file of the build holds, a public host, and the
+app's own machine (``localhost``, ``*.localhost``, loopback) are never reported.
+A repair that leaves the screens unchecked does
+not retire this finding either. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
@@ -471,8 +479,8 @@ The browser is a Chromium-family binary found on ``PATH``
 (``chromium-headless-shell`` in the worker image), driven over the DevTools
 protocol by a Node.js script that uses Node 22's built-in WebSocket; nothing is
 downloaded. WebGL runs in software (SwiftShader). CORS is not judged, since the
-deployed origins are unknown, and host names other than ``localhost`` resolve to
-nothing. Results are reused for an unchanged tree; a check that did not run is
+deployed origins are unknown, and host names other than ``localhost`` and
+``*.localhost`` resolve to nothing. The pages are opened at ``http://localhost``. Results are reused for an unchanged tree; a check that did not run is
 tried again, and a check stopped midway keeps the screens it opened. Its time
 shows in the trace as the ``phase3_screens`` phase.
 

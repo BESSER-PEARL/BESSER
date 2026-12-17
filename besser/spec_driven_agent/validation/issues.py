@@ -187,6 +187,7 @@ FINDING_FAMILIES = (
     # authorization_probe.py runs on the backend the probe booted, after it registered two accounts.
     ("authorization:", ("runtime", "authorization")),
     ("screen crash:", ("screens",)),
+    ("screen api route:", ("screens", "screens data")),
 )
 HIDDEN_BY = (
     ("missing module:", "runtime"),
@@ -210,6 +211,8 @@ _AUTHORIZATION_NOT_RUN = _re.compile(r"^authorization coverage: [^:]*: .*(?:what
                                      r"records was not checked|the check stopped early)")
 # A screen check stopped before it opened every screen it meant to.
 _SCREENS_STOPPED = _re.compile(r"^screen warning: \[[^\]]*\] not checked: .* stopped the check after ")
+# A screen check with no backend behind the screens: a crash still shows, where their data comes from does not.
+_SCREENS_WITHOUT_BACKEND = _re.compile(r"^screen warning: \[[^\]]*\] not checked: the backend did not start ")
 _PROJECT_RE = _re.compile(r"\[([^\]]+)\]")
 # The first path a finding names with a line: ``x.py:3``, ``x.py line 3``, ``x.tsx(3,5)``.
 _FILE_RE = _re.compile(r"([\w./\-]+\.\w+)(?::\d| line \d|\(\d)")
@@ -248,6 +251,8 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
             hidden.add(("authorization", ""))
         if _SCREENS_STOPPED.match(message):
             hidden.add(("screens", ""))
+        if _SCREENS_WITHOUT_BACKEND.match(message):
+            hidden.add(("screens data", ""))
     return hidden
 
 
@@ -549,8 +554,8 @@ def _classify_issue(message: str) -> ValidationIssue:
         return ValidationIssue("blocker", text)
     if lower.startswith("form field type:"):
         return ValidationIssue("warning", text)
-    # ui_probe.py: no data request of any opened screen reached the backend through the delivered
-    # server (it answered them with index.html), so once deployed no screen gets data.
+    # ui_probe.py: no data request of any opened screen reached the backend (the delivered server answered
+    # them with index.html, or they asked a private address for its routes): no screen gets data.
     if lower.startswith("screen api route:"):
         return ValidationIssue("blocker", text)
     # ui_probe.py: every screen it opened threw on load and showed nothing: the app is a blank page.

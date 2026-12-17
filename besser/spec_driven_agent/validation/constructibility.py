@@ -47,10 +47,13 @@ given only the symptom tends to spend its fix attempts elsewhere. The line
 feeds the fix prompt's excerpt. When the refusal is a NOT NULL violation, the
 column is named too, and the create-time-rule advice is left out.
 
-A login-protected app is logged into once, on the first 401/403, as an
+A login-protected app is logged into on the first 401/403, as an
 account the probe registers through the app's own register/login routes; never
 by overriding its auth dependency, which would also lift the role and
-ownership rules a real user meets.
+ownership rules a real user meets. A route that refuses that account too does
+not end the login: later refusals try it again. When that route is the generic
+create of the account's own entity, the account itself is the record
+(``registered``): such an app opens accounts by signing up.
 
 Runs in two halves. The parent (``collect_constructibility_report``) is
 ordinary orchestrator code; it also hands the child the modelled action list
@@ -149,6 +152,10 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
 def collect_constructibility_issues(output_dir: str, domain_model=None) -> list[str]:
     """Observed server defects and explicit gaps in create-route verification."""
     return collect_constructibility_report(output_dir, domain_model)["issues"]
+
+
+# An entity's verdict when the probe has a record of it: through its create route, or as its own account.
+CONSTRUCTED = ("created", "registered")
 
 
 def abstract_entities(domain_model) -> list[str]:
@@ -312,9 +319,9 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
         # A later success does not erase an observed unhandled exception. Nor
         # may a 400 hide a 500 merely because it came first in a verdict list.
         failure = next((a for a in attempts if a.get("outcome") == "crashed"), None)
-        if failure is None and entry.get("verdict") != "created":
+        if failure is None and entry.get("verdict") not in CONSTRUCTED:
             failure = next((a for a in attempts if a.get("missing_column")), None)
-        if entry.get("verdict") == "created" and failure is None:
+        if entry.get("verdict") in CONSTRUCTED and failure is None:
             continue
         attempt = failure or next((a for a in attempts if a.get("outcome") == "rejected"),
                                   attempts[0] if attempts else {})
@@ -395,7 +402,8 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
             )
         issues.append(text)
     for name, entry in sorted(entities.items()):
-        issues.extend(_read_issue_text(name, entry, read, rel) for read in entry.get("reads") or [])
+        issues.extend(_read_issue_text(name, entry, read, rel) for read in entry.get("reads") or []
+                      if not read.get("silent"))
     for entry in report.get("unprobed_creates") or []:
         issues.append(
             f"{UNVERIFIED_PREFIX} {rel}: POST {entry['path']} - its body {entry['schema']} is no table's own and "
@@ -1075,13 +1083,13 @@ def _read_routes(spec: dict, creates: dict) -> dict:
     return found
 
 
-async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, entity: str, create_path: str,
-                     item_route: str | None, record_id) -> list[dict]:
+async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session: dict, entity: str,
+                     create_path: str, item_route: str | None, record_id) -> list[dict]:
     """GET the record the probe just created through the collection route OpenAPI declares
     on its create path and through its item route. Returned: a read that answered 5xx, with
     its fix site, and the item read when it did not answer 2xx and the collection did not
-    list the record either. A read refused 401/403 before the probe logged in is retried
-    after logging in, as a refused create is."""
+    list the record either. A read refused 401/403 is retried signed in, as a refused create is;
+    one still refused that is no finding is returned as ``silent``: what it hides is not known."""
     routes = []
     if "{" not in create_path and "get" in (spec.get("paths", {}).get(create_path) or {}):
         routes.append((create_path, False))
@@ -1099,12 +1107,8 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, entity:
                 return None, "EXC", f"{type(exc).__name__}: {exc}"
 
         response, status, text = await get()
-        if status in (401, 403) and not auth:
-            auth.update(refused=f"GET {route}", anonymous_status=status)
-            record, retried = await _log_in(client, spec, schemas, get)
-            auth.update(record)
-            if retried is not None:
-                response, status, text = retried
+        response, status, text = await _sign_in(
+            client, spec, schemas, auth, session, f"GET {route}", status, get) or (response, status, text)
         crashed = not isinstance(status, int) or status >= 500
         answered = not crashed and 200 <= status < 300
         if not item and answered:
@@ -1114,6 +1118,8 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, entity:
             if crashed:
                 read["site"] = _handler_site(app, route, entity, method="GET")
             unexpected.append(read)
+        elif status in (401, 403):
+            unexpected.append({"route": route, "status": status, "silent": True})
     return unexpected
 
 
@@ -1543,6 +1549,23 @@ def _auth_routes(spec: dict) -> dict:
     return found
 
 
+def _account_entities(app, spec: dict, schemas: dict, orm: dict, models) -> list[str]:
+    """The entities the app's register route creates that have a column the login route asks for:
+    the account's own, not a wish list registering starts beside it."""
+    from sqlalchemy import inspect as sa_inspect
+
+    routes = _auth_routes(spec)
+    if not {"register", "login"} <= routes.keys():
+        return []
+    asked = {field for field in _body_schema(routes["login"][1], schemas)[1].get("properties", {})
+             if "password" not in field.lower()}
+    try:
+        return [name for name in _tables_behind(app, routes["register"][0], orm)
+                if asked & set(sa_inspect(getattr(models, name)).column_attrs.keys())]
+    except _Unknowable:
+        return []
+
+
 def _body_schema(op: dict, schemas: dict) -> tuple[str | None, dict]:
     """``(httpx body keyword, resolved body schema)``, or ``(None, {})`` without a JSON or form body."""
     content = (op.get("requestBody") or {}).get("content") or {}
@@ -1670,20 +1693,24 @@ async def _discovered_login(client, spec: dict, schemas: dict,
     return ({"Authorization": f"Bearer {token}"} if token else {}), "", identity
 
 
-async def _log_in(client, spec: dict, schemas: dict, retry) -> tuple[dict, tuple | None]:
+async def _log_in(client, spec: dict, schemas: dict, retry, session: dict) -> tuple[dict, tuple | None]:
     """Log ``client`` in after ``retry``'s request was refused 401/403.
 
     A login counts only if that request then gets past the wall; the retried
-    result is returned with the record. Never raises.
+    result is returned with the record. A login the route still refused is kept in
+    ``session`` for the later requests (``_sign_in``). Never raises.
     """
     try:
         headers, error, identity = await _discovered_login(client, spec, schemas)
         if headers is not None:
+            record = {"source": "its register/login routes", "identity": identity,
+                      "credential": sorted(headers) or "session cookie"}
+            session.update(headers=headers, cookies=dict(client.cookies), record=record)
             client.headers.update(headers)
             retried = await retry()
             if retried[1] not in (401, 403):
-                return {"source": "its register/login routes", "identity": identity,
-                        "credential": sorted(headers) or "session cookie"}, retried
+                return record, retried
+            session["known"] = await _answers_the_account(client, session, retry, retried)
             # 403 to a request that carried the account's credential: the route needs a
             # privilege or a step (such as a CSRF token) the probe does not take.
             refused = retried[1] == 403 and bool(headers or len(client.cookies))
@@ -1696,6 +1723,80 @@ async def _log_in(client, spec: dict, schemas: dict, retry) -> tuple[dict, tuple
         error = f"{type(exc).__name__}: {exc}"[:160]
     client.cookies.clear()
     return {"error": f"its register/login routes: {error}"[:400]}, None
+
+
+async def _sign_in(client, spec: dict, schemas: dict, auth: dict, session: dict, request: str, status,
+                   retry) -> tuple | None:
+    """``retry``'s result as a signed-in caller after ``request`` answered ``status``, or None
+    when that is no 401/403, the caller was signed in already, or is refused as well.
+
+    The first refusal registers and logs in. A route that refuses that account too says
+    nothing of the other routes, so each later refusal tries the same login again.
+    """
+    if status not in (401, 403) or auth.get("source"):
+        return None
+    if not auth:
+        # Kept apart from the create's result: evidence that auth is enforced.
+        auth.update(refused=request, anonymous_status=status)
+        record, retried = await _log_in(client, spec, schemas, retry, session)
+        auth.update(record)
+        return retried
+    if not session:
+        return None
+    client.headers.update(session["headers"])
+    client.cookies.update(session["cookies"])
+    retried = await retry()
+    if retried[1] not in (401, 403):
+        auth.pop("error", None)
+        auth.update(session["record"])
+        return retried
+    session["known"] = session["known"] or await _answers_the_account(client, session, retry, retried)
+    for name in session["headers"]:
+        client.headers.pop(name, None)
+    client.cookies.clear()
+    return None
+
+
+async def _answers_the_account(client, session: dict, retry, refused: tuple) -> bool:
+    """Whether the refusal ``refused`` of the logged-in account differs from the one its altered
+    credential gets: else the app does not know the account, whatever its login answered."""
+    def worded(answer: tuple) -> tuple:
+        return answer[1], re.sub(r"[0-9a-fA-F-]{8,}|\d+", "#", answer[2])
+
+    def altered(credential: str) -> str:  # still of the form the app issues: only its end differs
+        return credential[:-6] + "".join("A" if sign != "A" else "B" for sign in credential[-6:])
+
+    client.headers.update({name: altered(value) for name, value in session["headers"].items()})
+    client.cookies.clear()
+    client.cookies.update({name: altered(value) for name, value in session["cookies"].items()})
+    return worded(await retry()) != worded(refused)
+
+
+def _own_record_id(entity):
+    """The key of the ``entity`` row that holds the value the probe's account logs in by, or None.
+
+    Read from the probe's own database: the app may list its accounts to nobody."""
+    from sqlalchemy import Enum, String, or_, select
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.orm import Session
+
+    mapper = sa_inspect(entity)
+    texts = [getattr(entity, attr.key) for attr in mapper.column_attrs
+             if isinstance(attr.columns[0].type, String) and not isinstance(attr.columns[0].type, Enum)]
+    # ``type``, not ``isinstance``: a lazy proxy in some module would run on being asked.
+    engines = {id(value): value for module in list(sys.modules.values())
+               for value in list(getattr(module, "__dict__", {}).values()) if issubclass(type(value), Engine)}
+    for engine in engines.values() if texts else ():
+        try:
+            with Session(engine) as database:
+                row = database.scalars(select(entity).where(
+                    or_(*(text.in_((_PROBE_USERNAME, _PROBE_EMAIL)) for text in texts)))).first()
+                if row is not None:
+                    return mapper.primary_key_from_instance(row)[0]
+        except Exception:
+            continue  # another database of the app, without this table
+    return None
 
 
 _ACCOUNT_WRITE_METHODS = ("put", "patch", "delete")
@@ -2006,6 +2107,7 @@ def _probe_cwd() -> dict:
         ordinal = 0
         transport = httpx.ASGITransport(app=app)
         auth: dict = {}
+        session: dict = {}  # what the probe's login gave, once it logged in
         async with httpx.AsyncClient(transport=transport, base_url="http://probe") as client:
             async def post(path, payload):
                 try:
@@ -2016,13 +2118,9 @@ def _probe_cwd() -> dict:
 
             async def request(path, payload, variant):
                 response, status, text = await post(path, payload)
-                if status in (401, 403) and not auth:
-                    # Kept apart from the create's result: evidence that auth is enforced.
-                    auth.update(refused=f"POST {path}", anonymous_status=status)
-                    record, retried = await _log_in(client, spec, schemas, lambda: post(path, payload))
-                    auth.update(record)
-                    if retried is not None:
-                        response, status, text = retried
+                response, status, text = await _sign_in(
+                    client, spec, schemas, auth, session, f"POST {path}", status,
+                    lambda: post(path, payload)) or (response, status, text)
                 attempt = {
                     "variant": " ".join(str(v) for v in variant),
                     "status": status, "outcome": _outcome(status),
@@ -2119,6 +2217,9 @@ def _probe_cwd() -> dict:
                         "invalid",
                     )
                     entities[entity] = {"path": path, "verdict": verdict, "attempts": attempts}
+                    if verdict == "unauthorized" and session:
+                        # An app may open accounts by signing up only: the probe has one, its own.
+                        ids[entity] = _own_record_id(getattr(sql_alchemy, entity))
                     if verdict in ("rejected", "crashed"):
                         entities[entity]["site"] = _handler_site(app, path, entity)
                     entities[entity]["deferred_relationships"] = _deferred_relationships(
@@ -2130,10 +2231,24 @@ def _probe_cwd() -> dict:
                     schemas[schema_name], schemas, orm.get(entity, {}), ids, subclasses, ("base",))
                 entities[entity] = {"path": path, "verdict": "unresolved", "unresolved": unresolved}
 
+            refused = {name: entry for name, entry in entities.items() if entry["verdict"] == "unauthorized"}
+            accounts = _account_entities(app, spec, schemas, orm, sql_alchemy) if refused else []
+            for name, entry in refused.items():
+                if accounts and name not in accounts:
+                    continue  # registering only wrote the login value there too
+                if ids.get(name) is not None and (auth.get("source") or session.get("known")):
+                    # The app knows the account and refused this create alone: not a wall for everyone.
+                    entry["verdict"] = "registered"
+            for name in accounts:
+                if name in refused:
+                    # A workflow that signs up and logs in there shows the same where the probe cannot.
+                    entries = _auth_routes(spec)
+                    refused[name].update(registered_by=entries["register"][0], login=entries["login"][0])
+
             read_routes = _read_routes(spec, creates)
             for entity, entry in entities.items():
-                if entry["verdict"] == "created" and ids.get(entity) is not None:
-                    reads = await _read_back(app, client, spec, schemas, auth, entity, entry["path"],
+                if entry["verdict"] in CONSTRUCTED and ids.get(entity) is not None:
+                    reads = await _read_back(app, client, spec, schemas, auth, session, entity, entry["path"],
                                              read_routes.get(entity), ids[entity])
                     if reads:
                         entry["reads"] = reads

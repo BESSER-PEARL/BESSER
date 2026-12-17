@@ -34,6 +34,7 @@
     "missing module:": {"severity": "blocker"},
     "model conformance:": {"severity": "blocker"},
     "model contract:": {"severity": "blocker", "note": "emitted by pipeline/orchestrator.py in Phase 0"},
+    "not delivered:": {"severity": "warning", "note": "emitted by state/built_results.py"},
     "open account writes:": {"severity": "warning"},
     "open since the previous version:": {"severity": "warning"},
     "possibly missing module:": {"severity": "warning"},

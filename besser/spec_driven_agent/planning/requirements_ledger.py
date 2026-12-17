@@ -56,6 +56,7 @@ from besser.spec_driven_agent.planning.specification import (
 from besser.spec_driven_agent.planning.target import ENTITY_CRUD_KIND
 from besser.spec_driven_agent.providers.tool_input import coerce_to_schema
 from besser.spec_driven_agent.state.agent_trace import matching_lines
+from besser.spec_driven_agent.state.built_results import find_built_results
 from besser.spec_driven_agent.state.generator_output import GeneratorOutputError, load_generator_output
 from besser.spec_driven_agent.validation.write_diagnostics import (
     python_structural_diagnostics, workspace_uses_sqlite,
@@ -1627,11 +1628,14 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
     # the cached prompt up to the first file that changed.
     parts = [chunk for _, chunk in sorted(
         kept, key=lambda item: (item[0] not in focused, *_digest_priority(item[0])))]
+    built = find_built_results(output_dir).finished
     footer = (
         "\n\n## Digest coverage (not application source)\n"
         f"Files shown: {len(parts)}; truncated excerpts: {len(truncated_paths)}; "
         f"omitted/unreadable files: {len(omitted)}.\n"
         "Omitted or truncated code is unknown, not evidence of absent behavior.\n"
+        # No source shows that they exist.
+        + ("Built files delivered with the application: " + ", ".join(built) + "\n" if built else "")
         + ("This is a focused excerpt: only the cited files and the schema files are shown; "
            "the rest of the application is omitted, not absent.\n" if omitted_by_focus else "")
         + ("Truncated files: " + ", ".join(truncated_paths) + "\n" if truncated_paths else "")

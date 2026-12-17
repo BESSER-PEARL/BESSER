@@ -664,11 +664,17 @@ _PRIVATE_NETWORK_NOTE = (
 _SHARED_NETWORK_NOTE = (
     " The shell shares localhost with other runs on this server: when a port is "
     "already in use, pick another one.")
+_HOME_NOTE = (
+    " Install tools the run needs for itself (an SDK, a build tool, their caches) under $HOME: "
+    "in the workspace they would be delivered with the app. $HOME is deleted after the run: no "
+    "delivered file may name it.")
 
 
 def _with_network_note(tool: dict[str, Any]) -> dict[str, Any]:
-    """run_command's text states the network the sessions actually get here."""
-    from besser.spec_driven_agent.execution.sandbox import shell_network_is_private
+    """run_command's text states the network and the ``$HOME`` the sessions actually get here."""
+    from besser.spec_driven_agent.execution.sandbox import shell_home_is_the_runs, shell_network_is_private
 
     note = _PRIVATE_NETWORK_NOTE if shell_network_is_private() else _SHARED_NETWORK_NOTE
+    if shell_home_is_the_runs():
+        note += _HOME_NOTE
     return {**tool, "description": tool["description"] + note}

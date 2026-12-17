@@ -88,5 +88,28 @@ def test_the_run_summary_names_files_left_out_for_naming_the_run_folder():
 
 def test_the_run_summary_names_kept_files_that_name_a_temporary_path():
     lines = run_summary_markdown({"temporary_path_files": ["backend/settings.py"]}, VerificationReport())
-    assert ("- Names a temporary path: the run's folder, which does not exist after the run; "
-            "replace it with a relative path: `backend/settings.py`") in lines
+    assert ("- Names a temporary path: the run's folder or its tools, which do not exist after the run; "
+            "replace it with a relative path or your own: `backend/settings.py`") in lines
+
+
+def test_the_run_summary_names_large_folders_the_commands_added():
+    recipe = {"large_folders_from_commands": [".kit/ (4,200 files, 310 MB)"]}
+    lines = run_summary_markdown(recipe, VerificationReport())
+    assert ("- Large folder(s) the agent's commands added, delivered with the app: `.kit/ (4,200 files, 310 MB)`. "
+            "One that only holds tools the run installed for itself can be deleted") in lines
+    assert not [line for line in run_summary_markdown({"large_folders_from_commands": []}, VerificationReport())
+                if "Large folder" in line]
+
+
+def test_a_large_folder_the_commands_left_is_named_in_the_download(tmp_path, simple_library_book_model):
+    runner, result = _run_with_a_key_the_app_wrote(tmp_path, simple_library_book_model)
+    (result / ".kit").mkdir()
+    for index in range(1001):
+        (result / ".kit" / f"part{index}.bin").write_bytes(b"x")
+
+    _done, entry = runner._package_result(str(result))
+
+    with zipfile.ZipFile(entry.file_path) as archive:
+        assert ".kit/part0.bin" in archive.namelist()  # reported, never removed
+        summary = archive.read("BESSER_GENERATION.md").decode("utf-8")
+    assert "delivered with the app: `.kit/ (1,001 files, 0 MB)`" in summary

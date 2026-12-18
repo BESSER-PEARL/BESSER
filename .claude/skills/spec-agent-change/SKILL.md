@@ -47,6 +47,18 @@ frontend change (see the `backend-api-change` skill).
 - Run events get their sequence number in `run_manager.py` before any subscriber sees the frame; replay
   (`?after=`, `Last-Event-ID`) depends on it.
 
+## Debugging a run
+
+Each run workspace holds `.besser_trace.jsonl` (phases, turns, tool calls, costs, checkpoints, snapshots,
+rollbacks, regeneration, findings), `.besser_tool_inputs.jsonl` (untruncated write-tool inputs),
+`.besser_checkpoint.json` and `.besser_recipe.json` (final summary, validation issues, authorship split). The
+checkpoint is kept unless Phase 2 exited cleanly and Phase 3 finished with no blocker or `validation unverified:`
+finding (`issues.keeps_checkpoint`); that is what makes a run resumable. The download sits beside the workspace
+in `<run dir>.download/`. The durable event store is SQLite at `BESSER_LLM_RUN_STORE_PATH` or the system temp
+directory. Three different records, often confused: the run log (`.besser_trace.jsonl`), the Agent Trace record
+(`.agent-trace/<run id>.json`, `state/agent_trace.py`) and the run trace (`state/trace_model.py`, a B-UML
+`TraceModel`, only when the request sets `traceabilityEnabled`).
+
 ## Done when
 
 ```bash

@@ -42,10 +42,10 @@ it writes only a valid model.
 Types: `str int float bool date datetime time`, or an enumeration's name.
 - `besser model add-class Invoice number:str total:float paid:bool=false [--parent Document]`,
   `add-parent Invoice Document`
-- `besser model add-attribute Contact source:str? score:int=0 stage:Stage=LEAD`; `--read-only`: sent
+- `besser model add-attribute Contact "source:str?" score:int=0 stage:Stage=LEAD`; `--read-only`: sent
   values ignored; `--derived`: server-computed (set it in `extensions.py`: `@event.listens_for(Contact,
   "before_insert")` and `"before_update"`, `def f(mapper, connection, target)`)
-- `besser model add-association invoice_contact invoices:Invoice[*] contact:Contact[1]`
+- `besser model add-association invoice_contact "invoices:Invoice[*]" "contact:Contact[1]"`
 - `besser model set-enum Stage LEAD WON LOST` (sets all its literals)
 - `besser model rename Customer Account`, `rename Contact.mail email`, `rename Stage.WON CLOSED`, an
   association end as `Book.authors` or `book_authors.authors`, the model itself (`rename Library Shop`).
@@ -54,7 +54,7 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
   each line of your own code that still uses the name: change those, no need to search first.
 - `besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."`
   (run on the object and saved; without `--code` its route answers 501), `add-constraint Deal "self.amount >= 0"`
-- In place: `set-attribute Book.pages :int?=0` (`=` drops the default; none on a date or time),
+- In place: `set-attribute Book.pages ":int?=0"` (`=` drops the default; none on a date or time),
   `set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it),
   `set-multiplicity Book.authors "[*]"`, `set-abstract Party true`, `remove-parent Customer Party`
 - Several changes in one call: `besser model batch - <<'EOF'` with one change per line; a line can use
@@ -94,14 +94,14 @@ Hand-written code never goes in a generated file; a build never overwrites it:
   client.post("/x/", json={...}).status_code == 200`.
 
 The `backend` API per class `X` (`x`: its name in lower case): `POST /x/`, `GET /x/`,
-`GET|PUT|DELETE /x/{x_id}/`, a `Method` as `POST /x/{x_id}/methods/<name>/`, and more (`besser info`).
+`GET|PUT|DELETE /x/{x_id}/`, a `Method` as `POST /x/{x_id}/methods/<name>/` (body
+`{"params": {"rate": 0.1}}`), and more (`besser info`).
 Bodies take the attributes (a date `"2024-01-31"`, an enumeration a literal's name) and each end by name
 (`"author": 3`, `"books": [1, 2]`); an end with lower bound 1 is required (422 when missing, 400 when
 empty); an unknown id is 400 (404 in a list). An object is `{attributes, "id", "<end>_id" per to-one end}`;
 `GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
-per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. OCL
-constraints are enforced (422) only if they compare an attribute with a number or use `matches('regex')`;
-write other rules in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
+per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
+constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 """
 
@@ -162,16 +162,14 @@ _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: se
   ```
 '''
 _UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
-per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. OCL
-constraints are enforced (422) only if they compare an attribute with a number or use `matches('regex')`;
-write other rules in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
+per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
+constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 '''
 _NOT_UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end:
 `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `POST` and `PUT` answer
-the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. OCL constraints
-are enforced (422) only if they compare an attribute with a number or use `matches('regex')`; write other
-rules in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
+the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. An OCL constraint
+is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 '''
 

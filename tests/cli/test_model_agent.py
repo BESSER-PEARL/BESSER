@@ -254,7 +254,7 @@ def test_llms_and_the_replies_that_ask_them(edit, agent_of, source):
 def test_a_reasoning_state_with_what_it_uses(edit, agent_of, besser):
     run, _ = edit(
         STARTER, "add-llm gpt-4o-mini", 'add-reasoning-state helper --prompt "Help." --max-steps 5',
-        "add-transition idle helper --no-match", r'''add-tool --code "def find(title: str):\n    '''
+        "add-transition welcome helper --no-match", r'''add-tool --code "def find(title: str):\n    '''
         r"""'''Find a book.'''\n    return title" """.strip(), r'add-skill polite "# Politeness\nSay please."',
         'add-workspace docs ./docs --read-only --description "The manuals"', "add-rag manuals",
         'add-reply welcome "Only from these" --rag manuals', "set-option helper max_steps=12 system_prompt=Assist.")
@@ -317,10 +317,9 @@ project = Project(name="Shop", models=[library_model], owner="Us", metadata=Meta
 @pytest.mark.parametrize("operation, message", [
     ("add-intent greeting Hey", "intent 'greeting' exists already"),
     ("add-intent idle Hey", "a state and an intent cannot have the same name"),
-    ("add-state Welcome", "state 'Welcome' exists already"),
+    ("add-state Welcome", "state 'welcome' exists already"),
     ('add-state "my state"', "'my state' cannot name a state"),
     ("add-intent class Hey", "'class' cannot name an intent"),
-    ("rename welcome agent", "'agent' cannot name a state"),
     ("add-transition idle nowhere", "no state 'nowhere' in agent LibraryAgent (it has: idle, welcome"),
     ("add-transition idle hours --intent greeting", "goes to 'welcome' on greeting already"),
     ("add-transition hours welcome --intent greeting", "goes to 'idle' at once, so nothing else can happen"),
@@ -436,3 +435,62 @@ def test_a_rag_names_the_folder_the_generator_makes(edit, besser, tmp_path):
     besser("generate", "agent", "model.py", "-o", "out")
 
     assert "the generated folder mydocs/" in run.stdout and (tmp_path / "out" / "mydocs" / "README.txt").exists()
+
+
+@pytest.mark.parametrize("operations, name", [
+    (["add-state Session --reply hi"], "state 'Session'"),
+    (["rename welcome agent"], "state 'agent'"),
+    (["add-state welcome_body"], "state 'welcome_body'"),
+    (['add-intent str "text"', 'set-reply welcome "Hi {name}" --session-vars'], "intent 'str'"),
+])
+def test_a_name_the_generated_agent_uses_is_refused_at_the_change(edit, operations, name):
+    """Each was accepted and generated; the agent then crashed at start or at its first reply."""
+    run, text = edit(STARTER, *operations)
+
+    assert run.returncode == 1 and f"the {name} has the name of something else in the generated agent" in run.stderr
+    assert text == STARTER
+
+
+def test_a_transition_is_removed_by_any_of_its_triggers(edit, agent_of):
+    added = ['--when "mood == happy"', '--when "mood == sad"', "--no-match", "--on-file pdf",
+             '--condition "def late(session): return False"']
+    _, text = edit(STARTER, *(f"add-transition welcome idle {trigger}" for trigger in added))
+    refused, _ = edit(text, "remove-transition welcome idle")
+    wrong, _ = edit(text, 'remove-transition welcome idle --when "mood == calm"')
+    run, left = edit(text, *(f"remove-transition welcome idle {trigger}" for trigger in [*added[:-1], "--condition late"]))
+
+    assert refused.returncode == 2 and "name one by its trigger" in refused.stderr
+    assert wrong.returncode == 2 and "there is one when mood == 'happy' and one" in wrong.stderr
+    assert run.returncode == 0, run.stderr
+    assert [way["to"] for way in agent_of()["states"]["welcome"]["transitions"]] == ["hours", "borrowing"]
+    assert "def late" not in left
+
+
+def test_states_that_never_wait_for_the_user_are_a_warning(edit):
+    """The agent sent 100,000 replies in 12 seconds."""
+    loop = ['add-state advice --reply "Read."', 'add-transition idle advice --when "vip == True"']
+    assert "goes round" not in edit(STARTER, *loop, "add-transition advice idle --no-match")[0].stderr
+    run, _ = edit(STARTER, *loop, "add-transition advice idle")
+    assert "idle -> advice -> idle goes round without waiting for the user" in run.stderr
+
+
+def test_a_fallback_behind_a_no_match_transition_is_a_warning(edit):
+    run, _ = edit(STARTER, "add-transition idle welcome --no-match")
+    assert "the fallback of state 'idle' never runs" in run.stderr
+
+
+def test_a_backslash_n_is_a_line_break_and_a_doubled_one_is_not(edit, agent_of):
+    run, _ = edit(STARTER, r"set-reply welcome 'one\ntwo'", r"set-reply hours 'C:\\new'", "add-state x --reply 'Hi {a}' --session-vars")
+    states = agent_of()["states"]
+
+    assert states["welcome"]["replies"] == ['"one\ntwo"'] and states["hours"]["replies"] == ['"C:\\new"']
+    assert "now only reply 'one\\ntwo'" in run.stdout and "sent as written" not in run.stderr
+
+
+def test_an_agent_that_no_output_builds_is_a_warning(besser, tmp_path):
+    besser("init")
+    run = besser("model", "add-agent", "Helper")
+    assert run.returncode == 0 and "no output of besser.toml builds the agent; add:\n  [output.agent]" in run.stderr
+    with (tmp_path / "besser.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[output.agent]\ngenerator = "agent"\ndir = "agent"\n')
+    assert besser("build", "agent").returncode == 0 and (tmp_path / "agent" / "Helper.py").exists()

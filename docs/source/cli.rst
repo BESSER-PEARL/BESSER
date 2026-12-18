@@ -1102,7 +1102,7 @@ Framework (BAF). A project of its own starts with ``besser init --kind agent``:
      - What a user may want, with sentences that say it.
    * - ``add-sentences INTENT SENTENCE...``, ``set-sentences INTENT SENTENCE...``
      - Adds training sentences, or replaces them all.
-   * - ``add-state NAME [--reply TEXT]``
+   * - ``add-state NAME [--reply TEXT [--session-vars]]``
      - A state. The first one of an agent is its initial state.
    * - ``set-initial STATE``
      - Makes a state the one a conversation starts in. BAF takes the first state
@@ -1118,8 +1118,9 @@ Framework (BAF). A project of its own starts with ``besser init --kind agent``:
        variable of the user's session; ``--on-file [TYPE...]``; ``--condition
        CODE``, a function of the session. Without one the agent goes on at once,
        after the replies, and it is then the only transition of the state.
-   * - ``remove-transition FROM TO [--intent INTENT]``
-     - ``--intent`` says which one when several lead there.
+   * - ``remove-transition FROM TO``
+     - With its trigger, written as for ``add-transition``, when several lead there
+       (``--condition`` takes the function's name).
    * - ``add-llm NAME [--provider PROVIDER] [--parameter NAME=VALUE]
        [--default]``, ``set-default-llm NAME``
      - An LLM, named as its provider names it (``gpt-4o-mini``, ``qwen3:8b``). The
@@ -1170,10 +1171,19 @@ Framework (BAF). A project of its own starts with ``besser init --kind agent``:
 ``--save-as KEY`` also keeps the answer of the last five in the session.
 ``--code`` gives a function in place of a reply: ``--code "def save(session):
 session.set('name', session.event.message)"``; the imports it needs go inside it. In a
-batch line, and in any text without a line break, ``\n`` stands for one.
+batch line, and in any text without a line break, ``\n`` stands for one (``\\n``
+for the two characters).
 
-A state nothing leads to, and tools without a reasoning state, are warnings: judged
-after the whole batch, so a state and its transition in one batch give none.
+A state nothing leads to, tools without a reasoning state, a fallback that a
+``--no-match`` transition hides, and states that lead to each other without ever waiting for the
+user are warnings: judged after the whole batch, so a state and its transition in one batch give
+none. BAF checks ``--when`` and ``--condition`` all the time, not at a message, and an agent that
+goes round sends its replies for ever. In a project whose ``besser.toml`` has no output that builds
+the agent, ``add-agent`` prints the lines to add.
+
+Each state and intent is a variable of the generated agent, so its name is a Python name. One that
+the generated code uses for something else (``Session``, the body ``welcome_body`` of the state
+``welcome``) is refused, as the ``agent`` generator refuses it.
 ``besser info`` prints the whole conversation: intents with their sentences, LLMs,
 tools, and each state with what it says and where it goes (texts over 100 characters are cut;
 ``--all`` prints them whole). The editor's diagram holds less than the file: when a state has
@@ -2169,6 +2179,8 @@ every importer that reads a file as data. It leaves out, on purpose:
   write those models in B-UML (``besser new --kind deployment``, ``--kind nn``);
 * fetching an SDMX structure from a provider's API (``convert --from sdmx``
   reads a downloaded file) and XLSX workbooks (export the sheet as CSV);
+* opening a model in the web editor (import the file ``convert`` writes), writing PlantUML, and
+  running a generated agent (its ``readme.txt`` says how);
 * what the editor's server does for a signed-in user: deploying to GitHub or
   Render, rendering a diagram as SVG.
 

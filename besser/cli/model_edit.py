@@ -1197,11 +1197,22 @@ def add_association(editor: ModelEditor, name: str, first: str, second: str, com
     return Edited(editor.finish(), f"added association {name}: {first} {second}", check)
 
 
+def with_line_breaks(code: str) -> str:
+    """Python code given on one line where ``\\n`` stands for a line break, as in a line of a batch."""
+    if "\n" in code or "\\n" not in code:
+        return code
+    try:
+        ast.parse(code)
+    except SyntaxError:
+        return code.replace("\\n", "\n")
+    return code
+
+
 def _method_code(name: str, code: str) -> str:
     """The code of a method as the backend generators read it: one function, its body on lines of its
     own. ``def f(self): self.x = 1`` on one line generated a route with no body, a syntax error that
     failed every test of the backend, so that form is written out on two lines."""
-    text = code.strip()
+    text = with_line_breaks(code.strip())
     try:
         tree = ast.parse(text)
     except SyntaxError as exc:

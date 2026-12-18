@@ -341,6 +341,7 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "add-state": [
         (("name",), {"help": "the state"}),
         (("--reply",), {"metavar": "TEXT", "help": "what it says (other kinds of reply: add-reply)"}),
+        (("--session-vars",), {"action": "store_true", "help": "fill {name} in the text from the user's session"}),
     ],
     "add-reasoning-state": [
         (("name",), {"help": "the state"}),
@@ -370,6 +371,10 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("source",), {"metavar": "FROM", "help": "the state it leaves"}),
         (("dest",), {"metavar": "TO", "help": "the state it goes to"}),
         (("--intent",), {"metavar": "INTENT", "help": "the one on this intent, when several go there"}),
+        (("--no-match",), {"action": "store_true", "help": "the one when no intent matches"}),
+        (("--when",), {"metavar": "CONDITION", "help": "the one on this comparison"}),
+        (("--on-file",), {"nargs": "*", "metavar": "TYPE", "help": "the one on a file (of these types)"}),
+        (("--condition",), {"metavar": "NAME", "help": "the one this function decides"}),
     ],
     "add-llm": [
         (("name",), {"help": "the model, as its provider names it: gpt-4o-mini"}),

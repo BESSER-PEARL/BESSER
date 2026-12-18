@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
+from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.cli import loading
 from besser.cli import schema as schema_module
 from besser.cli.agent_edit import AGENT_OPERATIONS, loose_ends
@@ -346,6 +347,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
     warnings = file_warnings + warnings
 
     skipped_py = sum(entry.reason == SKIP_PY for entry in skipped)
+    not_checked = f"; {plural(skipped_py, '.py file')} not checked ({_EXEC_PY_HINT})" if skipped_py else ""
     if skipped_py:
         notes.append(f"{plural(skipped_py, '.py file')} skipped; {_EXEC_PY_HINT}")
     if checker is not None and len(load_errors) < len(checks):
@@ -379,7 +381,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
         shown_in_text=shown_in_text,
         traceback=traceback,
         # A failure needs its report; a success is its verdict, with the warnings printed on their own.
-        brief=verdict if exit_code == EXIT_OK else "",
+        brief=f"{verdict}{not_checked}" if exit_code == EXIT_OK else "",
     )
 
 
@@ -2433,6 +2435,29 @@ def _errors_of(loaded: LoadedModels, kinds: Iterable[str], use: Sequence[str]) -
             for error in _validate_model(pick_model(loaded, use, kind))["errors"]]
 
 
+def _agent_refusals(agent: Agent) -> list[str]:
+    """Why the ``agent`` generator cannot write an agent that runs from this model (two elements that get one
+    name in its code): known at the change, not when the agent starts."""
+    level = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)  # what it logs is for a build
+    try:
+        return get_generator("agent").load_class().check_model(agent)
+    finally:
+        logging.disable(level)
+
+
+def _agent_not_built(path: Path) -> list[str]:
+    """A warning when ``besser.toml`` has no output that builds the agent just added to the file at ``path``."""
+    try:
+        outputs = load_config(CONFIG_FILENAME)
+    except ConfigError:
+        return []
+    if any(output.generator == "agent" and Path(output.model).resolve() == path.resolve() for output in outputs):
+        return []
+    return [f"no output of {CONFIG_FILENAME} builds the agent; add:\n  [output.agent]\n  generator = \"agent\"\n"
+            "  dir = \"agent\""]
+
+
 def _cut(line: str, width: int = 140) -> str:
     return line if len(line) <= width else line[:width - 3] + "..."
 
@@ -2497,6 +2522,12 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     errors_before = _errors_of(loaded_before, changed, use)
     new_errors = [error for error in errors_after if error not in errors_before]
     data["changes"] = [edited.summary for edited in edits]
+    if not new_errors and "agent" in changed:
+        new_errors = _agent_refusals(changed["agent"].model)
+        if new_errors and loaded_before.of_kind("agent") \
+                and _agent_refusals(pick_model(loaded_before, use, "agent").model):
+            check_warnings += new_errors  # it was so before: the change is not the cause
+            new_errors = []
     if new_errors:
         return Result(command="model", exit_code=EXIT_FAILED, data=data,
                       errors=[*new_errors, f"{path} not changed: the change makes the model invalid"])
@@ -2514,6 +2545,8 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         held = loaded_before.of_kind("agent")
         before = loose_ends(pick_model(loaded_before, use, "agent").model) if held else []
         warnings += [problem for problem in loose_ends(changed["agent"].model) if problem not in before]
+    if any(operation.name == "add-agent" for operation in operations):
+        warnings += _agent_not_built(path)
     warnings += [f"still invalid: {error}" for error in errors_after]
     # What a generator refused before the change and still does: the change was not the cause.
     warnings += [*refused, *check_warnings]

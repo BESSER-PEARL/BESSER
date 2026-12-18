@@ -318,3 +318,11 @@ def test_an_editor_project_found_with_only_empty_diagrams_is_skipped(besser, wri
     assert skipped(run.json) == {"models/new.json": SKIP_NO_MODEL}
     # Named on the command line it must hold a model.
     assert besser("validate", "models/new.json").returncode == 2
+
+
+def test_the_one_line_answer_says_what_was_not_checked(besser, write):
+    write("models/a.json", CLASS_DIAGRAM)
+    write("models/b.py", LIBRARY_MODEL)
+    run = besser("validate", "models", output=None)
+
+    assert run.returncode == 0 and "1 .py file not checked (pass --exec-py" in run.stdout

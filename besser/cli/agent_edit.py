@@ -41,6 +41,7 @@ from besser.cli.model_edit import (
     _renamed_variable,
     _snake,
     _string_code,
+    with_line_breaks,
 )
 
 AGENT_MODULE = "besser.BUML.metamodel.state_machine.agent"
@@ -86,8 +87,6 @@ _ASKS_LLM = ("llm", "chat", "db", "web")
 # The replies whose answer can be kept in the session (--save-as).
 _SAVED = ("llm", "chat", "rag", "db", "web")
 
-# Variables of the generated module, where each state and intent is a variable too.
-_MODULE_NAMES = frozenset({"agent", "platform", "default_llm", "ic_config", "operator", "json", "logging", "os"})
 _WHEN = re.compile(r"^\s*(?P<name>[A-Za-z_]\w*)\s*(?P<op>==|!=|>=|<=|=|>|<)\s*(?P<value>.+?)\s*$")
 _OPERATORS = {"==": "eq", "=": "eq", "!=": "ne", ">": "gt", ">=": "ge", "<": "lt", "<=": "le"}
 # What a removed statement may leave without a use, and is then removed with it.
@@ -159,13 +158,14 @@ class AgentEditor(ModelEditor):
         """Refuse a name an element of the kind has; a state and an intent cannot share one either."""
         if not name.strip():
             raise EditError(f"a {kind} needs a name")
-        if kind in ("state", "intent") and (not name.isidentifier() or keyword.iskeyword(name) or name in _MODULE_NAMES):
+        if kind in ("state", "intent") and (not name.isidentifier() or keyword.iskeyword(name)):
             raise EditError(f"'{name}' cannot name a{'n' if kind == 'intent' else ''} {kind}: the generated agent has a "
-                            "variable of this name; use letters, digits and _, not a word of Python or of the agent's "
-                            "code")
+                            "variable of this name; use letters, digits and _, not a word of Python")
         for other in ("state", "intent") if kind in ("state", "intent") else (kind,):
-            if any(element.name.casefold() == name.casefold() for element in self.elements(other)):
-                raise EditError(f"a{'n' if other == 'intent' else ''} {other} '{name}' exists already"
+            held = next((element.name for element in self.elements(other)
+                         if element.name.casefold() == name.casefold()), None)
+            if held is not None:
+                raise EditError(f"a{'n' if other == 'intent' else ''} {other} '{held}' exists already"
                                 + ("; a state and an intent cannot have the same name" if other != kind else ""))
 
     # statements
@@ -350,6 +350,13 @@ def loose_ends(agent: Agent) -> list[str]:
         reached += [transition.dest for transition in state.transitions if transition.dest not in reached]
     problems = [f"no transition leads to state '{state.name}': besser model add-transition FROM {state.name} "
                 "--intent INTENT" for state in agent.states if state not in reached]
+    problems += [f"the fallback of state '{state.name}' never runs: its transition {WORDS_FOR_FALLBACK} comes first"
+                 for state in agent.states if state.fallback_body is not None and state.fallback_body.actions
+                 and WORDS_FOR_FALLBACK in map(trigger_text, state.transitions)]
+    cycle = _cycle_without_user(agent)
+    if cycle:
+        problems.append(f"{' -> '.join(cycle)} goes round without waiting for the user, for as long as its conditions "
+                        "hold: let one of these states wait for an intent")
     if not any(isinstance(state, ReasoningState) for state in agent.states):
         unused = [f"{kind} '{element.name}'" for kind in ("tool", "skill", "workspace")
                   for element in getattr(agent, _KINDS[kind][0])]
@@ -357,6 +364,25 @@ def loose_ends(agent: Agent) -> list[str]:
             problems.append(f"only a reasoning state uses {', '.join(unused)}, and the agent has none: besser model "
                             "add-reasoning-state NAME")
     return problems
+
+
+def _cycle_without_user(agent: Agent) -> list[str]:
+    """The states of a cycle whose transitions all go without an event of the user, the first one twice; empty
+    when there is none. BAF checks such a transition all the time."""
+    ways = {state.name: [transition.dest.name for transition in state.transitions if transition.event is None]
+            for state in agent.states}
+    for start in ways:
+        paths = [[start]]
+        seen = set()
+        while paths:
+            path = paths.pop()
+            for dest in ways.get(path[-1], ()):
+                if dest == start:
+                    return [*path, start]
+                if dest not in seen:
+                    seen.add(dest)
+                    paths.append([*path, dest])
+    return []
 
 
 def _quoted(names: Iterable[str]) -> str:
@@ -372,8 +398,7 @@ def _function(code: str, what: str, first_parameter: str | None = None) -> tuple
     A line of a batch holds no line break: there ``\\n`` in the code stands for one.
     """
     text = code.strip("\n").rstrip()
-    if "\n" not in text and "\\n" in text and not _parses(text):
-        text = text.replace("\\n", "\n")
+    text = with_line_breaks(text)
     try:
         tree = ast.parse(text)
     except SyntaxError as exc:
@@ -389,14 +414,6 @@ def _function(code: str, what: str, first_parameter: str | None = None) -> tuple
     return functions[0], ast.unparse(tree) if functions[0].body[0].lineno == functions[0].lineno else text
 
 
-def _parses(code: str) -> bool:
-    try:
-        ast.parse(code)
-    except SyntaxError:
-        return False
-    return True
-
-
 def _define_function(editor: AgentEditor, code: str, what: str) -> tuple[str, str]:
     """The text of the function ``code`` (of the session) as the file gets it, and its name there."""
     function, text = _function(code, what, "session")
@@ -407,8 +424,9 @@ def _define_function(editor: AgentEditor, code: str, what: str) -> tuple[str, st
 
 
 def _lines(text: str) -> str:
-    """A text of the command line: in one without a line break, ``\\n`` stands for one (a batch line holds none)."""
-    return text if "\n" in text else text.replace("\\n", "\n")
+    """A text of the command line: in one without a line break, ``\\n`` stands for one (a batch line holds none)
+    and ``\\\\n`` for the two characters."""
+    return text if "\n" in text else re.sub(r"\\\\n|\\n", lambda found: "\n" if len(found[0]) == 2 else "\\n", text)
 
 
 def _text_code(text: str) -> str:
@@ -532,15 +550,18 @@ def _has_state(name: str) -> Callable[[Agent], str | None]:
     return lambda agent: None if any(state.name == name for state in agent.states) else f"no state {name}"
 
 
-def add_state(editor: AgentEditor, name: str, reply: str | None) -> Edited:
+def add_state(editor: AgentEditor, name: str, reply: str | None, session_vars: bool) -> Edited:
     arguments = _state_arguments(editor, name)
     var = editor.free_name(_snake(name))
     editor.define("state", f"{var} = {_call_code(f'{editor.model_var}.new_state', arguments)}\n")
     summary = f"added state '{name}'" + (" (the initial one)" if len(arguments) > 1 else "")
     warnings: list[str] = []
+    if session_vars and reply is None:
+        raise EditError("--session-vars is for the text of --reply")
     if reply is not None:
-        _insert_body(editor, var, var, [_action_code(editor, "text", reply, {}, warnings)], fallback=False)
-        summary += f" replying {reply!r}"
+        action = _action_code(editor, "text", reply, {"session_vars": session_vars}, warnings)
+        _insert_body(editor, var, var, [action], fallback=False)
+        summary += f" replying {_lines(reply)!r}"
     return Edited(editor.finish(), summary, _has_state(name), warnings)
 
 
@@ -716,7 +737,7 @@ def _reply(editor: AgentEditor, state_name: str, text: str | None, as_kind: str 
         kind = _reply_kind(as_kind, options)
         action = _action_code(editor, kind, text, options, warnings)
         described = {"text": "reply", "options": "offer"}.get(kind, f"reply ({kind})")
-        described += f" {', '.join(options['options'])}" if kind == "options" else f" {text!r}" if text else ""
+        described += f" {', '.join(options['options'])}" if kind == "options" else f" {_lines(text)!r}" if text else ""
     setters = _body_statements(editor, state, fallback)
     if held and len(setters) != 1:
         raise EditError(f"cannot find where the {attribute.replace('_', ' ')} of '{state_name}' is set; "
@@ -790,42 +811,67 @@ def remove_reply(editor: AgentEditor, state: str, fallback: bool) -> Edited:
 # transitions
 
 
-def _trigger(editor: AgentEditor, source_var: str, trigger: dict[str, Any]) -> tuple[str, str, str, list[ast.stmt]]:
-    """How the file starts a transition on ``trigger``: code to put before it, the start of the statement, the
-    trigger in words, and the statements it must come after."""
+def _given_trigger(trigger: dict[str, Any]) -> tuple[str | None, Any]:
+    """The one trigger option given and its value, ``None`` when there is none."""
     given = [name for name, value in trigger.items() if value not in (None, False)]
     if len(given) > 1:
         raise EditError(f"a transition has one trigger: {' or '.join('--' + name.replace('_', '-') for name in given)}")
-    if not given:
-        return "", source_var, "at once", []
-    name, value = given[0], trigger[given[0]]
+    return (given[0], trigger[given[0]]) if given else (None, None)
+
+
+def _comparison(text: str) -> tuple[str, str, Any]:
+    """``age >= 18`` -> the variable, the operator and the value."""
+    match = _WHEN.match(text)
+    if not match:
+        raise EditError(f"--when '{text}': write NAME OPERATOR VALUE (== != > >= < <=) on a session variable, "
+                        "e.g. 'age >= 18'")
+    try:
+        target = ast.literal_eval(match["value"])
+    except (ValueError, SyntaxError):
+        target = {"true": True, "false": False}.get(match["value"].lower(), match["value"])
+    return match["name"], match["op"], target
+
+
+def _trigger_words(name: str | None, value: Any) -> str:
+    """A trigger option in the words ``trigger_text`` has for its transition; ``condition``: the function's name."""
+    if name == "intent":
+        return f"on {value}"
+    if name == "no_match":
+        return WORDS_FOR_FALLBACK
+    if name == "on_file":
+        return f"on a file{' of type ' + ', '.join(value) if value else ''}"
+    if name == "when":
+        variable, symbol, target = _comparison(value)
+        return f"when {variable_condition(variable, _OPERATORS[symbol], target)}"
+    return f"when {value}()" if name == "condition" else "at once"
+
+
+def _trigger(editor: AgentEditor, source_var: str, trigger: dict[str, Any]) -> tuple[str, str, str, list[ast.stmt]]:
+    """How the file starts a transition on ``trigger``: code to put before it, the start of the statement, the
+    trigger in words, and the statements it must come after."""
+    name, value = _given_trigger(trigger)
+    words = _trigger_words(name, value)
+    if name is None:
+        return "", source_var, words, []
     if name == "intent":
         _, intent = editor.find(value, ("intent",))
         statement, _ = editor.definition("intent", intent)
-        return "", f"{source_var}.when_intent_matched({editor.require_var('intent', intent)})", f"on {value}", [statement]
+        return "", f"{source_var}.when_intent_matched({editor.require_var('intent', intent)})", words, [statement]
     if name == "no_match":
-        return "", f"{source_var}.when_no_intent_matched()", WORDS_FOR_FALLBACK, []
+        return "", f"{source_var}.when_no_intent_matched()", words, []
     if name == "on_file":
         types = f"[{', '.join(map(_q, value))}]" if value else ""
-        return "", f"{source_var}.when_file_received({types})", \
-            f"on a file{' of type ' + ', '.join(value) if value else ''}", []
+        return "", f"{source_var}.when_file_received({types})", words, []
     if name == "when":
-        match = _WHEN.match(value)
-        if not match:
-            raise EditError(f"--when '{value}': write NAME OPERATOR VALUE (== != > >= < <=) on a session variable, "
-                            "e.g. 'age >= 18'")
-        try:
-            target = ast.literal_eval(match["value"])
-        except (ValueError, SyntaxError):
-            target = {"true": True, "false": False}.get(match["value"].lower(), match["value"])
+        variable, symbol, target = _comparison(value)
         code = _q(target) if isinstance(target, str) else repr(target)
         start = _call_code(f"{source_var}.when_variable_matches_operation", [
-            ("var_name", _q(match["name"])), ("operation", editor.operator_code(match["op"])), ("target", code)])
-        return "", start, f"when {variable_condition(match['name'], _OPERATORS[match['op']], target)}", []
+            ("var_name", _q(variable)), ("operation", editor.operator_code(symbol)), ("target", code)])
+        return "", start, words, []
     text, function = _define_function(editor, value, "--condition")
     var = editor.free_name(f"{function}_condition")
     before = f"{text}{var} = {editor.machine_name('Condition')}(name={_q(function)}, callable={function})\n"
-    return before, f"{source_var}.when_condition({var})", f"when {function}()", []
+    return before, f"{source_var}.when_condition({var})", _trigger_words("condition", function), []
 
 
 def add_transition(editor: AgentEditor, source: str, dest: str, **trigger: Any) -> Edited:
@@ -859,17 +905,20 @@ def add_transition(editor: AgentEditor, source: str, dest: str, **trigger: Any) 
     return Edited(editor.finish(), f"added transition {source} -> {dest} {words}", check)
 
 
-def remove_transition(editor: AgentEditor, source: str, dest: str, intent: str | None) -> Edited:
+def remove_transition(editor: AgentEditor, source: str, dest: str, **trigger: Any) -> Edited:
     _, state = editor.find(source, ("state",))
     editor.find(dest, ("state",))
     between = [(statement, transition) for statement, transition in editor.transitions(state)
                if transition.dest.name == dest]
-    found = [item for item in between if intent is None or trigger_text(item[1]) == f"on {intent}"]
+    name, value = _given_trigger(trigger)
+    found = [item for item in between if name is None or trigger_text(item[1]) == _trigger_words(name, value)]
     if not found:
-        raise EditError(f"no transition from '{source}' to '{dest}'" + (f" on {intent}" if intent else ""))
+        held = f" (there is one {' and one '.join(trigger_text(t) for _, t in between)})" if between else ""
+        raise EditError(f"no transition from '{source}' to '{dest}'"
+                        + (f" {_trigger_words(name, value)}" if name else "") + held)
     if len(found) > 1:
         raise EditError(f"'{source}' goes to '{dest}' {' and '.join(trigger_text(t) for _, t in found)}: "
-                        "name one with --intent INTENT")
+                        "name one by its trigger, as add-transition takes it (--condition by the function's name)")
     statement, transition = found[0]
     words = trigger_text(transition)
     editor.delete_with_helpers([statement])
@@ -906,7 +955,7 @@ def add_llm(editor: AgentEditor, name: str, provider: str, parameters: Sequence[
         return None if held and (agent.default_llm_name == name) is becomes_default else f"LLM {name} is not set up"
 
     return Edited(editor.finish(), f"added LLM {name} ({provider}{', the default' if becomes_default else ''}); "
-                                   f"its key goes in the generated config.yaml", check)
+                                   f"its key goes in the generated config.yaml (keep it out of git)", check)
 
 
 def _drop_placeholder_default(editor: AgentEditor) -> None:
@@ -1221,7 +1270,7 @@ AGENT_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-intent": ("add an intent: NAME [SENTENCE...] [--description TEXT]", add_intent),
     "add-sentences": ("add training sentences to an intent: INTENT SENTENCE...", add_sentences),
     "set-sentences": ("set the training sentences of an intent, all of them: INTENT SENTENCE...", set_sentences),
-    "add-state": ("add a state: NAME [--reply TEXT]", add_state),
+    "add-state": ("add a state: NAME [--reply TEXT [--session-vars]]", add_state),
     "add-reasoning-state": ("add a state where an LLM plans and calls the agent's tools: NAME [--llm NAME] "
                             "[--prompt TEXT] [--max-steps N]", add_reasoning_state),
     "set-initial": ("make a state the one a conversation starts in: STATE", set_initial),
@@ -1230,7 +1279,8 @@ AGENT_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "remove-reply": ("remove what a state does: STATE [--fallback]", remove_reply),
     "add-transition": ("add a transition: FROM TO [--intent INTENT | --no-match | --when CONDITION | --on-file "
                        "[TYPE...] | --condition CODE] (none: at once)", add_transition),
-    "remove-transition": ("remove a transition: FROM TO [--intent INTENT]", remove_transition),
+    "remove-transition": ("remove a transition: FROM TO, with its trigger as add-transition takes it when several "
+                          "lead there (--condition NAME)", remove_transition),
     "add-llm": ("add an LLM, named as its provider names it: NAME [--provider PROVIDER] [--parameter NAME=VALUE...] "
                 "[--default]", add_llm),
     "set-default-llm": ("set the LLM used where none is named: NAME", set_default_llm),

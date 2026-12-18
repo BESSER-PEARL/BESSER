@@ -73,6 +73,7 @@ from baf.utils.web_crawl import crawl_website
 
 {% if a2a %}
 logger = logging.getLogger(__name__)
+_A2A_INBOUND_TRANSITIONS = {}
 {% endif %}
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -959,6 +960,7 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
 {% macro render_state_bodies_and_transitions(agent_model, suffix=None, current_profile_name=None, configuration=None) %}
 {% if agent_model and agent_model.states %}
 {% set ns = namespace(bodies=[]) %}
+{% set inbound_bindings = a2a.get('inbound_edges', []) if a2a else [] %}
 {% set suffix_part = '_' ~ suffix if suffix else '' %}
 {% set speech_enabled = configuration and configuration.outputModalities and ('speech' in (configuration.outputModalities | map('lower'))) %}
 {% for state in agent_model.states %}
@@ -1035,13 +1037,23 @@ def {{ fallback_name }}(session: Session):
 {% set transition_conditions = [] %}
 {% endif %}
 {% set primary_condition = transition_conditions[0] if transition_conditions|length > 0 else None %}
+{% set intent_matcher = transition.event and primary_condition and is_class(primary_condition, 'IntentMatcher') %}
+{% set inbound_binding = intent_matcher and primary_condition.intent.name != 'fallback_intent' and inbound_bindings
+      | selectattr('source_state', 'equalto', state.name)
+      | selectattr('target_state', 'equalto', transition.dest.name)
+      | selectattr('intent', 'equalto', primary_condition.intent.name) | first %}
 {% trace transition, "transition" %}
-{% if transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'IntentMatcher') %}
+{% if intent_matcher and (transition_conditions|length == 1 or inbound_binding) %}
 {% if primary_condition.intent.name == 'fallback_intent' %}
 {{ state_name }}.when_no_intent_matched().go_to({{ dest_name }})
 {% else %}
-{% set intent_name = primary_condition.intent.name ~ suffix_part if suffix else primary_condition.intent.name %}
+{% set intent_name = primary_condition.intent.name ~ suffix_part %}
 {{ state_name }}.when_intent_matched({{ intent_name }}).go_to({{ dest_name }})
+{% if inbound_binding %}
+_A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition.intent.name | tojson }}] = (
+    {{ state_name }}.transitions[-1], {{ intent_name }},
+    ({% for condition in transition_conditions[1:] %}{{ condition.name }}{{ suffix_part }}, {% endfor %}))
+{% endif %}
 {% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}
 {{ state_name }}.when_variable_matches_operation('{{ primary_condition.var_name }}', operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }}).go_to({{ dest_name }})

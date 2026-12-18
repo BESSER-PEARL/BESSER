@@ -819,6 +819,17 @@ and in ``BESSER_GENERATION.md``. Folders holding a file a generator or a write t
 wrote, or that was there at the start, ``deliverables/`` and the folders left out by
 name do not count.
 
+An edit names such a folder too when an earlier run left it in the app: once, after the
+first command, and in the recipe (``large_folders_inherited``, present only then) and
+``BESSER_GENERATION.md``. The sign is the line attribution of the seed: the folder is
+over the same size, holds no file with a line of a generator or a person, or of
+unknown origin, and holds a file an earlier run credited to ``package_manager``. In an
+app no run credited yet, more than 1,000 of its files must be text files only the AI's
+runs wrote, which no write tool does: a folder that is large by a person's images or the
+app's media is not named. Neither is a folder with no text file, or a repository BESSER
+has no record of. The agent is asked to leave it unless it plainly
+holds only tools, and BESSER deletes nothing.
+
 Two more lists are advisory, never a blocker, and change nothing in the output.
 ``shell_edited_files`` names the delivered files a ``run_command`` changed and
 that now hold content no write tool gave them and that they did not have before

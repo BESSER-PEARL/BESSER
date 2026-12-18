@@ -1502,6 +1502,8 @@ class ModifyRunMixin:
         return {
             "seed_generator_used": self._seed_generator_used,
             "seed_llm_modified": sorted(self._seed_llm_modified),
+            # The agent may have moved one out before the resume looks for them.
+            "inherited_folders": list(self._inherited_folders),
             # The seed recipe's findings. The run's own recipe may replace it before a resume.
             "seed_unresolved_issues": self._seed_unresolved_issues,
             "seed_baseline": self._seed_baseline,
@@ -1539,6 +1541,8 @@ class ModifyRunMixin:
         self._seed_generator_used = state.get("seed_generator_used")
         self._seed_llm_modified.update(
             p for p in state.get("seed_llm_modified") or [] if isinstance(p, str))
+        if isinstance(inherited := state.get("inherited_folders"), list):
+            self._set_inherited_folders(tuple(folder for folder in inherited if is_plain_relpath(folder)))
         fix_target = state.get("fix_target")
         self._fix_target = (
             ReportedTarget(**{**fix_target, "entities": tuple(fix_target.get("entities") or ()),

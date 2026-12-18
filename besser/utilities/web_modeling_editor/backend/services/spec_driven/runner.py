@@ -791,6 +791,10 @@ def run_summary_markdown(
     if isinstance(large, list) and large:
         lines.append("- Large folder(s) the agent's commands added, delivered with the app: " + ", ".join(
             one_line(folder) for folder in large[:10]) + ". One that only holds tools the run installed for itself can be deleted")
+    inherited = recipe.get("large_folders_inherited")
+    if isinstance(inherited, list) and inherited:
+        lines.append("- Large folder(s) an earlier run's commands left in the app, delivered again: " + ", ".join(
+            one_line(folder) for folder in inherited[:10]) + ". One that only holds tools a run installed for itself can be deleted")
     findings = {finding.sentence: finding for finding in map(user_finding, _issue_messages(recipe))}
     for title, items, total in ((_NOT_MET, verification.shippedUnenforced, counts.shippedUnenforced),
                                 ("Ran and failed", verification.failed, counts.failed),
@@ -3459,6 +3463,7 @@ class SmartGenerationRunner:
             "count": scrub.findings, "removed_files": list(scrub.removed_files),
             "redacted_files": list(scrub.redacted_files), "kinds": list(scrub.kinds),
         }
+        recipe.pop("large_folders_inherited", None)  # a seed's: this run's account has it only when there is one
         recipe.update(runtime_files)
         built = find_built_results(result_path)
         recipe.pop(BUILT_LEFT_OUT, None)
@@ -3778,10 +3783,21 @@ class SmartGenerationRunner:
         try:
             state = agent_trace.reconcile_workspace(
                 result_path,
-                agent_trace.generator_contributor("secret_redaction", get_besser_version()),
+                agent_trace.generator_contributor(agent_trace.SECRET_REDACTION, get_besser_version()),
                 _EXCLUDED_OUTPUT_DIRS,
             )
             before = agent_trace.load_start_state(result_path)
+            creators = agent_trace.creators_from_output_files(recipe.get("output_files"))
+            # What commands installed in the workspace is no line a model wrote, in this run or an earlier one.
+            installed = getattr(self._t_orchestrator, "installed_folders", ())
+            if installed:
+                written = self._t_orchestrator.written_files
+                for installed_state in (before, state):
+                    installed_state.credit_installed(installed, written)
+                state.save(result_path)
+                prefixes = tuple(f"{folder}/" for folder in installed)
+                creators = {path: agent_trace.PACKAGE_MANAGER if path.startswith(prefixes) and path not in written
+                            else creator for path, creator in creators.items()}
             record = agent_trace.build_trace_record(
                 result_path,
                 state,
@@ -3790,7 +3806,7 @@ class SmartGenerationRunner:
                 base_generator=recipe.get("generator_used"),
                 model_id=self._trace_model_id(),
                 excluded=_EXCLUDED_OUTPUT_DIRS,
-                creators=agent_trace.creators_from_output_files(recipe.get("output_files")),
+                creators=creators,
                 before=before,
             )
             share = agent_trace.ai_share(state, self.public_run_id)

@@ -1,0 +1,36 @@
+Version 9.0.2
+=============
+
+Bug-fix release for the Spec-Driven Agent: **fewer oversized
+downloads, and no "completed" for an app whose screens get no data.** The editor
+and the modeling agent do not change: it goes with the 9.0.1 editor and
+modeling agent v8.3.1.
+
+Spec-Driven Agent
+-----------------
+
+- **A run keeps the tools it installs apart from the app.** A run could unpack an SDK or
+  a build tool into the app's folder, and the download then held thousands of
+  files of it. The agent is now told to install its tools in ``$HOME``, which is
+  deleted with the run. A large folder that commands filled is pointed out to the
+  agent and named in ``BESSER_GENERATION.md``, also when an edit inherits it from
+  an earlier run. Nothing is deleted on its own: a library the app needs looks
+  the same from outside
+  (`#939 <https://github.com/BESSER-PEARL/BESSER/pull/939>`_,
+  `#942 <https://github.com/BESSER-PEARL/BESSER/pull/942>`_).
+- **Their lines no longer count as written by the AI.** The line counts of a run
+  credit such a folder to ``package_manager``, like a lock file. Records of
+  earlier runs are not changed
+  (`#942 <https://github.com/BESSER-PEARL/BESSER/pull/942>`_).
+- **Screens that never reach the app's server block the run.** An edit could make
+  the web app ask a private address for its data, so that no screen showed any,
+  and the run still ended as completed. A public address never blocks. An address
+  you want by default belongs in ``VITE_API_URL`` of the build
+  (``.env.production``)
+  (`#939 <https://github.com/BESSER-PEARL/BESSER/pull/939>`_).
+- **Files that name a folder of the run are reported also when a command wrote
+  them**, for example a build setting with the path of a deleted tool
+  (`#939 <https://github.com/BESSER-PEARL/BESSER/pull/939>`_).
+- A built file whose contents are in the download under another name is no longer
+  called missing
+  (`#939 <https://github.com/BESSER-PEARL/BESSER/pull/939>`_).

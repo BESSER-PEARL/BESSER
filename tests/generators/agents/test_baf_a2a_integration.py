@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import json
+import operator
 import socket
 from datetime import datetime
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
 from besser.BUML.metamodel.state_machine.agent import (
     Agent, AgentReply, GUIEvent, GUIReplyAction, Intent, LLMReply, ReceiveTextEvent, WebSocketPlatform,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Body, Condition
+from besser.BUML.metamodel.state_machine.state_machine import Body, Condition, CustomCodeAction
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 from besser.generators.docker_compose.docker_compose_generator import (
     DockerComposeGenerator, _a2a_descriptor, _a2a_descriptor_from_tags,
@@ -524,6 +525,133 @@ def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch)
         assert asyncio.run(ns['handle'](**(reply | tags), allow=True)) == {
             'reply': 'Assessment\n\nSelf-review'}
     assert chat('help') == ('help_state', [('reply', 'Help')])
+
+
+@pytest.mark.parametrize('bad_proposal_field', [None, 'base_commit', 'run_id', 'instance'])
+def test_governed_candidate_selection_waits_for_distinct_weighted_ballots(
+        tmp_path, load_runtime, monkeypatch, bad_proposal_field):
+    pytest.importorskip('governancedsl')
+    from besser.utilities.web_modeling_editor.backend.services.governance.govdsl_runtime import summarize_governance
+
+    analyst = Agent('Analyst')
+    analyst._human_facing = True
+    analyst.platforms.append(WebSocketPlatform())
+    analyst.new_llm(name='authored_model', provider='openai', parameters={})
+    intake = analyst.new_state('intake', initial=True)
+    proposals = analyst.new_state('proposals')
+    ballots = analyst.new_state('ballots')
+    pending = analyst.new_state('pending')
+    result = analyst.new_state('report')
+    receive = Intent('decision_received', training_sentences=['decision received'])
+    analyst.intents.append(receive)
+    intake.when_no_intent_matched().go_to(proposals)
+    proposals.when_variable_matches_operation('candidate_slate_ready', operator.eq, 'yes').go_to(ballots)
+    ballots.go_to(pending)
+    pending.when_intent_matched(receive).go_to(result)
+    proposals.set_body(Body('proposal_body', actions=[CustomCodeAction(source='''
+def proposal_body(session):
+    session.reply(session.event.message)
+''')]))
+    ballots.set_body(Body('ballot_body', actions=[AgentReply('{candidate_slate}', use_session_vars=True)]))
+    result.set_body(Body('report_body', actions=[AgentReply('Reported {user_message}', use_session_vars=True)]))
+    analyst._a2a = {'outbound': [
+        {'peer': 'Implementer', 'state': 'proposals', 'flow': 'propose'},
+        {'peer': 'Implementer', 'state': 'ballots', 'flow': 'implementation_ballot'},
+        {'peer': 'Review Agent', 'state': 'ballots', 'flow': 'review_ballot'},
+    ], 'inbound': [{'peer': 'Implementer', 'source_state': 'pending', 'target_state': 'report',
+                    'flow': 'gateway', 'intent': receive.name}]}
+    policy = summarize_governance('''
+Scopes:
+    Tasks: chooseCandidate
+Participants:
+    Individuals:
+        Maintainer { vote value: 2.0 },
+        (Agent) ReviewAgent { confidence: 0.93 },
+        (Agent) Coder1 { confidence: 0.79 },
+        (Agent) Coder2 { confidence: 0.79 }
+MajorityPolicy ChooseCandidate {
+    Scope: chooseCandidate
+    DecisionType as StringList: Coder1Proposal, Coder2Proposal
+    Participant list: Maintainer, ReviewAgent, Coder1, Coder2
+    Conditions:
+        MinParticipants: 4
+    Parameters:
+        ratio: 0.5
+}
+''')
+    policy.update(gateway_id='gateway', merge_state='report', producers=['Implementer'])
+    analyst._governance = [policy]
+    analyst._governance_by_state = {'report': policy}
+    descriptor = _a2a_descriptor_from_tags(analyst, {'analyst', 'implementer', 'review_agent'})
+    ns = load_runtime(_generate(analyst, tmp_path, descriptor), tmp_path)
+    runtime = ns['agent']
+    ns['_peer_replica_urls'] = lambda service: {'implementer': ['first', 'second'], 'review_agent': ['review']}[service]
+    proposal_requests, ballot_requests = {}, {}
+
+    def call(url, service, message, *, flow, leaf, candidate_stage):
+        assert leaf
+        data = json.loads(message)
+        if candidate_stage == 'proposal':
+            assert (service, flow) == ('implementer', 'propose')
+            assert 'assignments' not in data
+            proposal_requests[url] = data
+            body = {'status': 'proposed', 'run_id': data['run_id'], 'base_commit': 'base-revision',
+                    'proposal_id': data['assignment']['proposal_id'], 'patch': f'patch from {url}'}
+            if url == 'second' and bad_proposal_field in ('base_commit', 'run_id'):
+                body[bad_proposal_field] = 'stale'
+        else:
+            assert flow == ('review_ballot' if url == 'review' else 'implementation_ballot')
+            ballot_requests[url] = data
+            body = {'status': 'cast', 'run_id': data['run_id'], 'choice': 'Coder2Proposal'}
+        instance = 'first' if url == 'second' and bad_proposal_field == 'instance' else url
+        return {'instance': instance, 'reply': json.dumps(body)}
+
+    monkeypatch.setitem(ns, '_a2a_request', call)
+    session = ns['Session']('human', runtime, runtime.ui)
+    session._current_state = ns['intake']
+    session.call_manage_transition = lambda: session.current_state.check_transitions(session)
+    runtime._sessions[session.id] = session
+
+    def submit(message):
+        runtime.receive_event(ns['ReceiveTextEvent'](message, session.id, human=True))
+
+    submit(json.dumps({'run_id': 'authored-session-id', 'reviewed_assessment': {'base_commit': 'base-revision'},
+                       'assignments': [{'role': 'Coder1', 'proposal_id': 'Coder1Proposal', 'strategy': 'one'},
+                                       {'role': 'Coder2', 'proposal_id': 'Coder2Proposal', 'strategy': 'two'}]}))
+    if bad_proposal_field:
+        assert session.current_state.name == 'proposals'
+        assert session.get('candidate_slate_ready') == 'no'
+        assert not session.get('candidate_slate') and not ballot_requests
+        return
+    assert session.current_state.name == 'pending'
+    assert session.get('candidate_slate_ready') == 'yes'
+    assert proposal_requests['first']['assignment']['strategy'] == 'one'
+    assert proposal_requests['second']['assignment']['strategy'] == 'two'
+    run = session.get('_a2a_candidate_run')
+    slate = run['slate']
+    assert slate['run_id'] != 'authored-session-id'
+    assert {p['instance'] for p in slate['proposals']} == {'implementer:first', 'implementer:second'}
+    assert ballot_requests == dict.fromkeys(('first', 'second', 'review'), slate)
+    assert len(run['ballots']) == 3
+    assert session.get('candidate_selection') is None
+    assert any('pending (3/4 ballots)' in message for _, message in runtime.ui.sent)
+
+    duplicate = {'status': 'cast', 'run_id': slate['run_id'], 'slate_id': slate['slate_id'],
+                 'choice': 'Coder2Proposal'}
+    store_ballot = ns['_a2a_store_candidate_ballot']
+    assert not store_ballot(run, 'Coder2', 'implementer:first', duplicate)
+    assert not store_ballot(run, 'Coder1', 'implementer:first', {**duplicate, 'slate_id': 'other-slate'})
+    assert store_ballot(run, 'Coder1', 'implementer:first', duplicate)
+    assert len(run['ballots']) == 3 and session.get('candidate_selection') is None
+
+    submit('BALLOT: Coder1Proposal')
+    decision = session.get('candidate_selection')
+    assert session.current_state.name == 'report'
+    assert decision['status'] == 'selected' and decision['outcome'] == 'Coder1Proposal'
+    assert decision['selected_proposal']['patch'] == 'patch from first'
+    assert decision['proposal_reference'].endswith(slate['proposals'][0]['sha256'])
+    assert decision['tally'] == {'support': {'Coder1Proposal': 2.0, 'Coder2Proposal': 1.255},
+                                 'denominator': 3.255, 'comparison': '>', 'threshold': 0.5}
 
 
 @pytest.mark.parametrize('mode', ['rpc', 'human', 'legacy'])

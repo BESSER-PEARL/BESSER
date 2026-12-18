@@ -90,6 +90,10 @@ def _a2a_result(data):
     return result
 
 def _a2a_call(base_url, agent_id, message, flow=None, leaf=False):
+    return _a2a_request(base_url, agent_id, message, flow=flow, leaf=leaf).get("reply", "")
+
+
+def _a2a_request(base_url, agent_id, message, flow=None, leaf=False, candidate_stage=None):
     # When this edge feeds a governed merging gateway, tag the message with the
     # target gateway id (`flow`) so the owner dispatches it to the right merge
     # state. Omit it for non-merge edges.
@@ -98,13 +102,15 @@ def _a2a_call(base_url, agent_id, message, flow=None, leaf=False):
         _params["flow"] = flow
     if leaf:
         _params["leaf"] = True
+    if candidate_stage:
+        _params["candidate_stage"] = candidate_stage
     body = json.dumps({"jsonrpc": "2.0", "agent_id": agent_id, "method": "handle",
                        "params": _params, "id": 1}).encode()
     req = urllib.request.Request(f"{base_url}/a2a", data=body,
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as r:
         data = json.loads(r.read())
-    return _a2a_result(data).get("reply", "")
+    return _a2a_result(data)
 
 # Per-kind framing: how the requester frames the task for each peer kind, and
 # the label its reply folds under. Transport is unchanged (`_a2a_call`); kind

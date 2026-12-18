@@ -295,6 +295,11 @@ def _a2a_finalize_pending(session, pending, message):
     return decision_reply(decision, pending['cand_text'])
 
 
+{% if a2a.candidate_selection %}
+{% include 'baf_a2a_candidates.py.j2' %}
+{% endif %}
+
+
 def _a2a_wrap(state, edges, sends, merge_cfg=None, fallback=False):
     original = state._body
 
@@ -316,6 +321,12 @@ def _a2a_wrap(state, edges, sends, merge_cfg=None, fallback=False):
             return
         task = session.event.message if pending else (
             local_result if local_result is not None else session.event.message)
+{% if a2a.candidate_selection %}
+        if merge_cfg and merge_cfg.get('candidate_policy'):
+            return  # The authored body receives the completed policy result.
+        if edges and _a2a_candidate_stage(session, edges, task):
+            return
+{% endif %}
         session.set('_a2a_task', task)
         session.set('_a2a_edges', edges if not fallback else None)
         session.set('_a2a_merge_stages', [(e['service'], e['target_gateway']) for e in sends])
@@ -412,6 +423,11 @@ _authored_receive_event = agent.receive_event
 
 def _a2a_receive_event(event):
     session = agent._sessions.get(event.session_id)
+{% if a2a.candidate_selection %}
+    if (session is not None and isinstance(event, ReceiveTextEvent) and event.human
+            and _a2a_receive_candidate_ballot(session, event.message)):
+        return
+{% endif %}
     if session is not None and session.get('_a2a_pending_state') and isinstance(event, ReceiveTextEvent):
         session.event = event
         session.current_state._body(session)
@@ -449,6 +465,13 @@ def _a2a_handle_sync(**params):
                and (_a2a_bound_transition(states, e) is None or (peer and (flow or not e.get('flow'))))]
     targets = {e.get('target_state') for e in matches if e.get('target_state') in states}
     _cfg = globals().get('_MERGES', {}).get(params.get("flow"))
+    candidate_stage = params.get('candidate_stage')
+    if candidate_stage and (candidate_stage not in ('proposal', 'ballot') or not params.get('leaf')
+                            or len(matches) != 1 or not peer or not flow or _cfg is not None
+                            or _a2a_bound_transition(states, matches[0]) is None):
+        raise ValueError('Candidate request requires its authored sender and flow binding')
+    if _cfg and _cfg.get('candidate_policy') and not params.get('leaf'):
+        raise ValueError('Candidate selection is collected in the analyst session')
     if _cfg is not None:
         session.merge_dispatch = _cfg
     if params.get('leaf') and (_cfg is not None or len(targets) != 1):
@@ -470,7 +493,7 @@ def _a2a_handle_sync(**params):
         raise ValueError('Ambiguous A2A inbound binding; supply flow and from')
     else:
         target = next((s for s in states.values() if s.initial), next(iter(states.values())))
-    if not params.get('leaf'):
+    if not params.get('leaf') or candidate_stage:
         route = next((e for e in matches if e.get('target_state') in states
                       and states[e['target_state']] is target and e.get('source_state') in states), None)
         if route is not None:
@@ -501,6 +524,8 @@ def _a2a_handle_sync(**params):
         result = dict(session.result)
         result['reply'] = (local_result if capture and capture['produced']
                            else '\n\n'.join(session.replies))
+        if candidate_stage:
+            result['instance'] = socket.gethostname()
         if session.actions:
             result['actions'] = session.actions
         return result

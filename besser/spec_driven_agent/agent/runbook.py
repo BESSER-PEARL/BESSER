@@ -623,14 +623,14 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], remov
 
 # A folder past either holds more than an app's own files do: in 320 real downloads the largest
 # had 955 files and 21 MB.
-_LARGE_FOLDER_FILES = 1000
+LARGE_FOLDER_FILES = 1000
 _LARGE_FOLDER_BYTES = 50 * 1024 ** 2
 
 
 def large_folders_from_commands(output_dir: str, app_files: Iterable[str]) -> dict[str, str]:
     """``{folder: "folder/ (files, MB)"}`` of the large delivered folders that only commands wrote to: each
-    the outermost one holding none of ``app_files`` (there at the start, a generator's or a write
-    tool's). ``deliverables/`` is none of them. Never raises.
+    the outermost one holding none of ``app_files`` (a generator's, a write tool's, or there at the
+    start and not put there by an earlier run's commands). ``deliverables/`` is none of them. Never raises.
 
     An installed tool and a library or data set the app needs look the same here, so this reports."""
     root = os.path.realpath(output_dir)
@@ -655,7 +655,7 @@ def large_folders_from_commands(output_dir: str, app_files: Iterable[str]) -> di
                     files += 1
         found[top] = files, size
     return {path: f"{path}/ ({files:,} files, {size / 1024 ** 2:,.0f} MB)" for path, (files, size) in sorted(found.items())
-            if files > _LARGE_FOLDER_FILES or size > _LARGE_FOLDER_BYTES}
+            if files > LARGE_FOLDER_FILES or size > _LARGE_FOLDER_BYTES}
 
 
 # Changed by an install, whoever runs it: never reported as a source edit.
@@ -700,6 +700,7 @@ class ShellEdits:
         self._known: dict[str, set[str]] | None = None
         self._changed: list[str] = []  # each command's changed files, in order
         self._added_or_removed: set[str] = set()  # paths a command created or deleted
+        self.inherited_folders: Iterable[str] = ()  # filled by an earlier run's commands: none of the app's files
 
     def before_command(self) -> dict[str, list[int]] | None:
         listing = _source_files(self.root)
@@ -727,9 +728,10 @@ class ShellEdits:
         """Created by a command and holding content no recorded writer gave it, or deleted by one
         after a recorded writer gave it content (a file a command made and removed is neither)."""
         known = self._known or {}
-        return sorted(rel for rel in self._added_or_removed
-                      if ((digest := _file_digest(self.root, rel)) and digest not in known.get(rel, ()))
-                      or (not os.path.lexists(os.path.join(self.root, *rel.split("/"))) and rel in known))
+        inherited = tuple(f"{folder}/" for folder in self.inherited_folders)
+        return sorted(rel for rel in self._added_or_removed if not rel.startswith(inherited)
+                      and ((digest := _file_digest(self.root, rel)) and digest not in known.get(rel, ())
+                           or not os.path.lexists(os.path.join(self.root, *rel.split("/"))) and rel in known))
 
     def edited(self, since: int = 0) -> list[str]:
         """Changed by a command (one after the first ``since`` changes) and now holding content

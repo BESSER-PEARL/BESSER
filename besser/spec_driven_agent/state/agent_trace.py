@@ -100,6 +100,8 @@ _LOCK_FILES = frozenset({"package-lock.json", "npm-shrinkwrap.json", "yarn.lock"
                          "bun.lock", "poetry.lock", "Pipfile.lock", "uv.lock", "Cargo.lock",
                          "composer.lock", "Gemfile.lock", "go.sum"})
 PACKAGE_MANAGER = "package_manager"
+# The generator name of the lines packaging redacted a secret in.
+SECRET_REDACTION = "secret_redaction"
 # The generator-kind contributor of the lines a GitHub push writes (README title, .gitattributes).
 PUSH_CONTRIBUTOR = "besser_push"
 # The model source and project link a GitHub push adds after the run's state is saved: not run
@@ -413,6 +415,16 @@ class AttributionState:
         self.files[rel] = (new_hashes, owners)
         return len(new_hashes) - kept
 
+    def credit_installed(self, folders: Iterable[str], written: Iterable[str]) -> None:
+        """Give the AI's lines in ``folders``, which commands filled, to ``PACKAGE_MANAGER``, but for
+        the files a write tool of the run wrote (``written``)."""
+        prefixes = tuple(f"{folder}/" for folder in folders)
+        installer = self.contributor_index(generator_contributor(PACKAGE_MANAGER)) if prefixes else 0
+        for rel, (hashes, owners) in self.files.items():
+            if rel.startswith(prefixes) and rel not in written:
+                self.files[rel] = (hashes, [installer if bucket(self.contributors[owner]) == KIND_AI else owner
+                                            for owner in owners])
+
     def owners_of(self, rel: str, lines: list[str]) -> list[int]:
         """The contributor index of each of ``lines``, ``rel`` as it is now; ``-1`` for a
         line changed since the state was recorded. The state itself is not updated."""
@@ -523,6 +535,23 @@ def _unique_anchors(old: list[str], a_lo: int, a_hi: int,
         run.append(pairs[index])
         index = previous[index]
     return run[::-1]
+
+
+def split_installed(state: AttributionState) -> tuple[set[str], set[str], bool]:
+    """``(files an earlier run's commands may have put there, files of the app, whether the first are certain)``,
+    by who wrote their lines.
+
+    The first are those a run credited to ``PACKAGE_MANAGER`` (:meth:`AttributionState.credit_installed`).
+    A state from before that credit has none, so there they are the files an AI run wrote alone, which
+    the app's own can be too. Empty files and lock files are in neither."""
+    authors = {}
+    for rel, (_, owners) in state.files.items():
+        if rel.rsplit("/", 1)[-1] not in _LOCK_FILES:
+            authors[rel] = {bucket(state.contributors[owner]) for owner in set(owners)
+                            if state.contributors[owner].get("generator") != SECRET_REDACTION}
+    credited = {rel for rel, kinds in authors.items() if kinds == {PACKAGE_MANAGER}}
+    installed = credited or {rel for rel, kinds in authors.items() if kinds == {KIND_AI}}
+    return installed, {rel for rel, kinds in authors.items() if kinds and rel not in installed}, bool(credited)
 
 
 def _run_lengths(owners: list[int]) -> list[list[int]]:
@@ -1199,7 +1228,7 @@ def build_trace_record(
         if rel.rsplit("/", 1)[-1] in _LOCK_FILES:
             creator = KIND_PACKAGE_MANAGER
         else:
-            creator = {"generator": KIND_GENERATOR, "llm": KIND_AI}.get((creators or {}).get(rel), KIND_UNKNOWN)
+            creator = {"generator": KIND_GENERATOR, "llm": KIND_AI, PACKAGE_MANAGER: KIND_PACKAGE_MANAGER}.get((creators or {}).get(rel), KIND_UNKNOWN)
         byte_totals[creator] += found[0]
         file_totals[creator] += 1
         not_attributed.append({"path": rel, "bytes": found[0], "reason": found[1], "creator": creator})

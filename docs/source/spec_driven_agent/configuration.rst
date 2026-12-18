@@ -230,8 +230,8 @@ Feature flags
   create records through its API, open its screens in a headless browser and
   warn about screens that throw, show nothing or get a 5xx from the backend, and
   records no screen shows (:doc:`validation`); a blocker only when no data
-  request of any screen reaches the backend through the delivered web server
-  (``screen api route:``). Needs a
+  request of any screen reaches the backend (``screen api route:``) or every
+  screen crashes (``screen crash:``). Needs a
   Chromium-family browser and Node.js 22; without them the check reports that
   it did not run. ``0``, ``false`` or ``no`` turns it off.
 - ``BESSER_LLM_ENABLE_AUTO_FIX`` (on) -- Let Phase 3 spend LLM turns repairing
@@ -528,7 +528,8 @@ Storage and lifecycle
   ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
   run has freed its concurrency slot, what it installed and built (the folders
   the download leaves out: ``node_modules``, virtual environments, ``dist``,
-  ``build``, ``target``, ``.next``, ...) and its sandbox ``$HOME`` are removed,
+  ``build``, ``target``, ``.next``, ..., but for a file the app's code
+  opens there) and its sandbox ``$HOME`` are removed,
   so what stays is the source tree and the run's own files, a few MB. This
   includes a run that kept its checkpoint: its checkpoint records the removal,
   and if it is resumed (``POST /spec-driven/resume``, which the editor does not

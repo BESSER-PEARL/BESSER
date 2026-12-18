@@ -425,12 +425,20 @@ mounted, a ``<BrowserRouter>`` inside another). It names the error, the routes
 and their page files. One failing screen among working ones stays a warning. A
 repair that leaves the screens unchecked (the build fails, the check does not
 run or stops early) does not count as retiring it. The second is ``screen api
-route:``, a blocker: the delivered server answered the screens' data requests
-(fetch, XHR, EventSource) with ``index.html`` and none of them reached the
-backend, so once deployed no screen gets data. It names the requests and the
-server, and says to list the paths in ``server.proxy`` (BESSER's image) or
-forward them in the author's server, or read the API address from
-``VITE_API_URL``. A finding names the route
+route:``, a blocker: none of the screens' data requests (fetch, XHR,
+EventSource) reached the backend, so no screen gets data. Either
+the delivered server answered them with ``index.html``: the finding names the
+requests and the server, and says to list the paths in ``server.proxy``
+(BESSER's image) or forward them in the author's server, or read the API address
+from ``VITE_API_URL``. Or they asked an address no public service can have (a
+private, link-local or reserved address, a name without a dot, ``.local`` or
+``.internal``) only for routes the backend's OpenAPI document declares, with the
+backend up and every screen opened: the finding asks for ``VITE_API_URL`` in every
+request, and for that address in ``.env.production`` when the user wants it by
+default. An address a ``.env`` file of the build holds, a public host, and the
+app's own machine (``localhost``, ``*.localhost``, loopback) are never reported.
+A repair that leaves the screens unchecked does
+not retire this finding either. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
@@ -471,8 +479,8 @@ The browser is a Chromium-family binary found on ``PATH``
 (``chromium-headless-shell`` in the worker image), driven over the DevTools
 protocol by a Node.js script that uses Node 22's built-in WebSocket; nothing is
 downloaded. WebGL runs in software (SwiftShader). CORS is not judged, since the
-deployed origins are unknown, and host names other than ``localhost`` resolve to
-nothing. Results are reused for an unchanged tree; a check that did not run is
+deployed origins are unknown, and host names other than ``localhost`` and
+``*.localhost`` resolve to nothing. The pages are opened at ``http://localhost``. Results are reused for an unchanged tree; a check that did not run is
 tried again, and a check stopped midway keeps the screens it opened. Its time
 shows in the trace as the ``phase3_screens`` phase.
 
@@ -505,8 +513,8 @@ a ``read contract:`` blocker, an observed failure like a crashed create, with th
 handler that served the read as its fix site. Any other refusal of the item read
 leaves the create ``create unverified:`` (an item route may serve its owner only,
 or look records up by another field than the id), unless the collection read
-answered 2xx with the record's id in it. A read refused 401 or 403 before the
-probe logged in is retried after logging in through the app's register/login
+answered 2xx with the record's id in it. A read refused 401 or 403 is retried
+signed in through the app's register/login
 routes, as a refused create is. A collection route that refuses without a server
 error (a required query parameter, a 404) is no finding.
 Last, the probe tests the model's OCL invariants (``invariant_rules.py``). An
@@ -545,7 +553,7 @@ no record to read back, so it is listed in the probe report as
 table under another name (``NoteCreate`` stored as ``NoteRow``) the create is
 probed as that table; when it writes several, it is reported as
 ``create unverified:``.
-When a request is refused with 401 or 403, the probe tries once to log in as an
+When a request is refused with 401 or 403, the probe logs in once as an
 account it registers itself, as any visitor could, and never overrides the
 app's authentication dependency. It registers and logs in through the app's
 unsecured register/login routes (OpenAPI paths such as ``/register``,
@@ -577,13 +585,23 @@ staff, permission, scope, privilege, manager, owner or moderator, or the words
 account type or user type, in snake_case, camelCase or kebab-case (``is_admin``,
 ``userRole``, ``account-type``; not ``parole_officer``). Those choose what kind
 of account it gets. If registration fails, it still tries the login route. If
-its logged-in account is still refused, it stops there and the finding quotes
+its logged-in account is still refused, the finding quotes
 the app's answer: a 403 means the route needs a privilege or a step the probe
 does not take, such as a CSRF token. A login form that needs a fixed value,
 such as ``OAuth2PasswordRequestFormStrict``'s ``grant_type=password``, is not
 filled; the finding quotes the 422.
 
-A login counts only when the refused request then gets past the 401/403. The
+A login counts only when the refused request then gets past the 401/403. A route
+that refuses the account too says nothing of the other routes, so the same login
+is tried again on each later refusal. When that route is the generic create of
+an entity with a row that holds the value the probe's account logs in by, the app
+opens accounts by signing up: that row (read from the probe's own database) is the
+entity's record, the verdict is ``registered`` and not a finding, and the creates
+that need such a record use it. The app must know the account: a route accepted
+it, or refused it with another answer than its credential with an altered end
+gets. Of several such entities only those with a column the login asks for
+count. An app whose database the probe cannot read so (an async engine) gets no
+such verdict. The
 report keeps the first refused request and its status under ``auth`` (evidence
 that authentication is enforced), with the account used. An app that never
 refuses a request receives no login requests. When no login works, the refused
@@ -927,7 +945,14 @@ Findings are classified into three severities:
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI
        without regenerating keeps it; the run report lists it as not
-       checked), the
+       checked), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
+       opens in a build folder, that the delivery lacks: the run did not build
+       it, it is too large, or it is or may hold private data. The run
+       report lists it as not met and it stays an open item. Not a blocker:
+       the app may still work, and a repair round could not always build it;
+       that a requested file is missing is the
+       requirements judge's to block on, which is told the built files the
+       delivery holds), the
        model-derived acceptance matrix (with
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a
@@ -1230,7 +1255,11 @@ that edited the tree is kept only if all of these hold:
    still blocks), or when it no longer has a blocker and the judge ran on the
    tree after the attempt. A requirement that disappears because the judge was
    deferred, failed or was stopped, or the requirements could not be extracted,
-   is not retired. Missing and unsupported rank
+   is not retired. Neither is a crash (``create contract:``, ``action call:``,
+   ``read contract:``) at a route that now refuses the probe with 401/403, or
+   that needs a record the app no longer lets it create, unless a ``test_api``
+   workflow shows the route working: put behind a login, it is hidden, not
+   shown fixed. The next attempt is asked for that workflow. Missing and unsupported rank
    the same, so turning one into the other is neither progress nor a fall.
    A runtime finding (``create contract:``, ``action call:``, ``read contract:``,
    ``create unverified:``, ``action unverified:``) is compared by what it tests: its
@@ -1262,7 +1291,13 @@ that edited the tree is kept only if all of these hold:
 5. Where runtime checks ran on the tree before, no more entities fail to be
    created, and no more actions fail, leaving out those of entities the probe
    could not create before (counted from the probe's records, or from all
-   findings, warnings included, where the probe did not measure the tree).
+   findings, warnings included, where the probe did not measure the tree). A
+   create the app refuses the probe with 401/403, or that needs such a record,
+   does not count when a ``test_api`` workflow created and read back a record
+   through it on that tree, as with a route only staff may use, or, for the
+   account's own entity (the register route creates it, and it has a column the
+   login asks for), signed up and logged in. The refusal
+   alone excuses nothing: it looks the same when nobody can use the route.
 
 A known limit: the count in condition 3 does not weigh findings, so an attempt
 that fixes some observed failures while as many requirements go from
@@ -1271,8 +1306,11 @@ implemented to missing is kept at an equal count.
 An attempt that is not kept is rolled back to the tree from before it, which is
 checked again; the findings only the discarded tree showed are listed in a
 ``validation:`` note, the tool calls it made are marked ``rolled_back`` in the
-run record, and checklist items it had verified are reopened. When the attempt
-had retired a blocker, or changed a runtime blocker's error, one more attempt
+run record, and checklist items it had verified are reopened. The ``test_api``
+workflows it added, changed or retired are put back as they were, and the note
+names them: they test behaviour the restored code never had. When the attempt
+had retired a blocker, changed a runtime blocker's error, or left it unshown
+behind a refusal, one more attempt
 starts from the restored tree, its prompt naming why the previous one was
 rolled back; the loop ends if that attempt is rolled back too. Once an attempt
 is kept the loop continues as usual, and a later rollback may be retried again.

@@ -305,13 +305,27 @@ class PlannedArchitecture(BaseModel):
     # ``unchanged``: that diagram still holds; ``failed``: no usable plan, the run went on without one.
     status: Literal["planned", "updated", "unchanged", "failed"]
     components: list[str] = Field(default_factory=list)
-    # ``planned`` and ``updated`` only. ``GET`` ``url`` for ``{run_id, diagram}``, kept as long as the
+    # ``planned`` and ``updated`` only. ``GET`` ``url`` (``done`` only) for ``{run_id, diagram}``, kept as long as the
     # download; ``diagramId`` and ``plannedBy`` are the diagram's, to tell whether the project holds it.
     url: Optional[str] = None
     diagramId: Optional[str] = None
     plannedBy: Optional[str] = None
     # ``updated`` only: the ``plannedBy`` of the version it replaces.
     replaces: Optional[str] = None
+
+
+class ArchitectureEvent(BaseSseEvent):
+    """The architecture plan, sent as soon as it is settled, before the LLM writes code (opt-in).
+
+    ``plan`` is the ``done`` event's ``architecture`` without ``url``. ``diagram`` is the Component
+    diagram itself for a ``planned`` or ``updated`` one (``{id, title, model, plannedBy}``): a run that
+    is stopped or fails keeps no download to fetch it from, while its events are replayed. A resumed
+    run sends it again, with the same ``diagramId``.
+    """
+
+    event: Literal["architecture"] = "architecture"
+    plan: PlannedArchitecture
+    diagram: Optional[dict[str, Any]] = None
 
 
 class LeftToAgentFile(BaseModel):

@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import datetime, timezone
 from itertools import chain, zip_longest
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Iterable, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Iterable, Optional
 
 from pydantic import ValidationError as PydanticValidationError
 
@@ -65,6 +65,7 @@ from besser.spec_driven_agent.providers.llm_client import (
 from besser.llm.catalog import load_model_catalog
 from besser.spec_driven_agent.pipeline.constants import (
     EXCLUDED_OUTPUT_NAMES,
+    BUILD_OUTPUT_DIRS,
     INSTALLED_AND_BUILT_DIRS,
     is_excluded_output_file as _is_excluded_output_file,
 )
@@ -126,6 +127,7 @@ from besser.spec_driven_agent.validation.user_wording import (
 )
 from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
+    NOT_DELIVERED,
     RUNTIME_NOT_RUNNABLE,
     _classify_issue,
     is_completion_issue,
@@ -134,6 +136,7 @@ from besser.spec_driven_agent.validation.issues import (
     required_check_unverified,
     unresolved_defects,
 )
+from besser.spec_driven_agent.state.built_results import copy_results, find_built_results
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
     TRACE_MAX_STORED_CONTENT_BYTES,
@@ -167,6 +170,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment import rep
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_evidence
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_events import (
+    ArchitectureEvent,
     BaseSseEvent,
     ChecklistEvent,
     ChecklistItem,
@@ -300,14 +304,32 @@ def drop_installed_dependencies(workspace: str) -> None:
     """Remove what a finished run installed and built: those folders and its sandbox ``$HOME``.
 
     Hundreds of MB that nothing reads once the run is packaged: the download, a
-    push and a modify run's seed leave them out.
+    push and a modify run's seed leave them out, but for the files there the app
+    opens (``built_results``), which stay.
     """
     close_sessions_for(workspace)
     shutil.rmtree(sandbox_home(workspace), ignore_errors=True)
+    workspace = os.path.realpath(workspace)
+    results = {os.path.join(workspace, *rel.split("/")) for rel in find_built_results(workspace).delivered}
     for root, dirs, _files in walk_plain(workspace):
         for name in [d for d in dirs if d in INSTALLED_AND_BUILT_DIRS]:
             dirs.remove(name)
-            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            folder = os.path.join(root, name)
+            if name in BUILD_OUTPUT_DIRS and any(path.startswith(folder + os.sep) for path in results):
+                _remove_all_but(folder, results)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
+
+
+def _remove_all_but(folder: str, kept: set[str]) -> None:
+    """Delete everything under ``folder`` but the files ``kept`` and the folders they are in."""
+    for root, dirs, files in os.walk(folder, topdown=False):
+        for path in (os.path.join(root, name) for name in dirs + files):
+            with contextlib.suppress(OSError):
+                if os.path.isdir(path) and not os.path.islink(path):
+                    os.rmdir(path)  # refused while it holds a kept file
+                elif path not in kept:
+                    os.unlink(path)
 
 
 def _expire_run(path: str, age: float) -> bool:
@@ -410,12 +432,12 @@ _SKIPPED_CHECK_RE = re.compile(
 )
 
 # Validator prefixes from _classify_issue, split by which of the three states
-# they report. A modeled operation left as an HTTP 501 placeholder, or a planned
-# change whose deterministic check fails, is something the delivered code does
-# not implement; a task nothing confirmed is the opposite — unknown, not absent. Other
+# they report. A modeled operation left as an HTTP 501 placeholder, a planned
+# change whose deterministic check fails, or a built file the app names and the
+# download lacks, is something the delivered code does not implement; a task nothing confirmed is the opposite — unknown, not absent. Other
 # prefixes (ruff, frontend/data contract, create contract) describe code that
 # was built and is defective, which is a different question.
-_UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:")
+_UNENFORCED_PREFIXES = ("action contract:", "model contract:", "task incomplete:", NOT_DELIVERED)
 # The ``why`` of a requirement the check could not confirm, and of a workflow that failed. A workflow
 # is a test the agent wrote for its own code, not a rule the user stated: when it fails, the test or the
 # app may be wrong, so it is a result to look at, not a rule shipped unenforced.
@@ -591,12 +613,16 @@ _MODEL_SYNC_FAILURES = {"no_answer": "the model answered without the lists of mo
                         "serialise_failed": "the updated class diagram could not be written"}
 
 
+# The recipe's list of built files a README names and the download leaves out.
+BUILT_LEFT_OUT = "built_left_out"
 # Paths ``excluded_from_delivery`` lists; ``count`` has them all.
 _MAX_EXCLUDED_PATHS = 50
 
 
 def _excluded_from_delivery(result_path: str) -> dict:
-    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files."""
+    """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files.
+    A build folder is listed although a file the app opens there is delivered."""
+    results = set(find_built_results(result_path).delivered)
     paths: list[str] = []
     for root, dirs, files in walk_plain(result_path):
         rel = os.path.relpath(root, result_path).replace(os.sep, "/")
@@ -604,7 +630,8 @@ def _excluded_from_delivery(result_path: str) -> dict:
         excluded = [d for d in dirs if not d.startswith(".besser_") and _is_excluded_output_file(d)]
         dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d != agent_trace.TRACE_DIRNAME]
         paths += [f"{prefix}{d}/" for d in sorted(excluded)]
-        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)]
+        paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)
+                  and prefix + f not in results]
     return {"paths": paths[:_MAX_EXCLUDED_PATHS], "count": len(paths)}
 
 
@@ -758,8 +785,12 @@ def run_summary_markdown(
                      + ", ".join(one_line(path) for path in scratch[:10]))
     bound = recipe.get("temporary_path_files")
     if isinstance(bound, list) and bound:
-        lines.append("- Names a temporary path: the run's folder, which does not exist after the run; "
-                     "replace it with a relative path: " + ", ".join(one_line(path) for path in bound[:10]))
+        lines.append("- Names a temporary path: the run's folder or its tools, which do not exist after the run; "
+                     "replace it with a relative path or your own: " + ", ".join(one_line(path) for path in bound[:10]))
+    large = recipe.get("large_folders_from_commands")
+    if isinstance(large, list) and large:
+        lines.append("- Large folder(s) the agent's commands added, delivered with the app: " + ", ".join(
+            one_line(folder) for folder in large[:10]) + ". One that only holds tools the run installed for itself can be deleted")
     findings = {finding.sentence: finding for finding in map(user_finding, _issue_messages(recipe))}
     for title, items, total in ((_NOT_MET, verification.shippedUnenforced, counts.shippedUnenforced),
                                 ("Ran and failed", verification.failed, counts.failed),
@@ -1058,6 +1089,12 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
         advisory.append(_item("check", "", f"The class diagram has {', '.join(gone[:_MAX_DRIFT_NAMES])}{more}, "
                                            "which the code does not have, so the delivered model and the code "
                                            "differ there"))
+
+    # 4c. A built file the README names: seen in the workspace, and no part of the delivery.
+    left_out = [path for path in recipe.get(BUILT_LEFT_OUT) or [] if isinstance(path, str)]
+    if left_out:
+        advisory.append(_item("check", "", f"Built during the run and not in the download: "
+                                           f"{', '.join(left_out[:_MAX_DRIFT_NAMES])}. Build it again to get it"))
 
     # 5. The requirements ledger can fail before producing a single verdict
     #    (extraction failed, verification budget exhausted). Its finding then
@@ -1522,6 +1559,7 @@ def _seed_workspace_from_base(base_dir: str, dest_dir: str) -> None:
     can replay the previous run's generator-file tags.
     """
     copytree_plain(base_dir, dest_dir, _EXCLUDED_OUTPUT_DIRS, dirs_exist_ok=True)
+    copy_results(base_dir, dest_dir)
     _strip_seed(dest_dir)
 
 
@@ -1709,6 +1747,8 @@ class SmartGenerationRunner:
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
         self._trace_diagrams: list = []
         self._trace_status = ExecutionStatus.SUCCEEDED
+        # What was handed over when the architecture was planned (``_planned_architecture``); ``done`` repeats it.
+        self._handed_architecture: Optional[tuple[PlannedArchitecture, Optional[dict]]] = None
         self._t_blockers_found: Optional[int] = None
         self._t_stream_aborted: Optional[str] = None
         # Set once the run is packaged: what ``release_disk`` may clear.
@@ -2324,6 +2364,11 @@ class SmartGenerationRunner:
             """The agent's checklist, for the run card."""
             _put(ChecklistEvent(items=[ChecklistItem(**item) for item in items if isinstance(item.get("id"), int)]))
 
+        def on_architecture(record: dict) -> None:
+            """The plan is settled: hand it to the editor now, while the run goes on."""
+            plan, diagram = self._handed_architecture = self._planned_architecture(record)
+            _put(ArchitectureEvent(plan=plan.model_copy(update={"url": None}), diagram=diagram))
+
         def on_findings(attempt: int, issues: list, restored: bool = False) -> None:
             """One Phase 3 validation round, for the run card's findings and repairs."""
             # The done event's definition, so the last round and the run's blocker count agree.
@@ -2604,7 +2649,7 @@ class SmartGenerationRunner:
             # ISO strings so the push can re-validate it as a ProjectInput.
             source_project_export=self._source_project_export_dict(),
             previous_domain_model=self._previous_domain_model(),
-            **self._architecture_options(),
+            **self._architecture_options(on_architecture),
         )
         self._t_orchestrator = orchestrator
 
@@ -3280,8 +3325,9 @@ class SmartGenerationRunner:
                 # request export. None for generate/resume runs (and modify
                 # runs whose instruction implied no new domain entities).
                 entry.updated_project_export = outcome.updated_project_export
-                done_event.architecture, entry.planned_diagram = await self._runtime.run_blocking(
-                    self._planned_architecture, outcome.architecture)
+                done_event.architecture, entry.planned_diagram = (
+                    self._handed_architecture
+                    or await self._runtime.run_blocking(self._planned_architecture, outcome.architecture))
                 await self._runtime.registry.put(self.run_id, entry)
                 self._facts.archive_written = is_plain_file(
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
@@ -3361,7 +3407,8 @@ class SmartGenerationRunner:
         try:
             frontend_repairs = ensure_frontend_scaffold(
                 result_path, app_name=self.request.project.name,
-                previous_app_name=self._t_outcome.seed_app_name if self._t_outcome else "")
+                previous_app_name=self._t_outcome.seed_app_name if self._t_outcome else "",
+                own_readmes=getattr(self._t_orchestrator, "own_readmes", None))
             if frontend_repairs:
                 logger.info(
                     "spec-driven run %s frontend scaffold repairs: %s",
@@ -3413,6 +3460,10 @@ class SmartGenerationRunner:
             "redacted_files": list(scrub.redacted_files), "kinds": list(scrub.kinds),
         }
         recipe.update(runtime_files)
+        built = find_built_results(result_path)
+        recipe.pop(BUILT_LEFT_OUT, None)
+        if built.left_out:
+            recipe[BUILT_LEFT_OUT] = list(built.left_out)
 
         # Agent Trace record (.agent-trace/<run id>.json): who wrote each line
         # of the delivered files. Built after the scrub, so a redacted line
@@ -3527,8 +3578,12 @@ class SmartGenerationRunner:
                 if name.startswith(".besser_") or _is_excluded_output_file(name):
                     continue
                 path = os.path.join(root, name)
-                if path != provenance_path and is_plain_entry(path):
+                withheld = os.path.relpath(path, result_path).replace(os.sep, "/") in built.withheld
+                if path != provenance_path and is_plain_entry(path) and not withheld:
                     user_files.append(path)
+        # What the app opens in a folder left out above.
+        user_files += [path for rel in built.delivered
+                       if is_plain_file(path := os.path.join(result_path, *rel.split("/")), root=result_path)]
 
         if not user_files:
             # Distinct from an LLM upstream failure — the orchestrator
@@ -3889,7 +3944,9 @@ class SmartGenerationRunner:
         """The diagram an earlier run planned in the request's project, and its model; (None, None)
         without one. One that does not convert is left alone: the run plans a new diagram."""
         diagrams = self.request.project.diagrams.get("ComponentDiagram") or []
-        diagram = next((d for d in reversed(diagrams) if d.plannedBy and d.id and d.model.get("nodes")), None)
+        # A resume sent with the project as it is now may hold this run's own: that is no earlier plan.
+        diagram = next((d for d in reversed(diagrams) if d.plannedBy and d.plannedBy != self.public_run_id
+                        and d.id and d.model.get("nodes")), None)
         if diagram is None:
             return None, None
         try:
@@ -3899,15 +3956,16 @@ class SmartGenerationRunner:
                            self.run_id, exc_info=True)
             return None, None
 
-    def _architecture_options(self) -> dict[str, Any]:
+    def _architecture_options(self, on_architecture: Callable[[dict], None]) -> dict[str, Any]:
         """The orchestrator's architecture planning arguments; none when the option is off."""
         if not self.request.planArchitecture:
             return {}
         _, model = self._planned_diagram_in_project()
-        return {"plan_architecture": True, "architecture": plan_of(model) if model is not None else None}
+        return {"plan_architecture": True, "architecture": plan_of(model) if model is not None else None,
+                "on_architecture": on_architecture}
 
     def _planned_architecture(self, record: Optional[dict]) -> tuple[Optional[PlannedArchitecture], Optional[dict]]:
-        """What the done event says of the run's plan (``RunOutcome.architecture``), and the Component
+        """What the events say of the run's plan (``RunOutcome.architecture``), and the Component
         diagram to keep for the editor. Never raises: a plan that gives no valid diagram reads as failed."""
         if record is None:
             return None, None
@@ -3928,7 +3986,8 @@ class SmartGenerationRunner:
                                self.run_id, exc_info=True)
                 held, model = None, self._planned_component_json(plan, None)
             diagram, _findings = redact_data({
-                "id": held.id if held is not None else str(uuid.uuid4()),
+                # The same for a resumed run, whose editor may hold the diagram already.
+                "id": held.id if held is not None else str(uuid.uuid5(uuid.NAMESPACE_OID, self.public_run_id)),
                 "title": held.title if held is not None else DIAGRAM_TITLE,
                 "model": model, "plannedBy": self.public_run_id,
             }, self._secrets())

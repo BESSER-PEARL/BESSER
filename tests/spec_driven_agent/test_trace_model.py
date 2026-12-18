@@ -363,6 +363,33 @@ def test_the_judge_links_requirements_to_the_code_and_leaves_unmet_ones_unlinked
     _round_trip(trace)
 
 
+def test_every_citation_of_a_verdict_links_its_requirement_to_that_code(tmp_path):
+    """The judge answers with a list of citations; read as text, no requirement was ever linked to code."""
+    log = _Log(tmp_path)
+    log.write(EVENT_RUN_START)
+    log.write(EVENT_REQUIREMENTS, source="editor", items=[
+        {"id": 1, "text": "Books have a title", "kind": "data", "ref": "req-title"},
+        {"id": 2, "text": "Titles are unique", "kind": "rule", "ref": "req-unique"}])
+    _generator_event(log, tmp_path)
+    log.write(EVENT_RUN_END)
+    _recipe(tmp_path, requirements_source="editor", requirements=[
+        {"id": 1, "ref": "req-title", "kind": "data", "text": "Books have a title", "status": "implemented",
+         "evidence": [{"path": "app/models.py", "line": "class Book:"}, {"path": "models.py", "line": "title: str"},
+                      {"path": "models.py", "line": "title: str"}, {"path": "gone.py", "line": "x = 1"}], "note": ""},
+        {"id": 2, "ref": "req-unique", "kind": "rule", "text": "Titles are unique", "status": "implemented",
+         "evidence": [{"path": "gone.py", "line": "unique=True"}], "note": ""}])
+    _reconcile(tmp_path)
+
+    trace = _build(tmp_path)
+    links = [link for link in trace.trace_links if isinstance(link.source, RequirementArtifact)]
+    assert [(link.source.id, link.target.path, link.target.start_line) for link in links] == [
+        ("req-title", GENERATED, 1), ("req-title", GENERATED, 2)]
+    [judge] = [c for c in _calls(trace, LLM) if any("verdicts" in r.content for r in c.logs)]
+    assert any("evidence: app/models.py: class Book: and models.py: title: str" in r.content for r in judge.logs)
+    assert any(r.content.startswith("R2: the cited code is not among") for r in judge.logs)
+    _round_trip(trace)
+
+
 def test_traced_requirement_ids():
     assert requirement_trace_id(RUN, {"id": 2, "ref": "call-1:R2"}) == "call-1:R2"
     assert requirement_trace_id(RUN, {"id": 2}) == f"{RUN}:R2"

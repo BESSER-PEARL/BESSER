@@ -1767,6 +1767,8 @@ class ModifyRunMixin:
                     continue
                 if entry.get("verdict") == "created":
                     return f"the boot-and-create probe created {name} on the delivered tree"
+                if entry.get("verdict") == "registered":
+                    return f"the boot-and-create probe signed up as a {name} on the delivered tree"
                 routes.append((backend.get("backend"), entry.get("path"), name))
         for record in self._api_scenarios.values():
             report = record["report"]

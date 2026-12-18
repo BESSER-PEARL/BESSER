@@ -82,6 +82,10 @@ OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
 SEED_REGRESSION = "regression: "
 
+# A built file the app's code opens that the delivery does not hold
+# (``state/built_results.py``). A warning the report lists as open, never a blocker.
+NOT_DELIVERED = "not delivered: "
+
 # The judge said implemented, but the code it cited is not an implementation (a
 # stub, a no-op validator, a comment or import, a declaration where behaviour is
 # needed) or the cited file does not exist: a blocker, repaired like a missing one.
@@ -183,6 +187,7 @@ FINDING_FAMILIES = (
     # authorization_probe.py runs on the backend the probe booted, after it registered two accounts.
     ("authorization:", ("runtime", "authorization")),
     ("screen crash:", ("screens",)),
+    ("screen api route:", ("screens", "screens data")),
 )
 HIDDEN_BY = (
     ("missing module:", "runtime"),
@@ -206,6 +211,8 @@ _AUTHORIZATION_NOT_RUN = _re.compile(r"^authorization coverage: [^:]*: .*(?:what
                                      r"records was not checked|the check stopped early)")
 # A screen check stopped before it opened every screen it meant to.
 _SCREENS_STOPPED = _re.compile(r"^screen warning: \[[^\]]*\] not checked: .* stopped the check after ")
+# A screen check with no backend behind the screens: a crash still shows, where their data comes from does not.
+_SCREENS_WITHOUT_BACKEND = _re.compile(r"^screen warning: \[[^\]]*\] not checked: the backend did not start ")
 _PROJECT_RE = _re.compile(r"\[([^\]]+)\]")
 # The first path a finding names with a line: ``x.py:3``, ``x.py line 3``, ``x.tsx(3,5)``.
 _FILE_RE = _re.compile(r"([\w./\-]+\.\w+)(?::\d| line \d|\(\d)")
@@ -244,6 +251,8 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
             hidden.add(("authorization", ""))
         if _SCREENS_STOPPED.match(message):
             hidden.add(("screens", ""))
+        if _SCREENS_WITHOUT_BACKEND.match(message):
+            hidden.add(("screens data", ""))
     return hidden
 
 
@@ -454,7 +463,7 @@ _TRUNCATION_NOTE_RE = _re.compile(r"^(?:ruff|(?:tsc|cargo|kotlinc|javac|go) \[[^
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
 _WARNING_PREFIXES = (
     "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
-    "endpoint coherence:", "entity coverage:", "frontend dependency:", "open account writes:",
+    "endpoint coherence:", "entity coverage:", "frontend dependency:", NOT_DELIVERED.strip(), "open account writes:",
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.
@@ -545,8 +554,8 @@ def _classify_issue(message: str) -> ValidationIssue:
         return ValidationIssue("blocker", text)
     if lower.startswith("form field type:"):
         return ValidationIssue("warning", text)
-    # ui_probe.py: no data request of any opened screen reached the backend through the delivered
-    # server (it answered them with index.html), so once deployed no screen gets data.
+    # ui_probe.py: no data request of any opened screen reached the backend (the delivered server answered
+    # them with index.html, or they asked a private address for its routes): no screen gets data.
     if lower.startswith("screen api route:"):
         return ValidationIssue("blocker", text)
     # ui_probe.py: every screen it opened threw on load and showed nothing: the app is a blank page.

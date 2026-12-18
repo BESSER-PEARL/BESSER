@@ -638,7 +638,8 @@ class _RunTraceBuilder:
         self.calls.append(judge)
         for verdict in verdicts:
             status = str(verdict.get("status") or "unverified")
-            evidence, note = str(verdict.get("evidence") or ""), str(verdict.get("note") or "")
+            citations, note = _citations(verdict.get("evidence")), str(verdict.get("note") or "")
+            evidence = " and ".join(f"{path}: {line}" if line else path for path, line in citations)
             text = f"R{verdict.get('id')} {status}: {verdict.get('text')}"
             if evidence:
                 text += f" | evidence: {evidence}"
@@ -649,18 +650,18 @@ class _RunTraceBuilder:
             confidence = _VERDICT_CONFIDENCE.get(status)
             if requirement is None or confidence is None or record is None:
                 continue  # unmet or unsettled: no link, the record says why
-            target = self._cited(evidence, files, when)
-            if target is None:
+            targets = [t for path, line in citations if (t := self._cited(path, line, files, when)) is not None]
+            if not targets:
                 judge.log(f"R{verdict.get('id')}: the cited code is not among this run's files", LogType.INFO, when)
                 continue
-            self._link(requirement, target, AIEvidence(self._algorithm(None), logs=[record], timestamp=when),
-                       Confidence(confidence, _bounded(f"{status}: {note or evidence}"), timestamp=when), when)
+            for target in targets:
+                self._link(requirement, target, AIEvidence(self._algorithm(None), logs=[record], timestamp=when),
+                           Confidence(confidence, _bounded(f"{status}: {note or evidence}"), timestamp=when), when)
 
-    def _cited(self, evidence: str, files: dict[str, CodeArtifact], when: datetime) -> Optional[Artifact]:
-        """The code a citation (``path: quoted line``) points at: the line in this run's version of the
-        file when it is found there, else the file; None when no delivered file of this run matches."""
-        path, _, quote = evidence.partition(":")
-        path = _relpath(path.strip())
+    def _cited(self, path: str, quote: str, files: dict[str, CodeArtifact], when: datetime) -> Optional[Artifact]:
+        """The code a citation points at: the quoted line in this run's version of the file when it is
+        found there, else the file; None when no delivered file of this run matches."""
+        path = _relpath(path)
         if path in ("", "."):
             return None
         matches = [rel for rel in files if rel == path or rel.endswith("/" + path)]
@@ -717,6 +718,17 @@ def _without_bodies(arguments: Any) -> Any:
         return arguments
     return {key: f"<{len(value)} characters>" if key in _BODY_ARGUMENTS and isinstance(value, str) else value
             for key, value in arguments.items()}
+
+
+def _citations(evidence) -> list[tuple[str, str]]:
+    """``(path, quoted line)`` per citation of a verdict: the judge's ``[{"path", "line"}, ...]``, or the
+    older ``path: quoted line`` string."""
+    if not isinstance(evidence, list):
+        path, _, line = str(evidence or "").partition(":")
+        evidence = [{"path": path, "line": line}]
+    cited = ((str(c.get("path") or "").strip(), str(c.get("line") or "").strip())
+             for c in evidence if isinstance(c, dict))
+    return list(dict.fromkeys(c for c in cited if c[0]))
 
 
 def _relpath(path: str) -> str:

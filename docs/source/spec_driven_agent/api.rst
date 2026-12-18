@@ -109,7 +109,9 @@ Endpoints
        paths the run never held (build output, ``*.db``, symlinks, secret
        ``.env`` files) are left as they are. A file the app's own
        ``.gitignore`` files exclude is sent only when the repository already
-       tracks it, as ``git add`` does. ``deploy_config.owner`` is the
+       tracks it, as ``git add`` does, or when it is a built file the app's
+       code opens. ``warnings`` names each file over GitHub's 100 MB,
+       which is left out. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``
        is the commit the run's code came from: commits made on the branch
@@ -488,6 +490,14 @@ SSE event types
        events are that fix attempt's repairs. ``restored: true`` marks a last
        round after the run went back to a better earlier tree; it describes
        the delivered app.
+   * - ``architecture``
+     - Only when the request set ``planArchitecture``: the architecture plan,
+       sent once it is settled and before the LLM writes code. ``plan`` is the
+       ``done`` event's ``architecture`` with a null ``url``; ``diagram`` is the
+       Component diagram (``id``, ``title``, ``model``, ``plannedBy``) of a
+       ``planned`` or ``updated`` plan, else null. A resumed run sends it again,
+       with the same ``diagramId``. Additive: a client that ignores it finds the
+       plan in ``done``. See :ref:`spec-driven-planned-architecture`.
    * - ``text``
      - A streaming text delta from the LLM.
    * - ``tool_call``
@@ -513,7 +523,7 @@ SSE event types
        ``elapsedSeconds``, and ``servedModel`` when the provider reports
        which model answered). ``droppedEvents`` counts the text deltas and
        cost ticks left out because the reader fell behind; ``lostEvents``
-       counts run, phase, tool, findings or model events lost the same way.
+       counts run, phase, tool, findings, architecture or model events lost the same way.
        Each is absent while zero.
    * - ``done``
      - Success. Carries ``downloadUrl``, ``fileName``, the run recipe, a file

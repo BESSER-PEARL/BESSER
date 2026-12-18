@@ -8,8 +8,10 @@ from typing import Optional
 from jinja2 import Environment
 import json
 import re
+import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
+from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
 from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
@@ -20,13 +22,17 @@ from besser.generators.agents.agent_personalization import (
     DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
 )
 from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
+from besser.generators.agents.module_names import (
+    condition_arguments, condition_guard, defined_function, module_problems, resource_variables,
+)
 
 # BESSER utilities
 from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
 from besser.utilities.buml_code_builder.common import identifier_part, safe_var_name
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
-from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.generation_trace import extract_trace_regions, trace_source, traced_environment
 from besser.utilities.path_utils import normalize_relative_path
 
 logger = logging.getLogger(__name__)
@@ -140,6 +146,32 @@ def sqlite_database_to_file(config_yaml: str) -> str:
                     lines[j] = _DATABASE_KEY.sub(r'\1file\2', lines[j], count=1)
                     break
     return ''.join(lines)
+
+
+_SESSION_PARAMETER = re.compile(r'(def\s+\w+\s*\(\s*session\b)(\s*:\s*[^,)=]+)?')
+
+
+def session_typed(code: str) -> str:
+    """The source of a body function with its parameter written ``session: Session``.
+
+    BAF compares the signature of a body with its own and raises ``BodySignatureError``, when the agent
+    starts, for any other annotation: none, ``AgentSession`` or a quoted one.
+    """
+    return _SESSION_PARAMETER.sub(r'\1: Session', textwrap.dedent(code), count=1)
+
+
+def body_function_name(body: Body) -> str:
+    """The name of the function generated for ``body``, which runs its actions in order.
+
+    Functions of the user are defined beside it: a body that is named after one of them gets another name.
+    """
+    functions = {defined_function(action.code) for action in body.actions if isinstance(action, CustomCodeAction)}
+    return f"{body.name}_actions" if len(body.actions) > 1 and body.name in functions else body.name
+
+
+def rag_folder(name: str, index: int = 0) -> str:
+    """The generated folder that takes the PDF files of the RAG ``name``, the agent's ``index``-th."""
+    return (name or '').strip().lower().replace(' ', '_').replace('-', '_') or f"rag_{index}"
 
 
 DEFAULT_DB_NAME = 'db1'
@@ -395,6 +427,10 @@ class BAFGenerator(GeneratorInterface):
         ai_llm (LLM): The LLM the personalization step asked (OpenAI's ``DEFAULT_OPENAI_MODEL``), when
             ``ai_files`` is not empty; pass it as ``llm`` to ``build_generation_trace``.
     """
+    # A personalized agent is the exception: see _regeneration_refusal.
+    regenerable = True
+    agent_guide = CODING_AGENT_GUIDE
+
     def __init__(
         self,
         model: Agent,
@@ -443,6 +479,35 @@ class BAFGenerator(GeneratorInterface):
                     if isinstance(loaded_config, dict)
                     else loaded_config
                 )
+
+    @classmethod
+    def check_model(cls, model: Agent, **options) -> list[str]:
+        """Why no agent that runs can be generated from ``model``; empty when one can."""
+        with tempfile.TemporaryDirectory(prefix="besser_agent_") as folder:
+            try:
+                cls(model, output_dir=folder, **options).generate()
+            except ValueError as exc:
+                return [str(exc)]
+        return []
+
+    def _write_agent_module(self, agent_file: str, rendered: str) -> None:
+        """Write the rendered agent module.
+
+        Raises:
+            ValueError: It would not run (see ``module_problems``).
+        """
+        code, _ = extract_trace_regions(rendered)
+        problems = module_problems(code, self.model)
+        if problems:
+            raise ValueError("; ".join(problems))
+        self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+
+    def _regeneration_refusal(self) -> Optional[str]:
+        if _config_has_personalization_content(self.config):
+            return "personalization calls an LLM and draws random ids, so each run writes another agent"
+        if self.config_yaml is not None:
+            return "its config.yaml is yours, and the record would keep a copy of the keys in it"
+        return None
 
     def _intent_classifier_llm_name(self) -> str:
         """Name of the LLM the default LLM intent classifier uses; ``''`` when none is configured."""
@@ -494,28 +559,14 @@ class BAFGenerator(GeneratorInterface):
         def replace_agent_session_with_session_in_signature(func: Method) -> str:
             if func:
                 # Replace 'AgentSession' with 'Session' in the code
-                code = func.code.replace('AgentSession', 'Session')
-                # BAF checks the parameter annotation when registering a state body.
-                code = re.sub(r"(?m)^([ \t]*def\s+\w+\s*\(\s*session)\s*(?::\s*['\"]?Session['\"]?\s*)?\)",
-                              r"\1: Session)", code, count=1)
+                code = session_typed(func.code.replace('AgentSession', 'Session'))
+                # Extract function name using regex (the first parameter is named 'session').
                 match = re.search(r'def\s+(\w+)\s*\(\s*session\b', code)
                 if match:
                     code = code + "\n" + f"{func.name} = {match.group(1)}\n"
-                return textwrap.dedent(code)
+                return code
             else:
                 return None
-
-        def extract_function_name(code: str) -> str:
-            if not code:
-                return ''
-            match = re.search(r'def\s+(\w+)\s*\(', code)
-            return match.group(1) if match else ''
-
-        def rag_slug(name: str, index: int) -> str:
-            slug = (name or '').strip().lower().replace(' ', '_').replace('-', '_')
-            if not slug:
-                slug = f"rag_{index}"
-            return slug
 
         def resolve_rag_var_name(agent: Agent, rag_db_name: str) -> str:
             """Return the generated RAG variable name for ``rag_db_name``.
@@ -532,7 +583,7 @@ class BAFGenerator(GeneratorInterface):
 
             for rag in agent.rags:
                 if rag.name == rag_db_name:
-                    return safe_var_name(rag.name)
+                    return env.globals['rag_variables'][rag.name]
 
             logger.warning(
                 "RAGReply in agent '%s' references unknown rag_db_name '%s'. Falling back to session.run_rag().",
@@ -554,12 +605,17 @@ class BAFGenerator(GeneratorInterface):
         env.globals['is_class'] = is_class
         env.globals['is_type'] = is_type
         env.globals['replace_bot_session_with_session_in_signature'] = replace_agent_session_with_session_in_signature
-        env.globals['extract_function_name'] = extract_function_name
+        env.globals['extract_function_name'] = defined_function
+        env.globals['body_function_name'] = body_function_name
+        env.globals['session_typed'] = session_typed
+        env.globals['condition_arguments'] = condition_arguments
+        env.globals['condition_guard'] = condition_guard
         # Shared helper so generated identifiers match the code builder and are
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
+        env.globals['llm_variable'] = lambda name: env.globals['llm_variables'].get(name, safe_var_name(name))
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
@@ -637,6 +693,8 @@ class BAFGenerator(GeneratorInterface):
                 self.model, self.build_generation_dir())
 
         # Resolved after personalization, which can change the model's LLMs.
+        variables = resource_variables(self.model)
+        env.globals['llm_variables'], env.globals['rag_variables'] = variables['llm'], variables['rag']
         ic_llm_name = self._intent_classifier_llm_name()
         classical_ic_fallback = self._uses_classical_ic_fallback(ic_llm_name)
         if classical_ic_fallback:
@@ -659,7 +717,7 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            self._write_agent_module(agent_file, rendered)
         else:
             # TODO: how to handle llm variable names that are used in bodies?
             rendered = agent_template.render(
@@ -672,7 +730,7 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
@@ -726,7 +784,7 @@ class BAFGenerator(GeneratorInterface):
             if rag_configs:
                 rag_base_dir = self.build_generation_dir()
                 for idx, rag in enumerate(rag_configs):
-                    target_dir = path_inside(rag_base_dir, rag_slug(getattr(rag, "name", ""), idx))
+                    target_dir = path_inside(rag_base_dir, rag_folder(getattr(rag, "name", ""), idx))
                     os.makedirs(target_dir, exist_ok=True)
                     readme_path = os.path.join(target_dir, "README.txt")
                     if not os.path.exists(readme_path):

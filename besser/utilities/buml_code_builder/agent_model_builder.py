@@ -591,7 +591,7 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
                         f.write(f"{state_var}.when_variable_matches_operation(\n")
                         f.write(f"    var_name='{_escape_python_string(var_name)}',\n")
                         f.write(f"    operation=operator.{op_name},\n")
-                        f.write(f"    target='{_escape_python_string(str(target))}'\n")
+                        f.write(f"    target={target!r}\n")
                         f.write(f").go_to({dest_var})\n")
 
                     elif event_class == "ReceiveFileEvent" and condition_class == "FileTypeMatcher":

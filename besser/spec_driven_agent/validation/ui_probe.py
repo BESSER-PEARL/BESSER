@@ -26,10 +26,11 @@ at. A screen that throws
 and shows nothing, for a reason of the app's own (not a backend or a script the
 check could not reach), is also returned as a blocker candidate for the trace.
 
-Two findings block. ``screen api route:``, when the delivered server answered
-the screens' data requests with index.html and none of them reached the
-backend: that is the driver's own observation, not an inference: once deployed,
-no screen of the app gets data. ``screen crash:``, when every screen the check
+Two findings block. ``screen api route:``, when none of the screens' data
+requests reached the backend because the delivered server answered them with
+index.html, or because they asked an address that is no public one for the
+backend's own routes: that is the driver's own observation, not an inference: no
+screen of the app gets data. ``screen crash:``, when every screen the check
 opened, and it opened all it meant to, is a blocker candidate: the app shows a
 blank page wherever it is opened (campaign 2026-12-09: an ``AuthProvider`` never
 mounted, a ``<BrowserRouter>`` inside another). One failing screen among working
@@ -41,6 +42,7 @@ is one ``screens: not run (...)`` note.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -52,6 +54,7 @@ import tempfile
 import time
 from collections import Counter
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from besser.spec_driven_agent.repair.scaffold_repair import delivered_api_routes
 from besser.spec_driven_agent.settings import AgentSettings
@@ -62,7 +65,8 @@ from besser.spec_driven_agent.validation.frontend_resolution import _read, _walk
 logger = logging.getLogger(__name__)
 
 WARNING_PREFIX = "screen warning:"
-# Every data request of the opened screens got index.html from the delivered server (a blocker).
+# No data request of the opened screens reached the backend: the delivered server answered them with
+# index.html, or they asked a private address for its routes (a blocker).
 API_ROUTE_PREFIX = "screen api route:"
 # Every opened screen threw and showed nothing (a blocker).
 CRASH_PREFIX = "screen crash:"
@@ -104,9 +108,10 @@ _LITERAL = re.compile(r"""\s*(['"`])([^'"`]*)\1\s*""")
 _BASENAME = re.compile(r"""\bbasename\s*[=:]\s*\{?\s*(['"`])(/[^'"`]*)\1""")
 _COMPONENT = re.compile(r"<\s*([A-Z][\w$]*)")
 _IDENTIFIER = re.compile(r"\s*([A-Z][\w$]*)\s*$")
-_LOCAL_ORIGIN = re.compile(r"https?://(?:localhost|127\.0\.0\.1)(?::(\d{2,5}))?(?![\w.])")
+_LOCAL_ORIGIN = re.compile(r"https?://(?:(?:[\w-]+\.)*localhost|127\.0\.0\.1)(?::(\d{2,5}))?(?![\w.])")
+_DATA_REQUESTS = ("Fetch", "XHR", "EventSource")
 _ASSET_REF = re.compile(r"""(?:src|href)\s*=\s*["'](/[^"'?#]+)""")
-_LOCAL_HOSTS = ("localhost", "127.0.0.1")
+_BUILD_ENV_FILES = (".env", ".env.local", ".env.production", ".env.production.local")  # read by ``vite build``
 # A backend failing because the sandbox has no network: Python's and the HTTP clients' wording.
 _NETWORK_ERROR = re.compile(
     r"Name or service not known|Temporary failure in name resolution|getaddrinfo failed|nodename nor servname"
@@ -482,6 +487,30 @@ def _delivery_findings(label: str, delivered, screens: list[dict]) -> list[str]:
     return issues
 
 
+def _address_findings(label: str, project: str, port: int, routes: list[str], screens: list[dict]) -> list[str]:
+    """The blocker when no data request of any screen reached the backend and they asked a private address
+    for its ``routes`` ("GET /order/") instead, unless the build's .env files give the app that address."""
+    if any(screen.get("routed") or screen.get("fallbacks") for screen in screens):
+        return []
+    called: dict[str, list[tuple[str, str]]] = {}
+    for request in (request for screen in screens for request in screen.get("requests") or []):
+        if request.get("type") in _DATA_REQUESTS and "error" in request and _is_private(request.get("url")):
+            url = urlsplit(request["url"])
+            called.setdefault(f"{url.scheme}://{url.netloc}", []).append((request.get("method"), url.path))
+    declared = [route.partition(" ") for route in routes]
+    configured = "\n".join(_read(os.path.join(project, name)) for name in _BUILD_ENV_FILES)
+    return [
+        f"{API_ROUTE_PREFIX} {label} no data request of the {len(screens)} opened screen(s) reached the backend: they "
+        f"asked {address} for {_listed([' '.join(call) for call in calls], 5)}, routes of the app's own backend. That "
+        f"address exists only on some networks, so in any other browser no screen gets data. Make every request use "
+        f"import.meta.env.VITE_API_URL || 'http://localhost:{port}' unless the user has set another address in the app. "
+        f"If the request asks for {address} by default, keep it, but as VITE_API_URL of the build (.env.production), "
+        "not in the code."
+        for address, calls in called.items()
+        if address not in configured and all(
+            any(method == verb and _route_serves(route, path) for verb, _, route in declared) for method, path in calls)]
+
+
 def _shown_url(url: str) -> str:
     """A request URL without the check's own origin: ``/books/?page=1``."""
     return re.sub(r"^https?://[^/]+", "", url or "") or "/"
@@ -491,9 +520,27 @@ def _first_line(text) -> str:
     return (str(text or "").strip().splitlines() or [""])[0][:200]
 
 
+def _host(url: str) -> str:
+    try:
+        return urlsplit(url or "").hostname or ""
+    except ValueError:
+        return ""
+
+
 def _is_local(url: str) -> bool:
-    host = re.match(r"^https?://([^/:]+)", url or "")
-    return bool(host) and host.group(1) in _LOCAL_HOSTS
+    host = _host(url)
+    return host in ("localhost", "127.0.0.1") or host.endswith(".localhost")
+
+
+def _is_private(url: str) -> bool:
+    """Whether no public service can be at ``url``: a private or reserved address, or a name outside
+    the public DNS. The app's own machine is none."""
+    host = _host(url)
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return bool(host) and not _is_local(url) and ("." not in host or host.endswith((".local", ".internal")))
+    return not (address.is_global or address.is_loopback or address.is_unspecified)
 
 
 def _listed(items: list[str], limit: int = 3) -> str:
@@ -752,6 +799,8 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             + ". An error every screen throws usually comes from what wraps them all: the entry file, the router, "
               "or a context provider a page reads")
     issues.extend(_delivery_findings(label, delivered, screens))
+    if backend_state.get("status") == "up" and not (left or stop):
+        issues.extend(_address_findings(label, project, ports[0], backend_state.get("routes") or [], screens))
     if backend and screens:
         issues.extend(_data_findings(label, created, skipped, backend_state.get("seeded") or {}, screens))
     if stop:

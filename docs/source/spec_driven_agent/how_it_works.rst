@@ -596,7 +596,7 @@ reading a trace and wondering why a run did what it did.
        damaged, nested, of another format or longer to check than 24 MB of text.
        That check covers ``deliverables/`` too. A built file only
        a README names stays out; the report mentions it in one line among the
-       findings that block nothing. The push warns of any file over GitHub's
+       findings that block nothing, unless a delivered file has the same contents. The push warns of any file over GitHub's
        100 MB and of a file in ``deliverables/`` the app's ``.gitignore`` excludes:
        both are left out, and a version the repository holds stays. A key store outside these folders is delivered as
        before: without it the user could not sign an update.

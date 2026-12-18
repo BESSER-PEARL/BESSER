@@ -144,6 +144,18 @@ async function startBackend(backend) {
   return { status: "timeout", port: backend.port, log: cut(backendLog.slice(-MAX_TEXT)) };
 }
 
+// The routes the backend declares ("GET /order/{order_id}"); none when it serves no OpenAPI document.
+async function declaredRoutes(backend) {
+  try {
+    const answer = await fetch(`http://127.0.0.1:${backend.port}${backend.ready_path}`,
+      { signal: AbortSignal.timeout(10000) });
+    return Object.entries((await answer.json()).paths)
+      .flatMap(([route, item]) => Object.keys(item).map((method) => `${method.toUpperCase()} ${route}`));
+  } catch {
+    return [];
+  }
+}
+
 // The bundle may name several local API addresses (a build-time one and a fallback): each
 // free one forwards to the backend.
 async function forward(ports, backendPort) {
@@ -294,7 +306,7 @@ async function launchBrowser() {
     // The deployed frontend and API origins are unknown here, so CORS is not judged.
     "--disable-web-security",
     // Same result with or without a network: nothing outside this machine is reached.
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1",
     "--window-size=1280,800", ...cfg.browser_args, "about:blank",
   ];
   const child = spawn(cfg.browser, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -375,7 +387,8 @@ function header(headers, name) {
 
 function isLocal(url) {
   try {
-    return ["localhost", "127.0.0.1"].includes(new URL(url).hostname);
+    const host = new URL(url).hostname;
+    return ["localhost", "127.0.0.1"].includes(host) || host.endsWith(".localhost");
   } catch {
     return false;
   }
@@ -427,8 +440,11 @@ async function visit(cdp, url, ownPorts) {
           break;
         }
         const isOwn = own(p.response.url, p.response.headers);
-        if (isOwn) screen.routed += 1;
-        if (header(p.response.headers, PROXY_HEADER) === "dev" && DATA_REQUESTS.has(request.type || p.type)) {
+        const dev = header(p.response.headers, PROXY_HEADER) === "dev";
+        const data = DATA_REQUESTS.has(request.type || p.type);
+        // A missing image or font the check itself sent to the backend is not the app reaching it.
+        if (isOwn && (data || !dev)) screen.routed += 1;
+        if (dev && data) {
           note(screen.dev_proxied, { method: request.method, path: shownPath(p.response.url) }, MAX_CALLS);
         }
         const unreachable = header(p.response.headers, PROXY_HEADER) === "unreachable";
@@ -558,6 +574,7 @@ async function main() {
     if (report.backend.status === "up") {
       backendPort = cfg.backend.port;
       await forward(cfg.own_ports, backendPort);
+      report.backend.routes = await declaredRoutes(cfg.backend);
       report.backend.seeded = {};
       for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
     }
@@ -570,7 +587,8 @@ async function main() {
   }
   const server = staticServer(cfg.site, cfg.base, backendPort, cfg.serving);
   const port = await listen(server);
-  const origin = `http://127.0.0.1:${port}`;
+  // The name a user opens the app under: code can tell its own machine by it.
+  const origin = `http://localhost:${port}`;
   const ownPorts = new Set(cfg.own_ports.map(String));
   const cdp = new Cdp(await connect(await launchBrowser()));
   const patterns = cfg.route_patterns.map((source) => new RegExp(source));

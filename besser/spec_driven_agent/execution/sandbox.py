@@ -250,6 +250,11 @@ def sandbox_home(workspace: str) -> str:
     return workspace.rstrip("/\\") + ".sandbox-home"
 
 
+def shell_home_is_the_runs() -> bool:
+    """True when a command's ``$HOME`` is :func:`sandbox_home` here, not the server account's own."""
+    return _policy() != "off" and sandbox_selftest_error() is None
+
+
 def _mount_args(workspace: str, writable: "list[str] | None" = None) -> list[str]:
     """Bind the container filesystem minus this run's siblings.
 

@@ -782,13 +782,13 @@ key or upload is delivered with the app, when the file is:
 - in a dot-folder or outside the backend folder, an existing file the app
   rewrote, or a recorded file changed afterwards.
 
-At the same point the run looks for files written this run whose content names
-the run's temporary workspace folder (``besser_llm_...``), which is removed
-after the run. Only a shell script (``.sh``, ``.ps1``, ``.bat`` or ``.cmd``)
+At the same point the run looks for delivered text files, whatever wrote them, whose
+content names the run's temporary workspace folder (``besser_llm_...``) or its ``$HOME``
+beside it, which are removed after the run. Only a shell script (``.sh``, ``.ps1``, ``.bat`` or ``.cmd``)
 at the workspace root that a write tool of this run wrote and no other file
 names, such as a check script that ``cd``s into that folder, is deleted; the
 recipe lists those under ``scratch_files_removed``. Every other such file (any
-Python file, a script in a folder, a README, a test) is kept and listed under
+Python file, a script in a folder, a README, a test, a file a command wrote) is kept and listed under
 ``temporary_path_files``. ``BESSER_GENERATION.md`` names both. The probe
 (``.besser_probe.py``) is not delivered either, so a script at the workspace root
 that a write tool of this run wrote, that runs the probe and that no other file
@@ -806,6 +806,29 @@ file another file names (code, README, compose file, Dockerfile, manifest) is
 kept. Removed files are listed under ``scratch_files_removed``, and
 ``BESSER_GENERATION.md`` names them. A workspace folder the caller chose (a :doc:`Python library run <usage>` with its own
 ``output_dir``) is left alone, since a path to it stays valid.
+
+Tools the run installs for itself (an SDK, a build tool, their caches) belong in its
+``$HOME``, which is deleted with the run; in the workspace they would be delivered
+with the app. No delivered file may name it. ``run_command``'s description says so
+wherever the sandbox gives the run its own ``$HOME``. When commands fill a folder of the workspace with more than
+1,000 files or 50 MB, the command's result there names it once
+(``large_folders_note``) and asks the agent to move it if it holds such tools. A vendored library, a data set
+or model weights look the same from outside, so nothing is deleted: a folder that
+stays is delivered and listed under ``large_folders_from_commands`` in the recipe
+and in ``BESSER_GENERATION.md``. Folders holding a file a generator or a write tool
+wrote, or that was there at the start, ``deliverables/`` and the folders left out by
+name do not count.
+
+An edit names such a folder too when an earlier run left it in the app: once, after the
+first command, and in the recipe (``large_folders_inherited``, present only then) and
+``BESSER_GENERATION.md``. The sign is the line attribution of the seed: the folder is
+over the same size, holds no file with a line of a generator or a person, or of
+unknown origin, and holds a file an earlier run credited to ``package_manager``. In an
+app no run credited yet, more than 1,000 of its files must be text files only the AI's
+runs wrote, which no write tool does: a folder that is large by a person's images or the
+app's media is not named. Neither is a folder with no text file, or a repository BESSER
+has no record of. The agent is asked to leave it unless it plainly
+holds only tools, and BESSER deletes nothing.
 
 Two more lists are advisory, never a blocker, and change nothing in the output.
 ``shell_edited_files`` names the delivered files a ``run_command`` changed and

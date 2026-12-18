@@ -30,6 +30,7 @@ traceback.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import inspect
 import json
@@ -44,6 +45,7 @@ from typing import Iterable
 
 from besser.spec_driven_agent.pipeline.constants import (
     _RECIPE_EXCLUDED_DIRS,
+    DELIVERABLES_DIR,
     RUN_DIR_PREFIX,
     WORKSPACE_SKIP_DIRS,
     is_excluded_output_file,
@@ -577,9 +579,10 @@ def _remove_probe_bound_files(root: str, removable: set[str], probe_inputs: set[
 
 def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], removable: Iterable[str],
                                   probe_inputs: Iterable[str] = ()) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Sort the files in ``written`` that name the run's temporary workspace path.
+    """Sort the files in ``written`` that name the run's temporary workspace path, or its ``$HOME``
+    (``sandbox_home``: that path and a suffix).
 
-    The folder is removed after the run, so such a file works only in this
+    Both folders are removed after the run, so such a file works only in this
     run's sandbox. One of ``removable`` (the agent's own writes) that is a
     shell script at the workspace root no other file names is deleted. Every other such
     file is part of the app or used by it, and is kept. The agent's scripts that run
@@ -603,7 +606,8 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], remov
                 or _RECIPE_EXCLUDED_DIRS.intersection(folders)):
             continue
         text = _read_small_text(root, rel)
-        if not text or not any(needle in text for needle in needles):
+        # A compiled file keeps the folder it was built in, and does not use it.
+        if not text or "\0" in text or not any(needle in text for needle in needles):
             continue
         if rel in removable and _is_helper_script(rel) and not _is_referenced(root, rel):
             try:
@@ -615,6 +619,43 @@ def remove_run_folder_bound_files(output_dir: str, written: Iterable[str], remov
         kept.append(rel)
     probe_bound = _remove_probe_bound_files(root, removable - set(removed), set(probe_inputs))
     return tuple(removed + probe_bound), tuple(rel for rel in kept if rel not in probe_bound)
+
+
+# A folder past either holds more than an app's own files do: in 320 real downloads the largest
+# had 955 files and 21 MB.
+LARGE_FOLDER_FILES = 1000
+_LARGE_FOLDER_BYTES = 50 * 1024 ** 2
+
+
+def large_folders_from_commands(output_dir: str, app_files: Iterable[str]) -> dict[str, str]:
+    """``{folder: "folder/ (files, MB)"}`` of the large delivered folders that only commands wrote to: each
+    the outermost one holding none of ``app_files`` (a generator's, a write tool's, or there at the
+    start and not put there by an earlier run's commands). ``deliverables/`` is none of them. Never raises.
+
+    An installed tool and a library or data set the app needs look the same here, so this reports."""
+    root = os.path.realpath(output_dir)
+    app_folders = {""}
+    for rel in app_files:
+        while rel := rel.rpartition("/")[0]:
+            app_folders.add(rel)
+    found: dict[str, tuple[int, int]] = {}
+    for folder, dirs, names in walk_plain(root):
+        dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
+        rel = os.path.relpath(folder, root).replace(os.sep, "/")
+        parts = [] if rel == "." else rel.split("/")
+        top = next((path for end in range(1, len(parts) + 1)
+                    if (path := "/".join(parts[:end])) not in app_folders), None)
+        if top is None or parts[0] == DELIVERABLES_DIR:
+            continue
+        files, size = found.get(top, (0, 0))
+        for name in names:
+            if not is_excluded_output_file(name):
+                with contextlib.suppress(OSError):  # gone since the walk
+                    size += os.lstat(os.path.join(folder, name)).st_size
+                    files += 1
+        found[top] = files, size
+    return {path: f"{path}/ ({files:,} files, {size / 1024 ** 2:,.0f} MB)" for path, (files, size) in sorted(found.items())
+            if files > LARGE_FOLDER_FILES or size > _LARGE_FOLDER_BYTES}
 
 
 # Changed by an install, whoever runs it: never reported as a source edit.
@@ -659,6 +700,7 @@ class ShellEdits:
         self._known: dict[str, set[str]] | None = None
         self._changed: list[str] = []  # each command's changed files, in order
         self._added_or_removed: set[str] = set()  # paths a command created or deleted
+        self.inherited_folders: Iterable[str] = ()  # filled by an earlier run's commands: none of the app's files
 
     def before_command(self) -> dict[str, list[int]] | None:
         listing = _source_files(self.root)
@@ -686,9 +728,10 @@ class ShellEdits:
         """Created by a command and holding content no recorded writer gave it, or deleted by one
         after a recorded writer gave it content (a file a command made and removed is neither)."""
         known = self._known or {}
-        return sorted(rel for rel in self._added_or_removed
-                      if ((digest := _file_digest(self.root, rel)) and digest not in known.get(rel, ()))
-                      or (not os.path.lexists(os.path.join(self.root, *rel.split("/"))) and rel in known))
+        inherited = tuple(f"{folder}/" for folder in self.inherited_folders)
+        return sorted(rel for rel in self._added_or_removed if not rel.startswith(inherited)
+                      and ((digest := _file_digest(self.root, rel)) and digest not in known.get(rel, ())
+                           or not os.path.lexists(os.path.join(self.root, *rel.split("/"))) and rel in known))
 
     def edited(self, since: int = 0) -> list[str]:
         """Changed by a command (one after the first ``since`` changes) and now holding content

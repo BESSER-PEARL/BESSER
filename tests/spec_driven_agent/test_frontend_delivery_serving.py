@@ -41,8 +41,11 @@ from besser.spec_driven_agent.repair.scaffold_repair import (
 )
 from besser.spec_driven_agent.validation import ui_probe
 from besser.spec_driven_agent.validation.docker_context import compose_build_contexts, dockerfile_copy_issues
-from besser.spec_driven_agent.validation.issues import _classify_issue
+from besser.spec_driven_agent.validation.issues import (
+    ValidationIssue, _classify_issue, could_not_run, hidden_families,
+)
 from besser.spec_driven_agent.validation.user_wording import user_sentence
+from tests.spec_driven_agent.test_phase3_toolchain import _build_orchestrator
 
 HAVE_BROWSER = ui_probe.find_browser() is not None and shutil.which("node") is not None
 needs_browser = pytest.mark.skipif(not HAVE_BROWSER, reason="needs Node.js and a Chromium-family browser")
@@ -387,7 +390,7 @@ def test_a_relative_api_app_its_delivered_server_breaks_is_a_blocker(tmp_path, m
     ]
     assert _classify_issue(issues[-1]).severity == "blocker"
     assert _classify_issue(issues[0]).severity == "warning"
-    assert user_sentence(issues[-1]).startswith("Once deployed, the app's screens get its web page instead of data")
+    assert user_sentence(issues[-1]) == "The app's screens get no data: their requests do not reach its backend."
 
 
 @needs_browser
@@ -645,3 +648,133 @@ def test_websocket_entries_get_upgrade_headers_and_uploads_are_not_capped_at_1mb
     # The check reads the written file back the same way.
     assert scaffold_repair._nginx_unread(conf) == ""
     assert scaffold_repair._nginx_locations(conf) == delivered_api_routes(str(tmp_path), str(frontend)).locations
+
+
+# ------------------------------------------- the screens ask a private address for the app's own routes
+#
+# An edit made every request go to a fixed private address in the code: no screen got data in a browser,
+# and the run ended `completed` with two warnings about records. A public address never blocks: a hosted
+# API by design, a third party whose path the backend has too and a wrong host look the same from here.
+
+PRIVATE = "http://192.168.7.20:8000"
+_DECLARED = ("GET /", "GET /statistics", "GET /note/", "POST /note/", "GET /note/{note_id}")
+
+
+def _failed(url: str, method: str = "GET", kind: str = "XHR") -> dict:
+    return {"method": method, "url": url, "type": kind, "error": "net::ERR_NAME_NOT_RESOLVED", "own": False,
+            "unreachable": False}
+
+
+def _opened(route: str, *requests: dict, **fields) -> dict:
+    return {"route": route, "rendered": True, "idle": True, "ms": 400, "routed": 0, "requests": list(requests), **fields}
+
+
+def _asking(host: str) -> list[dict]:
+    return [_opened("/", _failed(f"{host}/statistics")), _opened("/notes", _failed(f"{host}/note/?page=1"))]
+
+
+def _observed(root, monkeypatch, screens, *, client: str = "", env: str = "", status: str = "up", routes=_DECLARED,
+              **fields) -> list[str]:
+    """The blockers of the check for what its driver reports."""
+    frontend = _app(root, vite_config=None, base="'http://localhost:8000'")
+    (frontend / "src" / "api.ts").write_text(client, encoding="utf-8")
+    if env:
+        (frontend / ".env.production").write_text(env, encoding="utf-8")
+    report = {"backend": {"status": status, "seeded": {}, "routes": list(routes)}, "screens": screens, **fields}
+    monkeypatch.setattr(ui_probe, "find_browser", lambda: "/usr/bin/chromium")
+    monkeypatch.setattr(ui_probe, "_seed", lambda *args: ({}, {}))
+    monkeypatch.setattr(ui_probe, "_run_driver", lambda config, **kwargs: report)
+    return _blockers(ui_probe.collect_screen_report(str(root), ["frontend"])["issues"])
+
+
+def _blockers(issues: list[str]) -> list[str]:
+    return [issue for issue in issues if _classify_issue(issue).severity == "blocker"]
+
+
+def test_screens_that_all_ask_a_private_address_are_a_blocker(tmp_path, monkeypatch):
+    """Whatever the code falls back to: what the screens did decides, not how the source reads."""
+    third_party = _failed("https://stats.example.org/collect", "POST")
+    [finding] = _observed(tmp_path, monkeypatch, [*_asking(PRIVATE), _opened("/about", third_party)])
+    assert finding == (
+        "screen api route: [frontend] no data request of the 3 opened screen(s) reached the backend: they asked "
+        f"{PRIVATE} for GET /statistics, GET /note/, routes of the app's own backend. That address exists only on "
+        "some networks, so in any other browser no screen gets data. Make every request use "
+        "import.meta.env.VITE_API_URL || 'http://localhost:8000' unless the user has set another address in the app. "
+        f"If the request asks for {PRIVATE} by default, keep it, but as VITE_API_URL of the build (.env.production), "
+        "not in the code.")
+    assert user_sentence(finding) == "The app's screens get no data: their requests do not reach its backend."
+
+
+@pytest.mark.parametrize("host, blocked", [
+    ("http://10.1.2.3", True), ("http://169.254.10.2:8000", True), ("http://[fd00::5]:8000", True),
+    ("http://backend:8000", True), ("http://server.local:8000", True),
+    ("https://api.example.org", False), ("http://8.8.8.8", False), ("http://localhost:9321", False),
+    ("http://api.localhost:8000", False), ("http://[::1]:8000", False), ("http://0.0.0.0:8000", False)])
+def test_only_an_address_no_public_service_can_have_blocks(tmp_path, monkeypatch, host, blocked):
+    # A client for its own backend that the app may or may not use says nothing of where the screens' data comes from.
+    client = "" if blocked else 'export const API = import.meta.env.VITE_API_URL || "http://localhost:8000";\n'
+    assert len(_observed(tmp_path, monkeypatch, _asking(host), client=client)) == blocked
+
+
+_WORKS_OR_UNKNOWN = {
+    "a screen reaches the backend": dict(screens=[*_asking(PRIVATE), _opened("/about", routed=1)]),
+    "no data request": dict(screens=[_opened("/"), _opened("/notes")]),
+    "another service on that network": dict(screens=[_opened(
+        "/", _failed(f"{PRIVATE}/statistics"), _failed(f"{PRIVATE}/printer/jobs"))]),
+    "a method the backend does not serve there": dict(screens=[_opened("/", _failed(f"{PRIVATE}/statistics", "DELETE"))]),
+    "the address is the build's own setting": dict(env=f"VITE_API_URL={PRIVATE}\n"),
+    "the backend did not start": dict(status="timeout"),
+    "not every screen was opened": dict(unvisited=["/about"]),
+    "the check was stopped": dict(stopped="the run was cancelled"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_WORKS_OR_UNKNOWN))
+def test_an_app_that_works_or_was_not_seen_whole_gets_no_blocker(tmp_path, monkeypatch, case):
+    given = dict(_WORKS_OR_UNKNOWN[case])
+    assert _observed(tmp_path, monkeypatch, given.pop("screens", _asking(PRIVATE)), **given) == []
+
+
+_BY_HOSTNAME = "location.hostname === 'localhost' ? '{own}' : 'https://api.example.org'"
+
+
+@needs_browser
+@pytest.mark.parametrize("base, blocked, reached", [
+    ("'{private}'", 1, False), (_BY_HOSTNAME, 0, True), ("'http://api.localhost:{port}'", 0, True)],
+    ids=["private", "by host name", "a name under localhost"])
+def test_the_driver_sees_where_the_screens_requests_go(tmp_path, monkeypatch, base, blocked, reached):
+    """Pages are opened at localhost, and every name under it is the app's own machine."""
+    port = _free_port()
+    # How this image serves the build is unknown, so the check sends its missing image to the backend.
+    frontend = _app(tmp_path, vite_config=None, dockerfile='FROM node:22\nCMD ["node", "server.js"]\n',
+                    base=base.format(private=PRIVATE, own=f"http://localhost:{port}", port=port))
+    bundle = frontend / "dist" / "assets" / "app.js"
+    bundle.write_text(bundle.read_text(encoding="utf-8") + "new Image().src = '/logo.png';\n", encoding="utf-8")
+    reports = []
+    run = ui_probe._run_driver
+    monkeypatch.setattr(ui_probe, "_run_driver", lambda *args, **kwargs: reports.append(run(*args, **kwargs)) or reports[0])
+    assert len(_blockers(_check(tmp_path, monkeypatch, port))) == blocked
+    assert all(bool(screen["routed"]) == reached for screen in reports[0]["screens"])
+
+
+@pytest.mark.parametrize("after", [
+    "screens: not run (no time left in the run)",
+    "frontend build [frontend]: src/App.jsx: Unexpected token",
+    "screen warning: [frontend] not checked: the time limit stopped the check after 1 screen(s)",
+    "screen warning: [frontend] not checked: the backend did not start for the screen check (timeout): "])
+def test_an_attempt_that_leaves_the_screens_unchecked_did_not_repair_them(tmp_path, after):
+    """Neither is an attempt that makes them checkable again reverted for what the check then sees."""
+    finding = "screen api route: [frontend] no data request of the 2 opened screen(s) reached the backend"
+    orchestrator = _build_orchestrator(tmp_path)
+    before = [ValidationIssue("blocker", finding)]
+    assert orchestrator._retired(before, [], after_issues=[_classify_issue(after)]) == []
+    assert orchestrator._retired(before, [], after_issues=[]) == [finding]
+    assert could_not_run(finding, hidden_families([after]))
+
+
+def test_a_crash_shows_without_a_backend_so_its_repair_counts(tmp_path):
+    crash = "screen crash: [frontend] every one of the 2 opened screen(s) threw an uncaught error"
+    no_backend = "screen warning: [frontend] not checked: the backend did not start for the screen check (timeout): "
+    assert not could_not_run(crash, hidden_families([no_backend]))
+    assert _build_orchestrator(tmp_path)._retired(
+        [ValidationIssue("blocker", crash)], [], after_issues=[_classify_issue(no_backend)]) == [crash]

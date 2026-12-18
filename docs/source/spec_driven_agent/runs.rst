@@ -691,7 +691,9 @@ lists each text file of the delivered tree with line ranges and who wrote them:
        scaffold repair, secret redaction) are attributed the same way, under
        the name of the step that wrote them, and so is a package manager's lock
        file (``package-lock.json``, ``yarn.lock``, ``poetry.lock``, ...)
-       whoever ran the install (``package_manager``), and the lines a GitHub
+       whoever ran the install (``package_manager``), the text files of a large
+       folder that commands filled, this run's or an earlier one's (``package_manager``
+       too, but not a file the run wrote there with a write tool), and the lines a GitHub
        push writes (the README title of a new repository, ``.gitattributes``
        entries; ``besser_push``). The contributor also carries
        ``"org.besser-pearl": {"kind": "generator", "generator", "besser_version"}``:
@@ -717,12 +719,12 @@ Ranges refer to the files as delivered and carry a ``content_hash``
 (``sha256:``) so moved code can be found again. ``metadata["org.besser-pearl"]``
 holds the public id, the base generator, the model id, and per author
 (``generator``, ``ai``, ``human``, ``unknown``, ``package_manager`` for lock
-files, which no other count includes, and ``ai_external``): ``lines``,
+files and large folders that commands filled, which no other count includes, and ``ai_external``): ``lines``,
 ``bytes`` (each line with its line ending) and ``files`` (plus ``mixed`` for a
 file with several authors). ``not_attributed`` lists the files that have no
 line ranges, ``{"path", "bytes", "reason": "binary"|"too_large", "creator"}``,
 the creator taken from the recipe's ``output_files`` (their bytes and files
-count under it): ``package_manager`` for a lock file, ``unknown`` for a file
+count under it): ``package_manager`` for a lock file or a file of such a folder, ``unknown`` for a file
 the run found in its workspace and did not write (``seeded`` in
 ``output_files``). ``churn`` is what this run changed since it started (after its
 seed): lines ``added`` per new author, lines ``removed_from`` per old author,
@@ -982,7 +984,7 @@ keys, always in this order:
   ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
   ``count`` has them all. A build folder is
   listed although a file the app opens there is delivered. The recipe's ``built_left_out`` lists the
-  built files there that a README names (absent when there is none). Files the app wrote while it was test-run are listed
+  built files there that a README names and no delivered file is a copy of (absent when there is none). Files the app wrote while it was test-run are listed
   apart, in the recipe's ``runtime_files_removed``.
 
 The section is built from the run's own counters, never from a recipe on disk: a

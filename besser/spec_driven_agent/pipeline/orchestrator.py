@@ -62,7 +62,7 @@ from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
 )
 from besser.spec_driven_agent.planning.user_request import user_request
-from besser.spec_driven_agent.run_recap import request_text
+from besser.spec_driven_agent.run_recap import load_recipe, request_text
 from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
@@ -162,6 +162,7 @@ from besser.spec_driven_agent.planning.stack_metadata import (
     stack_label,
 )
 from besser.spec_driven_agent.agent.runbook import (
+    LARGE_FOLDER_FILES,
     RuntimeFileRemoval,
     app_runtime_files,
     large_folders_from_commands,
@@ -265,7 +266,9 @@ from besser.spec_driven_agent.validation.python_source import (
     _CREATE_FIELD_RE as _CREATE_FIELD_RE,
     _ROUTER_READ_RE as _ROUTER_READ_RE,
 )
-from besser.spec_driven_agent.state.agent_trace import harness_writes, record_generated_files
+from besser.spec_driven_agent.state.agent_trace import (
+    harness_writes, load_start_state, record_generated_files, split_installed,
+)
 from besser.spec_driven_agent.state.api_workflows import save_workflows as save_api_workflows
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
 from besser.spec_driven_agent.state.tracing import (
@@ -999,7 +1002,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # What the workspace held before this run wrote anything (a modify
         # run's seed, an imported repository): never deleted as the app's own.
         self._files_at_start: frozenset[str] = frozenset(self._workspace_file_list())
-        self.executor.app_files = lambda: self._written_paths() | self._files_at_start
+        # The large folders among them that an earlier run's commands filled, not the app's authors.
+        self._set_inherited_folders(self._find_inherited_folders())
+        self.executor.large_folders = self._large_folders
         # The README BESSER wrote, at the start and since: another text is the agent's (packaging reads it too).
         self.own_readmes: set[str] = besser_readmes(self.output_dir)
         # Files the app wrote in its test runs that this run deleted from the output.
@@ -7537,6 +7542,38 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 written.add(rel)
         return written
 
+    def _find_inherited_folders(self) -> tuple[str, ...]:
+        """The large folders of the seed that an earlier run's commands filled, by its line attribution
+        (``split_installed``). None in a seed without one, such as a repository BESSER did not write."""
+        installed, app, certain = split_installed(load_start_state(self.output_dir))
+        if not installed:
+            return ()
+        recipe = load_recipe(self.output_dir)
+        files = recipe.get("output_files") if isinstance(recipe, dict) else None
+        # Written by a write tool, so the app's own, when the seed's recipe still says so.
+        app |= {entry["path"] for entry in (files if isinstance(files, list) else ())
+                if isinstance(entry, dict) and entry.get("llm_modified") and isinstance(entry.get("path"), str)}
+        # Uncertain, only their number tells: the write tools do not write that many files, and a
+        # folder can be large by a person's images or the app's media beside a few files of the agent.
+        enough = 1 if certain else LARGE_FOLDER_FILES + 1
+        return tuple(folder for folder in large_folders_from_commands(self.output_dir, app)
+                     if sum(rel.startswith(f"{folder}/") for rel in installed) >= enough)
+
+    def _set_inherited_folders(self, folders: tuple[str, ...]) -> None:
+        self._inherited_folders = self.executor.shell_edits.inherited_folders = folders
+        # With this run's own, the folders whose lines no model wrote (line attribution at packaging).
+        self.installed_folders = folders
+        # The files a write tool wrote, the model's own there; set with the recipe's account.
+        self.written_files: frozenset[str] = frozenset()
+
+    def _large_folders(self) -> tuple[dict[str, str], dict[str, str]]:
+        """The large delivered folders an earlier run's commands filled, and those this run's did."""
+        prefixes = tuple(f"{folder}/" for folder in self._inherited_folders)
+        app = self._written_paths() | {rel for rel in self._files_at_start if not rel.startswith(prefixes)}
+        large = large_folders_from_commands(self.output_dir, app)
+        inherited = {path: text for path, text in large.items() if f"{path}/".startswith(prefixes)}
+        return inherited, {path: text for path, text in large.items() if path not in inherited}
+
     def remove_app_runtime_files(self) -> dict:
         """Delete what the app wrote while the agent test-ran it in the workspace.
 
@@ -7569,7 +7606,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                            len(scratch), ", ".join(scratch[:20]))
         self._scratch_files_removed += scratch
         temporary_paths = bound[:self._MAX_RECIPE_RUNTIME_FILES]
-        large_folders = large_folders_from_commands(self.output_dir, self._written_paths() | self._files_at_start)
+        inherited_folders, large_folders = self._large_folders()
+        self.installed_folders = (*self._inherited_folders, *large_folders)
+        self.written_files = frozenset(self._written_paths())
         return {
             # Written by the app while the agent test-ran it, and deleted: not output.
             "runtime_files_removed": list(outcome.removed[:self._MAX_RECIPE_RUNTIME_FILES]),
@@ -7587,6 +7626,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "temporary_path_files_count": len(bound),
             # Advisory: delivered, and perhaps tools the run installed for itself.
             "large_folders_from_commands": list(large_folders.values())[:self._MAX_RECIPE_RUNTIME_FILES],
+            **({"large_folders_inherited": list(inherited_folders.values())[:self._MAX_RECIPE_RUNTIME_FILES]}
+               if inherited_folders else {}),
             # Advisory: changed by a shell command, not by a write tool.
             "shell_edited_files": self.executor.shell_edits.edited()[:self._MAX_RECIPE_RUNTIME_FILES],
             # Created, renamed or deleted by a shell command.

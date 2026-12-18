@@ -47,7 +47,7 @@ from besser.utilities.provenance import get_besser_version
 from besser.spec_driven_agent.agent.history_eviction import EVICTED_EDIT_BODY, REJECTED_DRAFT_PLACEHOLDER
 from besser.spec_driven_agent.agent.model_inspection import inspect_model
 from besser.spec_driven_agent.agent.runbook import (
-    ShellEdits, backend_files, files_the_app_wrote, large_folders_from_commands, probe_input_files,
+    ShellEdits, backend_files, files_the_app_wrote, probe_input_files,
 )
 from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS as _SHELL_TOOL_NAMES
 from besser.spec_driven_agent.agent.tools import dumps_for_model
@@ -1207,8 +1207,8 @@ class ToolExecutor:
         self.probe_inputs: set[str] = set()
         # Delivered files a shell command changed by hand (reported, never a blocker).
         self.shell_edits = ShellEdits(workspace)
-        # The app's files a generator, a write tool or the start gave it; set by the orchestrator.
-        self.app_files: Callable[[], set[str]] | None = None
+        # The large delivered folders an earlier run's commands filled, and this run's; set by the orchestrator.
+        self.large_folders: Callable[[], tuple[dict[str, str], dict[str, str]]] | None = None
         # Folders ``_large_folders_note`` already named.
         self._large_folders_named: set[str] = set()
         # Called with each generator call's files and traced regions (the run
@@ -4654,21 +4654,35 @@ class ToolExecutor:
         return payload
 
     def _large_folders_note(self) -> str:
-        """What a command is answered, once per folder, when commands filled a large one that is delivered.
-        Nothing where ``$HOME`` is not the run's own: tools moved there would outlive the run."""
-        if self.app_files is None or not shell_home_is_the_runs():
+        """What a command is answered, once per folder, when commands of this run or an earlier one filled a
+        large one that is delivered. Nothing where ``$HOME`` is not the run's own: tools moved there would
+        outlive the run."""
+        if self.large_folders is None or not shell_home_is_the_runs():
             return ""
-        large = {path: text for path, text in large_folders_from_commands(self.workspace, self.app_files()).items()
-                 if path not in self._large_folders_named}
-        if not large:
-            return ""
-        self._large_folders_named.update(large)
-        held = ", ".join(large.values())
-        logger.warning("run_command: commands filled folders that are delivered: %s", held)
-        return (f"Commands put this in the workspace, so it is delivered with the app: {held}. If it holds tools "
-                "for this run (an SDK, a build tool, a cache), move them to $HOME now. $HOME is deleted after the "
-                "run, so no delivered file may name it: pass the tool's path in the command or its environment. "
-                "Keep what the app itself needs.")
+        inherited, filled = ({path: text for path, text in folders.items() if path not in self._large_folders_named}
+                             for folders in self.large_folders())
+        self._large_folders_named.update(inherited, filled)
+        if inherited or filled:
+            logger.warning("run_command: commands filled folders that are delivered: %s",
+                           ", ".join([*inherited.values(), *filled.values()]))
+        return " ".join(filter(None, (self._inherited_folders_note(", ".join(inherited.values())),
+                                      self._filled_folders_note(", ".join(filled.values())))))
+
+    @staticmethod
+    def _inherited_folders_note(held: str) -> str:
+        return held and (
+            f"An earlier run's commands, not this one, left this in the app, and it is delivered again: {held}. "
+            "The user may want it: leave it, unless it plainly holds only tools a run installed for itself (an SDK, "
+            "a build tool, a cache) and no file of the app or its build needs it there. Then move it to $HOME, which "
+            "is deleted after the run, with one command. Spend no more than that on it; the request comes first.")
+
+    @staticmethod
+    def _filled_folders_note(held: str) -> str:
+        return held and (
+            f"Commands put this in the workspace, so it is delivered with the app: {held}. If it holds tools "
+            "for this run (an SDK, a build tool, a cache), move them to $HOME now. $HOME is deleted after the "
+            "run, so no delivered file may name it: pass the tool's path in the command or its environment. "
+            "Keep what the app itself needs.")
 
     def _guarded_record(self, name: str) -> "bytes | _LargeRecord | str | None":
         """Run record ``name`` as a command must leave it: its bytes, its stat when over

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Collection, Dict, List, Optional
+from typing import Collection, Dict, List, Optional, Tuple
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
 from besser.utilities import sort_by_timestamp
@@ -377,6 +377,53 @@ def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
     return set()
 
 
+def is_tableless(cls: Class) -> bool:
+    """Whether ``cls`` has no table of its own: an abstract class without parents or association ends.
+
+    SQLAlchemy's concrete table inheritance copies its columns into the table of each direct subclass.
+    """
+    return cls.is_abstract and not cls.parents() and not cls.association_ends()
+
+
+def _tableless_parent(cls: Class) -> Optional[Class]:
+    """The only parent of ``cls`` when it has no table of its own, else None."""
+    parents = list(cls.parents())
+    return parents[0] if len(parents) == 1 and is_tableless(parents[0]) else None
+
+
+def _declared_key(cls: Class) -> Optional[Property]:
+    """The key ``cls`` itself declares: its ``is_id`` attribute, else one literally named ``id``."""
+    attributes = sort_by_timestamp(cls.attributes)
+    return (next((a for a in attributes if a.is_id), None)
+            or next((a for a in attributes if a.name == "id"), None))
+
+
+def key_attribute(cls: Class) -> Optional[Property]:
+    """The attribute that identifies a record of ``cls`` in routes and foreign keys.
+
+    The key of its parent when that has no table (the column is in the table of ``cls``), else the one it
+    declares. None for a class identified by an ``id`` column that is no attribute of the model: a surrogate,
+    or the foreign key to the table of its parent.
+    """
+    parent = _tableless_parent(cls)
+    return (_declared_key(parent) if parent else None) or _declared_key(cls)
+
+
+def is_alternate_key(attribute: Property) -> bool:
+    """Whether an ``is_id`` attribute is a unique column beside the primary key of its table.
+
+    A parent without a table is read as the union of its subclasses' tables, so these share one primary key:
+    the parent's, else a surrogate ``id``. SQLAlchemy leaves the rows of a table keyed differently out of the
+    union. The identifier such a subclass declares itself is therefore unique, not the primary key.
+    """
+    owner = attribute.owner
+    parent = _tableless_parent(owner) if attribute.is_id and isinstance(owner, Class) else None
+    if parent is None:
+        return False
+    parent_key = _declared_key(parent)
+    return attribute.name != (parent_key.name if parent_key else "id")
+
+
 # Model type name -> python type used for primary keys and the foreign keys
 # that reference them. Anything not listed keeps the historical integer
 # surrogate. Shared by the SQLAlchemy and backend generators so a ForeignKey
@@ -384,19 +431,28 @@ def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
 _PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float"}
 
 
+def get_table_keys(model: DomainModel) -> Dict[str, Tuple[str, str]]:
+    """Class name -> (column, python type) a subclass's table references to join the class's own table."""
+    pk_types = get_pk_py_types(model)
+    table_keys = {}
+    for cls in model.get_classes():
+        key = key_attribute(cls)
+        if key is None:
+            table_keys[cls.name] = ("id", pk_types.get(cls.name, "int"))
+        elif is_alternate_key(key):
+            table_keys[cls.name] = ("id", "int")
+        else:
+            table_keys[cls.name] = (key.name, pk_types.get(cls.name, "int"))
+    return table_keys
+
+
 def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
     """Class name -> python type of its primary key (default 'int').
 
-    The PK selection mirrors the SQLAlchemy generator: the ``is_id``
-    attribute, else one literally named ``id``. Classes with neither get the
+    The key is the one of ``key_attribute``. Classes without one get the
     integer surrogate and are simply absent from the mapping (callers use
     ``.get(name, 'int')``).
     """
-    def _own_pk(cls):
-        """The PK declared on this class itself, if any."""
-        return (next((a for a in cls.attributes if a.is_id), None)
-                or next((a for a in cls.attributes if a.name == "id"), None))
-
     def _resolve(cls, seen):
         """The PK type, following inheritance.
 
@@ -412,11 +468,14 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
         if cls.name in seen:          # defensive: a cycle in parents()
             return None
         seen.add(cls.name)
-        own = _own_pk(cls)
-        if own is not None:
-            type_name = (getattr(own.type, "name", "") or "").lower()
+        key = key_attribute(cls)
+        if key is not None:
+            type_name = (getattr(key.type, "name", "") or "").lower()
             return _PK_PY_TYPES.get(type_name, "int")
         for parent in cls.parents():
+            parent_key = key_attribute(parent)
+            if parent_key is not None and is_alternate_key(parent_key):
+                continue  # its table is keyed by the integer surrogate
             inherited = _resolve(parent, seen)
             if inherited is not None:
                 return inherited

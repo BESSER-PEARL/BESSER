@@ -48,7 +48,9 @@ from besser.generators.structural_utils import (
     display_attribute,
     form_parent_ends,
     get_foreign_keys,
+    is_alternate_key,
     is_server_owned_attribute,
+    key_attribute,
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
@@ -840,9 +842,7 @@ class GuiSerializationMixin:
         # The identifying attribute of the target class: option values,
         # payload ids and edit prefill key on it, while lookup_field
         # stays the human-readable label source.
-        target_field = next(
-            (a.name for a in target_attrs if getattr(a, "is_id", False)), "id"
-        )
+        target_field = self._identifier_name(target, target_attrs)
         target_attribute = next(
             (attr for attr in target_attrs if attr.name == target_field), None
         )
@@ -1138,8 +1138,14 @@ class GuiSerializationMixin:
         attributes = list(domain.all_attributes()) if hasattr(domain, "all_attributes") else list(
             getattr(domain, "attributes", None) or []
         )
-        id_attr = next((attr.name for attr in sort_by_timestamp(attributes) if getattr(attr, "is_id", False)), None)
-        return [id_attr or "id"]
+        return [GuiSerializationMixin._identifier_name(domain, sort_by_timestamp(attributes))]
+
+    @staticmethod
+    def _identifier_name(cls, attributes: list) -> str:
+        """The name of the first ``is_id`` attribute of ``attributes`` (those of ``cls``, inherited ones
+        included), else the surrogate ``id``. An alternate key counts only when the API addresses ``cls`` by it."""
+        return next((attr.name for attr in attributes if getattr(attr, "is_id", False)
+                     and (not is_alternate_key(attr) or key_attribute(cls) is attr)), "id")
 
     def _serialize_chart_series(self, series_list) -> Optional[List[Dict[str, Any]]]:
         """Serialize chart series with their data bindings."""

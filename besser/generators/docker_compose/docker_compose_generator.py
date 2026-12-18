@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from jinja2 import Environment
 
+from besser.BUML.metamodel.state_machine.agent import VariableOperationMatcher
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY
 from besser.BUML.metamodel.uml_component import AgentCategory
 from besser.BUML.metamodel.uml_deployment import (
@@ -256,6 +257,12 @@ def _governed_merge_states(agent, service_names: set, self_id: str) -> list:
         return []
     tags = getattr(agent, '_a2a', None) or {}
     inbound = tags.get('inbound', []) if isinstance(tags, dict) else []
+    has_slate_stage = any(
+        isinstance(condition, VariableOperationMatcher) and condition.var_name == 'candidate_slate_ready'
+        for state in agent.states for transition in state.transitions
+        for condition in (transition.conditions if isinstance(transition.conditions, (list, tuple))
+                          else (transition.conditions,))
+    )
     states = []
     for state_name, gov in by_state.items():
         star = _governance_star_from(gov, service_names, self_id)
@@ -288,6 +295,15 @@ def _governed_merge_states(agent, service_names: set, self_id: str) -> list:
             'unresolved': (star_gov.get('unresolved') if star_gov else []) or [],
             'self': (star_gov.get('self_service') if star_gov else self_id),
         }
+        candidate_policy = gov.get('candidate_policy')
+        if has_slate_stage and is_voting and candidate_policy and gov_payload.get('requires_human'):
+            merge_config['candidate_policy'] = {
+                **candidate_policy,
+                'participants': {
+                    participant: {**voter, 'service': _safe_service_name(participant)}
+                    for participant, voter in candidate_policy['participants'].items()
+                },
+            }
         states.append({
             'name': state_name,
             # The owner dispatches an incoming PUSH message to this block when the producer's
@@ -409,6 +425,7 @@ def _complete_descriptor(descriptor: dict, agent, service_names: set, self_id: s
     if star is not None:
         descriptor['peers'], descriptor['to_peers'], descriptor['governance'] = star
     descriptor['states'] = _governed_merge_states(agent, service_names, self_id)
+    descriptor['candidate_selection'] = any(s['merge_config'].get('candidate_policy') for s in descriptor['states'])
     _union_merge_state_peers(descriptor)
     descriptor['merge_sends'] = _merge_sends_for(agent, service_names, self_id)
     _prefer_ui_single_merge_governance(descriptor, getattr(agent, '_human_facing', None) is True, agent)

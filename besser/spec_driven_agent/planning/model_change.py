@@ -9,7 +9,7 @@ two models without any LLM call (#659):
   model the user sent, before a modify run's model-sync added classes to it.
 * ``describe_model_change`` lists the changes for the modify run: classes
   (added, removed, renamed, abstract, parents), attributes (added, removed,
-  renamed, type, optional/required, value range), enumeration literals and association
+  renamed, type, optional/required, value range, max length), enumeration literals and association
   ends. Methods and OCL constraints are not compared.
 * ``compare_models`` gives a verdict (small / large / unrelated) so the UI can
   ask "update the existing app / start fresh" before a run.
@@ -93,6 +93,8 @@ def model_summary(domain_model) -> dict:
             value_range = _value_range(attr)
             if value_range:
                 entry["range"] = value_range
+            if attr.max_length is not None:
+                entry["max_length"] = attr.max_length
             attributes[attr.name] = _with_id(attr, entry)
         classes[cls.name] = _with_id(cls, {
             "abstract": bool(cls.is_abstract),
@@ -220,6 +222,9 @@ def _attribute_changes(old_cls: str, before: dict, new_cls: str, after: dict,
             lines.append(f"{new_cls}.{new} {change}")
         if _range_bounds(b.get("range")) != _range_bounds(a.get("range")):
             lines.append(f"{new_cls}.{new} value range {b.get('range') or 'none'} -> {a.get('range') or 'none'}")
+        if b.get("max_length") != a.get("max_length"):
+            lines.append(
+                f"{new_cls}.{new} max length {b.get('max_length') or 'none'} -> {a.get('max_length') or 'none'}")
     return lines
 
 

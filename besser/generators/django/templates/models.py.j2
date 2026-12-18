@@ -49,7 +49,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
 {% trace attr, "attribute" %}
-    {{ attr.name }} = {{ django_fields.get_field(attr.type, model.get_enumerations(), attr.is_id, ext_key == [attr.name] or attr.name in own_unique) }}
+    {{ attr.name }} = {{ django_fields.get_field(attr.type, model.get_enumerations(), attr.is_id, ext_key == [attr.name] or attr.name in own_unique, attr.max_length) }}
 {% endtrace %}
 {% endfor %}
     {%- for end in class_obj.association_ends()|sort(attribute='name') -%}

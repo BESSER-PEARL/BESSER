@@ -128,6 +128,27 @@ def test_value_range_changes_are_listed():
     assert describe_model_change(bounded, bounded) == []
 
 
+def test_max_length_changes_are_listed():
+    def with_lengths(**lengths):
+        model = _domain(HOTEL)
+        for key, length in lengths.items():
+            cls_name, attr_name = key.split("__")
+            attr = next(a for a in model.get_class_by_name(cls_name).attributes if a.name == attr_name)
+            attr.max_length = length
+        return model_summary(model)
+
+    plain = with_lengths()
+    assert "max_length" not in plain["classes"]["Person"]["attributes"]["email"]
+    short = with_lengths(Person__email=50)
+    assert short["classes"]["Person"]["attributes"]["email"]["max_length"] == 50
+    assert describe_model_change(plain, short) == ["Person.email max length none -> 50"]
+    assert describe_model_change(short, with_lengths(Person__email=100)) == [
+        "Person.email max length 50 -> 100",
+    ]
+    assert describe_model_change(short, plain) == ["Person.email max length 50 -> none"]
+    assert describe_model_change(short, short) == []
+
+
 def test_a_bound_written_as_int_or_as_float_is_the_same_range():
     def rating(low, high):
         model = _domain({"Room": {"rating": "float"}})

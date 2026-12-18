@@ -23,7 +23,7 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% if attribute.is_enum %}
     @Enumerated(EnumType.STRING)
 {% else %}
-    @Column(name = "{{ attribute.column_name }}"{% if not attribute.is_optional %}, nullable = false{% endif %})
+    @Column(name = "{{ attribute.column_name }}"{% if attribute.max_length is not none %}, length = {{ attribute.max_length }}{% endif %}{% if not attribute.is_optional %}, nullable = false{% endif %})
 {% endif %}
 {% if attribute.is_list %}
     {{ attribute.visibility }}{{ attribute.type }} {{ attribute.name }} = new ArrayList<>({% if attribute.default_value %}Arrays.asList({{ attribute.default_value }}){% endif %});

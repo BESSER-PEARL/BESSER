@@ -57,6 +57,19 @@ for an identifier. The range travels in the class diagram JSON as the optional
 enforced by the generators. The assistant reads and sets ranges too, and the
 traceability recording lists a range change as an update of the attribute.
 
+Attribute maximum length
+------------------------
+
+A ``str`` attribute can have an optional maximum length (``name`` at most 50 characters). In the class
+inspector, open the attribute's options and fill in **Maximum length (optional)**, the field under **default
+value (optional)**; it is shown only for ``str`` attributes, an empty field means no limit, and only a whole
+number of at least 1 is accepted. Changing the type to anything but ``str`` clears the length. The canvas shows
+it in the type: ``name: str(50)``. The length travels in the class diagram JSON as the optional ``maxLength``
+of the attribute, becomes ``Property.max_length`` in B-UML (:doc:`buml_language/model_types/structural`) and
+is enforced by the SQL, SQLAlchemy, Django, Pydantic, FastAPI backend, Spring, Supabase and JSON Schema
+generators (the generated React app relies on the backend's check). The assistant reads and sets lengths too,
+and the traceability recording lists a length change as an update of the attribute.
+
 Knowledge-graph diagrams
 ------------------------
 

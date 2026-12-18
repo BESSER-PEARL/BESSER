@@ -134,6 +134,10 @@ schemas, so its POST and PUT endpoints answer 422 for a value outside the range.
 A validator of one attribute, written as an invariant or derived from a range, lets ``None`` through:
 an optional attribute left empty has no value to check.
 
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is typed
+``Annotated[str, Field(max_length=n)]``, so a longer value is refused by Pydantic (HTTP 422 in the FastAPI
+:doc:`backend <backend>`). An optional attribute left empty (``None``) passes.
+
 OCL constraint support details
 ------------------------------
 

@@ -256,6 +256,8 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "is_generated": attr.is_id and attr_type in GENERATED_ID_TYPES,
                 "column_name": to_snake_case(attr.name),
                 "is_optional": attr.is_optional,
+                # A str column's maximum length (@Column(length = n)); a collection has no single column
+                "max_length": attr.max_length if not is_list else None,
                 "is_enum": is_enum,
                 "is_list": is_list,
                 # Rendered as a prefix so that package-private access (which has

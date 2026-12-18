@@ -557,7 +557,8 @@ Model Rules Across Associations
 An OCL invariant that compares attributes of one record becomes a validator in ``pydantic_classes.py`` (see
 :doc:`pydantic`), and so does the value range (``min_value`` / ``max_value``) of an ``int`` or ``float``
 attribute, which the API refuses with HTTP 422 when a value falls outside it (``null`` on an optional attribute is
-accepted). One that navigates associations needs other records, so ``database.py`` checks it before each commit
+accepted). The ``max_length`` of a ``str`` attribute is enforced by the same schemas
+(``Field(max_length=n)``), and the SQLAlchemy column is a ``VARCHAR(n)`` (see :doc:`alchemy`). One that navigates associations needs other records, so ``database.py`` checks it before each commit
 instead, and refuses a change that breaks it with HTTP 422 naming the rule:
 
 .. code-block:: text

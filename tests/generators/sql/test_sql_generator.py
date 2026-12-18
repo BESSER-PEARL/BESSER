@@ -643,3 +643,57 @@ def test_a_unique_invariant_becomes_a_unique_column_in_the_ddl(tmpdir, check_con
             conn.execute("INSERT INTO customer (login) VALUES ('ann')")
     finally:
         conn.close()
+
+
+def _model_with_max_lengths():
+    author = Class(name="Author", attributes={
+        Property(name="code", type=StringType, is_id=True, max_length=20),
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    })
+    book = Class(name="Book", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=13),
+        Property(name="title", type=StringType, max_length=100),
+        Property(name="summary", type=StringType, multiplicity=Multiplicity(0, 1)),
+    })
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    return DomainModel(name="Library", types={author, book}, associations={writes})
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mssql", "sqlite"])
+def test_max_length_becomes_varchar_n(tmpdir, dialect):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_max_lengths(), output_dir=str(output_dir), sql_dialect=dialect).generate()
+    ddl = _read_sql(output_dir, dialect)
+    assert "name VARCHAR(50) NOT NULL" in ddl
+    assert "title VARCHAR(100) NOT NULL" in ddl
+    # A key column takes its own length, and the foreign key that references it keeps it
+    assert "code VARCHAR(20) NOT NULL" in ddl
+    assert "isbn VARCHAR(13) NOT NULL" in ddl
+    assert "author_id VARCHAR(20) NOT NULL" in ddl
+    # No length: unchanged
+    assert "bio VARCHAR(" not in ddl.replace("VARCHAR(max)", "") and "summary VARCHAR(" not in ddl.replace("VARCHAR(max)", "")
+
+
+def test_max_length_in_oracle_ddl(tmpdir):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_max_lengths(), output_dir=str(output_dir), sql_dialect="oracle").generate()
+    ddl = _read_sql(output_dir, "oracle")
+    assert "VARCHAR2(50" in ddl and "VARCHAR2(100" in ddl
+    assert "VARCHAR2(4000" in ddl  # the attributes without a length keep their type
+
+
+def test_no_max_length_leaves_the_ddl_unchanged(tmpdir):
+    plain = Class(name="Person", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="name", type=StringType),
+    })
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=DomainModel(name="P", types={plain}), output_dir=str(output_dir),
+                 sql_dialect="postgresql").generate()
+    ddl = _read_sql(output_dir, "postgresql")
+    assert "name TEXT NOT NULL" in ddl and "VARCHAR" not in ddl

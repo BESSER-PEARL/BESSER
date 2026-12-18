@@ -2,7 +2,7 @@
 bodies and BAF's own names are all variables."""
 
 import ast
-from typing import Dict, Iterable, List, Set
+from typing import Dict, Iterable, List, Set, Tuple
 
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.state_machine.state_machine import Condition, CustomCodeAction
@@ -10,10 +10,11 @@ from besser.utilities.buml_code_builder.common import safe_var_name
 
 # Variables the template itself defines.
 _TEMPLATE_VARIABLES = frozenset({"agent", "platform", "default_llm", "ic_config", "operator", "json", "logging", "os"})
-# What the module does with a state or an intent: any other attribute is of something else with its name.
-_ELEMENT_METHODS = frozenset({
+# What the module uses of a state or an intent: any other attribute is of something else with its name.
+_ELEMENT_ATTRIBUTES = frozenset({
     "set_body", "set_fallback_body", "set_global", "go_to", "parameter", "when_intent_matched", "when_no_intent_matched",
     "when_variable_matches_operation", "when_file_received", "when_form_submitted", "when_event", "when_condition",
+    "transitions",
 })
 _ELEMENT_CALLS = frozenset({"new_state", "new_reasoning_state", "new_intent"})
 
@@ -51,17 +52,27 @@ def defined_function(code: str) -> str:
     return functions[0] if functions else ""
 
 
-def condition_arguments(condition: Condition, suffix: str = "") -> str:
-    """What a transition passes BAF for ``condition``: its function, and the ``params`` BAF asks for when the
-    function takes them. The function is not always named like the condition."""
+def _condition_function(condition: Condition, suffix: str) -> Tuple[str, bool]:
+    """The function of ``condition``, not always named like it, and whether it takes ``params`` after the session."""
     name = condition.name + suffix
     try:
         function = next(node for node in ast.walk(ast.parse(condition.code or "")) if isinstance(node, ast.FunctionDef))
     except (SyntaxError, StopIteration):
-        return name
-    if function.name != condition.name:
-        name = function.name
-    return f"{name}, params={{}}" if len(function.args.args) == 2 else name
+        return name, False
+    return (name if function.name == condition.name else function.name), len(function.args.args) == 2
+
+
+def condition_arguments(condition: Condition, suffix: str = "") -> str:
+    """What a transition passes BAF for ``condition``: its function, and the ``params`` BAF asks for when the
+    function takes them."""
+    name, takes_params = _condition_function(condition, suffix)
+    return f"{name}, params={{}}" if takes_params else name
+
+
+def condition_guard(condition: Condition, suffix: str = "") -> str:
+    """``condition`` as an expression the module calls with the session alone."""
+    name, takes_params = _condition_function(condition, suffix)
+    return f"lambda session: {name}(session, {{}})" if takes_params else name
 
 
 def module_problems(code: str, agent: Agent) -> List[str]:
@@ -97,7 +108,7 @@ def _clashes(tree: ast.Module, names: Iterable[str]) -> Dict[str, int]:
 
 
 def _bound(statement: ast.stmt) -> Set[str]:
-    if isinstance(statement, (ast.FunctionDef, ast.ClassDef)):
+    if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return {statement.name}
     if isinstance(statement, (ast.Import, ast.ImportFrom)):
         return {(alias.asname or alias.name).split(".")[0] for alias in statement.names}
@@ -137,12 +148,14 @@ class _Uses(ast.NodeVisitor):
             self.visit(statement)
         self.local_names.pop()
 
+    visit_AsyncFunctionDef = visit_FunctionDef
+
     def visit_Call(self, node: ast.Call) -> None:
         self._used(node.func, node.lineno)
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr not in _ELEMENT_METHODS:
+        if node.attr not in _ELEMENT_ATTRIBUTES:
             self._used(node.value, node.lineno)
         self.generic_visit(node)
 

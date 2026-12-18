@@ -16,6 +16,7 @@ from besser.BUML.metamodel.state_machine.agent import (
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body, Condition, CustomCodeAction
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
+from besser.generators.agents.module_names import module_problems
 from besser.generators.docker_compose.docker_compose_generator import (
     DockerComposeGenerator, _a2a_descriptor, _a2a_descriptor_from_tags,
 )
@@ -462,6 +463,59 @@ def test_inbound_dispatch_honors_authored_transition_guard(tmp_path, load_runtim
     assert ns['default_llm'].calls == []
     result = asyncio.run(ns['handle'](message='allowed', flow='order', allow=True))
     assert result['reply'] == 'Received allowed\n\nauthored answer: allowed'
+
+
+@pytest.mark.parametrize('signature, call', [
+    ('allow_result(session)', 'allow_result'),
+    ('allow_result(session, params)', 'lambda session: allow_result(session, {})'),
+    ('is_allowed(session)', 'is_allowed'),
+])
+def test_inbound_intent_guard_names_the_function_of_the_condition(tmp_path, signature, call):
+    """Needs no BAF: also covers the name check, which took ``intake.transitions`` for a clash."""
+    agent = Agent('Intake')
+    agent.platforms.append(WebSocketPlatform())
+    intake, received = agent.new_state('intake', initial=True), agent.new_state('received')
+    intent = Intent('peer_completed', training_sentences=['completed a review'])
+    agent.intents.append(intent)
+    guard = Condition('allow_result', source=f"def {signature}:\n    return True\n")
+    intake.when_intent_matched(intent).with_condition(guard).go_to(received)
+    agent._a2a = {'outbound': [], 'inbound': [
+        {'peer': 'Peer', 'source_state': 'intake', 'target_state': 'received',
+         'flow': 'review', 'intent': intent.name},
+    ]}
+    code = _generate(agent, tmp_path, _a2a_descriptor_from_tags(agent, {'intake', 'peer'}))
+    assert f'intake.transitions[-1], peer_completed,\n    ({call}, ))' in code
+
+
+def test_a_local_name_of_an_async_function_is_no_clash():
+    agent = Agent('Votes')
+    agent.new_state('ballots', initial=True)
+    code = "ballots = agent.new_state('ballots', initial=True)\n{} collect():\n    ballots = []\n    ballots.append(1)\n"
+    assert module_problems(code.format('async def'), agent) == module_problems(code.format('def'), agent) == []
+
+
+@pytest.mark.parametrize('signature', ['allow_result(session)', 'allow_result(session, params)',
+                                       'is_allowed(session)'])
+def test_inbound_intent_guard_is_called_by_its_own_function(tmp_path, load_runtime, signature):
+    agent = Agent('Intake')
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_llm(name='authored_model', provider='openai', parameters={})
+    intake, received = agent.new_state('intake', initial=True), agent.new_state('received')
+    intent = Intent('peer_completed', training_sentences=['completed a review'])
+    agent.intents.append(intent)
+    guard = Condition('allow_result', source=f"def {signature}:\n    return session.params.get('allow', False)\n")
+    intake.when_intent_matched(intent).with_condition(guard).go_to(received)
+    received.set_body(Body('received_body', actions=[AgentReply('Peer result')]))
+    agent._a2a = {'outbound': [], 'inbound': [
+        {'peer': 'Peer', 'source_state': 'intake', 'target_state': 'received',
+         'flow': 'review', 'intent': intent.name},
+    ]}
+    descriptor = _a2a_descriptor_from_tags(agent, {'intake', 'peer'})
+    ns = load_runtime(_generate(agent, tmp_path, descriptor), tmp_path)
+    reply = {'message': 'completed a review', 'flow': 'review', 'from': 'peer'}
+    assert asyncio.run(ns['handle'](**reply, allow=True)) == {'reply': 'Peer result'}
+    with pytest.raises(ValueError, match='conditions were not satisfied'):
+        asyncio.run(ns['handle'](**reply))
 
 
 def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch):

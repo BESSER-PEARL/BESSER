@@ -1052,7 +1052,7 @@ def {{ fallback_name }}(session: Session):
 {% if inbound_binding %}
 _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition.intent.name | tojson }}] = (
     {{ state_name }}.transitions[-1], {{ intent_name }},
-    ({% for condition in transition_conditions[1:] %}{{ condition.name }}{{ suffix_part }}, {% endfor %}))
+    ({% for condition in transition_conditions[1:] %}{{ condition_guard(condition, suffix_part) }}, {% endfor %}))
 {% endif %}
 {% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}

@@ -17,8 +17,10 @@ back says what changed, and it writes only a valid model.
 - `add-state hours --reply "We are open from 9:00 to 18:00."`
 - `add-transition idle hours --intent opening_hours`. Other triggers: `--no-match` (none of the state's
   intents), `--when "age >= 18"` (a session variable), `--on-file application/pdf`, `--condition "def
-  is_vip(session): return bool(session.get('vip'))"`. No trigger: at once, after the replies (then it is the
-  only transition of the state): `add-transition hours idle`. `remove-transition idle hours`.
+  is_vip(session): return bool(session.get('vip'))"`. `--when` and `--condition` are checked all the time, not at
+  a message: let the state they lead to wait for the user, or the agent goes round for ever. No trigger: at once, after the replies (then it is the
+  only transition of the state): `add-transition hours idle`.
+  `remove-transition idle hours` (with its trigger when several lead there).
 - `set-reply hours "..."` replaces what a state does, `add-reply` adds to it, `remove-reply` empties it;
   `--fallback`: what it does when no transition matches. `--as markdown|html|speech`; `--options Yes No`
   (buttons); `--session-vars` fills `{name}` from `session.get("name")`; `--code "def save(session): ..."`

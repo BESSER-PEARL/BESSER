@@ -8,6 +8,7 @@ from typing import Optional
 from jinja2 import Environment
 import json
 import re
+import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
 from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
@@ -23,12 +24,15 @@ from besser.generators.agents.agent_personalization import (
 from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
+from besser.generators.agents.module_names import (
+    condition_arguments, defined_function, module_problems, resource_variables,
+)
 
 # BESSER utilities
 from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
 from besser.utilities.buml_code_builder.common import identifier_part, safe_var_name
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
-from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.generation_trace import extract_trace_regions, trace_source, traced_environment
 from besser.utilities.path_utils import normalize_relative_path
 
 logger = logging.getLogger(__name__)
@@ -161,18 +165,13 @@ def body_function_name(body: Body) -> str:
 
     Functions of the user are defined beside it: a body that is named after one of them gets another name.
     """
-    functions = {_defined_function(action.code) for action in body.actions if isinstance(action, CustomCodeAction)}
+    functions = {defined_function(action.code) for action in body.actions if isinstance(action, CustomCodeAction)}
     return f"{body.name}_actions" if len(body.actions) > 1 and body.name in functions else body.name
 
 
 def rag_folder(name: str, index: int = 0) -> str:
     """The generated folder that takes the PDF files of the RAG ``name``, the agent's ``index``-th."""
     return (name or '').strip().lower().replace(' ', '_').replace('-', '_') or f"rag_{index}"
-
-
-def _defined_function(code: str) -> str:
-    match = re.search(r'def\s+(\w+)\s*\(', code or '')
-    return match.group(1) if match else ''
 
 
 DEFAULT_DB_NAME = 'db1'
@@ -481,6 +480,28 @@ class BAFGenerator(GeneratorInterface):
                     else loaded_config
                 )
 
+    @classmethod
+    def check_model(cls, model: Agent, **options) -> list[str]:
+        """Why no agent that runs can be generated from ``model``; empty when one can."""
+        with tempfile.TemporaryDirectory(prefix="besser_agent_") as folder:
+            try:
+                cls(model, output_dir=folder, **options).generate()
+            except ValueError as exc:
+                return [str(exc)]
+        return []
+
+    def _write_agent_module(self, agent_file: str, rendered: str) -> None:
+        """Write the rendered agent module.
+
+        Raises:
+            ValueError: It would not run (see ``module_problems``).
+        """
+        code, _ = extract_trace_regions(rendered)
+        problems = module_problems(code, self.model)
+        if problems:
+            raise ValueError("; ".join(problems))
+        self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+
     def _regeneration_refusal(self) -> Optional[str]:
         if _config_has_personalization_content(self.config):
             return "personalization calls an LLM and draws random ids, so each run writes another agent"
@@ -562,7 +583,7 @@ class BAFGenerator(GeneratorInterface):
 
             for rag in agent.rags:
                 if rag.name == rag_db_name:
-                    return safe_var_name(rag.name)
+                    return env.globals['rag_variables'][rag.name]
 
             logger.warning(
                 "RAGReply in agent '%s' references unknown rag_db_name '%s'. Falling back to session.run_rag().",
@@ -584,14 +605,16 @@ class BAFGenerator(GeneratorInterface):
         env.globals['is_class'] = is_class
         env.globals['is_type'] = is_type
         env.globals['replace_bot_session_with_session_in_signature'] = replace_agent_session_with_session_in_signature
-        env.globals['extract_function_name'] = _defined_function
+        env.globals['extract_function_name'] = defined_function
         env.globals['body_function_name'] = body_function_name
         env.globals['session_typed'] = session_typed
+        env.globals['condition_arguments'] = condition_arguments
         # Shared helper so generated identifiers match the code builder and are
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
+        env.globals['llm_variable'] = lambda name: env.globals['llm_variables'].get(name, safe_var_name(name))
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
@@ -669,6 +692,8 @@ class BAFGenerator(GeneratorInterface):
                 self.model, self.build_generation_dir())
 
         # Resolved after personalization, which can change the model's LLMs.
+        variables = resource_variables(self.model)
+        env.globals['llm_variables'], env.globals['rag_variables'] = variables['llm'], variables['rag']
         ic_llm_name = self._intent_classifier_llm_name()
         classical_ic_fallback = self._uses_classical_ic_fallback(ic_llm_name)
         if classical_ic_fallback:
@@ -691,7 +716,7 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            self._write_agent_module(agent_file, rendered)
         else:
             # TODO: how to handle llm variable names that are used in bodies?
             rendered = agent_template.render(
@@ -704,7 +729,7 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")

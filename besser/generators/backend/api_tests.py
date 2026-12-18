@@ -55,6 +55,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     is_server_owned_attribute,
+    is_tableless,
 )
 
 logger = logging.getLogger(__name__)
@@ -390,9 +391,8 @@ class _ApiShape:
         unmapped = None
         uncreatable: dict[str, str] = {}
         for cls in sorted(self.model.get_classes(), key=lambda cls: cls.name):
-            # An abstract root without association ends is a concrete-table base (SQLAlchemy generator's
-            # get_concrete_table_inheritance); any other parent is a table the class joins.
-            concrete = [p for p in cls.parents() if p.is_abstract and not p.parents() and not p.association_ends()]
+            # A parent without a table is a concrete-table base; any other parent is a table the class joins.
+            concrete = [p for p in cls.parents() if is_tableless(p)]
             if len(concrete) > 1 or len(cls.parents()) - len(concrete) > 1:
                 unmapped = unmapped or (
                     f"{cls.name} specializes {', '.join(sorted(p.name for p in cls.parents()))}: the backend "

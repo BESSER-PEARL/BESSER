@@ -140,7 +140,8 @@ class {{ class.name }}(
     {%- endif -%}
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
-    id: Mapped_[{{ pk_types.get(parent.name, 'int') }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ids.get(parent.name, 'id')}}"), primary_key=True)
+    {%- set key_column, key_type = table_keys[parent.name] %}
+    id: Mapped_[{{ key_type }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column }}"), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 

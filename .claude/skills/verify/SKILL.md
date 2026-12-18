@@ -48,8 +48,12 @@ kill %1
 - Generator change: generate with the changed generator and read the output (for Python output,
   `python -m py_compile` it). If the generator has tests that run its output, run those.
 - Endpoint change: call the changed route the way the editor does; check the status code and body.
-- Failing case: send something that must be refused (for example a v3 model with `elements`/`relationships`
-  instead of `nodes`/`edges` gets 400) and confirm the error is the intended one, not a 500.
+- Failing case: send something that must be refused and confirm the error is the intended one, not a 500.
+  For example a legacy v3 model gets 400 (an *empty* v3 stub is accepted on purpose, so give it an element):
+  ```bash
+  curl -s -X POST localhost:9000/besser_api/generate-output -H 'Content-Type: application/json' -w '\n%{http_code}\n' \
+       -d '{"title":"x","generator":"pydantic","model":{"version":"3.0.0","type":"ClassDiagram","elements":{"a":{"id":"a","name":"Book","type":"Class"}},"relationships":{}}}'
+  ```
 - Unhandled errors are flattened to a generic 500 on purpose; the traceback is in the backend log.
 
 ## 5. Docs and contract

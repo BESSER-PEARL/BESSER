@@ -68,8 +68,8 @@ What is merged ships to https://editor.besser-pearl.org as is, so every change i
   against it.
 - Converters stay symmetric: a feature `json_to_buml` reads, `buml_to_json` writes, or the editor loses it on
   the next save. Round-trip tests prove it. The per-type wire contract is `docs/source/migrations/uml-v4-shape.md`.
-- UML diagrams travel in the v4 shape (`{version: "4.x", nodes, edges}`). A v3 payload is refused with 400, never
-  converted to an empty model. GUI and quantum models keep their own formats.
+- UML diagrams travel in the v4 shape (`{version: "4.x", nodes, edges}`). A v3 payload with content is refused with 400
+  (`services/validators/legacy_format.py`), never converted to an empty model. GUI and quantum models keep their own formats.
 - Temp folders use a `besser_*` prefix from `constants.py` (a new one goes in `TEMP_DIR_PREFIXES`), not a bare
   `TemporaryDirectory()`, so the hourly cleanup on the shared server finds them.
 - User-controlled strings written into generated Python go through `_escape_python_string` / `safe_var_name`

@@ -20,7 +20,7 @@ Endpoint and environment-variable tables: `docs/source/web_editor_backend.rst`.
   and `GET /besser_api/` are declared on the app itself.
 - Temp folders use a `besser_*` prefix from `constants/constants.py`; a new prefix goes in `TEMP_DIR_PREFIXES`,
   or the hourly cleanup never deletes them.
-- UML diagrams arrive in the v4 shape (`{version: "4.x", nodes, edges}`); a v3 payload is refused with 400.
+- UML diagrams arrive in the v4 shape (`{version: "4.x", nodes, edges}`); a v3 payload with content is refused with 400 (`services/validators/legacy_format.py`).
 
 ## The frontend contract
 

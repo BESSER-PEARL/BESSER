@@ -8,6 +8,7 @@ copy. The helpers implement candidate-selection voting semantics used by governe
 merge agents.
 """
 import re
+from decimal import Decimal
 
 _BALLOT_RE = re.compile(r"BALLOT:\s*(C\d+)", re.IGNORECASE)
 
@@ -33,7 +34,7 @@ def parse_ballot(text, candidate_ids):
 _STRICT_POLICIES = ("MajorityPolicy", "AbsoluteMajorityPolicy")
 
 
-def tally(policy_type, ratio, candidates, ballots):
+def tally(policy_type, ratio, candidates, ballots, *, effective_weights=False):
     """Count candidate-selection votes deterministically. Returns an audit record.
 
     candidates: [{"id": "C1", "producer": "agent_x#1"}, ...]
@@ -46,6 +47,8 @@ def tally(policy_type, ratio, candidates, ballots):
     (VotingPolicy), every ballot including abstentions (AbsoluteMajority), or the
     ballots that voted (Majority).
 
+    A configured candidate policy supplies `effective_weights` for every voter.
+
     Decision rule: a candidate wins only if it is the UNIQUE leader and its share
     meets the ratio (default 0.5) -- strictly above it for Majority and
     AbsoluteMajority ("more than half" at the default), at or above it for
@@ -53,27 +56,34 @@ def tally(policy_type, ratio, candidates, ballots):
     `outcome` is None and the merge escalates instead of picking a candidate.
     """
     ids = [c["id"] for c in candidates]
-    weighted = policy_type == "VotingPolicy"
-    scores = {cid: 0.0 for cid in ids}
+    weighted = effective_weights or policy_type == "VotingPolicy"
+    scores = {cid: Decimal(0) for cid in ids}
+    total_weight = Decimal(0)
     cast, abstain = 0, 0
     for b in ballots:
         v = b.get("vote")
         if v in scores:
-            scores[v] += float(b.get("weight", 1.0)) if weighted else 1.0
+            scores[v] += Decimal(str(b.get("weight", 1.0))) if weighted else Decimal(1)
             cast += 1
         else:
             abstain += 1
-    if weighted:
+        if effective_weights:
+            total_weight += Decimal(str(b.get("weight", 1.0)))
+    if effective_weights and policy_type == "AbsoluteMajorityPolicy":
+        denom = total_weight
+    elif weighted:
         denom = sum(scores.values())
     elif policy_type == "AbsoluteMajorityPolicy":
-        denom = float(cast + abstain)
+        denom = Decimal(cast + abstain)
     else:
-        denom = float(cast)
-    top = max(scores.values()) if scores else 0.0
+        denom = Decimal(cast)
+    top = max(scores.values(), default=Decimal(0))
     leaders = [cid for cid in ids if scores[cid] == top] if cast else []
-    share = (top / denom) if denom > 0 else 0.0
+    share = top / denom if denom > 0 else Decimal(0)
     thr = ratio if isinstance(ratio, (int, float)) else 0.5
-    met_ratio = share > thr if policy_type in _STRICT_POLICIES else share >= thr
+    threshold = (denom or 1) * Decimal(str(thr))
+    comparison = ">" if policy_type in _STRICT_POLICIES else ">="
+    met_ratio = top > threshold if comparison == ">" else top >= threshold
     outcome = leaders[0] if len(leaders) == 1 and met_ratio else None
     return {
         "policy": policy_type,
@@ -81,12 +91,14 @@ def tally(policy_type, ratio, candidates, ballots):
         "candidates": [{"id": c["id"], "producer": c.get("producer")} for c in candidates],
         "ballots": [{"voter": b.get("voter"), "source": b.get("source"),
                      "vote": b.get("vote"), "weight": b.get("weight", 1.0)} for b in ballots],
-        "scores": scores,
+        "scores": {cid: float(weight) for cid, weight in scores.items()},
+        "denominator": float(denom),
+        "comparison": comparison,
         "cast": cast,
         "abstain": abstain,
         "leaders": leaders,
         "outcome": outcome,
-        "share": round(share, 4),
+        "share": float(round(share, 4)),
         "met_ratio": met_ratio,
     }
 

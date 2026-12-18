@@ -1726,6 +1726,16 @@ def _is_official_openai_base_url(base_url: str) -> bool:
     return host == "api.openai.com"
 
 
+def _session_headers(base_url: str | None, session_id: str) -> dict[str, str]:
+    """The header the Command Code gateway needs on every completion (400 without it
+    from 2026-12-23), one id per conversation; nothing for any other endpoint."""
+    try:
+        host = urlparse(base_url or "").hostname or ""
+    except ValueError:
+        return {}
+    return {"CommandCode-Session-Id": session_id} if host == "api.commandcode.ai" else {}
+
+
 def _anthropic_tools_to_openai(tools: list[dict]) -> list[dict]:
     """
     Convert Anthropic tool definitions to OpenAI function-calling format.
@@ -2162,8 +2172,12 @@ class OpenAIProvider(LLMProvider):
         resolved_base = base_url or os.environ.get("OPENAI_BASE_URL")
         if resolved_base:
             client_kwargs["base_url"] = resolved_base
-        if default_headers:
-            client_kwargs["default_headers"] = default_headers
+        # One client per run: OpenAI keeps requests with one key on one prompt cache,
+        # and the gateway's session header carries the same id.
+        self._prompt_cache_key = uuid.uuid4().hex
+        headers = {**(default_headers or {}), **_session_headers(resolved_base, self._prompt_cache_key)}
+        if headers:
+            client_kwargs["default_headers"] = headers
 
         self._client = openai_client(**client_kwargs)
         _guard_requests(self._client)
@@ -2213,8 +2227,6 @@ class OpenAIProvider(LLMProvider):
         # Models that refused a tool_choice naming a tool: their forced calls go through
         # _chat_forced_via_auto for the rest of the run.
         self._auto_tool_choice_models: set[str] = set()
-        # One client per run: OpenAI keeps requests with one key on one prompt cache.
-        self._prompt_cache_key = uuid.uuid4().hex
 
     # True on a vendor that only serves paid API models (Mistral, Nebius).
     _PAID_VENDOR = False
@@ -2433,8 +2445,11 @@ class OpenAIProvider(LLMProvider):
             "timeout": _DEFAULT_SDK_TIMEOUT_SECONDS,
             "max_retries": 0,
         }
+        headers = _session_headers(base_url, self._prompt_cache_key)
         if token:
-            client_kwargs["default_headers"] = {"Authorization": f"Bearer {token}"}
+            headers["Authorization"] = f"Bearer {token}"
+        if headers:
+            client_kwargs["default_headers"] = headers
         logger.warning(
             "Model %s failed (%s) — switching to fallback %d/%d: %s",
             self._model, self._redacted(error), self._fallback_step,

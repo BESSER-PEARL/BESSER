@@ -15,7 +15,7 @@ from sql_alchemy import *
 import database as database_module
 from database import get_db, integrity_error_detail
 {% for class in classes %}
-from routers import {{ class.name | lower }} as {{ class.name | lower }}_router
+from routers import {{ class.name | router_module }} as {{ class.name | lower }}_router
 {% if class.methods %}from routers import {{ class.name | lower }}_methods as {{ class.name | lower }}_methods_router
 {% endif %}
 {% endfor %}

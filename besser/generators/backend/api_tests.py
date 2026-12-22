@@ -289,6 +289,8 @@ def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list
         return [time(9, 30), time(12, 0), time(18, 45), time(0, 15), time(23, 30)]
     if kind == "timedelta":
         return [timedelta(hours=1), timedelta(days=1), timedelta(0)]
+    if kind == "any":
+        return [f"{cls.name} {attribute.name} {ordinal}"]
     return None
 
 

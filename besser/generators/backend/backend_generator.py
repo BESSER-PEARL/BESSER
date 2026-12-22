@@ -14,6 +14,7 @@ from besser.generators.backend.api_generator import generate_modular_api
 from besser.generators.backend.api_tests import generate_api_tests
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
+from besser.generators.python_names import require_usable_names
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,11 @@ class BackendGenerator(GeneratorInterface):
             and the API's routes as api_contract.json and API.md
         """
         require_valid_identifiers(self.model)
+        require_usable_names(self.model)
+        # Refused before any file is written: a folder with half an app looks generated.
+        sql_alchemy = SQLAlchemyGenerator(model=self.model, output_dir=self.output_dir)
+        sql_alchemy.validate_model()
+        sql_alchemy.validate_attribute_types()
         if self.output_dir is not None:
             backend_folder_path = self.output_dir
             os.makedirs(backend_folder_path, exist_ok=True)
@@ -162,7 +168,7 @@ class BackendGenerator(GeneratorInterface):
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
         self._write_file(API_DOC_FILE, render_api_markdown(contract), output_dir=backend_folder_path)
 
-        sql_alchemy = SQLAlchemyGenerator(model=self.model, output_dir=backend_folder_path)
+        sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
 
         pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations,

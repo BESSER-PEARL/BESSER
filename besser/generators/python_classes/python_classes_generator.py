@@ -7,6 +7,7 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.python_names import annotated_type_names
 from besser.generators.structural_utils import normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
@@ -53,6 +54,7 @@ class PythonGenerator(GeneratorInterface):
         require_valid_identifiers(self.model)
         env = _template_environment()
         template = env.get_template('python_classes_template.py.j2')
-        rendered = template.render(domain=self.model, sort_by_timestamp=sort_by_timestamp)
+        rendered = template.render(domain=self.model, sort_by_timestamp=sort_by_timestamp,
+                                   uses_timedelta="timedelta" in annotated_type_names(self.model))
         self._write_traced("classes.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="classes.py"))

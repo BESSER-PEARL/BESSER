@@ -7,6 +7,7 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
+from besser.generators.python_names import attribute_type_names
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -21,6 +22,8 @@ from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
 
 logger = logging.getLogger(__name__)
+
+_TEMPORAL_TYPES = ("date", "datetime", "time", "timedelta")
 
 
 class PydanticGenerator(GeneratorInterface):
@@ -174,6 +177,10 @@ class PydanticGenerator(GeneratorInterface):
             assoc_link_meta=assoc_link_meta,
             assoc_end_fields=assoc_end_fields,
             sort_by_timestamp=sort_by_timestamp,
+            temporal_types=_TEMPORAL_TYPES,
+            uses_temporal_default=any(attribute.default_value is not None and attribute.type.name in _TEMPORAL_TYPES
+                                      for cls in sorted_classes for attribute in cls.attributes),
+            uses_timedelta="timedelta" in attribute_type_names(self.domain_model),
         )
         self._write_traced("pydantic_classes.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="pydantic_classes.py"))

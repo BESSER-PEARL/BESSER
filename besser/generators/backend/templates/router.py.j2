@@ -1302,7 +1302,7 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
         return "{{ class.name }} " + str(getattr(db_{{ class.name | lower}}, '{{ pk }}')) + " is one of its own parts"
     {% endif %}
     {% for part in ns.parts %}
-    from routers.{{ part[0] | lower }} import {{ part[0] | lower }}_delete_conflict
+    from routers.{{ part[0] | router_module }} import {{ part[0] | lower }}_delete_conflict
     parts_{{ part[1] }} = db_{{ class.name | lower}}.{{ part[1] }}
     for part in (list(parts_{{ part[1] }}) if isinstance(parts_{{ part[1] }}, list) else [item for item in [parts_{{ part[1] }}] if item is not None]):
         conflict = {{ part[0] | lower }}_delete_conflict(part, deleting, wholes + (db_{{ class.name | lower}},))

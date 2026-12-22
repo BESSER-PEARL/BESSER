@@ -1,6 +1,6 @@
 {% import "class_parameters.py.j2" as class_parameters -%}
 {% import "method_body.py.j2" as method_body -%}
-from datetime import datetime, date, time
+from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
 {%- set ns = namespace(abstract_found=false) %}
 {%- for class in domain.classes_sorted_by_inheritance() -%}
     {%- if class.is_abstract -%}

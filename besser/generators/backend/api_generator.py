@@ -46,6 +46,7 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.python_names import router_modules
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
@@ -309,10 +310,16 @@ def generate_modular_api(
     orm_names = orm_attribute_names(model)
     pk_names = {name: orm_names.get(pk, pk) for name, pk in get_pk_names(model).items()}
 
+    modules = router_modules(model)
+    crud_modules = {name.lower(): module for name, module in modules.items()}
+
     env = _make_env()
+    env.filters['router_module'] = modules.__getitem__
     env.filters['orm'] = lambda name: orm_names.get(name, name)
     env.globals['cross_router_calls'] = (
-        lambda method_code, current_class_name: cross_router_calls(method_code, current_class_name, class_names)
+        lambda method_code, current_class_name: [
+            (crud_modules.get(module, module), function)
+            for module, function in cross_router_calls(method_code, current_class_name, class_names)]
     )
     # `pk` returns the primary-key attribute name of a class, so routers query
     # and join by the real PK (e.g. Seat.code) instead of a hardcoded `.id`.
@@ -359,7 +366,7 @@ def generate_modular_api(
                 "assoc_by_association": assoc_by_association,
             }
         )
-        write(os.path.join("routers", f"{cls.name.lower()}.py"), router_code,
+        write(os.path.join("routers", f"{modules[cls.name]}.py"), router_code,
               trace_source(cls, f"{router_template.name}#router"))
 
         # Modeled-method endpoints live in their own module: they are the

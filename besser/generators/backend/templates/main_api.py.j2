@@ -12,6 +12,12 @@ from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from starlette.routing import compile_path
 from pydantic_classes import *
 from sql_alchemy import *
+{% if underscore_classes %}
+from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
+{% endif %}
+{% if underscore_types %}
+from sql_alchemy import {{ underscore_types | join(', ') }}
+{% endif %}
 import database as database_module
 from database import get_db, integrity_error_detail
 {% for class in classes %}

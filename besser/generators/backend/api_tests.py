@@ -55,6 +55,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     is_server_owned_attribute,
+    is_shadowed_by_association_end,
 )
 
 logger = logging.getLogger(__name__)
@@ -435,7 +436,7 @@ class _ApiShape:
         found = {}
         for owner in [*sorted(cls.all_parents(), key=lambda parent: parent.name), cls]:
             for attribute in owner.attributes:
-                if not is_server_owned_attribute(attribute):
+                if not is_server_owned_attribute(attribute) and not is_shadowed_by_association_end(attribute):
                     found[attribute.name] = attribute
         return [found[name] for name in sorted(found)]
 

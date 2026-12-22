@@ -96,7 +96,7 @@ def enum_default(raw: Any, enum_name: str, *, members: Any = None,
     prefix = f"{enum_name}."
     if member.startswith(prefix):
         member = member[len(prefix):].strip()
-    if not member.isidentifier() or keyword.iskeyword(member):
+    if not member.isidentifier():
         raise InvalidDefaultValueError(
             f"enum default {raw!r}{where} is not a valid member name"
         )
@@ -107,7 +107,15 @@ def enum_default(raw: Any, enum_name: str, *, members: Any = None,
                 f"enum default {member!r}{where} is not a member of "
                 f"{enum_name} (known: {', '.join(sorted(known))})"
             )
+    if keyword.iskeyword(member):
+        return f'{enum_name}["{member}"]'
     return f"{enum_name}.{member}"
+
+
+def enum_member(name: str) -> str:
+    """The line that defines the literal ``name`` in the body of an enumeration class. A keyword
+    (``None``, ``class``) cannot be assigned to, so it goes into the class's namespace by name."""
+    return f'locals()["{name}"] = "{name}"' if keyword.iskeyword(name) else f'{name} = "{name}"'
 
 
 def docstring_default(raw: Any, type_name: str, *, owner: str = "") -> str:
@@ -137,5 +145,6 @@ def register_default_literals(env: Environment) -> None:
     """
     env.filters["python_default"] = python_default
     env.filters["docstring_default"] = docstring_default
+    env.filters["enum_member"] = enum_member
     env.globals.update(python_default=python_default, enum_default=enum_default,
                        docstring_default=docstring_default)

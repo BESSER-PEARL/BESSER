@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import keyword
 import logging
 import re
 from typing import Collection, Dict, List, Optional
@@ -456,6 +457,8 @@ def normalize_method_code(code, method_name="method"):
     except SyntaxError:
         pass
 
+    if keyword.iskeyword(method_name):
+        method_name += "_"
     commented = "\n".join(
         ("    # " + line) if line else "    #" for line in normalized.splitlines()
     )

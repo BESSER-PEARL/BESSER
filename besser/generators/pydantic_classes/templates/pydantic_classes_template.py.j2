@@ -17,7 +17,8 @@ import re
 from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
 from typing import Any, List, Optional, Union, Set
 from enum import Enum
-from pydantic import BaseModel, {{ 'Field, ' if uses_temporal_default }}field_validator{{ ", model_validator" if ocl_ns.needs_model_validator else "" }}
+from pydantic import BaseModel, {% if model_names %}ConfigDict, {% endif %}{% if uses_temporal_default %}Field, {% endif %}field_validator{% if ocl_ns.needs_model_validator %}, model_validator{% endif %}
+
 
 {% set ns = namespace(abstract_found=false, id_found = false, same_name_found = false, has_field = false )-%}
 {% for class in domain.get_classes() -%}
@@ -29,6 +30,17 @@ from pydantic import BaseModel, {{ 'Field, ' if uses_temporal_default }}field_va
 from abc import ABC, abstractmethod
 {% endif %}
 
+{% if model_names %}
+# The model's names that a Python class cannot use as a field, by the name of the field here.
+# JSON carries the model's names, in the requests and in the answers.
+_MODEL_NAMES = {{ model_names }}
+
+
+def _model_name(field: str) -> str:
+    return _MODEL_NAMES.get(field, field)
+
+
+{% endif %}
 ############################################
 # Enumerations are defined here
 ############################################
@@ -37,7 +49,7 @@ from abc import ABC, abstractmethod
 {% for enum in domain.get_enumerations()|sort(attribute='name') -%}{% trace enum, "enumeration" %}
 class {{ enum.name }}(Enum):
 {% for literal in sort_by_timestamp(enum.literals) %}
-    {{ literal.name }} = "{{ literal.name }}"
+    {{ literal.name | enum_member }}
 {% endfor %}
 
 {% endtrace %}{% endfor -%}
@@ -65,10 +77,15 @@ class {{ enum.name }}(Enum):
 
 {% for link in assoc_link_meta %}
 class {{ link.link_class }}(BaseModel):
+{% if link.attributes | selectattr('name', 'in', model_names) | list %}
+    model_config = ConfigDict(alias_generator=_model_name, populate_by_name=True)
+
+{% endif %}
     target: {{ link.target_type }}  # primary key of the linked entity
 {% for attr in link.attributes %}
-{% set link_attr_type = 'Any' if attr.type_name == 'any' else attr.type_name %}
-    {{ attr.name }}: {{ ('Optional[' ~ link_attr_type ~ '] = None') if attr.optional else link_attr_type }}
+{% set link_attr_type = ('Any' | own) if attr.type_name == 'any' else attr.type_name %}
+    {{ attr.name }}: {% if attr.optional %}Optional[{{ link_attr_type }}] = None{% else %}{{ link_attr_type }}{% endif %}
+
 {% endfor %}
 {% set link_text = link.attributes | rejectattr('optional') | selectattr('type_name', 'equalto', 'str') | map(attribute='name') | list %}
 {% if link_text %}
@@ -82,6 +99,10 @@ class {{ link.link_class }}(BaseModel):
 ############################################
 {% for class in sorted_classes %}{% trace class, "class" %}
 class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}({% for parent in class.parents()|sort(attribute='name') %}{{parent.name}}{% if backend %}Create{% endif %}{{ ", " if not loop.last else "" }}{% endfor %}){% elif class.is_abstract %}(ABC, BaseModel){% else %}(BaseModel){% endif %}:
+    {% if model_names %}
+    model_config = ConfigDict(alias_generator=_model_name, populate_by_name=True)
+
+    {% endif %}
     {% set ns.id_found = false -%}
     {% set ns.has_field = false %}
     {%- set inherited_attr_names = [] -%}
@@ -113,7 +134,7 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
             out: the association field below takes the name. #}
         {%- if attribute.name not in inherited_attr_names and not _is_server_owned and not is_shadowed_by_association_end(attribute) %}
         {%- set is_opt = attribute.is_optional and not attribute.is_id %}
-        {%- set attr_type_name = 'Any' if attribute.type.name == 'any' else attribute.type.name %}{% trace attribute, "attribute" %}
+        {%- set attr_type_name = ('Any' | own) if attribute.type.name == 'any' else attribute.type.name %}{% trace attribute, "attribute" %}
         {%- if is_opt and attribute.default_value is not none %}
     {{ attribute.name }}: Optional[{{ attr_type_name }}] = {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ enum_default(attribute.default_value, attr_type_name, members=attribute.type.literals, owner=class.name ~ '.' ~ attribute.name) }}{% else %}{{ literal_default(attribute, class.name ~ '.' ~ attribute.name) }}{% endif %}
         {%- elif is_opt %}

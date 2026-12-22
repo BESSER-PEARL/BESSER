@@ -7,6 +7,7 @@ from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
+from besser.generators.python_names import python_safe_model, register_table_names
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 from besser.generators.structural_utils import (
@@ -63,6 +64,10 @@ class SQLAlchemyGenerator(GeneratorInterface):
         ocl_check_constraints (bool, optional): The default for ``generate``'s ``ocl_check_constraints``,
             and what ``regenerate`` uses. Defaults to False.
 
+        api_names (bool, optional): Map attributes under the names the generated API uses for them, which
+            differ from the model's where Pydantic or a route cannot use those. Columns keep the model's
+            names. Set by BackendGenerator. Defaults to False.
+
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, ``sql_alchemy.py`` with the lines rendered
             from each class, enumeration and association that has an ``id``.
@@ -87,7 +92,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
     
     # Reserved names that conflict with template imports and definitions.
-    # These names cannot be used for classes, enumerations, attributes, or associations.
+    # These names cannot be used for classes or enumerations. An attribute with one
+    # is mapped under another name (python_safe_model).
     RESERVED_NAMES = {
         # Core template definitions
         "Base",              # Defined in template as DeclarativeBase subclass
@@ -121,10 +127,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
     regenerable = True
 
     def __init__(self, model: DomainModel, output_dir: str = None, dbms: str = "sqlite",
-                 ocl_check_constraints: bool = False):
+                 ocl_check_constraints: bool = False, api_names: bool = False):
         super().__init__(model, output_dir)
         self.dbms = dbms
         self.ocl_check_constraints = ocl_check_constraints
+        self.api_names = api_names
         # Work on an instance-level copy so per-model enum entries never leak
         # into the class-level mapping (and never mask validation errors for
         # other models generated in the same process).
@@ -253,7 +260,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
     def validate_model(self):
         """
-        Validates that the model doesn't use reserved names for classes, enumerations, or attributes.
+        Validates that the model doesn't use reserved names for classes or enumerations.
         
         Raises:
             ValueError: If any reserved names are found in the model.
@@ -264,23 +271,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
         for cls in self.model.get_classes():
             if cls.name in self.RESERVED_NAMES:
                 conflicts.append(f"Class name '{cls.name}' is reserved and cannot be used.")
-            
-            # Check attribute names within classes
-            for attr in cls.attributes:
-                if attr.name in self.RESERVED_NAMES:
-                    conflicts.append(
-                        f"Attribute name '{attr.name}' in class '{cls.name}' is reserved and cannot be used."
-                    )
         
         # Check enumeration names
         for enum in self.model.get_enumerations():
             if enum.name in self.RESERVED_NAMES:
                 conflicts.append(f"Enumeration name '{enum.name}' is reserved and cannot be used.")
-        
-        # Check association names
-        for association in self.model.associations:
-            if association.name in self.RESERVED_NAMES:
-                conflicts.append(f"Association name '{association.name}' is reserved and cannot be used.")
         
         if conflicts:
             error_message = "SQLAlchemy code generation failed due to reserved name conflicts:\n" + "\n".join(
@@ -349,6 +344,25 @@ class SQLAlchemyGenerator(GeneratorInterface):
         # Validate that every attribute type can be mapped to a SQLAlchemy type
         self.validate_attribute_types()
 
+        # Read from the model itself: a constraint names columns, which keep the model's names.
+        check_constraints = {}
+        if ocl_check_constraints:
+            concrete_parents = self.get_concrete_table_inheritance()
+            table_classes = [cls for cls in self.model.get_classes() if cls.name not in concrete_parents]
+            check_constraints = get_check_constraints(self.model, self.TYPES, table_classes)
+
+        model = self.model
+        self.model, model_names = python_safe_model(model, api=self.api_names)
+        try:
+            self._render(dbms, check_constraints, methods, model_names)
+        finally:
+            self.model = model
+
+    def _render(self, dbms: str, check_constraints: dict, methods: bool, model_names: dict[str, str]) -> None:
+        """Write ``sql_alchemy.py``; ``model_names`` has the column of each member mapped under another name."""
+        def column(name: str) -> str:
+            return model_names.get(name, name)
+
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
         external_id_keys, composite_keys = self.get_external_id_keys(
@@ -356,11 +370,6 @@ class SQLAlchemyGenerator(GeneratorInterface):
         unique_attributes = {}
         for _, attribute in self.get_unique_invariants():
             unique_attributes.setdefault(attribute.owner.name, set()).add(attribute.name)
-
-        check_constraints = {}
-        if ocl_check_constraints:
-            table_classes = [cls for cls in classes if cls.name not in concrete_parents] + asso_classes
-            check_constraints = get_check_constraints(self.model, self.TYPES, table_classes)
 
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
@@ -373,6 +382,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            orm_names=orm_names)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
         env.filters['orm'] = lambda name: orm_names.get(name, name)
+        env.filters['column'] = column
+        register_table_names(env, self.model)
         # default_value reaches the metamodel unvalidated from request JSON and
         # used to be interpolated raw into the generated module — which
         # SQLGenerator then EXECUTES. These emit literals, never expressions.

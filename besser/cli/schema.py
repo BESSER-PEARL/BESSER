@@ -180,7 +180,8 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "description": {"type": "object", "description": "a model kind: its classes, values and generators"},
         "example": {"type": "string", "description": "topic config: an example file"},
         "operations": {"type": "array", "description": "topic operations: per operation its operation, summary (with "
-                                                       "its arguments) and model (domain or agent)"},
+                                                       "its arguments), models (the kinds of model that have it) and "
+                                                       "model (the first of them)"},
     },
     "validate": {
         "model_files": {**_STRINGS, "description": "the files checked, directories expanded"},

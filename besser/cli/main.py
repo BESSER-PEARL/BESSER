@@ -13,7 +13,8 @@ import re
 import shlex
 import sys
 import traceback
-from typing import Iterable, List, Optional
+from types import ModuleType
+from typing import Dict, Iterable, List, Optional
 
 from besser.cli import commands
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
@@ -444,6 +445,11 @@ class _Parser(argparse.ArgumentParser):
         raise _UsageError(f"{message} (see '{self.prog} --help')", self.prog.partition(" ")[2])
 
 
+# The commands with a module of their own: ``add_parser(add_command)`` declares the command's arguments and
+# ``run(args)`` makes its ``Result``. What only running it needs is imported there, not with the module.
+_COMMAND_MODULES: Dict[str, ModuleType] = {}
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Return the ``besser`` argument parser."""
     # These are accepted before and after the command. SUPPRESS keeps a
@@ -664,13 +670,13 @@ def build_parser() -> argparse.ArgumentParser:
         "rest of the file, comments and layout, stays as it is. The file is written only when\n"
         "the result loads, holds the change and is as valid as before; one line says what changed.\n"
         "With a GUI model in the file, a class's tables follow its attributes; the line says so.\n\n"
-        "operations:\n" + "".join(f"  {name:<16} {summary}\n" for name, (summary, _) in OPERATIONS.items())
+        "operations:\n" + "".join(f"  {name:<16} {summary}\n" for name, summary in OPERATIONS.items())
         + "  batch            several operations, one per line of a file (- reads standard input), "
         "written together\n\n" + _MODEL_EDIT_EXAMPLES + "\n" + _EXECUTES_PYTHON,
     )
     _add_model_file_options(model)
     model_operations = model.add_subparsers(dest="operation", metavar="<operation>", parser_class=_Parser)
-    for name, (summary, _) in OPERATIONS.items():
+    for name, summary in OPERATIONS.items():
         operation = model_operations.add_parser(name, help=summary, description=summary, parents=[common])
         _add_model_file_options(operation)
         for argument, options in _MODEL_OPERATION_ARGUMENTS[name]:
@@ -710,6 +716,9 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("--class-diagram", action="store_true",
                          help="write the class diagram derived from each knowledge graph, instead of the graph")
     add_dry_run(convert)
+
+    for module in _COMMAND_MODULES.values():
+        module.add_parser(add_command)
 
     completion = add_command(
         "completion", "print a shell completion script",
@@ -824,6 +833,8 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
     if args.command == "convert":
         return commands.convert(args.input, args.output, dry_run=args.dry_run, source_format=args.source_format,
                                 class_diagram=args.class_diagram)
+    if args.command in _COMMAND_MODULES:
+        return _COMMAND_MODULES[args.command].run(args)
     if args.command == "completion":
         return completion_script(args.shell, parser)
     if args.command == "mcp":

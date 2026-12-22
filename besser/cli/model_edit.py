@@ -974,7 +974,9 @@ def pick_model(loaded: LoadedModels, use: Sequence[str], kind: str = "domain") -
         return models[0]
     noun = f"{kind} model" if kind == "domain" else kind
     if not models:
-        raise EditError(f"{loaded.path} has no {noun}{' named ' + ', '.join(use) if use else ''}")
+        held = ", ".join(dict.fromkeys(model.kind for model in loaded.models if model.kind != kind))
+        raise EditError(f"{loaded.path} has no {noun}{' named ' + ', '.join(use) if use else ''}"
+                        + (f" (it holds: {held})" if held else ""))
     raise EditError(f"{loaded.path} holds {len(models)} {noun}s; name one with --use "
                     f"({', '.join(model.name for model in models)})")
 

@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.cli import loading
 from besser.cli import schema as schema_module
-from besser.cli.agent_edit import AGENT_OPERATIONS, loose_ends
+from besser.cli.agent_edit import loose_ends
 from besser.cli.agent_text import lost_in
 from besser.cli.agent_files import GeneratedDir, guide_for, sync_guide, sync_ignore, write_agent_files
 from besser.cli.config import (
@@ -60,7 +60,7 @@ from besser.cli.output import (
 )
 from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
-from besser.cli.operations import OPERATIONS, model_kind_of, run_operation
+from besser.cli.operations import OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
@@ -2600,8 +2600,8 @@ def schema(topic: str | None = None) -> Result:
         text = CONFIG_EXAMPLE.rstrip("\n")
     elif topic == "operations":
         data["operations"] = [
-            {"operation": name, "summary": summary, "model": "agent" if name in AGENT_OPERATIONS else "domain"}
-            for name, (summary, _) in OPERATIONS.items()]
+            {"operation": name, "summary": summary, "model": kinds_of(name)[0], "models": kinds_of(name)}
+            for name, summary in OPERATIONS.items()]
         width = max(map(len, OPERATIONS))
         text = "\n".join([
             "The operations of 'besser model', which changes a .py model file in place ('besser model OPERATION "

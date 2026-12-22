@@ -1,0 +1,624 @@
+"""Rewrite a PlantUML class diagram into the subset ``PlantUML.g4`` reads, before it is parsed.
+
+The grammar takes one spelling of each construct and has no place for a role name, a default value or a
+third parameter. ``normalize`` reads the diagram line by line, as PlantUML does. It rewrites each line it
+knows into the grammar's spelling and keeps what the grammar has no place for beside it, in ``details``.
+A line it does not know goes through as it is, so that the parser reports it with its line and column.
+
+Nothing of the diagram is dropped unsaid: what a B-UML model cannot hold is in ``warnings``, or is a
+``PlantUMLError``. Comments, colours and the direction or style of an arrow say nothing about the model.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+from dataclasses import dataclass, field
+from typing import Iterable
+
+NAME = r"[^\W\d]\w*"
+_REF = rf'(?:"[^"]+"|{NAME})'
+_REFS = rf"{_REF}(?:\s*,\s*{_REF})*"
+_PAIR = rf"\(\s*{_REF}\s*,\s*{_REF}\s*\)"
+_BOUND = r"(?:\d+|\*|[nNmM](?!\w))"
+_MULTIPLICITY = rf"{_BOUND}(?:\s*\.\.\s*{_BOUND})?"
+_TYPE = rf"{NAME}(?:\s*<\s*{NAME}\s*>)?(?:\s*\[[^\]]*\])?\??"
+_DEFAULT = r"(?:\s*=\s*(?P<default>.+?))?"
+_PROPERTIES = r'(?:\s*\{(?P<properties>[^{}"]*)\})?'
+
+_CLASSIFIER = re.compile(
+    rf"[-+#~]?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
+    rf"(?:\s+as\s+(?P<alias>{_REF}))?(?:\s*(?P<stereotypes><<.*>>))?(?:\s+#\S+)*"
+    rf"(?:\s+extends\s+(?P<extends>{_REFS}))?(?:\s+implements\s+(?P<implements>{_REFS}))?"
+    r"\s*(?P<body>\{\s*\}?)?"
+)
+_STYLE_OF_LINE = r"\[[^\]]*\]"
+_DIRECTION = r"(?:left|right|up|down|le|ri|do|[lrud])"
+_RELATIONSHIP = re.compile(
+    rf'(?P<left>{_REF}|{_PAIR})\s*(?P<left_label>"[^"]*")?\s*(?P<left_head><\||[<*]|(?<=[\s"])o)?'
+    rf"(?P<line>[-.]+(?:(?:{_STYLE_OF_LINE}{_DIRECTION}?|{_DIRECTION})(?:{_STYLE_OF_LINE})?[-.]+)?)"
+    rf'(?P<right_head>\|>|[>*]|o(?=[\s"]))?\s*(?P<right_label>"[^"]*")?\s*(?P<right>{_REF}|{_PAIR})'
+    r"(?:\s*:\s*(?P<label>.*))?"
+)
+_END_LABEL = re.compile(
+    rf"(?P<before>{_MULTIPLICITY})?\s*(?:(?P<visibility>[-+#~])?\s*(?P<role>{NAME}))?\s*(?P<after>{_MULTIPLICITY})?"
+)
+_MEMBER_OF = re.compile(rf"(?P<owner>{_REF})\s*:\s*(?P<member>.+)")
+
+_MODIFIER = re.compile(r"(?:\{(?P<modifier>static|classifier|abstract|field|method)\}|(?P<visibility>[-+#~]))\s*")
+_METHOD = re.compile(
+    rf"(?:(?P<type_before>{_TYPE})\s+)?(?P<name>{NAME})\s*\((?P<parameters>.*)\)"
+    rf"\s*(?::\s*(?P<type>{_TYPE}))?{_PROPERTIES}"
+)
+# ``name : type``, ``type name`` and ``name``: an attribute, or a parameter.
+_TYPED = tuple(re.compile(rf"(?P<derived>/)?\s*{spelling}{_DEFAULT}{_PROPERTIES}") for spelling in (
+    rf"(?P<name>{NAME})\s*:\s*(?P<type>{_TYPE})", rf"(?P<type>{_TYPE})\s+(?P<name>{NAME})", rf"(?P<name>{NAME})",
+))
+_PARAMETERS = re.compile(r'(?:"(?:\\.|[^"\\])*"|<[^<>]*>|[^,])+')
+_LITERAL = re.compile(rf"(?P<name>{NAME})\s*(?P<value>=.*?|\(.*\))?\s*[,;]?")
+_SEPARATOR = re.compile(r"(--|\.\.|==|__)(?:\s.*\s\1)?")
+
+# What only says how the diagram is drawn or captioned.
+_STYLE = re.compile(
+    r"(skinparam|skin|hide|show|remove|restore|scale|title|caption|(?:(?:left|center|right)\s+)?(?:header|footer|legend)"
+    r"|page|newpage|mainframe|sprite|set|allow_?mixing|left to right direction|top to bottom direction"
+    r"|!theme|!pragma|<style>)(?![\w])(?P<rest>.*)", re.IGNORECASE
+)
+_NOTE = re.compile(r"(?:floating\s+)?note\b(?P<rest>.*)", re.IGNORECASE)
+_ONE_LINE_NOTE = re.compile(rf'(?:"[^"]*"|[^":]|::)*:(?!:).*|\s*"[^"]*"\s+as\s+(?P<alias>{NAME}).*')
+_NOTE_ALIAS = re.compile(rf"\s*as\s+(?P<alias>{NAME})")
+_CONTAINER = re.compile(
+    r"(?P<kind>package|namespace|rectangle|folder|frame|node|cloud|database|together)\b(?P<name>[^{]*)\{\s*(?P<end>\})?",
+    re.IGNORECASE,
+)
+# The words the grammar's lexer takes for itself: none of them can be a name there.
+_RESERVED = frozenset(
+    "skinparam groupInheritance class abstract extends enum o int integer float str string bool boolean time date "
+    "datetime timedelta".split()
+)
+# A name the grammar cannot read is written as this and a number; ``Normalized.names`` holds the name.
+_STAND_IN = "besser_name_"
+_COLLECTIONS = frozenset(("list", "set", "collection", "sequence", "array"))
+
+
+class PlantUMLError(ValueError):
+    """A PlantUML diagram that cannot be read, with the line it fails at."""
+
+
+@dataclass(frozen=True)
+class TypeUse:
+    """The type of a member as written: ``List<Book>`` is ``Book``, 0..*."""
+
+    name: str
+    # (min, max), max "*" for many; None when the type is written without one.
+    multiplicity: tuple[int, int | str] | None = None
+
+
+@dataclass(frozen=True)
+class ParameterDetails:
+    name: str
+    type: TypeUse
+    default: str | None
+
+
+@dataclass(frozen=True)
+class AttributeDetails:
+    """What an attribute says beside its visibility, name and type."""
+
+    multiplicity: tuple[int, int | str] | None = None
+    # The text after ``=``.
+    default: str | None = None
+    is_derived: bool = False
+    # ``{id, readOnly, min=0}`` -> {"id": "", "readOnly": "", "min": "0"}, with ``PROPERTIES``' names only.
+    properties: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EndDetails:
+    """The role name and visibility at one end of an association."""
+
+    role: str | None = None
+    visibility: str | None = None
+
+
+@dataclass(frozen=True)
+class AssociationClassLink:
+    """``(left, right) .. name``."""
+
+    line: int
+    left: str
+    right: str
+    name: str
+
+
+# The properties in braces after an attribute that B-UML holds; ``min`` and ``max`` take a value.
+PROPERTIES = frozenset(("id", "externalId", "readOnly", "min", "max"))
+
+
+@dataclass
+class Normalized:
+    """A diagram in the grammar's subset, and what the grammar has no place for."""
+
+    text: str = ""
+    # The line of the diagram each line of ``text`` comes from.
+    lines: list[int] = field(default_factory=list)
+    names: dict[str, str] = field(default_factory=dict)
+    # Line of ``text`` -> what is beside it: attribute, parameters of a method, (left, right) ends.
+    attributes: dict[int, AttributeDetails] = field(default_factory=dict)
+    parameters: dict[int, list[ParameterDetails]] = field(default_factory=dict)
+    ends: dict[int, tuple[EndDetails, EndDetails]] = field(default_factory=dict)
+    association_classes: list[AssociationClassLink] = field(default_factory=list)
+    model_name: str | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def normalize(text: str) -> Normalized:
+    """The diagram between ``@startuml`` and ``@enduml`` of ``text``, in the subset the grammar reads.
+
+    Raises:
+        PlantUMLError: There is no diagram, or it holds something that cannot be read.
+    """
+    return _Normalizer(text).run()
+
+
+def multiplicity_of(text: str) -> tuple[int, int | str]:
+    """``0..*`` -> (0, "*"), ``1`` -> (1, 1), ``*`` -> (0, "*").
+
+    Raises:
+        ValueError: ``text`` is not a multiplicity.
+    """
+    low, _, high = (part.strip() for part in text.partition(".."))
+    low, high = ("*" if bound in ("n", "N", "m", "M") else bound for bound in (low, high))
+    if low == "*" and high in ("", "*"):
+        return 0, "*"
+    if not low.isdecimal() or not (high in ("", "*") or high.isdecimal()):
+        raise ValueError(f"'{text}' is not a multiplicity")
+    return int(low), "*" if high == "*" else int(high or low)
+
+
+def identifier(text: str) -> str:
+    """``text`` as a B-UML name: ``Book item`` -> ``Book_item``; empty when nothing of it can be in a name."""
+    name = re.sub(r"\W+", "_", text.replace("\\n", " ")).strip("_")
+    return f"_{name}" if name[:1].isdecimal() else name
+
+
+class _Normalizer:
+    """One reading of one diagram, line by line."""
+
+    def __init__(self, text: str):
+        self._source = text.replace("\r\n", "\n").split("\n")
+        self._out = Normalized()
+        self._output: list[str] = []
+        self._line = 0
+        # The classifier whose body is being read ("class" or "enum"), and the lines the open containers begin at.
+        self._body: str | None = None
+        self._body_name = ""
+        self._body_line = 0
+        self._containers: list[int] = []
+        self._kinds: dict[str, str] = {}
+        # The name a class is referred to by -> its name in the model; and the text that name stands for.
+        self._references: dict[str, str] = {}
+        self._labels: dict[str, str] = {}
+        self._mentioned: dict[str, int] = {}
+        self._note_aliases: set[str] = set()
+        # Statements written after every classifier, so that they can name classes declared below them.
+        self._members: list[tuple[int, str, str]] = []
+        self._generalizations: list[tuple[int, str, str]] = []
+        self._associations: list[tuple[int, str, str, re.Match]] = []
+        # What was left out or read as something else -> where.
+        self._reports: dict[str, list[str]] = {}
+
+    def run(self) -> Normalized:
+        numbered = self._diagram()
+        for self._line, line in numbered:
+            if self._body:
+                self._read_body(line)
+            else:
+                self._read_statement(line, numbered)
+        if self._body:
+            raise self._error(f"'{self._body_name}' is not closed: '}}' is missing", self._body_line)
+        if self._containers:
+            raise self._error("this '{' is not closed: '}' is missing", self._containers[-1])
+        self._write_held()
+        self._write("@enduml")
+        self._out.text = "\n".join(self._output)
+        self._out.warnings.extend(f"{what}: {', '.join(where)}" for what, where in self._reports.items())
+        return self._out
+
+    # ── the lines of the diagram ─────────────────────────────────────────────
+
+    def _diagram(self) -> Iterable[tuple[int, str]]:
+        """Yield the number and text of each line of the first diagram, without comments and empty lines."""
+        started = comment = 0
+        ended = False
+        for number, line in enumerate(self._source, start=1):
+            line = line.strip()
+            if ended or not started:
+                if re.match(r"@startuml\b", line):
+                    if ended:
+                        self._report("only the first diagram of the file was read, left out", "the diagram", number)
+                        return
+                    started = number
+                    self._line = number
+                    self._read_start(line.removeprefix("@startuml").strip())
+                continue
+            if comment:
+                if "'/" not in line:
+                    continue
+                comment, line = 0, line.split("'/", 1)[1].strip()
+            line = re.sub(r"/'.*?'/", "", line).strip()
+            if line.startswith("/'"):
+                comment = number
+            elif re.match(r"@enduml\b", line):
+                ended = True
+            elif line and not line.startswith("'"):
+                yield number, line
+        if not started:
+            raise PlantUMLError("line 1: no diagram found: it stands between @startuml and @enduml")
+        if comment:
+            raise self._error("this comment is not closed: '/ is missing", comment)
+        if not ended:
+            raise self._error("the diagram is not closed: @enduml is missing", len(self._source))
+
+    def _read_start(self, name: str) -> None:
+        self._write("@startuml")
+        if re.fullmatch(NAME, name):
+            self._out.model_name = name
+        elif name:
+            self._report("not a name a model can have, left out", f"'{name}'")
+
+    def _skip_to(self, end: str, numbered: Iterable[tuple[int, str]], what: str) -> None:
+        """Skip the lines of a block, up to the one that matches ``end``."""
+        first = self._line
+        for _, line in numbered:
+            if re.fullmatch(end, line, re.IGNORECASE):
+                return
+        raise self._error(f"this {what} is not closed", first)
+
+    # ── statements outside a class ───────────────────────────────────────────
+
+    def _read_statement(self, line: str, numbered: Iterable[tuple[int, str]]) -> None:
+        # A relationship comes first: a class can be named like a keyword (``page -- book``).
+        if match := _RELATIONSHIP.fullmatch(line):
+            self._read_relationship(match)
+        elif match := _CLASSIFIER.fullmatch(line):
+            self._read_classifier(match)
+        elif match := _NOTE.fullmatch(line):
+            self._read_note(match["rest"], numbered)
+        elif match := _CONTAINER.fullmatch(line):
+            self._read_container(match)
+        elif line == "}" and self._containers:
+            self._containers.pop()
+        elif match := _STYLE.fullmatch(line):
+            self._read_style(match, numbered)
+        elif line.startswith("!"):
+            self._read_directive(line)
+        elif match := _MEMBER_OF.fullmatch(line):
+            self._members.append((self._line, self._refer(match["owner"]), match["member"].strip()))
+        else:
+            self._write_unknown(line)
+
+    def _read_style(self, match: re.Match, numbered: Iterable[tuple[int, str]]) -> None:
+        keyword, rest = match[1].lower(), match["rest"].strip()
+        self._report("only about how the diagram is drawn, left out", keyword)
+        word = keyword.split()[-1]
+        if word == "<style>":
+            self._skip_to("</style>", numbered, "<style>")
+        elif word == "skinparam" and rest.endswith("{"):
+            self._skip_to(r"\}", numbered, "skinparam")
+        elif word == "legend" or (word in ("title", "header", "footer", "caption") and not rest):
+            self._skip_to(rf"end\s?{word}", numbered, word)
+
+    def _read_note(self, rest: str, numbered: Iterable[tuple[int, str]]) -> None:
+        self._report("notes were left out", "a note")
+        one_line = _ONE_LINE_NOTE.fullmatch(rest)
+        alias = one_line or _NOTE_ALIAS.match(rest)
+        if alias and alias["alias"]:
+            self._note_aliases.add(alias["alias"])
+        if not one_line:
+            self._skip_to(r"end\s?note", numbered, "note")
+
+    def _read_container(self, match: re.Match) -> None:
+        if match["kind"].lower() == "together":
+            self._report("only about how the diagram is drawn, left out", "together")
+        else:
+            self._report("left out, what they hold is in the model", f"{match['kind']} {match['name'].strip()}".strip())
+        if not match["end"]:
+            self._containers.append(self._line)
+
+    def _read_directive(self, line: str) -> None:
+        if not line.startswith("!include"):
+            raise self._error(f"PlantUML's preprocessor is not supported ('{line}'): write what it produces")
+        self._report("not read, what these files declare is not in the model", f"'{line}'")
+
+    def _read_classifier(self, match: re.Match) -> None:
+        kind = " ".join(match["kind"].split())
+        name = self._declare(match["name"], match["alias"])
+        if kind in ("interface", "entity"):
+            self._report("read as abstract classes" if kind == "interface" else "read as classes", f"{kind} {name}")
+        if match["stereotypes"]:
+            self._report("stereotypes were left out", f"{match['stereotypes']} of {name}")
+        for general in re.findall(_REF, ",".join(filter(None, (match["extends"], match["implements"])))):
+            self._generalizations.append((self._line, self._refer(general), name))
+        body = "enum" if kind == "enum" else "class"
+        if self._kinds.setdefault(name, body) != body:
+            raise self._error(f"'{name}' is declared as a class and as an enumeration")
+        prefix = "abstract " if kind.startswith("abstract") or kind == "interface" else ""
+        self._write(f"{prefix}{body} {self._token(name)} {{")
+        if (match["body"] or "{}").strip() == "{":
+            self._body, self._body_name, self._body_line = body, name, self._line
+        else:
+            self._write("}")
+
+    def _read_relationship(self, match: re.Match) -> None:
+        sides = [match["left"], match["right"]]
+        if any(side.strip('"') in self._note_aliases for side in sides):
+            return  # the line from a note to what it is about: the note is reported
+        pairs = [side.startswith("(") for side in sides]
+        if any(pairs):
+            self._read_association_class(match, pairs)
+            return
+        if "hidden" in match["line"]:
+            self._report("only about how the diagram is drawn, left out", "a hidden line")
+            return
+        left, right = (self._refer(side) for side in sides)
+        heads = match["left_head"] or "", match["right_head"] or ""
+        if heads in (("<|", ""), ("", "|>")):
+            self._generalizations.append((self._line, left, right) if heads[0] else (self._line, right, left))
+        elif "<|" in heads or "|>" in heads:
+            raise self._error(f"'{match[0]}' is an inheritance and something else")
+        elif "." in re.sub(_STYLE_OF_LINE, "", match["line"]):
+            self._report("dependencies were left out", f"{left} to {right}")
+        else:
+            if "o" in heads:
+                self._report("aggregations were read as plain associations", f"{left} and {right}")
+            self._associations.append((self._line, left, right, match))
+
+    def _read_association_class(self, match: re.Match, pairs: list[bool]) -> None:
+        if all(pairs) or match["left_head"] or match["right_head"]:
+            raise self._error(f"'{match[0]}' is not read: an association class is written (A, B) .. C")
+        pair, name = (match["left"], match["right"]) if pairs[0] else (match["right"], match["left"])
+        left, right = (self._refer(side) for side in re.findall(_REF, pair))
+        self._out.association_classes.append(AssociationClassLink(self._line, left, right, self._refer(name)))
+
+    # ── the body of a class or an enumeration ────────────────────────────────
+
+    def _read_body(self, line: str) -> None:
+        if line == "}":
+            self._body = None
+            self._write("}")
+        elif _SEPARATOR.fullmatch(line):
+            self._report("only about how the diagram is drawn, left out", "a separator")
+        elif self._body == "enum":
+            self._read_literal(line)
+        else:
+            self._read_member(line, self._body_name)
+
+    def _read_literal(self, line: str) -> None:
+        match = _LITERAL.fullmatch(line)
+        if not match:
+            self._write_unknown(line)
+            return
+        if match["value"]:
+            self._report("the values of enumeration literals were left out", f"{self._body_name}.{match['name']}")
+        self._write(self._token(match["name"]))
+
+    def _read_member(self, line: str, owner: str) -> None:
+        modifiers, visibility, rest = set(), "", line
+        while match := _MODIFIER.match(rest):
+            if match["visibility"] and visibility:
+                break
+            modifiers.add(match["modifier"])
+            visibility = visibility or match["visibility"] or ""
+            rest = rest[match.end():]
+        method = None if "field" in modifiers else _METHOD.fullmatch(rest)
+        attribute = None if method else _first_match(_TYPED, rest)
+        if not method and not attribute:
+            self._write_unknown(line)
+            return
+        name = f"{owner}.{(method or attribute)['name']}"
+        properties = self._properties((method or attribute)["properties"], modifiers, name, bool(method))
+        if method:
+            self._write_method(method, visibility, "abstract" in modifiers, name)
+        else:
+            self._write_attribute(attribute, visibility, properties, name)
+
+    def _properties(self, text: str | None, modifiers: set, name: str, is_method: bool) -> dict[str, str]:
+        """The properties of ``{id, min=0}`` B-UML holds; a modifier among them joins ``modifiers``."""
+        properties = {}
+        for entry in filter(None, (part.strip() for part in (text or "").split(","))):
+            key, _, value = (part.strip() for part in entry.partition("="))
+            if key in ("static", "classifier", "abstract"):
+                modifiers.add(key)
+            elif key in PROPERTIES and not is_method:
+                properties[key] = value
+            else:
+                self._report("properties B-UML does not have were left out", f"{{{entry}}} of {name}")
+        if modifiers & {"static", "classifier"}:
+            self._report("B-UML has no static members, read as ordinary ones", name)
+        if "abstract" in modifiers and not is_method:
+            self._report("properties B-UML does not have were left out", f"{{abstract}} of {name}")
+        return properties
+
+    def _write_attribute(self, match: re.Match, visibility: str, properties: dict[str, str], name: str) -> None:
+        type_ = self._typed(match, name)
+        self._write(f"{visibility} {self._token(match['name'])} : {self._token(type_.name)}")
+        self._out.attributes[len(self._output)] = AttributeDetails(
+            multiplicity=type_.multiplicity, default=match["default"], is_derived=bool(match["derived"]),
+            properties=properties,
+        )
+
+    def _write_method(self, match: re.Match, visibility: str, is_abstract: bool, name: str) -> None:
+        if match["type"] and match["type_before"]:
+            raise self._error(f"'{name}' has two return types")
+        written = match["type"] or match["type_before"]
+        returns = f" : {self._token(self._single(self._type(written, name), name).name)}" if written else ""
+        modifier = "{abstract} " if is_abstract else ""
+        parameters = []
+        for text in _PARAMETERS.findall(match["parameters"]):
+            text = text.strip()
+            if not text:
+                continue
+            parameter = _first_match(_TYPED, text)
+            if not parameter or parameter["derived"] or parameter["properties"]:
+                raise self._error(f"the parameter '{text}' of '{name}' is not read: write name : type = default")
+            label = f"{name}({parameter['name']})"
+            type_ = self._single(self._typed(parameter, label), label)
+            parameters.append(ParameterDetails(parameter["name"], type_, parameter["default"]))
+        self._write(f"{visibility} {modifier}{self._token(match['name'])}(){returns}")
+        self._out.parameters[len(self._output)] = parameters
+
+    def _typed(self, match: re.Match, name: str) -> TypeUse:
+        if written := match.groupdict().get("type"):
+            return self._type(written, name)
+        self._report("written without a type, read as str", name)
+        return TypeUse("str")
+
+    def _single(self, type_: TypeUse, name: str) -> TypeUse:
+        """``type_`` as the type of a parameter or a method, which has no multiplicity in B-UML."""
+        if type_.multiplicity is not None:
+            self._report("parameters and return types have no multiplicity in B-UML, left out",
+                         "{}..{} of {}".format(*type_.multiplicity, name))
+        return TypeUse(type_.name)
+
+    def _type(self, text: str, name: str) -> TypeUse:
+        match = re.fullmatch(rf"({NAME})(?:\s*<\s*({NAME})\s*>)?(?:\s*\[([^\]]*)\])?(\?)?", text)
+        type_name, argument, bounds, optional = match.groups()
+        multiplicity = None
+        if argument:
+            if type_name.lower() not in (*_COLLECTIONS, "optional"):
+                raise self._error(f"the type '{text}' of '{name}' is not read: write List<{argument}>, Set<{argument}>, "
+                                  f"Optional<{argument}> or a type without <>")
+            multiplicity = (0, 1) if type_name.lower() == "optional" else (0, "*")
+            type_name = argument
+        if bounds is not None:
+            multiplicity = self._multiplicity(bounds or "*")
+        if optional:
+            multiplicity = (0, multiplicity[1] if multiplicity else 1)
+        return TypeUse(type_name, multiplicity)
+
+    # ── the statements written after the classifiers ─────────────────────────
+
+    def _write_held(self) -> None:
+        for self._line, owner, member in self._members:
+            if self._kinds.get(owner) == "enum":
+                raise self._error(f"'{owner}' is an enumeration: write its literals between its braces")
+            self._write(f"class {self._token(owner)} {{")
+            self._read_member(member, owner)
+            self._write("}")
+            self._kinds.setdefault(owner, "class")
+        for name, line in self._mentioned.items():
+            if name not in self._kinds:
+                self._line = line
+                self._report("declared nowhere, added as classes with no attribute", name)
+                self._write(f"class {self._token(name)} {{}}")
+        written = set()
+        for self._line, general, specific in self._generalizations:
+            if (general, specific) not in written and not self._involves_enumeration(general, specific):
+                written.add((general, specific))
+                self._write(f"{self._token(general)} <|-- {self._token(specific)}")
+        self._write_associations()
+
+    def _write_associations(self) -> None:
+        names = set()
+        for self._line, left, right, match in self._associations:
+            if self._involves_enumeration(left, right):
+                continue
+            label = re.sub(r"^[<>]\s+|\s+[<>]$", "", (match["label"] or "").strip())
+            name = identifier(label)
+            if not name:
+                name = f"{left}_{right}"
+                self._report("associations without a name were named", name)
+            elif name != label:
+                self._report("labels that are not a name were changed", f"'{label}' to {name}")
+            if name in names:
+                unique = next(f"{name}_{number}" for number in itertools.count(2) if f"{name}_{number}" not in names)
+                self._report("names of two associations were made unique", f"{name} to {unique}")
+                name = unique
+            names.add(name)
+            ends = [self._end(match[side]) for side in ("left_label", "right_label")]
+            heads = [(match[side] or "").replace("o", "") for side in ("left_head", "right_head")]
+            near, far = ('"{}..{}"'.format(*bounds) if bounds else "" for bounds, _ in ends)
+            self._write(f"{self._token(left)} {near} {heads[0]}--{heads[1]} {far} {self._token(right)} "
+                        f": {self._token(name)}")
+            self._out.ends[len(self._output)] = (ends[0][1], ends[1][1])
+
+    def _involves_enumeration(self, *names: str) -> bool:
+        enumeration = next((name for name in names if self._kinds.get(name) == "enum"), None)
+        if enumeration:
+            self._report("relationships with an enumeration were left out (an attribute of that type says it)",
+                         " and ".join(names))
+        return enumeration is not None
+
+    def _end(self, label: str | None) -> tuple[tuple[int, int | str] | None, EndDetails]:
+        """``"0..* books"`` -> its multiplicity and its role; both are optional, in either order."""
+        text = (label or "").strip('"').replace("\\n", " ").strip()
+        match = _END_LABEL.fullmatch(text)
+        if not match or (match["before"] and match["after"]):
+            raise self._error(f'the end "{text}" is not read: write a multiplicity, a role name or both ("0..* books")')
+        written = match["before"] or match["after"]
+        return (self._multiplicity(written) if written else None), EndDetails(match["role"], match["visibility"])
+
+    # ── names, output and reports ────────────────────────────────────────────
+
+    def _declare(self, name: str, alias: str | None) -> str:
+        """The model's name of the class ``"Book item" as Item`` or ``Item as "Book item"`` declares."""
+        label = name.strip('"')
+        if alias and alias.startswith('"') and not name.startswith('"'):
+            label = alias.strip('"')
+        declared = self._model_name(label)
+        for reference in filter(None, (name, alias)):
+            self._references[reference.strip('"')] = declared
+        return declared
+
+    def _refer(self, reference: str) -> str:
+        """The model's name of the class a statement refers to, which need not be declared."""
+        reference = reference.strip('"')
+        name = self._references.get(reference) or self._model_name(reference)
+        self._mentioned.setdefault(name, self._line)
+        return name
+
+    def _model_name(self, label: str) -> str:
+        name = identifier(label) if not re.fullmatch(NAME, label) else label
+        if not name:
+            raise self._error(f'the class "{label}" cannot be named: a name holds letters, digits and _')
+        if self._labels.setdefault(name, label) != label:
+            raise self._error(f'the classes "{self._labels[name]}" and "{label}" would both be named {name}')
+        if name != label:
+            self._report("labels that are not a name were changed", f"'{label}' to {name}")
+        return name
+
+    def _multiplicity(self, text: str) -> tuple[int, int | str]:
+        try:
+            return multiplicity_of(text.strip())
+        except ValueError as exc:
+            raise self._error(str(exc)) from exc
+
+    def _token(self, name: str) -> str:
+        """``name`` as the grammar's lexer reads it."""
+        if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", name) and name not in _RESERVED and not name.startswith(_STAND_IN):
+            return name
+        token = f"{_STAND_IN}{len(self._out.names)}"
+        self._out.names[token] = name
+        return token
+
+    def _write(self, line: str) -> None:
+        self._output.append(line)
+        self._out.lines.append(self._line)
+
+    def _write_unknown(self, line: str) -> None:
+        """Pass a line on as it is, indentation included, for the parser to say what it stops at."""
+        original = self._source[self._line - 1]
+        self._write(original if line in original else line)
+
+    def _report(self, what: str, where: str, line: int | None = None) -> None:
+        entry = f"{where} (line {line or self._line})"
+        if entry not in self._reports.setdefault(what, []):
+            self._reports[what].append(entry)
+
+    def _error(self, message: str, line: int | None = None) -> PlantUMLError:
+        return PlantUMLError(f"line {line or self._line}: {message}")
+
+
+def _first_match(patterns: Iterable[re.Pattern], text: str) -> re.Match | None:
+    return next(filter(None, (pattern.fullmatch(text) for pattern in patterns)), None)

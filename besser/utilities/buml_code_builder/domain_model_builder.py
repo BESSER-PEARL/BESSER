@@ -343,6 +343,8 @@ def domain_model_to_code(
 
                 method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(label(method.type))) if method.type else None
                 visibility_str = f', visibility="{method.visibility}"' if method.visibility != "public" else ""
+                if method.is_abstract:
+                    visibility_str += ", is_abstract=True"
 
                 method_code = method.code if hasattr(method, "code") and method.code else ""
 
@@ -491,6 +493,8 @@ def domain_model_to_code(
 
                     method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(label(method.type))) if method.type else None
                     visibility_str = f', visibility="{method.visibility}"' if method.visibility != "public" else ""
+                    if method.is_abstract:
+                        visibility_str += ", is_abstract=True"
 
                     method_code = method.code if hasattr(method, "code") and method.code else ""
 
@@ -543,20 +547,20 @@ def domain_model_to_code(
                     attrs_str = ", ".join(sorted([attribute_var_name(label(ac), attr.name) for attr in ac.attributes]))
                     attributes_str = f"attributes={{{attrs_str}}}, "
 
-                # Create methods set string if methods exist
+                # The methods are assigned below: AssociationClass takes none in its constructor
                 methods_str = ""
                 if sort(ac.methods):
                     methods_list = ", ".join(sorted(
                         method_var_name(label(ac), method.name)
                         for method in ac.methods
                     ))
-                    methods_str = f", methods={{{methods_list}}}"
+                    methods_str = f"{ac_var_name}.methods={{{methods_list}}}\n"
 
                 # Now create the association class
                 f.write(f"{ac_var_name} = AssociationClass(\n")
                 f.write(f"    name=\"{_escape_python_string(ac.name)}\",\n")
-                f.write(f"    {attributes_str}association={element_vars.name_for(assoc)}{methods_str}{timestamp_kwarg(ac)}{id_kwarg(ac, emit_ids)}\n")
-                f.write(")\n\n")
+                f.write(f"    {attributes_str}association={element_vars.name_for(assoc)}{timestamp_kwarg(ac)}{id_kwarg(ac, emit_ids)}\n")
+                f.write(f")\n{methods_str}\n")
             f.write("\n")
 
         # Write generalizations

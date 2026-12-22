@@ -61,52 +61,13 @@ class ImportFormat:
     several: bool = False
 
 
-def _syntax_errors(path: Path, parse: Callable[[Any], Any]) -> Any:
-    """``parse(listener)`` with an ANTLR error listener, failing on the file's syntax errors.
-
-    ANTLR's default listener prints them and goes on with what it could recover.
-    """
-    from antlr4.error.ErrorListener import ErrorListener
-
-    errors: list[str] = []
-
-    class _Collect(ErrorListener):
-        def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):  # noqa: N802 (ANTLR's name)
-            errors.append(f"line {line}, column {column + 1}: {msg}")
-
-    result = parse(_Collect())
-    if errors:
-        shown = "; ".join(errors[:_MAX_SYNTAX_ERRORS_SHOWN])
-        more = len(errors) - _MAX_SYNTAX_ERRORS_SHOWN
-        raise ModelLoadError(f"{path}: {shown}{f' (and {more} more)' if more > 0 else ''}")
-    return result
-
-
-# A file with one mistake often reports many: the first ones are where to look.
-_MAX_SYNTAX_ERRORS_SHOWN = 5
-
-
 def _read_plantuml(paths: Sequence[Path]) -> _Imported:
-    from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker
+    from besser.BUML.notations.structuralPlantUML import PlantUMLError, read_plantuml
 
-    from besser.BUML.notations.structuralPlantUML.plantUML_buml_listener import BUMLGenerationListener
-    from besser.BUML.notations.structuralPlantUML.PlantUMLLexer import PlantUMLLexer
-    from besser.BUML.notations.structuralPlantUML.PlantUMLParser import PlantUMLParser
-
-    path = paths[0]
-
-    def parse(error_listener: Any) -> Any:
-        lexer = PlantUMLLexer(FileStream(str(path), encoding="utf-8"))
-        parser = PlantUMLParser(CommonTokenStream(lexer))
-        for recognizer in (lexer, parser):
-            recognizer.removeErrorListeners()
-            recognizer.addErrorListener(error_listener)
-        return parser.domainModel()
-
-    tree = _syntax_errors(path, parse)
-    listener = BUMLGenerationListener()
-    ParseTreeWalker().walk(listener, tree)
-    return listener.get_buml_model(), []
+    try:
+        return read_plantuml(str(paths[0]))
+    except PlantUMLError as exc:
+        raise ModelLoadError(f"{paths[0]}: {exc}") from exc
 
 
 def _read_drawio(paths: Sequence[Path]) -> _Imported:

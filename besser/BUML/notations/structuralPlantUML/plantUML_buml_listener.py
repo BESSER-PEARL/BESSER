@@ -1,49 +1,117 @@
-import warnings
-from besser.BUML.metamodel.structural import DomainModel, Class, Multiplicity, Property, \
-    BinaryAssociation, Generalization, Enumeration, EnumerationLiteral, Method, Parameter
+import json
+import re
+
+from besser.BUML.metamodel.structural import AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, \
+    EnumerationLiteral, Generalization, Method, Multiplicity, Parameter, PrimitiveDataType, Property, Type
+from .normalizer import AttributeDetails, Normalized, TypeUse
 from .PlantUMLParser import PlantUMLParser
 from .PlantUMLListener import PlantUMLListener
+
+# Other names of the primitive types, in lower case. A class or enumeration of that name comes first.
+_TYPE_ALIASES = {
+    "string": "str", "text": "str", "char": "str", "varchar": "str",
+    "integer": "int", "long": "int", "short": "int", "byte": "int",
+    "double": "float", "decimal": "float", "real": "float", "number": "float",
+    "boolean": "bool",
+    "localdate": "date", "localtime": "time",
+    "timestamp": "datetime", "localdatetime": "datetime",
+    "duration": "timedelta",
+    "object": "any",
+}
+
 
 class BUMLGenerationListener(PlantUMLListener):
     """
        This listener class generates a B-UML structural model from a parse-tree that
        representing a plantUML textual model
+
+       ``source`` is the normalized text the tree was parsed from: it says what the grammar has no place for.
+       ``line`` is the line of the diagram being read, for the message of an error.
     """
 
     VISIBILITY = {"+": "public", "-": "private", "#": "protected", "~": "package"}
 
-    def __init__(self):
+    def __init__(self, source: Normalized):
+        self.__source = source
         self.__buml_model = None
+        self.line = 1
+        self.warnings: list[str] = []
 
     def get_buml_model(self):
         """DomainModel: Retrieves the B-UML model instance."""
         return self.__buml_model
 
-    def enterDomainModel(self, ctx: PlantUMLParser.DomainModelContext):
-        self.__buml_model = DomainModel(name="DomainModel")
-        classes = self.find_descendant_nodes_by_type(node=ctx,
-                                                target_type=PlantUMLParser.ClassContext)
-        for cl in classes:
-            abstract = True if cl.abstract() else False
-            new_class: Class = Class(name=cl.ID().getText(), is_abstract=abstract)
-            self.__buml_model.add_type(new_class)
-            # check extends
-            if cl.extends():
-                general_cl_name = cl.extends().ID().getText()
-                general_class = self.__buml_model.get_class_by_name(class_name=general_cl_name)
-                if general_class is None:
-                    general_class = Class(name=general_cl_name)
-                self.__buml_model.add_type(general_class)
-                # create generalization
-                new_generalization: Generalization = Generalization(general=general_class,
-                                                                    specific=new_class)
-                self.__buml_model.add_generalization(new_generalization)
+    def enterEveryRule(self, ctx):
+        self.line = self.__source.lines[ctx.start.line - 1]
 
-        enums = self.find_descendant_nodes_by_type(node=ctx,
-                                                target_type=PlantUMLParser.EnumerationContext)
-        for enum in enums:
-            new_enum: Enumeration = Enumeration(name=enum.ID().getText())
-            self.__buml_model.add_type(new_enum)
+    def __name(self, node) -> str:
+        """The name a token of the normalized text stands for."""
+        text = node.getText()
+        return self.__source.names.get(text, text)
+
+    def __type(self, name: str, used_by: str) -> Type:
+        """The type called ``name``: of the model, or a primitive one under any of its usual names."""
+        found = self.__buml_model.get_type_by_name(name) \
+            or self.__buml_model.get_type_by_name(name.lower()) \
+            or self.__buml_model.get_type_by_name(_TYPE_ALIASES.get(name.lower(), ""))
+        if found is None or (found.name != name and not isinstance(found, PrimitiveDataType)):
+            raise ValueError(f"the type '{name}' of '{used_by}' is neither a primitive type nor a class or "
+                             "enumeration of the diagram")
+        return found
+
+    def __value(self, text: str | None, type_: Type, used_by: str):
+        """The value ``text`` writes: a quoted text, a number, true or false, or a bare word."""
+        if text is None or text in ("null", "None"):
+            return None
+        if text[0] == text[-1] == '"' and len(text) > 1:
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                return text[1:-1]
+        if text[0] == text[-1] == "'" and len(text) > 1:
+            return text[1:-1]
+        if type_.name == "bool" and text.lower() in ("true", "false"):
+            return text.lower() == "true"
+        if type_.name in ("int", "float", "any") and re.fullmatch(r"[-+]?\d+", text):
+            return int(text)
+        if type_.name in ("float", "any") and re.fullmatch(r"[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?", text):
+            return float(text)
+        if type_.name in ("int", "float", "bool"):
+            self.warnings.append(f"a value of {used_by} was left out, '{text}' is not of the type {type_.name} "
+                                 f"(line {self.line})")
+            return None
+        return text
+
+    def enterDomainModel(self, ctx: PlantUMLParser.DomainModelContext):
+        self.__buml_model = DomainModel(name=self.__source.model_name or "DomainModel")
+        association_classes = {link.name for link in self.__source.association_classes}
+        # Every type exists before any member is read: a member can have a type declared below it.
+        # A class declared twice is one class, with the members of both.
+        for cl in self.find_descendant_nodes_by_type(node=ctx, target_type=PlantUMLParser.ClassContext):
+            name = self.__name(cl.ID())
+            new_class = self.__buml_model.get_class_by_name(name)
+            if new_class is None:
+                new_class = AssociationClass(name, set(), None) if name in association_classes else Class(name)
+                self.__buml_model.add_type(new_class)
+            new_class.is_abstract = new_class.is_abstract or bool(cl.abstract())
+
+        for enum in self.find_descendant_nodes_by_type(node=ctx, target_type=PlantUMLParser.EnumerationContext):
+            name = self.__name(enum.ID())
+            if self.__buml_model.get_type_by_name(name) is None:
+                self.__buml_model.add_type(Enumeration(name=name))
+
+    def exitDomainModel(self, ctx: PlantUMLParser.DomainModelContext):
+        for link in self.__source.association_classes:
+            self.line = link.line
+            between = [association for association in self.__buml_model.associations
+                       if sorted(end.type.name for end in association.ends) == sorted((link.left, link.right))]
+            if len(between) != 1:
+                raise ValueError(f"the association class '{link.name}' needs one association between '{link.left}' "
+                                 f"and '{link.right}', and the diagram has {len(between)}")
+            association_class = self.__buml_model.get_class_by_name(link.name)
+            if association_class.association is not None:
+                raise ValueError(f"'{link.name}' is the class of two associations")
+            association_class.association = between[0]
 
     def find_descendant_nodes_by_type(self, node, target_type):
         """
@@ -70,164 +138,88 @@ class BUMLGenerationListener(PlantUMLListener):
         return matching_nodes
 
     def enterAttribute(self, ctx: PlantUMLParser.AttributeContext):
-        cl_name = ctx.parentCtx.ID().getText()
-        attr_name = ctx.ID().getText()
-
-        visibility = self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() \
-            else "public"
-
-        if ctx.dType().primitiveData():
-            primitive_type = {"string": "str", "integer": "int", "boolean": "bool"}.get(
-                ctx.dType().primitiveData().getText(),
-                ctx.dType().primitiveData().getText(),
-            )
-            attr_type = self.__buml_model.get_type_by_name(primitive_type)
-        else:
-            attr_type = self.__buml_model.get_type_by_name(ctx.dType().ID().getText())
-        if attr_type is None:
-            raise ValueError("Use a valid type for the \"" + attr_name +  "\" attribute")
-
-        new_attr: Property = Property(name=attr_name, type=attr_type, visibility=visibility)
-        cl = self.__buml_model.get_class_by_name(class_name=cl_name)
-        cl.add_attribute(attribute=new_attr)
-
+        cl = self.__buml_model.get_class_by_name(self.__name(ctx.parentCtx.ID()))
+        attr_name = self.__name(ctx.ID())
+        label = f"{cl.name}.{attr_name}"
+        attr_type = self.__type(self.__name(ctx.dType()), label)
+        details = self.__source.attributes.get(ctx.start.line, AttributeDetails())
+        cl.add_attribute(Property(
+            name=attr_name, type=attr_type,
+            visibility=self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() else "public",
+            multiplicity=Multiplicity(*details.multiplicity) if details.multiplicity else None,
+            default_value=self.__value(details.default, attr_type, label),
+            is_derived=details.is_derived,
+            is_id="id" in details.properties,
+            is_external_id="externalId" in details.properties,
+            is_read_only="readOnly" in details.properties,
+            min_value=self.__value(details.properties.get("min"), attr_type, f"{label} (min)"),
+            max_value=self.__value(details.properties.get("max"), attr_type, f"{label} (max)"),
+        ))
 
     def enterMethod(self, ctx: PlantUMLParser.MethodContext):
-        cl_name = ctx.parentCtx.ID().getText()
-        method_name = ctx.ID().getText()
+        cl = self.__buml_model.get_class_by_name(self.__name(ctx.parentCtx.ID()))
+        method_name = self.__name(ctx.ID())
+        label = f"{cl.name}.{method_name}"
+        type_name = self.__name(ctx.dType()) if ctx.dType() else None
+        if type_name in ("void", "None") and self.__buml_model.get_type_by_name(type_name) is None:
+            type_name = None
+        cl.add_method(Method(
+            name=method_name,
+            visibility=self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() else "public",
+            is_abstract=bool(ctx.modifier()) and ctx.modifier().getText() == "{abstract}",
+            type=self.__type(type_name, label) if type_name else None,
+            parameters=[self.__parameter(parameter.name, parameter.type, parameter.default, label)
+                        for parameter in self.__source.parameters.get(ctx.start.line, [])],
+        ))
 
-        visibility = self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() \
-            else "public"
-        abstract = False
-        if ctx.modifier():
-            abstract = True if ctx.modifier().getText() == "{abstract}" else False
-
-        method_type = None
-        if ctx.dType():
-            if ctx.dType().primitiveData():
-                primitive_type = "str" if ctx.dType().primitiveData().getText() == "string" \
-                    else ctx.dType().primitiveData().getText()
-                method_type = self.__buml_model.get_type_by_name(primitive_type)
-            else:
-                method_type = self.__buml_model.get_type_by_name(ctx.dType().ID().getText())
-                if method_type is None:
-                    raise ValueError("Use a valid type for the \"" + method_name +  "\" method")
-
-        new_method: Method = Method(name=method_name,
-                                    visibility=visibility,
-                                    is_abstract=abstract,
-                                    type=method_type)
-
-        cl = self.__buml_model.get_class_by_name(class_name=cl_name)
-        cl.add_method(method=new_method)
-
-    def enterParameter(self, ctx: PlantUMLParser.ParameterContext):
-        cl_name = ctx.parentCtx.parentCtx.ID().getText()
-        method_name = ctx.parentCtx.ID().getText()
-        param_name = ctx.ID().getText()
-
-        if ctx.dType().primitiveData():
-            primitive_type = {"string": "str", "integer": "int", "boolean": "bool"}.get(
-                ctx.dType().primitiveData().getText(),
-                ctx.dType().primitiveData().getText(),
-            )
-            param_type = self.__buml_model.get_type_by_name(primitive_type)
-        else:
-            param_type = self.__buml_model.get_type_by_name(ctx.dType().ID().getText())
-        if param_type is None:
-            raise ValueError("Use a valid type for the \"" + param_name +  "\" parameter")
-
-        default_value = None
-        if ctx.value():
-            if ctx.value().ID():
-                default_value = ctx.value().ID().getText()
-            elif ctx.value().INT():
-                default_value = int(ctx.value().INT().getText())
-            elif ctx.value().FLOAT():
-                default_value = float(ctx.value().FLOAT().getText())
-            if ctx.value().D_QUOTE(0) and ctx.value().D_QUOTE(1):
-                default_value = str(default_value)
-
-        new_param: Parameter = Parameter(name=param_name,
-                                        type= param_type,
-                                        default_value=default_value)
-        methods = self.__buml_model.get_class_by_name(class_name=cl_name).methods
-        for method in methods:
-            if method.name == method_name:
-                method.add_parameter(new_param)
+    def __parameter(self, name: str, type_use: TypeUse, default: str | None, method: str) -> Parameter:
+        label = f"{method}({name})"
+        type_ = self.__type(type_use.name, label)
+        return Parameter(name=name, type=type_, default_value=self.__value(default, type_, label))
 
     def enterInheritance(self, ctx: PlantUMLParser.InheritanceContext):
-        if ctx.inh_left:
-            general = self.__buml_model.get_class_by_name(ctx.ID(0).getText())
-            specific = self.__buml_model.get_class_by_name(ctx.ID(1).getText())
-        else:
-            general = self.__buml_model.get_class_by_name(ctx.ID(1).getText())
-            specific = self.__buml_model.get_class_by_name(ctx.ID(0).getText())
-        new_generalization: Generalization = Generalization(general=general, specific=specific)
-        self.__buml_model.add_generalization(new_generalization)
+        general, specific = (self.__buml_model.get_class_by_name(self.__name(node)) for node in ctx.ID())
+        if not ctx.inh_left.text.startswith("<"):
+            general, specific = specific, general
+        self.__buml_model.add_generalization(Generalization(general=general, specific=specific))
 
     def enterAssociation(self, ctx: PlantUMLParser.AssociationContext):
-        cl_left = self.__buml_model.get_class_by_name(ctx.ID(0).getText())
-        cl_right = self.__buml_model.get_class_by_name(ctx.ID(1).getText())
-        navigation = [True, True]
-        mult_left: Multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=1)
-        mult_right: Multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=1)
-        composition = [False, False]
+        left, right, name = (self.__name(node) for node in ctx.ID())
+        cl_left = self.__buml_model.get_class_by_name(left)
+        cl_right = self.__buml_model.get_class_by_name(right)
+        similar = next((type_.name for type_ in sorted(self.__buml_model.types, key=lambda type_: type_.name)
+                        if type_.name.lower() == name.lower()), None)
+        if similar:
+            self.warnings.append(f"the association '{name}' has the name of the type '{similar}', which may cause "
+                                 f"issues with some code generators (line {self.line})")
 
-        if ctx.ID(2) is None:
-            assoc_name = cl_left.name + "_" + cl_right.name
-            warnings.warn(
-                f"No name was provided for the association between '{cl_left.name}' and "
-                f"'{cl_right.name}'. A default name '{assoc_name}' will be auto-assigned.",
-                UserWarning
+        arrow = next(kind for kind in (ctx.bidirectional(), ctx.unidirectional(), ctx.aggregation(), ctx.composition())
+                     if kind).getText()
+        head_left, head_right = re.split("-+", arrow)
+        # Without an arrow head both ends are navigable.
+        directed = "<" in arrow or ">" in arrow
+
+        details_left, details_right = self.__source.ends[ctx.start.line]
+        # Two ends of the same class need two names.
+        default_left, default_right = (f"{left}_source", f"{right}_target") if left == right else (left, right)
+        ends = {
+            Property(name=details.role or self.__end_name(default, opposite, name), type=cl,
+                     multiplicity=self.get_cardinality(cardinality) if cardinality else Multiplicity(1, 1),
+                     visibility=self.VISIBILITY[details.visibility or "+"],
+                     is_composite=head == "*",
+                     is_navigable=not directed or head in ("<", ">"))
+            for cl, opposite, default, details, cardinality, head in (
+                (cl_left, cl_right, default_left, details_left, ctx.c_left, head_left),
+                (cl_right, cl_left, default_right, details_right, ctx.c_right, head_right),
             )
-        else:
-            assoc_name = ctx.ID(2).getText()
-            for type_ in self.__buml_model.types:
-                if type_.name.lower() == assoc_name.lower():
-                    warnings.warn(
-                        f"The association name '{assoc_name}' is identical or similar to "
-                        f"the class/enumeration/type '{type_.name}', which may cause issues "
-                        f"with some code generators.", UserWarning
-                    )
+        }
+        self.__buml_model.add_association(BinaryAssociation(name=name, ends=ends))
 
-        if ctx.unidirectional():
-            unidirectional_ctx = ctx.unidirectional()
-            navigation[0] = bool(unidirectional_ctx.nav_l)
-            navigation[1] = bool(unidirectional_ctx.nav_r)
-
-        if ctx.composition():
-            composition_ctx = ctx.composition()
-            composition[0] = bool(composition_ctx.comp_l)
-            composition[1] = bool(composition_ctx.comp_r)
-
-        if ctx.c_left:
-            mult_left = self.get_cardinality(ctx.c_left)
-        if ctx.c_right:
-            mult_right = self.get_cardinality(ctx.c_right)
-
-        left_name = ctx.ID(0).getText()
-        right_name = ctx.ID(1).getText()
-
-        if left_name == right_name:
-            # Avoid duplicate end names in self-associations
-            left_name = f"{left_name}_source"
-            right_name = f"{right_name}_target"
-
-        end_left: Property = Property(name=left_name,
-                                    type=cl_left,
-                                    multiplicity=mult_left,
-                                    is_composite=composition[0],
-                                    is_navigable=navigation[0])
-        end_right: Property = Property(name=right_name,
-                                    type=cl_right,
-                                    multiplicity=mult_right,
-                                    is_composite=composition[1],
-                                    is_navigable=navigation[1])
-        new_association:BinaryAssociation = BinaryAssociation(name=assoc_name,
-                                    ends={end_left, end_right})
-
-        self.__buml_model.add_association(new_association)
+    @staticmethod
+    def __end_name(default: str, opposite: Class, association: str) -> str:
+        """The name of an end without a role: ``default``, unless a class reaches another end of that name."""
+        reached = {end.name for cl in {opposite} | opposite.all_specializations() for end in cl.all_association_ends()}
+        return f"{default}_{association}" if default in reached else default
 
     def get_cardinality(self, ctx: PlantUMLParser.CardinalityContext):
         """
@@ -241,23 +233,9 @@ class BUMLGenerationListener(PlantUMLListener):
             Multiplicity: An B-UML Multiplicity object representing the minimum
             and maximum cardinality derived from the context.
         """
-        if ctx.cardinalityVal(0).INT():
-            min_cardinality = max_cardinality = int(ctx.cardinalityVal(0).INT().getText())
-        else:
-            min_cardinality = 0
-            max_cardinality = "*"
-
-        if ctx.cardinalityVal(1):
-            if ctx.cardinalityVal(1).INT():
-                max_cardinality = int(ctx.cardinalityVal(1).INT().getText())
-            else:
-                max_cardinality = "*"
-
-        multiplicity: Multiplicity = Multiplicity(min_multiplicity=min_cardinality,
-                                                  max_multiplicity=max_cardinality)
-        return multiplicity
+        low, high = (value.getText() for value in ctx.cardinalityVal())
+        return Multiplicity(int(low), "*" if high == "*" else int(high))
 
     def enterEnumLiteral(self, ctx: PlantUMLParser.EnumLiteralContext):
-        new_literal: EnumerationLiteral = EnumerationLiteral(name=ctx.ID().getText())
-        enum = self.__buml_model.get_type_by_name(ctx.parentCtx.ID().getText())
-        enum.add_literal(literal=new_literal)
+        enum = self.__buml_model.get_type_by_name(self.__name(ctx.parentCtx.ID()))
+        enum.add_literal(EnumerationLiteral(name=self.__name(ctx.ID())))

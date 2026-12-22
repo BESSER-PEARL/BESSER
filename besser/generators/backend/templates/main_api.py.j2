@@ -47,10 +47,18 @@ def _is_password_key(key) -> bool:
     return bool(words) and words[0] not in ("is", "has") and _PASSWORD_WORD.fullmatch(words[-1]) is not None
 
 
+{% if password_named %}
+def _is_record(key, item) -> bool:
+    """Whether the key names a class or an association end of the model, not a password: it holds records."""
+    return key in {{ password_named }} and (item is None or isinstance(item, (dict, list)))
+
+
+{% endif %}
 def _without_passwords(value):
     if isinstance(value, dict):
         return {key: _without_passwords(item) for key, item in value.items()
-                if isinstance(item, (bool, int, float)) or not _is_password_key(key)}
+                if isinstance(item, (bool, int, float)) or not _is_password_key(key)
+{%- if password_named %} or _is_record(key, item){% endif %}}
     if isinstance(value, list):
         return [_without_passwords(item) for item in value]
     return value

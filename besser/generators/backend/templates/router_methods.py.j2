@@ -62,7 +62,7 @@ router = APIRouter()
    methods - and the React generator addresses every method button as
    /<class>/{id}/methods/<name>/, so routing a body-less method class-level left
    every method button 404ing. #}
-{% set is_class_method = method_code | length > 0 and '(self' not in method_code and '(self,' not in method_code %}
+{% set is_class_method = method_code is class_level %}
 
 
 {% if "POST" in http_methods %}
@@ -122,10 +122,10 @@ async def {{ class.name | lower }}_{{ clean_name }}(
         # Execute the class method body
         {% set method_body = method_code | method_body %}
 
-        def _{{ clean_name }}_impl({{ 'database' if 'database' not in variables }}{% for param in method_params if param[0] is not python_keyword %}{{ ', ' if not loop.first or 'database' not in variables }}{{ param[0] }}{% endfor %}):
+        def _{{ clean_name }}_impl({{ 'database' if 'database' not in variables }}{% for param in method_params if param[0] is not reserved_word %}{{ ', ' if not loop.first or 'database' not in variables }}{{ param[0] }}{% endfor %}):
 {{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
-        result = _{{ clean_name }}_impl({{ 'database' if 'database' not in variables }}{% for param in method_params if param[0] is not python_keyword %}{{ ', ' if not loop.first or 'database' not in variables }}{{ param[6] }}{% endfor %})
+        result = _{{ clean_name }}_impl({{ 'database' if 'database' not in variables }}{% for param in method_params if param[0] is not reserved_word %}{{ ', ' if not loop.first or 'database' not in variables }}{{ param[6] }}{% endfor %})
 
         # Restore stdout
         sys.stdout = sys.__stdout__
@@ -241,10 +241,10 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
         {% set method_body = method_code | method_body %}
         {% set method_body_replaced = method_body.replace('self', '_' + class.name|lower + '_object') %}
 
-        async def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not python_keyword %}, {{ param[0] }}{% endfor %}):
+        async def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
 {{ method_body_replaced | indent(4, first=True) | indent(4, first=True) }}
 
-        result = await wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not python_keyword %}, {{ param[6] }}{% endfor %})
+        result = await wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
         # Commit DB
         database.commit()
         database.refresh(_{{ class.name | lower }}_object)

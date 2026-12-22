@@ -48,8 +48,8 @@ def _model_name(field: str) -> str:
 {# Handle enums first #}
 {% for enum in domain.get_enumerations()|sort(attribute='name') -%}{% trace enum, "enumeration" %}
 class {{ enum.name }}(Enum):
-{% for literal in sort_by_timestamp(enum.literals) %}
-    {{ literal.name | enum_member }}
+{% for literal in sort_by_timestamp(enum.literals) | locals_last %}
+    {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
 {% endfor %}
 
 {% endtrace %}{% endfor -%}

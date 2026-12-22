@@ -33,7 +33,6 @@ monolith, just relocated.
 """
 
 import ast
-import keyword
 import logging
 import os
 import re
@@ -49,7 +48,7 @@ from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.python_names import (
-    generated_names, parameter_variables, python_safe_model, register_table_names, router_modules,
+    generated_names, is_reserved_word, parameter_variables, python_safe_model, register_table_names, router_modules,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
@@ -60,6 +59,7 @@ from besser.generators.structural_utils import (
     PASSWORD_TRAILING_WORDS,
     PASSWORD_WORD_PATTERN,
     is_password_field,
+    is_password_name,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -124,6 +124,12 @@ def method_route_code(model: DomainModel, cls, method, nn_modules) -> str:
     else:
         code = ""
     return normalize_method_code(code, method.name)
+
+
+def is_class_level(code: str) -> bool:
+    """Whether a method runs on its class, not on one record: only when its code has no ``self`` parameter.
+    A method without code is an instance method."""
+    return bool(code) and re.search(r"\(\s*self", code) is None
 
 
 def method_body(code: str) -> str:
@@ -367,7 +373,8 @@ def generate_modular_api(
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
     env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
     env.filters['method_body'] = method_body
-    env.tests['python_keyword'] = keyword.iskeyword
+    env.tests['class_level'] = is_class_level
+    env.tests['reserved_word'] = is_reserved_word
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
 
     routers_dir = os.path.join(output_dir, "routers")
@@ -450,6 +457,9 @@ def generate_modular_api(
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
         # Answers carry the model's names: {mapped name: model name}.
+        password_named=sorted({name for name in (*(cls.name.lower() for cls in classes),
+                                                 *(end.name for association in given_model.associations
+                                                   for end in association.ends)) if is_password_name(name)}),
         model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
     )
     write("main_api.py", names.resolve(main_api_code))

@@ -33,7 +33,8 @@ from besser.generators.python_names import KEPT_NAMES, free_name
 _VARIABLES_NAMED_LIKE_A_BUILTIN = frozenset({"id"})
 
 _MARK = "\x04"
-_IDENTIFIER = re.compile(r"(?<!\w)[^\W\d]\w*")
+# Not the prefix of a string: r"...".
+_IDENTIFIER = re.compile(r"""(?<!\w)[^\W\d]\w*(?![\w"'])""")
 _MARKED = re.compile(rf"(?P<dot>\.)?{_MARK}(?P<name>\w+){_MARK}(?P<keyword>=(?!=))?")
 _PYTHON = re.compile(
     r"""(?P<import>^[ \t]*(?:from[ \t]+\S+[ \t]+)?import[ \t][^\n]*)
@@ -132,7 +133,9 @@ class _MarkTemplateNames(Extension):
                 before_expression = following is not None and following.type == "variable_begin"
                 token = Token(token.lineno, "data",
                               _marked(token.value, names, after_expression, before_expression))
-            after_expression = token.type == "variable_end"
+            # {{ class.name }}{% if backend %}Create{% endif %}
+            if token.type in ("data", "variable_end"):
+                after_expression = token.type == "variable_end"
             yield token
             token = following
 

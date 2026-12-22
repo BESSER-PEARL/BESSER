@@ -70,10 +70,10 @@ class Base(DeclarativeBase):
 {%- endfor %}
 
 {% if enumerations %}# Definitions of Enumerations{% endif %}
-{%- for enum in enumerations|sort(attribute='name') %}{% trace enum, "enumeration" %}
+{%- for enum in enumerations|sort(attribute='name')|locals_last %}{% trace enum, "enumeration" %}
 class {{ enum.name }}(enum.Enum):
-    {%- for literal in sort(enum.literals) %}
-    {{ literal.name | enum_member }}
+    {%- for literal in sort(enum.literals) | locals_last %}
+    {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
     {%- endfor %}
 {% endtrace %}{% endfor %}
 

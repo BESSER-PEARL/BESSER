@@ -41,9 +41,17 @@ _API_PARAMETERS = frozenset({"skip", "limit", "detailed", "params"})
 #: Variables of the generated ``/search/`` route, whose parameters are named after attributes.
 _SEARCH_VARIABLES = frozenset({"database", "query"})
 _SEARCHABLE_TYPES = frozenset({"str", "string", "int", "integer", "float", "bool", "boolean"})
+#: Primitive types the templates recognise by name, which would take an enumeration for one.
+_MATCHED_BY_NAME = _SEARCHABLE_TYPES | {"any"}
 
-#: Names ``sql_alchemy.py`` uses after it defined the model's enumerations, join tables and classes.
-_SQL_NAMES = frozenset({"relationship", "mapped_column", "create_engine", "getattr"})
+#: Names ``sql_alchemy.py`` uses after it defined the model's enumerations, join tables and classes, and
+#: ``super``, which Python only recognises under that name.
+_USED_NAMES = frozenset({
+    "super",
+    "relationship", "mapped_column", "create_engine", "getattr", "AbstractConcreteBase", "DATABASE_URL",
+    "dt_date", "dt_datetime", "dt_time", "dt_timedelta", "_CheckConstraint", "_UniqueConstraint",
+    "_configure_sqlite_engine", "_new_str_id", "_sa_and", "_sa_column", "_sa_event", "_uuid4",
+})
 #: Attributes the generated modules read from each other: ``book_router.router``, ``main_api:app``.
 _MODULE_ATTRIBUTES = frozenset({"router", "app", "engine"})
 #: What a template keeps under its own name although a class has it (see ``template_names.py``): arguments,
@@ -57,7 +65,7 @@ _KEY_TYPES = frozenset({"int", "str", "float"})
 _BUILTIN_TYPES = _KEY_TYPES | {"bool"}
 _PRIMITIVE_TYPES = _BUILTIN_TYPES | {"date", "datetime", "time", "timedelta"}
 #: Variables a join table gives way to.
-_TABLE_VARIABLES_TAKEN = (KEPT_NAMES | _SQL_NAMES | _BUILTIN_TYPES | {"object", "enum", "os"})
+_TABLE_VARIABLES_TAKEN = (KEPT_NAMES | _USED_NAMES | _BUILTIN_TYPES | {"object", "enum", "os"})
 _CREATE_SUFFIXES = ("Create", "Update", "LinkCreate")
 
 
@@ -71,6 +79,11 @@ def free_name(name: str, taken: Iterable[str]) -> str:
     while candidate in taken:
         candidate += "_"
     return candidate
+
+
+def is_reserved_word(name: str) -> bool:
+    """Whether Python cannot assign to ``name``."""
+    return keyword.iskeyword(name) or name == "__debug__"
 
 
 def attribute_type_names(model: DomainModel) -> set[str]:
@@ -145,13 +158,18 @@ def without_repeated_foreign_keys(model: DomainModel) -> DomainModel:
 
 def _foreign_key_attributes(model: DomainModel) -> list[tuple[Class, Property, str]]:
     """Each attribute named like a foreign-key column of its class, with that class and the association end."""
+    return [(cls, attribute, end) for cls, end in _foreign_keys(model) for attribute in cls.attributes
+            if attribute.name == f"{end}_id"]
+
+
+def _foreign_keys(model: DomainModel) -> list[tuple[Class, str]]:
+    """The class that holds each foreign key and the association end the column ``<end>_id`` is named after."""
     classes = {cls.name: cls for cls in model.get_classes()}
     linked = {cls.association.name: cls for cls in classes.values() if isinstance(cls, AssociationClass)}
-    ends = [(cls, end.name) for cls in linked.values() for end in cls.association.ends]
-    ends += [(classes[holder], end) for association, (holder, end) in get_foreign_keys(model).items()
+    keys = [(cls, end.name) for cls in linked.values() for end in cls.association.ends]
+    keys += [(classes[holder], end) for association, (holder, end) in get_foreign_keys(model).items()
              if association not in linked and holder in classes]
-    return [(cls, attribute, end) for cls, end in ends for attribute in cls.attributes
-            if attribute.name == f"{end}_id"]
+    return keys
 
 
 def _member_renames(model: DomainModel, api: bool) -> dict[str, str]:
@@ -167,6 +185,8 @@ def _member_renames(model: DomainModel, api: bool) -> dict[str, str]:
     unusable |= {name for cls in classes for name in _hiding_a_type(cls)}
     if api:
         unusable |= {attribute.name for attribute in attributes if _breaks_its_schema_or_route(attribute)}
+        # Their fields have a default too, and follow each other in the body of the schema.
+        unusable |= {end.name for end in ends} & (_SCHEMA_NAMES | _KEY_TYPES)
         # .insert().values(self=...) writes the row of a many-to-many association.
         unusable |= {end.name for end in ends if end.name == "self"
                      and all(other.multiplicity.max > 1 for other in end.owner.ends)}
@@ -184,7 +204,7 @@ def _member_renames(model: DomainModel, api: bool) -> dict[str, str]:
 
 
 def _is_unusable(name: str, api: bool) -> bool:
-    if keyword.iskeyword(name) or name.startswith("__"):
+    if is_reserved_word(name) or name.startswith("__"):
         return True
     return api and (name.startswith("_") or name in PYDANTIC_RESERVED_NAMES)
 
@@ -257,7 +277,7 @@ def router_modules(model: DomainModel) -> dict[str, str]:
     modules = {}
     for cls in classes:
         name = cls.name.lower()
-        if keyword.iskeyword(name) or name in taken:
+        if is_reserved_word(name) or name in taken:
             name = free_name(name, taken | lowered)
         taken.add(name)
         modules[cls.name] = name
@@ -287,7 +307,7 @@ def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
         lower = association.name.lower()
         table = free_name(lower, taken) if lower in taken else lower
         variable = table
-        if (keyword.iskeyword(variable) or variable.startswith("_") or variable in _TABLE_VARIABLES_TAKEN
+        if (is_reserved_word(variable) or variable.startswith("_") or variable in _TABLE_VARIABLES_TAKEN
                 or local.fullmatch(variable)):
             variable = free_name(variable.lstrip("_") or "table", taken | _TABLE_VARIABLES_TAKEN)
         names[association.name] = (variable, table)
@@ -308,7 +328,7 @@ def link_rows_names(model: DomainModel) -> dict[str, str]:
             members = {member.name for end in cls.association.ends for linked in (end.type, *end.type.all_parents())
                        for member in (*linked.attributes, *linked.association_ends())}
             name = f"{cls.name.lower()}s"
-            names[cls.name] = free_name(name, members) if keyword.iskeyword(name) or name in members else name
+            names[cls.name] = free_name(name, members) if is_reserved_word(name) or name in members else name
     return names
 
 
@@ -335,7 +355,7 @@ def parameter_variables(method: Method, types: Iterable[str]) -> dict[str, str]:
     """
     names = {parameter.name for parameter in method.parameters}
     taken = _METHOD_ROUTE_NAMES | set(types)
-    return {name: free_name(name, taken | names) if name in taken or keyword.iskeyword(name) else name
+    return {name: free_name(name, taken | names) if name in taken or is_reserved_word(name) else name
             for name in names}
 
 
@@ -382,18 +402,18 @@ def _unusable_type_names(model: DomainModel) -> list[str]:
                 problems.append(f"'{cls.name}{suffix}' is the name of the generated request schema of class "
                                 f"'{cls.name}'. Rename '{cls.name}{suffix}'.")
     # Both are defined in sql_alchemy.py; a router also uses each class beside its own parameters.
-    unusable = {"Enumeration": _SQL_NAMES, "Class": _SQL_NAMES | _MODULE_ATTRIBUTES | _API_PARAMETERS}
+    unusable = {"Enumeration": _USED_NAMES, "Class": _USED_NAMES | _MODULE_ATTRIBUTES | _API_PARAMETERS}
     for type_ in sorted(model.types, key=lambda type_: type_.name):
         name = type_.name
         kind = "Class" if isinstance(type_, Class) else "Enumeration"
         if not isinstance(type_, (Class, Enumeration)):
             continue
-        if keyword.iskeyword(name):
+        if is_reserved_word(name):
             reason = "is a Python keyword"
         elif name in unusable[kind]:
             reason = "is a name the generated backend uses itself"
-        elif name in _PRIMITIVE_TYPES & attribute_types:
-            reason = "is a primitive type of the model's attributes"
+        elif name in _PRIMITIVE_TYPES & attribute_types or (kind == "Enumeration" and name in _MATCHED_BY_NAME):
+            reason = "is the name of a primitive type"
         elif name.startswith("__"):
             reason = "starts with two underscores, which Python keeps private to a class"
         elif name == "id" and any(attribute.type is type_ for cls in model.get_classes() for attribute in cls.attributes):
@@ -401,7 +421,7 @@ def _unusable_type_names(model: DomainModel) -> list[str]:
         else:
             continue
         suggestion = name.strip("_").capitalize()
-        if suggestion in types or keyword.iskeyword(suggestion):
+        if suggestion in types or is_reserved_word(suggestion):
             suggestion += "Type"
         problems.append(f"{kind} '{name}' {reason}. Rename it, e.g. '{suggestion}'.")
     return problems
@@ -421,6 +441,9 @@ def _unusable_members(model: DomainModel) -> list[str]:
     problems = [f"Identifier '{attribute.name}' of class '{cls.name}' is also the foreign key of its association "
                 f"end '{end}'. Rename the identifier." for cls, attribute, end in _foreign_key_attributes(model)
                 if attribute.is_id]
+    problems += [f"Association end '{end}_id' of class '{cls.name}' is also the foreign key of its association end "
+                 f"'{end}'. Rename one of them." for cls, end in _foreign_keys(model)
+                 if any(other.name == f"{end}_id" for other in cls.association_ends())]
     for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
         by_lower: dict[str, str] = {}
         for name in sorted(attribute.name for attribute in cls.attributes):

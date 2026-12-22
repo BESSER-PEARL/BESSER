@@ -69,7 +69,7 @@ class _Caller:
 
     def failures(self) -> list[str]:
         for name, reason in self.samples.UNAVAILABLE.items():
-            if "is an association class" not in reason:
+            if "is an association class" not in reason and "is abstract" not in reason:
                 self.found.append(f"no sample of {name}: {reason}")
         self.records, refused = self.samples.seed(self.client)
         self.found += refused.values()

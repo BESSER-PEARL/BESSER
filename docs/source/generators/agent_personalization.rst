@@ -247,8 +247,9 @@ and asks it to return a valid configuration JSON. The output is parsed by
 ``extract_json_object`` (robust to light markdown wrapping) and validated by
 ``normalize_recommended_agent_config`` before being returned to the caller.
 
-The LLM backend requires an OpenAI API key. The model name is caller-selectable
-(``gpt-5.5``, ``gpt-5``, ``gpt-5-nano``).
+The LLM backend requires an OpenAI API key. The model name is caller-selectable:
+any OpenAI model with the caller's own key, ``gpt-6-luna`` (the default),
+``gpt-5-mini`` or ``gpt-5-nano`` on the server's.
 
 
 Variants
@@ -319,7 +320,9 @@ key. The key is looked up in this order:
 1. ``openai_api_key`` constructor argument on ``BAFGenerator``.
 2. ``openai_api_key`` / ``openaiApiKey`` / ``OPENAI_API_KEY`` / ``apiKey``
    inside the ``config`` dict (top-level or under ``system``).
-3. ``OPENAI_API_KEY`` environment variable.
+3. ``OPENAI_API_KEY`` environment variable. In the web editor backend this is the
+   server's key: the request then needs a GitHub session and is limited, see
+   :doc:`../web_editor_backend`.
 
 If no key is found and a pipeline stage needs one, ``configure_agent`` raises
 ``RuntimeError`` with the failing stage. The BAF generator then continues with

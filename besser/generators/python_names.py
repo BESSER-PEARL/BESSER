@@ -9,7 +9,7 @@ while the name is taken.
   reads them under the model's name (a Pydantic alias) and answers with it (``main_api.py``).
 - :func:`router_modules`, :func:`join_table_names`, :func:`link_rows_names`: modules, join tables and the
   lists of link records, whose names derive from a class or an association.
-- :func:`require_usable_names`: refuses the few names left, saying what to rename.
+- :func:`require_usable_model`: refuses the few names left, saying what to rename.
 
 What the templates themselves define or import (``Depends``, ``query``) gives way to the model's classes
 in ``template_names.py``.
@@ -69,8 +69,8 @@ _TABLE_VARIABLES_TAKEN = (KEPT_NAMES | _USED_NAMES | _BUILTIN_TYPES | {"object",
 _CREATE_SUFFIXES = ("Create", "Update", "LinkCreate")
 
 
-class UnusableNameError(ValueError):
-    """A model name the generated backend cannot use; the message says what to rename."""
+class UnusableModelError(ValueError):
+    """A valid model no backend that starts can be generated from; the message says what to change."""
 
 
 def free_name(name: str, taken: Iterable[str]) -> str:
@@ -105,7 +105,7 @@ def annotated_type_names(model: DomainModel) -> set[str]:
 def python_safe_model(model: DomainModel, api: bool = True) -> tuple[DomainModel, dict[str, str]]:
     """``model`` with every attribute and association end named so that generated Python can use it.
 
-    An attribute that repeats a foreign key is left out as well (``without_repeated_foreign_keys``).
+    What the model says twice is left out as well (``without_repetitions``).
 
     Args:
         model: The model; never modified.
@@ -117,7 +117,7 @@ def python_safe_model(model: DomainModel, api: bool = True) -> tuple[DomainModel
         ``{Python name: model name}`` for each renamed member and each key derived from a renamed end
         (``class__id``: ``class_id``).
     """
-    model = without_repeated_foreign_keys(model)
+    model = without_repetitions(model)
     renames = _member_renames(model, api)
     if not renames:
         return model, {}
@@ -137,29 +137,38 @@ def python_safe_model(model: DomainModel, api: bool = True) -> tuple[DomainModel
     return safe, model_names
 
 
-def without_repeated_foreign_keys(model: DomainModel) -> DomainModel:
-    """``model`` without the attributes that repeat a foreign key, such as ``owner_id`` beside an end ``owner``.
+def without_repetitions(model: DomainModel) -> DomainModel:
+    """``model`` without what another element of it already says. Returns ``model`` itself when there is none.
 
-    The association already gives the class that column, and the API answers it under that name. An
-    identifier is not left out: ``require_usable_names`` refuses it. Returns ``model`` itself when there is none.
+    - An attribute that repeats a foreign key, such as ``owner_id`` beside an end ``owner``: the association
+      gives the class that column, and the API answers it under that name. An identifier is not left out:
+      ``require_usable_model`` refuses it.
+    - A generalization to an ancestor of another parent, which Python cannot order in the bases of a class.
     """
-    repeated = {(cls.name, attribute.name) for cls, attribute, _ in _foreign_key_attributes(model)
-                if not attribute.is_id}
-    if not repeated:
+    attributes = {(cls.name, attribute.name) for cls, attribute, _ in _foreign_key_attributes(model)
+                  if not attribute.is_id}
+    generalizations = {(link.general.name, link.specific.name) for link in model.generalizations
+                       if any(link.general in parent.all_parents() for parent in link.specific.parents())}
+    if not attributes and not generalizations:
         return model
-    for owner, name in sorted(repeated):
+    for owner, name in sorted(attributes):
         logger.warning("Attribute '%s.%s' is left out: the association end '%s' gives the class that column.",
                        owner, name, name.removesuffix("_id"))
     reduced = copy.deepcopy(model)
     for cls in reduced.get_classes():
-        cls.attributes = {attribute for attribute in cls.attributes if (cls.name, attribute.name) not in repeated}
+        cls.attributes = {attribute for attribute in cls.attributes if (cls.name, attribute.name) not in attributes}
+    for link in [link for link in reduced.generalizations
+                 if (link.general.name, link.specific.name) in generalizations]:
+        reduced.remove_generalization(link)
     return reduced
 
 
 def _foreign_key_attributes(model: DomainModel) -> list[tuple[Class, Property, str]]:
-    """Each attribute named like a foreign-key column of its class, with that class and the association end."""
-    return [(cls, attribute, end) for cls, end in _foreign_keys(model) for attribute in cls.attributes
-            if attribute.name == f"{end}_id"]
+    """Each attribute named like a foreign-key column its class has or inherits, with that class and the
+    association end."""
+    return [(cls, attribute, end) for holder, end in _foreign_keys(model)
+            for cls in (holder, *sorted(holder.all_specializations(), key=lambda cls: cls.name))
+            for attribute in cls.attributes if attribute.name == f"{end}_id"]
 
 
 def _foreign_keys(model: DomainModel) -> list[tuple[Class, str]]:
@@ -359,6 +368,13 @@ def parameter_variables(method: Method, types: Iterable[str]) -> dict[str, str]:
             for name in names}
 
 
+def discriminator_name(cls: Class) -> str:
+    """The column that names the subclass of each record of ``cls``, an abstract class without a table:
+    ``type``, unless an attribute of ``cls`` or of a subclass has that name."""
+    names = {attribute.name.lower() for owner in (cls, *cls.all_specializations()) for attribute in owner.attributes}
+    return free_name("type", names) if "type" in names else "type"
+
+
 def generated_names(model: DomainModel) -> set[str]:
     """The names a router gets from the model: what it imports from ``sql_alchemy.py`` and
     ``pydantic_classes.py``, and its route functions that can be called like something the templates use
@@ -375,15 +391,16 @@ def generated_names(model: DomainModel) -> set[str]:
 # ── names refused ──────────────────────────────────────────────────────────
 
 
-def require_usable_names(model: DomainModel) -> None:
-    """Refuse to generate a backend from ``model`` while it holds a name no generated code can work around.
+def require_usable_model(model: DomainModel) -> None:
+    """Refuse to generate a backend from ``model`` while it holds something no generated code can work around.
 
     Raises:
-        UnusableNameError: With every such name and what to rename, one per line.
+        UnusableModelError: With every such element and what to rename or change, one per line.
     """
-    problems = [*_unusable_type_names(model), *_unusable_literals(model), *_unusable_members(model)]
+    problems = dict.fromkeys([*_unusable_type_names(model), *_unusable_literals(model), *_unusable_members(model),
+                              *_unusable_inheritance(model)])
     if problems:
-        raise UnusableNameError("Cannot generate a backend that starts from this model:\n" + "\n".join(problems))
+        raise UnusableModelError("Cannot generate a backend that starts from this model:\n" + "\n".join(problems))
 
 
 def _unusable_type_names(model: DomainModel) -> list[str]:
@@ -444,9 +461,16 @@ def _unusable_members(model: DomainModel) -> list[str]:
     problems += [f"Association end '{end}_id' of class '{cls.name}' is also the foreign key of its association end "
                  f"'{end}'. Rename one of them." for cls, end in _foreign_keys(model)
                  if any(other.name == f"{end}_id" for other in cls.association_ends())]
+    problems += [f"Attribute '{end}_id' of class '{ancestor.name}' is also the foreign key of association end '{end}' "
+                 f"of its subclass '{cls.name}'. Rename the attribute." for cls, end in _foreign_keys(model)
+                 for ancestor in sorted(cls.all_parents(), key=lambda ancestor: ancestor.name)
+                 if any(attribute.name == f"{end}_id" for attribute in ancestor.attributes)]
+    tableless = _tableless_classes(model)
     for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
         by_lower: dict[str, str] = {}
-        for name in sorted(attribute.name for attribute in cls.attributes):
+        # The table of a class also has the columns of a parent without one.
+        owners = [cls, *(parent for parent in cls.parents() if parent.name in tableless)]
+        for name in sorted(attribute.name for owner in owners for attribute in owner.attributes):
             other = by_lower.setdefault(name.lower(), name)
             if other != name:
                 problems.append(f"Attributes '{other}' and '{name}' of class '{cls.name}' differ only in case, and "
@@ -461,3 +485,37 @@ def _unusable_members(model: DomainModel) -> list[str]:
                 problems.append(f"Association end 'id' of association '{association.name}' takes the name of the "
                                 f"primary key of class '{holder.name}'. Rename it, e.g. '{end.type.name.lower()}'.")
     return problems
+
+
+def _unusable_inheritance(model: DomainModel) -> list[str]:
+    """Classes whose table cannot extend that of their parents."""
+    model = without_repetitions(model)
+    tableless = _tableless_classes(model)
+    problems = []
+    for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
+        parents = sorted(parent.name for parent in cls.parents())
+        with_table = [name for name in parents if name not in tableless]
+        if len(with_table) > 1 or len(parents) - len(with_table) > 1:
+            problems.append(f"Class '{cls.name}' specializes {' and '.join(repr(name) for name in parents)}, and its "
+                            "table can only extend one of them. Keep one generalization and make the others "
+                            "associations.")
+        links = sorted(parent.name for parent in cls.parents() if isinstance(parent, AssociationClass))
+        if links:
+            problems.append(f"Class '{cls.name}' specializes the association class '{links[0]}', whose records belong "
+                            "to the two objects they link. Remove that generalization.")
+        if any(cls.specializations()) and cls.name not in tableless:
+            problems += [f"Attribute 'type_spec' of class '{owner.name}' takes the name of the column that tells the "
+                         f"subclasses of '{cls.name}' apart. Rename it, e.g. 'kind'."
+                         for owner in sorted((cls, *cls.all_specializations()), key=lambda owner: owner.name)
+                         if any(attribute.name.lower() == "type_spec" for attribute in owner.attributes)]
+        if with_table and any(attribute.name == "id" for attribute in cls.attributes):
+            problems.append(f"Attribute 'id' of class '{cls.name}' takes the name of the key the class inherits from "
+                            f"'{with_table[0]}'. Rename it, e.g. '{cls.name.lower()}_code', or delete it.")
+    return problems
+
+
+def _tableless_classes(model: DomainModel) -> set[str]:
+    # Imported here: that module imports this one.
+    from besser.generators.sql_alchemy.sql_alchemy_generator import SQLAlchemyGenerator
+
+    return set(SQLAlchemyGenerator(model).get_concrete_table_inheritance())

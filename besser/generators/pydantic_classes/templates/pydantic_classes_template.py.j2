@@ -50,6 +50,8 @@ def _model_name(field: str) -> str:
 class {{ enum.name }}(Enum):
 {% for literal in sort_by_timestamp(enum.literals) | locals_last %}
     {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
+{% else %}
+    pass
 {% endfor %}
 
 {% endtrace %}{% endfor -%}

@@ -74,6 +74,8 @@ class Base(DeclarativeBase):
 class {{ enum.name }}(enum.Enum):
     {%- for literal in sort(enum.literals) | locals_last %}
     {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
+    {%- else %}
+    pass
     {%- endfor %}
 {% endtrace %}{% endfor %}
 
@@ -122,6 +124,9 @@ class {{ class.name }}(
     __abstract__ = True
     {%- elif class.name in concrete_parents -%}
     strict_attrs = True
+    {%- if class | discriminator_name != "type" %}
+    _concrete_discriminator_name = "{{ class | discriminator_name }}"
+    {%- endif %}
     {%- else -%}
     __tablename__ = "{{class.name.lower()}}"
     {%- if check_constraints.get(class.name) or composite_keys.get(class.name) %}
@@ -191,16 +196,20 @@ class {{ class.name }}(
     {%- endfor %}
 
     {#- Polymorphic configuration #}
+    {#- An association between the class and an ancestor is a second foreign key between their tables. #}
+    {%- set inherit_condition %}{% for parent in class.parents() if class.name in linked_to_ancestor and parent.name not in concrete_parents %}
+
+        "inherit_condition": id == {{ parent.name }}.{{ ids.get(parent.name, 'id') | orm }},{% endfor %}{% endset %}
     {%- if (class.specializations()|length > 0
        and class.name not in concrete_parents) %}
     type_spec: Mapped_[str] = mapped_column(String_(50))
     __mapper_args__ = {
         "polymorphic_identity": "{{ class.name.lower() }}",
-        "polymorphic_on": "type_spec",
+        "polymorphic_on": "type_spec",{{ inherit_condition }}
     }
     {%- elif (class.parents() | rejectattr("name", "in", concrete_parents) | list | length > 0) %}
     __mapper_args__ = {
-        "polymorphic_identity": "{{ class.name.lower() }}",
+        "polymorphic_identity": "{{ class.name.lower() }}",{{ inherit_condition }}
     }
     {%- elif class.parents() | selectattr("name", "in", concrete_parents) | list | length > 0 %}
     __mapper_args__ = {

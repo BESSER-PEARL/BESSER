@@ -22,7 +22,7 @@ from besser.BUML.metamodel.structural import (
     MethodImplementationType, Multiplicity, Parameter, Property, StringType, TimeDeltaType, TimeType,
 )
 from besser.generators.backend import BackendGenerator
-from besser.generators.python_names import UnusableNameError, require_usable_names
+from besser.generators.python_names import UnusableModelError, require_usable_model
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from tests.generators.backend.generated_app import booted, route_failures
 
@@ -143,7 +143,7 @@ POSITIONS = {position.__name__.strip("_"): position for position in (
 
 def _refusal(model):
     try:
-        require_usable_names(model)
+        require_usable_model(model)
         SQLAlchemyGenerator(model).validate_model()
     except ValueError as error:
         return str(error)
@@ -272,6 +272,63 @@ def test_attribute_that_repeats_a_foreign_key(tmp_path, caplog):
     assert "owner_id" in {attribute.name for attribute in book.attributes}
 
 
+def _family(general="Item", specific="Book", abstract=False, general_has=(), specific_has=(), associations=()):
+    """A class and its subclass; ``associations`` get both."""
+    parent = Class(general, is_abstract=abstract, attributes={text("title"), *general_has})
+    child = Class(specific, attributes={text("subtitle"), *specific_has})
+    return DomainModel("M", types={parent, child}, generalizations={Generalization(parent, child)},
+                       associations={build(parent, child) for build in associations})
+
+
+def _descendants(edges):
+    """Classes with the generalizations ``edges``, each written "general specific"."""
+    classes = {name: Class(name, attributes={text(f"t{name.lower()}")}) for edge in edges for name in edge.split()}
+    return DomainModel("M", types=set(classes.values()), generalizations={
+        Generalization(*(classes[name] for name in edge.split())) for edge in edges})
+
+
+def _contains(general, specific, parent=OPTIONAL, children=MANY):
+    """The composite pattern: a folder contains items and is one."""
+    return BinaryAssociation("contains", {Property("parent", specific, multiplicity=parent),
+                                          Property("children", general, multiplicity=children)})
+
+
+def _knows(first, second):
+    person = Class("Person", attributes={text("name")})
+    return DomainModel("M", types={person}, associations={BinaryAssociation("knows", {
+        Property("knower", person, multiplicity=first), Property("known", person, multiplicity=second)})})
+
+
+@pytest.mark.parametrize("model", [
+    DomainModel("M", types={Enumeration("Status", set()), Class("Book", attributes={text("title")})}),
+    DomainModel("M", types={Class("Book", attributes={text("ID"), text("title")})}),
+    _family(specific_has=[text("ID")]),
+    _family(abstract=True, specific_has=[text("type")]),
+    _family(abstract=True, general_has=[text("Type")], specific_has=[text("type_")]),
+    _descendants(["A B", "B C", "A C"]),
+    _family(associations=[_contains]),
+    _family(associations=[_contains], abstract=True),
+    _family(associations=[lambda item, folder: _contains(item, folder, MANY, MANY)]),
+    _family(associations=[lambda item, folder: _contains(item, folder, MANY, OPTIONAL)]),
+    _family(associations=[lambda item, folder: _contains(item, folder, OPTIONAL, OPTIONAL)]),
+    _knows(MANY, MANY), _knows(OPTIONAL, MANY), _knows(OPTIONAL, OPTIONAL),
+], ids=["empty enumeration", "ID", "ID of a subclass", "type below an abstract class", "Type of an abstract class",
+        "repeated generalization", "composite", "abstract composite", "composite many-to-many",
+        "subclass refers to its parent", "composite one-to-one", "self many-to-many", "self one-to-many",
+        "self one-to-one"])
+def test_ordinary_shapes(model, tmp_path):
+    assert failures(model, tmp_path) == []
+
+
+def test_a_folder_contains_items_and_is_one(tmp_path):
+    folder = generated(_family("Item", "Folder", associations=[_contains]), tmp_path)
+    with booted(folder) as (client, _):
+        ids = [client.post("/folder/", json={"title": title, "subtitle": "s", **links}).json()["folder"]["id"]
+               for title, links in (("root", {}), ("inner", {"parent": 1}), ("outer", {"children": [1]}))]
+        parents = {record["id"]: record["parent_id"] for record in client.get("/folder/").json()}
+        assert ids == [1, 2, 3] and parents == {1: 3, 2: 1, 3: None}
+
+
 # ── refusals ───────────────────────────────────────────────────────────────
 
 
@@ -293,9 +350,14 @@ def _two_ends(first_name, second_name):
     (_literals(["mro"]), "Literal 'mro' of enumeration 'Zkind'.*Rename it"),
     (_two_ends("owner", "id"), "Association end 'id'.*Rename it"),
     (_two_ends("owner", "owner_id"), "Association end 'owner_id'.*Rename one of them"),
+    (_descendants(["A B", "A C", "B D", "C D"]), "Class 'D' specializes 'B' and 'C'.*Keep one generalization"),
+    (_family(specific_has=[text("id")]), "Attribute 'id' of class 'Book'.*Rename it"),
+    (_family(specific_has=[text("type_spec")]), "Attribute 'type_spec' of class 'Book'.*Rename it"),
+    (_family(abstract=True, general_has=[text("Name")], specific_has=[text("name")]),
+     "Attributes 'Name' and 'name' of class 'Book' differ only in case"),
 ], ids=["case-only classes", "schema name", "keyword class", "case-only attributes", "literal", "end id",
-        "end and foreign key"])
+        "end and foreign key", "two parents", "id of a subclass", "type_spec", "case-only inherited attributes"])
 def test_refused_before_anything_is_written(model, message, tmp_path):
-    with pytest.raises(UnusableNameError, match=message):
+    with pytest.raises(UnusableModelError, match=message):
         BackendGenerator(model, output_dir=str(tmp_path / "out")).generate()
     assert not (tmp_path / "out").exists()

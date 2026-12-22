@@ -22,7 +22,7 @@ from typing import Dict, List, Optional
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.generators.backend.api_generator import clean_method_name, get_pk_names, is_class_level, method_route_code
 from besser.generators.backend.nn_methods import collect_nn_modules
-from besser.generators.python_names import python_safe_model
+from besser.generators.python_names import discriminator_name, python_safe_model
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -211,7 +211,8 @@ class _ContractBuilder:
                 fields.setdefault(column["name"], column)
         if cls.name in self.concrete_parents:
             # The discriminator of the polymorphic union mapped for an abstract root without a table.
-            fields.setdefault("type", _field("type", "str", nullable=True))
+            name = discriminator_name(cls)
+            fields.setdefault(name, _field(name, "str", nullable=True))
         return list(fields.values())
 
     # -- request bodies (the <Class>Create schema) ----------------------------------------------

@@ -7,7 +7,9 @@ from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
-from besser.generators.python_names import python_safe_model, register_table_names
+from besser.generators.python_names import (
+    discriminator_name, free_name, python_safe_model, register_table_names,
+)
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 from besser.generators.structural_utils import (
@@ -90,6 +92,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
     KEY_STRING_TYPE = "String_(255)"
 
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
+    # Databases that tell the quoted column "ID" from id.
+    CASE_SENSITIVE_DBMS = {"postgresql", "oracle"}
     
     # Reserved names that conflict with template imports and definitions.
     # These names cannot be used for classes or enumerations. An attribute with one
@@ -217,6 +221,30 @@ class SQLAlchemyGenerator(GeneratorInterface):
             if class_.is_abstract and not class_.parents() and not class_.association_ends():
                 concrete_parents.append(class_.name)
         return concrete_parents
+
+    def get_columns_beside_the_key(self, dbms: str) -> dict[str, str]:
+        """The column of each attribute that differs only in case from the generated key ``id`` of its table
+        (``ID``: ``ID_``), for a database that does not tell the two columns apart."""
+        if dbms in self.CASE_SENSITIVE_DBMS:
+            return {}
+        names = {attribute.name for cls in self.model.get_classes() for attribute in cls.attributes}
+        keys, tableless = self.get_ids(), self.get_concrete_table_inheritance()
+        return {attribute.name: free_name(attribute.name, names)
+                for cls in self.model.get_classes() for attribute in cls.attributes
+                if attribute.name != "id" and attribute.name.lower() == "id"
+                and (cls.name not in keys or any(parent.name not in tableless for parent in cls.parents()))}
+
+    def get_classes_linked_to_an_ancestor(self) -> set[str]:
+        """Classes with a foreign key to or from the table of an ancestor (a folder that contains items and is
+        one): SQLAlchemy must be told which of the two foreign keys is the inheritance."""
+        classes = {cls.name: cls for cls in self.model.get_classes()}
+        linked = set()
+        for association in self.model.associations:
+            if association.name in get_foreign_keys(self.model) and len(association.ends) == 2:
+                first, second = (end.type for end in association.ends)
+                linked |= {cls.name for cls, other in ((first, second), (second, first))
+                           if cls.name in classes and other in cls.all_parents()}
+        return linked
 
     @staticmethod
     def get_external_id_keys(classes: list, concrete_parents: list, fkeys: dict, ids: dict) -> tuple[dict, dict]:
@@ -360,8 +388,10 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
     def _render(self, dbms: str, check_constraints: dict, methods: bool, model_names: dict[str, str]) -> None:
         """Write ``sql_alchemy.py``; ``model_names`` has the column of each member mapped under another name."""
+        beside_key = self.get_columns_beside_the_key(dbms)
+
         def column(name: str) -> str:
-            return model_names.get(name, name)
+            return beside_key.get(name) or model_names.get(name, name)
 
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
@@ -383,6 +413,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         # The mapped attribute name of a model attribute (see orm_attribute_names)
         env.filters['orm'] = lambda name: orm_names.get(name, name)
         env.filters['column'] = column
+        env.filters['discriminator_name'] = discriminator_name
         register_table_names(env, self.model)
         # default_value reaches the metamodel unvalidated from request JSON and
         # used to be interpolated raw into the generated module — which
@@ -404,6 +435,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             deferred_fks=get_deferred_fk_associations(self.model),
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
+            linked_to_ancestor=self.get_classes_linked_to_an_ancestor(),
             check_constraints=check_constraints,
             methods=methods,
             external_id_keys=external_id_keys,

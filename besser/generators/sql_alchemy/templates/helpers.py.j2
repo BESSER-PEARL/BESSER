@@ -130,9 +130,10 @@ _UniqueConstraint({% for member in columns %}"{{ member | column }}", {% endfor 
 {#- A self-association (both ends typed by this class) needs remote_side on the
     end whose FK column is local (its many-to-one side), or SQLAlchemy reads both
     ends as one-to-many and refuses to map. In a 1:1 the other end stays without
-    it: it is the reverse, one-to-one side of the same FK. #}
+    it: it is the reverse, one-to-one side of the same FK. An association with an
+    ancestor is one too: the record of the class has a row in both tables. #}
     {%- set owns_fk = fk_needed and fkeys[end.owner.name][1] == end.name %}
-    {%- set is_self = end.type.name == other_end.type.name and owns_fk %}
+    {%- set is_self = owns_fk and (end.type.name == other_end.type.name or end.type in class.all_parents()) %}
 {{class.name}}.{{end.name}}: Mapped_["{{end.type.name}}"] = relationship("{{end.type.name}}"{{ back }}, uselist=False{% if fk_needed %}, foreign_keys=[{{ fk_expr }}]{% endif %}{% if is_self %}, remote_side=[{{ end.type.name }}.{{ ids.get(end.type.name, 'id') | orm }}]{% endif %}{% if is_deferred %}, post_update=True{% endif %}{{ cascade }})
     {%- endif -%}
 {%- endmacro %}

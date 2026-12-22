@@ -259,6 +259,8 @@ def _execute(path: Path, source: str | None = None) -> dict[str, Any]:
     try:
         with stdout_to_stderr():
             if source is None:
+                # What an earlier load of the path in this process left: inspect would read a function there.
+                linecache.cache.pop(str(path), None)
                 return runpy.run_path(str(path), run_name=MODEL_RUN_NAME)
             namespace: dict[str, Any] = {"__name__": MODEL_RUN_NAME}
             # A model that passes a function (Body(callable=...)) has its source read with inspect,

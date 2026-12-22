@@ -7,7 +7,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, DomainModel
-from besser.cli.agent_text import agent_lines, describe_agent
+from besser.cli.agent_text import agent_lines, describe_agent, describe_state_machine, state_lines
 from besser.cli.loading import LoadedModel
 from besser.utilities import sort_by_timestamp
 from besser.utilities.utils import display_order_key
@@ -232,6 +232,8 @@ def describe_model(loaded: LoadedModel, current: bool = False) -> dict[str, Any]
         entry["screens"] = _gui_screens(loaded.model)
     if loaded.kind == "agent":
         entry["agent"] = describe_agent(loaded.model)
+    if loaded.kind == "state_machine":
+        entry["state_machine"] = describe_state_machine(loaded.model)
     return entry
 
 
@@ -314,13 +316,15 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
                 for screen in entry["screens"]))
         return lines
     for collection, names in entry.get("elements", {}).items():
-        if collection in entry or "agent" in entry:
+        if collection in entry or "agent" in entry or "state_machine" in entry:
             continue  # a line each, below
         lines.append(f"    {collection.replace('_', ' ')}: {', '.join(names)}")
     for screen in entry.get("screens", []):
         lines.append(f"    {screen_text(screen)}")
     if "agent" in entry:
         lines += [f"    {line}" for line in agent_lines(entry["agent"], full)]
+    if "state_machine" in entry:
+        lines += [f"    {line}" for line in state_lines(entry["state_machine"])]
     for cls in entry.get("classes", []):
         header = f"{'abstract ' if cls['is_abstract'] else ''}class {cls['name']}"
         if cls["parents"]:

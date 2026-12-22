@@ -392,6 +392,15 @@ class State(NamedElement):
         """
         self.fallback_body = body
 
+    def go_to(self, dest: 'State') -> None:
+        """Create an automatic transition on this state: the machine takes it without waiting for an event or a
+        condition, so it cannot be combined with other transitions.
+
+        Args:
+            dest (State): the destination state
+        """
+        TransitionBuilder(source=self).go_to(dest)
+
     def when_event(self, event: Event) -> TransitionBuilder:
         return TransitionBuilder(source=self, event=event)
 

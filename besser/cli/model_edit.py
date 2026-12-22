@@ -151,6 +151,11 @@ def _q(text: str) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
+def _is_text(statement: ast.stmt) -> bool:
+    """Whether ``statement`` is a docstring."""
+    return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+
+
 def _snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
 
@@ -473,7 +478,7 @@ def multiplicity_text(low: int, high: int) -> str:
 class ModelEditor:
     """One operation on the domain model of a ``.py`` model file's text."""
 
-    # The kind of model edited; ``besser.cli.agent_edit`` edits an agent.
+    # The kind of model edited; ``besser.cli.state_machine_edit`` and ``agent_edit`` edit the others.
     kind = "domain"
 
     def __init__(self, path: Path, text: str, use: Sequence[str] = (), required: bool = True):
@@ -822,13 +827,16 @@ class ModelEditor:
                     and not any(alias.name == "*" for alias in statement.names):
                 self._add_imported(statement, names)
                 return
-        imports = [statement for statement in self.src.tree.body if isinstance(statement, (ast.Import, ast.ImportFrom))]
+        # At the head of the file: an import further down may come after the code that needs it.
+        imports = [statement for statement in itertools.takewhile(
+            lambda s: isinstance(s, (ast.Import, ast.ImportFrom)) or _is_text(s), self.src.tree.body)
+            if not _is_text(statement)]
         line = f"from {module} import {', '.join(names)}\n"
         if imports:
             self.src.insert_after(imports[-1], line)
         elif self.src.tree.body:
             first = self.src.tree.body[0]
-            if isinstance(first, ast.Expr) and isinstance(getattr(first, "value", None), ast.Constant):
+            if _is_text(first):
                 self.src.insert_after(first, "\n" + line)
             else:
                 self.src.insert_before(first, line, separate=False)
@@ -972,7 +980,7 @@ def pick_model(loaded: LoadedModels, use: Sequence[str], kind: str = "domain") -
         models = named
     if len(models) == 1:
         return models[0]
-    noun = f"{kind} model" if kind == "domain" else kind
+    noun = f"{kind} model" if kind == "domain" else kind.replace("_", " ")
     if not models:
         held = ", ".join(dict.fromkeys(model.kind for model in loaded.models if model.kind != kind))
         raise EditError(f"{loaded.path} has no {noun}{' named ' + ', '.join(use) if use else ''}"

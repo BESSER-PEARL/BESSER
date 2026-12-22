@@ -152,6 +152,15 @@ a conversational agent (besser new agent.py --kind agent, or add-agent to a file
   besser model add-tool --code "$(cat find_book.py)"             (a function reasoning states call)
   besser model add-reasoning-state helper --prompt "Help the user find a book."
   besser model rename hours opening             (also remove; state.x or intent.x when two share a name)
+
+a state machine (besser new machine.py --kind state_machine, or add-state-machine to a file without one):
+  besser model add-state refunded --final
+  besser model add-transition cancelled refunded --event refund_sent       (an event of the file, or a new one)
+  besser model add-transition paid cancelled --event order_cancelled --condition refund_allowed
+  besser model add-transition checked paid --condition "def in_time(session, params): ..."
+  besser model add-transition draft created     (no trigger: at once)
+  besser model set-body paid --code "def send_invoice(session): ..."       (--fallback: when something fails)
+  besser model rename parcel_sent shipped_out   (also remove; state.x or event.x when two share a name)
 """
 
 # The arguments of add-reply and set-reply.
@@ -175,7 +184,8 @@ _REPLY_ARGUMENTS: list[tuple[tuple[str, ...], dict]] = [
 
 # What rename and remove take.
 _MODEL_PATH_HELP = ("Class, Enumeration, association, association.end, constraint, Class.member or Enumeration.LITERAL; "
-                    "of an agent: a state, intent, LLM, tool, skill, workspace or RAG")
+                    "of an agent: a state, intent, LLM, tool, skill, workspace or RAG; of a state machine: a state or "
+                    "event")
 
 # Operation -> its arguments, named as the function of besser.cli.model_edit or agent_edit takes them.
 _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
@@ -341,8 +351,11 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     ],
     "add-state": [
         (("name",), {"help": "the state"}),
-        (("--reply",), {"metavar": "TEXT", "help": "what it says (other kinds of reply: add-reply)"}),
-        (("--session-vars",), {"action": "store_true", "help": "fill {name} in the text from the user's session"}),
+        (("--code",), {"help": "a Python function it runs: def name(session): ..."}),
+        (("--reply",), {"metavar": "TEXT", "help": "agent only: what it says (other kinds of reply: add-reply)"}),
+        (("--session-vars",), {"action": "store_true",
+                               "help": "agent only: fill {name} in the text from the user's session"}),
+        (("--final",), {"action": "store_true", "help": "state machine only: the machine ends in it"}),
     ],
     "add-reasoning-state": [
         (("name",), {"help": "the state"}),
@@ -351,7 +364,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--max-steps",), {"metavar": "N", "type": int, "help": "LLM turns for one message, at most (default: 8)"}),
     ],
     "set-initial": [
-        (("state_name",), {"metavar": "STATE", "help": "the state a conversation starts in"}),
+        (("state_name",), {"metavar": "STATE", "help": "the state a conversation, or a run of the machine, "
+                                                                "starts in"}),
     ],
     "add-reply": _REPLY_ARGUMENTS,
     "set-reply": _REPLY_ARGUMENTS,
@@ -362,20 +376,40 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "add-transition": [
         (("source",), {"metavar": "FROM", "help": "the state it leaves"}),
         (("dest",), {"metavar": "TO", "help": "the state it goes to"}),
-        (("--intent",), {"metavar": "INTENT", "help": "when the user's message has this intent"}),
-        (("--no-match",), {"action": "store_true", "help": "when it has none of the intents the state expects"}),
-        (("--when",), {"metavar": "CONDITION", "help": "when a session variable compares: 'age >= 18' (== != > >= < <=)"}),
-        (("--on-file",), {"nargs": "*", "metavar": "TYPE", "help": "when the user sends a file (of one of these types)"}),
-        (("--condition",), {"metavar": "CODE", "help": "when this Python function answers true: def name(session): ..."}),
+        (("--event",), {"metavar": "EVENT", "help": "state machine only: on this event, created if the file has none "
+                                                    "of the name; with --condition, only if it holds"}),
+        (("--intent",), {"metavar": "INTENT", "help": "agent only: when the user's message has this intent"}),
+        (("--no-match",), {"action": "store_true",
+                           "help": "agent only: when it has none of the intents the state expects"}),
+        (("--when",), {"metavar": "CONDITION", "help": "agent only: when a session variable compares: 'age >= 18' (== != "
+                                                       "> >= < <=)"}),
+        (("--on-file",), {"nargs": "*", "metavar": "TYPE",
+                          "help": "agent only: when the user sends a file (of one of these types)"}),
+        (("--condition",), {"metavar": "CODE", "help": "when this Python function answers true: def name(session): ... "
+                                                       "(of a state machine: def name(session, params): ...), or the "
+                                                       "name of a condition of the file"}),
     ],
     "remove-transition": [
         (("source",), {"metavar": "FROM", "help": "the state it leaves"}),
         (("dest",), {"metavar": "TO", "help": "the state it goes to"}),
-        (("--intent",), {"metavar": "INTENT", "help": "the one on this intent, when several go there"}),
-        (("--no-match",), {"action": "store_true", "help": "the one when no intent matches"}),
-        (("--when",), {"metavar": "CONDITION", "help": "the one on this comparison"}),
-        (("--on-file",), {"nargs": "*", "metavar": "TYPE", "help": "the one on a file (of these types)"}),
+        (("--event",), {"metavar": "EVENT", "help": "state machine only: the one on this event, when several go there"}),
+        (("--intent",), {"metavar": "INTENT", "help": "agent only: the one on this intent, when several go there"}),
+        (("--no-match",), {"action": "store_true", "help": "agent only: the one when no intent matches"}),
+        (("--when",), {"metavar": "CONDITION", "help": "agent only: the one on this comparison"}),
+        (("--on-file",), {"nargs": "*", "metavar": "TYPE", "help": "agent only: the one on a file (of these types)"}),
         (("--condition",), {"metavar": "NAME", "help": "the one this function decides"}),
+    ],
+    "add-state-machine": [
+        (("name",), {"help": "the state machine's name"}),
+    ],
+    "set-body": [
+        (("state",), {"metavar": "STATE", "help": "the state"}),
+        (("--code",), {"required": True, "help": "the Python function: def name(session): ..."}),
+        (("--fallback",), {"action": "store_true", "help": "what the state runs when something fails"}),
+    ],
+    "remove-body": [
+        (("state",), {"metavar": "STATE", "help": "the state"}),
+        (("--fallback",), {"action": "store_true", "help": "what the state runs when something fails"}),
     ],
     "add-llm": [
         (("name",), {"help": "the model, as its provider names it: gpt-4o-mini"}),

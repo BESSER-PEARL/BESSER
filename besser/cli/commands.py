@@ -22,7 +22,6 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.cli import loading
 from besser.cli import schema as schema_module
-from besser.cli.agent_edit import loose_ends
 from besser.cli.agent_text import lost_in
 from besser.cli.agent_files import GeneratedDir, guide_for, sync_guide, sync_ignore, write_agent_files
 from besser.cli.config import (
@@ -60,7 +59,7 @@ from besser.cli.output import (
 )
 from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
-from besser.cli.operations import OPERATIONS, kinds_of, model_kind_of, run_operation
+from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
@@ -1697,18 +1696,20 @@ def _write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     export = {"project": project, "exportedAt": _EDITOR_JSON_TIMESTAMP, "version": API_VERSION}
     text = json.dumps(export, indent=2) + "\n"
     output_path.write_text(text, encoding="utf-8")
-    return warnings + _lost_agent_parts(loaded, output_path, text)
+    return warnings + _lost_state_parts(loaded, output_path, text)
 
 
-def _lost_agent_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
-    """A warning per agent whose states do something the editor's diagram does not hold, read back from it."""
-    agents = loaded.of_kind("agent")
-    if not agents:
+def _lost_state_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
+    """A warning per agent or state machine whose states do something the editor's diagram does not hold, read back
+    from it."""
+    models = [model for kind in ("agent", "state_machine") for model in loaded.of_kind(kind)]
+    if not models:
         return []
-    written = {model.model.name: model.model for model in loading.load_json_text(output_path, text).of_kind("agent")}
-    return [f"{output_path.name} does not hold all of {agent.label}, the editor's diagram has no place for it: "
-            + "; ".join(lost) for agent in agents if agent.model.name in written
-            for lost in [lost_in(agent.model, written[agent.model.name])] if lost]
+    read_back = loading.load_json_text(output_path, text)
+    written = {(model.kind, model.model.name): model.model for model in read_back.models}
+    return [f"{output_path.name} does not hold all of {model.label}, the editor's diagram has no place for it: "
+            + "; ".join(lost) for model in models if (model.kind, model.model.name) in written
+            for lost in [lost_in(model.model, written[model.kind, model.model.name])] if lost]
 
 
 def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
@@ -2463,8 +2464,7 @@ def _cut(line: str, width: int = 140) -> str:
 
 
 def model(operations: Sequence[Operation], model_path: str | None = None, use: Sequence[str] = ()) -> Result:
-    """Make ``operations`` on the domain model and the agent of a ``.py`` model file, and write it if the
-    result is valid.
+    """Make ``operations`` on the models of a ``.py`` model file, and write it if the result is valid.
 
     The file is written once, after every operation: when the new text loads, holds each change
     and has no validation error the old text did not have. Otherwise nothing is written.
@@ -2484,7 +2484,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     try:
         loaded_before = load_python_text(path, text)[0]
         kind = model_kind_of(operations[0], loaded_before, use)
-        if operations[0].name != "add-agent":
+        if operations[0].name not in ADDS_MODEL:
             pick_model(loaded_before, use, kind)
     except (ModelLoadError, EditError) as exc:
         return failure("model", f"{exc} ({path} not changed)", data=data, cause=exc)
@@ -2541,10 +2541,10 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     warnings = [warning for edited in edits for warning in edited.warnings]
     if "domain" in changed:
         warnings += _left_behind(path, operations)
-    if "agent" in changed:
-        held = loaded_before.of_kind("agent")
-        before = loose_ends(pick_model(loaded_before, use, "agent").model) if held else []
-        warnings += [problem for problem in loose_ends(changed["agent"].model) if problem not in before]
+    for kind, loaded_model in changed.items():
+        loose_ends = EDITORS[kind].loose_ends
+        before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []
+        warnings += [problem for problem in loose_ends(loaded_model.model) if problem not in before]
     if any(operation.name == "add-agent" for operation in operations):
         warnings += _agent_not_built(path)
     warnings += [f"still invalid: {error}" for error in errors_after]
@@ -2606,8 +2606,10 @@ def schema(topic: str | None = None) -> Result:
         text = "\n".join([
             "The operations of 'besser model', which changes a .py model file in place ('besser model OPERATION "
             "--help' explains the arguments):",
-            *(line for kind, title in (("domain", "classes and screens"), ("agent", "a conversational agent (rename and "
-                                                                                    "remove work on it too)"))
+            *(line for kind, title in (
+                ("domain", "classes and screens"), ("agent", "a conversational agent (rename and remove work on it too)"),
+                ("state_machine", "a state machine (add-state, set-initial, add-transition, remove-transition, rename "
+                                  "and remove work on it too)"))
               for line in ["", f"{title}:", *(f"  {entry['operation'].ljust(width)}  {entry['summary']}"
                                               for entry in data["operations"] if entry["model"] == kind)])])
     elif topic == "project":

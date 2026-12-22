@@ -7003,14 +7003,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "attribute names differ only in case",
     )
     # Warnings about what one family of BESSER generators emits: each was
-    # observed to stop that scaffold from loading (SyntaxError, a table
-    # defined twice, a Django system-check error), and is harmless to others,
+    # observed to stop that scaffold from loading (SyntaxError, a
+    # Django system-check error), and is harmless to others,
     # so it is promoted only once the generator that built the scaffold is known.
     _SCAFFOLD_CONTRACT_WARNING_PREFIXES = {
-        "fastapi": (
-            "python keyword name", "empty enumeration", "join table name clash",
-            "foreign key column clash", "subclass declares 'id'", "class-typed attribute",
-        ),
+        "fastapi": ("subclass declares 'id'", "class-typed attribute"),
         "django": (
             "python keyword name", "empty enumeration", "foreign key column clash",
             "subclass declares 'id'", "attribute 'id' is not the identifier",

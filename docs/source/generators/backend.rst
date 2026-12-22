@@ -76,6 +76,56 @@ enumeration and attribute and each OCL constraint's validator in ``pydantic_clas
 Recording them does not change the generated files. The web editor turns them into a :doc:`trace
 <../buml_language/model_types/traceability>` of the run.
 
+Names in the generated code
+---------------------------
+
+Every valid model gives a backend that starts, or a ``ValueError`` that says what to change, raised before any
+file is written.
+
+The routes, the JSON and the database use the names of the model. Where Python, FastAPI, Pydantic or SQLAlchemy
+cannot use a name, only the generated Python code differs, by a trailing underscore:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 33 33
+
+   * - In the model
+     - In the generated code
+     - For a client
+   * - Class ``Return``
+     - ``routers/return_.py``
+     - ``/return/``
+   * - Attribute ``from``, ``self`` or ``model_config``
+     - ``mail.from_``, ``mail.self_``, ``mail.model_config_``
+     - ``{"from": ...}``, column ``from``
+   * - Class ``Depends``
+     - ``Depends``; FastAPI's is imported as ``Depends_``
+     - ``/depends/``
+   * - Literal ``None``
+     - ``Kind["None"]``
+     - ``"None"``
+   * - Many-to-many association ``Global``
+     - join table variable ``global_``
+     - table ``global``
+
+The database differs from the model in three cases:
+
+- a join table named like a class or another join table gets the underscore (``enrollment_``);
+- an attribute such as ``ID``, which differs only in case from the generated key ``id``, is the column ``ID_``;
+- an attribute that repeats a foreign key (``owner_id`` beside an association end ``owner``) is left out, with
+  a warning in the log.
+
+The generator refuses:
+
+- classes whose names differ only in case, and such attributes of one class;
+- a class or enumeration named like a Python keyword (``class``; ``Class`` is fine), like a primitive type the
+  model uses, or like one of the few names the generated modules cannot give up, such as ``Base``, ``app`` or
+  ``router``;
+- a class named like the request schema of another one (``BookCreate`` beside ``Book``);
+- a literal that Python enumerations reserve, such as ``mro`` or ``__init__``;
+- a class that specializes two classes with a table, since a table extends only one other;
+- an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
+
 Generated API tests
 -------------------
 With ``tests=True`` (off by default) the generator also writes
@@ -102,11 +152,7 @@ the tests of the API it generates, regenerated with the model like every other f
 
 A class no valid payload can be derived for gets a skipped test whose reason says why, never a failing one:
 an abstract class (its subclasses' tests create it), an association class, a cycle of required association
-ends (``Node -> Node`` when every node needs a parent), a constraint no generated value satisfies. A valid
-model whose generated app does not run is skipped too, the reason naming the generator's limitation: a
-many-to-many self association, a to-one association between a class and its parent or child, or a class with two
-parent tables or two abstract bases (no mapper can be configured, so every test), and a one-to-one self
-association (creating that class or a subclass). The
+ends (``Node -> Node`` when every node needs a parent), a constraint no generated value satisfies. The
 tests need ``pytest``, ``fastapi`` and ``httpx``; run them with ``python -m pytest`` from the backend folder or
 any folder above it. ``web_app`` takes the same option for the backend it writes in ``backend/``.
 

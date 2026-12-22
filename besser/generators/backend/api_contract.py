@@ -20,8 +20,9 @@ import logging
 from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
-from besser.generators.backend.api_generator import clean_method_name, get_pk_names, method_route_code
+from besser.generators.backend.api_generator import clean_method_name, get_pk_names, is_class_level, method_route_code
 from besser.generators.backend.nn_methods import collect_nn_modules
+from besser.generators.python_names import discriminator_name, python_safe_model
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -153,6 +154,8 @@ class _ContractBuilder:
             if end.type.name in self.assoc_classes and end.type.association is not association
         }
         self.nn_modules = collect_nn_modules(model)
+        # The routes run the code that reads the renamed members (self.from_).
+        self.code_model, _ = python_safe_model(model)
 
     # -- shared facts -------------------------------------------------------------------------
 
@@ -208,7 +211,8 @@ class _ContractBuilder:
                 fields.setdefault(column["name"], column)
         if cls.name in self.concrete_parents:
             # The discriminator of the polymorphic union mapped for an abstract root without a table.
-            fields.setdefault("type", _field("type", "str", nullable=True))
+            name = discriminator_name(cls)
+            fields.setdefault(name, _field(name, "str", nullable=True))
         return list(fields.values())
 
     # -- request bodies (the <Class>Create schema) ----------------------------------------------
@@ -453,7 +457,7 @@ class _ContractBuilder:
         for method in sorted(getattr(cls, "methods", None) or (), key=lambda m: m.name):
             method_name = clean_method_name(method.name)
             code = self._method_code(cls, method)
-            class_level = bool(code) and "(self" not in code
+            class_level = bool(code) and is_class_level(code)
             implemented = code is None or bool(code)
             params = [self._method_param(parameter) for parameter in sort_by_timestamp(method.parameters)]
             route = {"entity": name, "group": "method", "op": method_name, "method": "POST",
@@ -478,7 +482,10 @@ class _ContractBuilder:
         until the body is fixed; every BAL body that parses is an instance route.
         """
         try:
-            return method_route_code(self.model, cls, method, self.nn_modules)
+            if self.code_model is not self.model:
+                cls = self.code_model.get_class_by_name(cls.name)
+                method = next(coded for coded in cls.methods if coded.name == method.name)
+            return method_route_code(self.code_model, cls, method, self.nn_modules)
         except Exception as exc:  # parse_bal and bal_to_rest raise no common base class
             if method.implementation_type.name != "BAL":
                 raise

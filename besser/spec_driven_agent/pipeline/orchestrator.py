@@ -5173,6 +5173,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
         from besser.generators.backend.ocl_invariants import collect_invariants
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
+        from besser.generators.python_names import router_modules
         from besser.generators.sql_alchemy import SQLAlchemyGenerator
         from besser.spec_driven_agent.planning.model_rules import deferred_collection_minimum
         # The modular backend's database.py checks these, and its unique columns refuse a
@@ -5182,6 +5183,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
                                  | {constraint.name for constraint, _ in
                                     SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
+        modules = router_modules(self.domain_model)
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
@@ -5210,7 +5212,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"Enforce the modeled rule '{constraint.name}' of {cls} - OCL: "
                     f"{enforced}. The generators could not express it "
                     "(it spans relationships), so nothing enforces it yet: implement "
-                    f"the check in the create and update endpoints of routers/{cls.lower()}.py "
+                    f"the check in the create and update endpoints of routers/{modules[cls]}.py "
                     "and in every modeled method that changes the values involved, and "
                     "refuse a violating request with HTTP 400 naming the rule."
                 )
@@ -7001,14 +7003,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         "attribute names differ only in case",
     )
     # Warnings about what one family of BESSER generators emits: each was
-    # observed to stop that scaffold from loading (SyntaxError, a table
-    # defined twice, a Django system-check error), and is harmless to others,
+    # observed to stop that scaffold from loading (SyntaxError, a
+    # Django system-check error), and is harmless to others,
     # so it is promoted only once the generator that built the scaffold is known.
     _SCAFFOLD_CONTRACT_WARNING_PREFIXES = {
-        "fastapi": (
-            "python keyword name", "empty enumeration", "join table name clash",
-            "foreign key column clash", "subclass declares 'id'", "class-typed attribute",
-        ),
+        "fastapi": ("subclass declares 'id'", "class-typed attribute"),
         "django": (
             "python keyword name", "empty enumeration", "foreign key column clash",
             "subclass declares 'id'", "attribute 'id' is not the identifier",

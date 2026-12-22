@@ -281,7 +281,8 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Join table name clash
      - warning
      - Join table name clash: class 'Enrollment' and many-to-many association 'Enrollment'
-       map to the same table 'enrollment'.
+       map to the same table 'enrollment'. … The generated join table is called
+       ``enrollment_`` instead.
    * - Foreign key column clash
      - warning
      - Foreign key column clash: attribute 'author_id' of class 'Book' has the name of the

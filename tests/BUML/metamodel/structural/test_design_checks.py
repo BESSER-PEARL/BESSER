@@ -213,7 +213,7 @@ def test_many_to_many_named_like_a_class_is_warned():
     assert found == [
         "Join table name clash: class 'Enrollment' and many-to-many association 'Enrollment' map to the same "
         "table 'enrollment' (a many-to-many association gets a join table named after it, in lower case). "
-        "The application fails at startup because the table is defined twice. Rename the association."
+        "The generated join table is called 'enrollment_' instead. Rename the association to choose its name."
     ]
 
 

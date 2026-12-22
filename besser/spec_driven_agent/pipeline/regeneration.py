@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import keyword
 import logging
 import os
 import posixpath
@@ -758,7 +759,7 @@ def _moves(base: dict[str, bytes], new_files: dict[str, bytes], present: set[str
             if old in new_files or suffix is None:
                 continue
             targets = [p for p in added if posixpath.dirname(p) == posixpath.dirname(old)
-                       and _stem(p) == new_class.lower() + suffix]
+                       and _after_class(_stem(p), new_class) == suffix]
             if len(targets) == 1:
                 moves[old] = targets[0]
     return moves
@@ -771,6 +772,8 @@ def _stem(rel: str) -> str:
 def _after_class(stem: str, class_name: str) -> str | None:
     """What follows the class name in a file stem (``tag_methods`` for Tag: ``_methods``), or None."""
     name = class_name.lower()
+    if keyword.iskeyword(name) and stem == name + "_":
+        return ""  # routers/return_.py, see router_modules
     if stem == name or stem.startswith(name + "_"):
         return stem[len(name):]
     return None

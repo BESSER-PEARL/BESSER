@@ -3073,16 +3073,20 @@ class DomainModel(Model):
     def _validate_python_keyword_names(self, warnings: list[str]):
         """Warn about a name that is a Python keyword (``from``, ``class``, ``None``).
 
-        Legal for the Java or TypeScript generators, so a warning, but the
-        Python-based generators (SQLAlchemy, FastAPI backend, Django, Pydantic,
-        Python classes) emit it verbatim and the generated module does not parse.
+        Legal for the Java or TypeScript generators, so a warning. No Python
+        generator can define a class or enumeration of that name. Any other name
+        only stops the Django and Python class generators: the FastAPI backend,
+        SQLAlchemy and Pydantic generators work around it (``python_names.py``).
         """
         for label, name, elements in self._code_names():
             if keyword.iskeyword(name):
+                generators = ("The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
+                              if isinstance(elements[0], (Class, Enumeration))
+                              else "The Django and Python class generators")
                 warnings.append(ValidationIssue(
-                    f"Python keyword name: {label} is the Python keyword '{name}'. The Python generators "
-                    f"(SQLAlchemy, FastAPI backend, Django, Pydantic) emit it verbatim, so the generated "
-                    f"code will not parse. Rename it, e.g. '{name}_' or a more specific name.",
+                    f"Python keyword name: {label} is the Python keyword '{name}'. {generators} "
+                    f"cannot use it: the generated code would not parse. Rename it, e.g. '{name}_' or a more "
+                    f"specific name.",
                     *elements,
                 ))
 
@@ -3137,8 +3141,8 @@ class DomainModel(Model):
         The SQLAlchemy generator (and with it the FastAPI backend and web app)
         stores a many-to-many association without an association class in a
         join table named after the association, in lower case, alongside one
-        table per class (also lower case). Two tables with one name stop the
-        application at startup ("Table 'enrollment' is already defined").
+        table per class (also lower case). The generator gives the join table
+        another name, which the modeler may not expect in the database.
         """
         class_tables: dict[str, list[tuple[str, Class]]] = {}
         for cls in self.get_classes():
@@ -3155,7 +3159,7 @@ class DomainModel(Model):
             warnings.append(ValidationIssue(
                 f"Join table name clash: {' and '.join(label for label, _ in owners)} map to the same table "
                 f"'{table}' (a many-to-many association gets a join table named after it, in lower case). The "
-                f"application fails at startup because the table is defined twice. Rename the association.",
+                f"generated join table is called '{table}_' instead. Rename the association to choose its name.",
                 *(element for _, element in reversed(owners)),
             ))
 
@@ -3164,9 +3168,8 @@ class DomainModel(Model):
 
         A to-one end ``author`` is stored as a foreign-key column ``author_id``
         (SQLAlchemy, FastAPI backend, Django). An attribute with that name is
-        the relational key modeled by hand: the generated FastAPI router passes
-        ``author_id=`` twice and does not compile, and Django reports a field
-        clash (models.E006).
+        the relational key modeled by hand: the FastAPI backend leaves it out, and
+        Django reports a field clash (models.E006).
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             attr_names = {attr.name.lower(): attr.name for attr in cls.attributes}
@@ -3180,8 +3183,8 @@ class DomainModel(Model):
                 warnings.append(ValidationIssue(
                     f"Foreign key column clash: attribute '{attr.name}' of class "
                     f"'{cls.name}' has the name of the foreign key generated for association end "
-                    f"'{end.name}' ('{column}'). The generated backend and Django define it twice and "
-                    f"fail to load. Delete the attribute; the association already stores the reference.",
+                    f"'{end.name}' ('{column}'). Django defines it twice and fails to load, and the generated "
+                    f"backend leaves the attribute out. Delete it; the association already stores the reference.",
                     attr, cls, end.owner,
                 ))
 
@@ -3217,16 +3220,15 @@ class DomainModel(Model):
     def _validate_empty_enumerations(self, warnings: list[str]):
         """Warn about an enumeration without literals.
 
-        No attribute of that type can hold a value, and the SQLAlchemy,
-        Pydantic (with them the FastAPI backend) and Django generators emit an
-        empty ``class Status(Enum):`` body, which does not parse, even when no
-        attribute uses the enumeration.
+        No attribute of that type can hold a value, and the Django generator
+        emits an empty ``class Status(TextChoices):`` body, which does not parse,
+        even when no attribute uses the enumeration.
         """
         for enum in sorted(self.get_enumerations(), key=lambda e: e.name):
             if not enum.literals:
                 warnings.append(ValidationIssue(
                     f"Empty enumeration: '{enum.name}' has no literals, so no attribute of that type can hold "
-                    f"a value, and the SQLAlchemy, Pydantic and Django generators emit an empty class body that does "
+                    f"a value, and the Django generator emits an empty class body that does "
                     f"not parse. Add its literals, or delete it.",
                     enum,
                 ))

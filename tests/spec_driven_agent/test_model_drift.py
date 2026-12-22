@@ -93,12 +93,26 @@ def _quiz() -> DomainModel:
     return DomainModel(name="Quiz", types={question})
 
 
+def _mail() -> DomainModel:
+    """Names Python cannot use: the generator writes ``from_`` and ``in_``, and ``as_`` for the links of ``A``."""
+    mail = Class(name="Mail", attributes={Property(name="from", type=StringType)})
+    folder = Class(name="Folder", attributes={Property(name="class", type=StringType)})
+    holds = BinaryAssociation(name="Holds", ends={
+        Property(name="in", type=folder, multiplicity=Multiplicity(0, 1)),
+        Property(name="import", type=mail, multiplicity=Multiplicity(0, "*"))})
+    marks = BinaryAssociation(name="Marks", ends={
+        Property(name="is", type=folder, multiplicity=Multiplicity(0, "*")),
+        Property(name="not", type=mail, multiplicity=Multiplicity(0, "*"))})
+    link = AssociationClass(name="A", attributes={Property(name="with", type=StringType)}, association=marks)
+    return DomainModel(name="Mails", types={mail, folder, link}, associations={holds, marks})
+
+
 def _generate(model, tmp_path):
     SQLAlchemyGenerator(model, output_dir=str(tmp_path)).generate()
     return tmp_path / "sql_alchemy.py"
 
 
-@pytest.mark.parametrize("model", [_recommendations, _shop, _deals, _quiz])
+@pytest.mark.parametrize("model", [_recommendations, _shop, _deals, _quiz, _mail])
 def test_the_generators_own_code_has_no_drift(model, tmp_path):
     _generate(model(), tmp_path)
     assert model_drift(str(tmp_path), model()) == NOTHING
@@ -152,7 +166,7 @@ def test_an_app_without_an_orm_file_is_not_compared(tmp_path):
     assert model_elements_not_in_code(str(tmp_path), _recommendations()) is None
 
 
-@pytest.mark.parametrize("model", [_recommendations, _shop, _deals, _quiz])
+@pytest.mark.parametrize("model", [_recommendations, _shop, _deals, _quiz, _mail])
 def test_the_generators_own_code_lacks_nothing_of_its_model(model, tmp_path):
     _generate(model(), tmp_path)
     assert model_elements_not_in_code(str(tmp_path), model()) == NONE_MISSING

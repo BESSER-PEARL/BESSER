@@ -9,6 +9,7 @@ from besser.BUML.metamodel.action_language.action_language import Condition, Blo
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
 from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
     check_bal
+from besser.generators.default_literals import enum_default
 
 
 def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
@@ -403,7 +404,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return ["None"]
 
     def visit_EnumLiteral(self, node: EnumLiteral, context: RESTGenerationContext) -> list[str]:
-        return [f"{node.enumeration.enum.name}.{node.name}"]
+        return [enum_default(node.name, node.enumeration.enum.name)]
 
     def visit_SequenceLiteral(self, node: SequenceLiteral, context: RESTGenerationContext) -> list[str]:
         elems = []

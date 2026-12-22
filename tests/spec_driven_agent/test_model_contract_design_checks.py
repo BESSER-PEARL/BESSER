@@ -65,6 +65,11 @@ def _keyword_model() -> DomainModel:
     return _model(Class(name="Item", attributes={Property(name="from", type=StringType)}))
 
 
+def _empty_enumeration_model() -> DomainModel:
+    return _model(Class(name="Item", attributes={Property(name="name", type=StringType)}),
+                  enums=[Enumeration(name="Status", literals=set())])
+
+
 def _join_table_model() -> DomainModel:
     student = Class(name="Student", attributes={Property(name="n", type=StringType)})
     course = Class(name="Course", attributes={Property(name="t", type=StringType)})
@@ -107,7 +112,7 @@ def test_a_scaffold_warning_waits_for_the_generator(tmp_path):
     orch._collect_model_contract_issues()
     assert _blockers(orch) == []
 
-    orch._generator_used = "generate_fastapi_backend"
+    orch._generator_used = "generate_django"
     orch._collect_model_contract_issues()
     assert len(_blockers(orch)) == 1
     assert "Python keyword name" in _blockers(orch)[0]
@@ -120,7 +125,8 @@ def test_a_scaffold_warning_is_not_promoted_for_a_generator_it_does_not_break(tm
 
 
 @pytest.mark.parametrize("model_factory, family_generator, other_generator", [
-    (_join_table_model, "generate_fastapi_backend", "generate_django"),
+    (_keyword_model, "generate_django", "generate_fastapi_backend"),
+    (_empty_enumeration_model, "generate_django", "generate_fastapi_backend"),
     (_class_typed_model, "generate_fastapi_backend", "generate_django"),
     (_root_id_model, "generate_django", "generate_fastapi_backend"),
 ])
@@ -135,6 +141,13 @@ def test_scaffold_warnings_follow_the_family_they_break(tmp_path, model_factory,
     assert _blockers(unaffected) == []
 
 
+def test_a_join_table_clash_breaks_no_scaffold(tmp_path):
+    """The SQLAlchemy generator gives the join table another name."""
+    orch = _build(tmp_path, _join_table_model(), generator="generate_fastapi_backend")
+    orch._collect_model_contract_issues()
+    assert _blockers(orch) == []
+
+
 def test_a_degrading_warning_is_never_promoted(tmp_path):
     orch = _build(tmp_path, _model(Class(name="Empty"), Class(name="Item", attributes={
         Property(name="name", type=StringType)})), generator="generate_web_app")
@@ -147,7 +160,7 @@ def test_collecting_again_after_phase1_records_nothing_twice(tmp_path):
     lower = Class(name="order", attributes={Property(name="y", type=StringType)})
     orch = _build(tmp_path, _model(upper, lower))
     orch._collect_model_contract_issues()
-    orch._generator_used = "generate_web_app"
+    orch._generator_used = "generate_django"
     orch._collect_model_contract_issues()
     orch._collect_model_contract_issues()
     messages = _blockers(orch)

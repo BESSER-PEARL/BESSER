@@ -269,6 +269,28 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "dry_run": {"type": "boolean"}, "would_write": _WOULD_WRITE,
         "models": {"type": "array", "description": "per model written: name, kind, type"},
     },
+    "push": {
+        "repository": {"type": "string", "description": "OWNER/REPO"},
+        "folder": {"type": "string", "description": "the folder sent"},
+        "branch": {"type": ["string", "null"], "description": "the branch pushed to; null in a dry run that names "
+                                                               "none (the repository's default branch)"},
+        "dry_run": {"type": "boolean"},
+        "would_send": {**_STRINGS, "description": "with --dry-run: the files that would be sent"},
+        "would_delete": {**_STRINGS, "description": "with --dry-run: the files of the last push that are gone from "
+                                                   "the folder, which would be deleted from the repository"},
+        "skipped": {"type": "array", "description": "per file or folder left out: path, reason"},
+        "status": {"type": "string", "enum": ["pushed", "merged", "conflict", "unchanged", "pull_request"],
+                   "description": "merged: with commits made on the branch since the last push; conflict: the branch "
+                                  "is untouched and conflict_branch holds the push"},
+        "created": {"type": "boolean", "description": "whether the repository was created"},
+        "sent": {**_STRINGS, "description": "the files added or changed in the repository"},
+        "removed": {**_STRINGS, "description": "the files deleted from it, as they are gone from the folder"},
+        "commit": {"type": "string", "description": "the commit the branch is at"},
+        "url": {"type": "string", "description": "the repository's address"},
+        "conflict_branch": {"type": "string"},
+        "pull_request": {"type": "string", "description": "with --pull-request: its address"},
+        "render_url": {"type": "string", "description": "with --render: the address that deploys the repository"},
+    },
     "completion": {"shell": {"type": "string"}, "script": {"type": "string"}},
 }
 

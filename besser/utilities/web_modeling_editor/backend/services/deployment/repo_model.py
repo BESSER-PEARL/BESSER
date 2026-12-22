@@ -95,6 +95,7 @@ BESSER_TOPIC = "besser"
 ORIGIN_TRAILER = "BESSER-Origin"
 ORIGIN_AGENT = "spec-driven-agent"
 ORIGIN_EDITOR = "editor"
+ORIGIN_CLI = "cli"
 # The agent diagram's config.yaml text (frontend ``ProjectDiagram``, shared/types/project.ts).
 AGENT_CONFIG_YAML_FIELDS = ("configYaml", "agentConfigCustomYaml")
 # Files a pull request description lists before "and N more".
@@ -740,7 +741,9 @@ class ModelMerge:
         return build_model_files(merged)
 
 
-def pull_request_body(model_changes: list[str], changed_files: Optional[list[str]] = None) -> str:
+def pull_request_body(
+    model_changes: list[str], changed_files: Optional[list[str]] = None, opened_from: str = "editor",
+) -> str:
     """The description of a pull request BESSER opens: the model changes, then the files."""
     sections = []
     if model_changes:
@@ -751,7 +754,7 @@ def pull_request_body(model_changes: list[str], changed_files: Optional[list[str
         lines = "\n".join(f"- `{path}`" for path in shown) + (f"\n- and {more} more" if more > 0 else "")
         sections.append("**Files**\n\n" + lines)
     sections.append(
-        f"Opened from the [BESSER](https://github.com/BESSER-PEARL/BESSER) editor. "
+        f"Opened from the [BESSER](https://github.com/BESSER-PEARL/BESSER) {opened_from}. "
         f"The model is in `{MODEL_FILE}`; GitHub shows any conflict to resolve before merging."
     )
     return "\n\n".join(sections)

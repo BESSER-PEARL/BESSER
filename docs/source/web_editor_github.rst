@@ -97,8 +97,9 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   is, so a push with no other change makes no commit.
 - The ``besser`` topic on the repository, which is how the repo browser lists
   BESSER projects first.
-- Commits BESSER makes end with ``BESSER-Origin: editor`` or
-  ``BESSER-Origin: spec-driven-agent``; the history uses it to tell them from a
+- Commits BESSER makes end with ``BESSER-Origin: editor``,
+  ``BESSER-Origin: spec-driven-agent`` or, for ``besser push``,
+  ``BESSER-Origin: cli``; the history uses it to tell them from a
   person's commits.
 - A deploy push (``/deploy-webapp``) records its generator as a run push
   does: ``.besser_attribution.json`` and ``.agent-trace/<id>.json`` credit the

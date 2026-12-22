@@ -26,7 +26,6 @@ from itertools import zip_longest
 from typing import Optional
 
 import httpx
-import pygit2
 
 from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
@@ -66,7 +65,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     class_buml_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.gitignore import gitignored
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
+    GITHUB_MAX_FILE_BYTES,
     MAX_ARCHIVE_MEMBERS,
     MAX_EXTRACTED_ARCHIVE_BYTES,
     content_hash,
@@ -108,7 +109,6 @@ def _scrub_secret_env_files(workdir: str) -> list[str]:
     return list(scrub_secret_files(workdir).removed_files)
 
 
-GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 # Files a download carries that describe the download itself.
 _DOWNLOAD_ONLY_FILES = frozenset({DELIVERY_FILE, COMMIT_MESSAGE_FILE})
 # The run's own files the push never sends; the import and the seed skip build
@@ -144,26 +144,11 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
 
 
 def _gitignored_files(workdir: str) -> set[str]:
-    """The files the tree's own ``.gitignore`` files exclude. libgit2 matches them (a throwaway
-    ``.git`` in ``workdir``, removed after); it differs from git on one form: ``!name`` in a deeper
-    ``.gitignore`` does not re-include a file a shallower one excludes by a glob (``!*.ext`` does)."""
-    git_dir = os.path.join(workdir, ".git")
-    if os.path.lexists(git_dir):  # never in a push copy: .git is not copied
-        return set()
-    ignored: set[str] = set()
-    try:
-        repo = pygit2.init_repository(workdir)
-        repo.config["core.excludesFile"] = os.devnull  # the tree's rules, not the server's own
-        for directory, dirs, names in os.walk(workdir):
-            if directory == workdir:
-                dirs[:] = [name for name in dirs if name != ".git"]
-            for name in names:
-                rel = os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
-                if repo.path_is_ignored(rel):
-                    ignored.add(rel)
-    finally:
-        shutil.rmtree(git_dir, ignore_errors=True)
-    return ignored
+    """The files the tree's own ``.gitignore`` files exclude."""
+    return gitignored(workdir, [
+        os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
+        for directory, _dirs, names in os.walk(workdir) for name in names
+    ])
 
 
 def _set_aside(workdir: str, paths: set[str]) -> dict[str, bytes]:
@@ -376,7 +361,7 @@ async def push_run_to_github(
 
         # Whoever comes back to this repo, here or in another coding tool, reads what the run left:
         # the records in .besser/, and one fixed pointer to them in AGENTS.md.
-        seed_sha, held_files = _run_seed(entry.temp_dir, owner, repo_name)
+        seed_sha, held_files = run_seed(entry.temp_dir, owner, repo_name)
         recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME))
         recap = build_recap(recipe)
         if recap:
@@ -624,7 +609,7 @@ async def _refresh_deploy_files(github, owner: str, repo: str, branch: str, work
     return warnings
 
 
-def _run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+def run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """The commit of ``owner/repo`` the run's files were derived from, and the files it held then.
 
     Import writes them (``GITHUB_SOURCE_FILENAME``), a push updates them, and

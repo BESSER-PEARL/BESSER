@@ -14,7 +14,7 @@ import os
 from typing import Optional
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,10 +79,12 @@ from besser.utilities.web_modeling_editor.backend.routers import (
 )
 
 # Per-app state, built in the lifespan (see dependencies.py)
+from besser.utilities.web_modeling_editor.backend.dependencies import guard_server_ai_key
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
+from besser.utilities.web_modeling_editor.backend.services.server_ai_key import server_ai_rate_limiter
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     semantic_check_slots,
 )
@@ -235,6 +237,7 @@ async def lifespan(app: FastAPI):
     # Routes reach this state through the dependencies in dependencies.py.
     app.state.github_sessions = GitHubSessions.create(get_settings())
     app.state.agent_simulator = AgentSimulatorState.create(get_settings())
+    app.state.server_ai_limiter = server_ai_rate_limiter(get_settings())
     app.state.kg_consistency_slots = consistency_check_slots()
     app.state.sdmx_import_slots = sdmx_import_slots()
     app.state.semantic_check_slots = semantic_check_slots()
@@ -300,6 +303,8 @@ app = FastAPI(
     description="Backend services for web modeling editor",
     version=API_VERSION,
     lifespan=lifespan,
+    # Every route, so that none can use the server's OpenAI key unchecked.
+    dependencies=[Depends(guard_server_ai_key)],
 )
 
 # Security middlewares (applied before CORS so headers are set on all responses)

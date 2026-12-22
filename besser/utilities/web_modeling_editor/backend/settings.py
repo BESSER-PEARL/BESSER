@@ -316,6 +316,18 @@ class BackendSettings(BaseSettings):
         description="Maximum heap of each Alloy Analyzer JVM (-Xmx), in MB, so that a large search "
                     "cannot exhaust the host's memory.")
 
+    # -- AI features on the server's OpenAI key ------------------------------
+    # For requests that bring no key of their own (services/server_ai_key.py).
+    server_ai_rate_limit_window_seconds: _PositiveInt = Field(
+        3600, validation_alias="BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS",
+        description="Window of the per-account rate limit on the server's OpenAI key.")
+    server_ai_rate_limit_max_requests: _PositiveInt = Field(
+        60, validation_alias="BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS",
+        description="Requests one GitHub account may make on the server's OpenAI key per window.")
+    server_ai_max_input_chars: _PositiveInt = Field(
+        300_000, validation_alias="BESSER_SERVER_AI_MAX_INPUT_CHARS",
+        description="Characters one request may send on the server's OpenAI key, over all its calls.")
+
     # -- Agent simulation ----------------------------------------------------
     # The rate limiter is per process: the backend runs one uvicorn worker.
     agent_simulator_url: Annotated[str, BeforeValidator(_simulator_url)] = Field(

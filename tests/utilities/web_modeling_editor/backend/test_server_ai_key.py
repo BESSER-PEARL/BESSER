@@ -1,0 +1,274 @@
+"""AI routes use the server's OpenAI key only for a signed-in caller, within limits; an own key always works.
+
+The OpenAI SDK's client class is replaced by a recorder: no call leaves the process.
+"""
+
+import io
+import json
+import types
+import wave
+
+import pytest
+from fastapi import APIRouter
+
+from besser.generators.agents.agent_personalization import DEFAULT_OPENAI_MODEL, call_openai_chat
+from besser.utilities.web_modeling_editor.backend.backend import app
+from besser.utilities.web_modeling_editor.backend.services.agent_simulation import SlidingWindowRateLimiter
+from tests.utilities.web_modeling_editor.backend.test_api_integration import TestStandaloneChatbotDeploy as _AgentDeploy
+from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import CLASS_DIAGRAM
+
+pytest.importorskip("openai")
+
+SERVER_KEY = "server-key"
+OWN_KEY = "caller-key"
+SESSION = {"X-GitHub-Session": "session-1"}
+
+PROFILE = {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}
+PAGE = {"components": [{"type": "text", "tagName": "p", "content": "Hello there"}], "css": []}
+AGENT_CONFIG = {"agentLanguage": "french"}
+
+
+def _agent_diagram(config):
+    model = _AgentDeploy._minimal_agent_diagram()
+    model["nodes"][1]["data"]["bodies"] = [{"id": "b1", "name": "Hello", "replyType": "text"}]
+    return {"id": "agent-1", "title": "Agent", "model": model, "generator": "agent", "config": config}
+
+
+def _agent_project(config):
+    return {
+        "id": "project-1", "type": "BesserProject", "name": "Project", "createdAt": "2026-01-01T00:00:00Z",
+        "currentDiagramType": "AgentDiagram", "diagrams": {"AgentDiagram": [_agent_diagram(config)]},
+        "settings": {"generator": "agent", "config": config},
+    }
+
+
+#: path -> body, given the fields that carry the caller's own key (none: the server's key is needed).
+AI_ROUTES = {
+    "personalize-gui-page": lambda own: {"guiPage": PAGE, "userProfileModel": PROFILE, **own},
+    "generate-gui-audio": lambda own: {"guiPage": PAGE, **own},
+    "transform-agent-model-json": lambda own: _agent_diagram({**AGENT_CONFIG, **own}),
+    "generate-output": lambda own: _agent_diagram({**AGENT_CONFIG, **own}),
+    "generate-output-from-project": lambda own: _agent_project({**AGENT_CONFIG, **own}),
+    "traceability/generate-output": lambda own: {**_agent_diagram({**AGENT_CONFIG, **own}), "actorName": "a"},
+    "traceability/generate-output-from-project":
+        lambda own: {**_agent_project({**AGENT_CONFIG, **own}), "actorName": "a"},
+}
+every_ai_route = pytest.mark.parametrize("path", AI_ROUTES)
+
+
+def _wav():
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(8000)
+        clip.writeframes(b"\0\0" * 10)
+    return buffer.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def openai_keys(monkeypatch):
+    """The keys OpenAI clients were built with, in order."""
+    built = []
+
+    class Client:
+        def __init__(self, *, api_key, **_options):
+            built.append(api_key)
+            self.chat = types.SimpleNamespace(completions=types.SimpleNamespace(create=self._chat))
+            self.audio = types.SimpleNamespace(speech=types.SimpleNamespace(create=self._speech))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+        @staticmethod
+        def _chat(**_call):
+            message = types.SimpleNamespace(content=json.dumps(PAGE))
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
+
+        @staticmethod
+        def _speech(**_call):
+            return types.SimpleNamespace(content=_wav())
+
+    monkeypatch.setattr("openai.OpenAI", Client)
+    monkeypatch.setenv("OPENAI_API_KEY", SERVER_KEY)
+    monkeypatch.delenv("BESSER_GUI_TTS_PROVIDER", raising=False)
+    return built
+
+
+@pytest.fixture
+def signed_in(app_state):
+    app_state.github_sessions.user_tokens.set("session-1", {"access_token": "t", "username": "ada", "user_id": 7})
+
+
+def _post(client, path, own=None, headers=None, **fields):
+    return client.post(f"/besser_api/{path}", json={**AI_ROUTES[path](own or {}), **fields}, headers=headers or {})
+
+
+# -- Who may use the server's key ------------------------------------------------
+
+@every_ai_route
+def test_without_session_or_key_is_401_and_builds_no_client(client, openai_keys, path):
+    response = _post(client, path)
+    assert response.status_code == 401
+    assert "Sign in with GitHub" in response.json()["detail"]
+    assert "your own OpenAI API key" in response.json()["detail"]
+    assert openai_keys == []
+
+
+@every_ai_route
+def test_an_unknown_session_is_401_and_builds_no_client(client, openai_keys, path):
+    response = _post(client, path, headers=SESSION)
+    assert response.status_code == 401
+    assert "session expired" in response.json()["detail"]
+    assert openai_keys == []
+
+
+@every_ai_route
+def test_an_own_key_works_without_a_session(client, openai_keys, path):
+    response = _post(client, path, own={"openaiApiKey": OWN_KEY})
+    assert response.status_code == 200, response.text
+    assert set(openai_keys) == {OWN_KEY}
+
+
+@every_ai_route
+def test_a_session_uses_the_server_key(client, openai_keys, signed_in, path):
+    response = _post(client, path, headers=SESSION)
+    assert response.status_code == 200, response.text
+    assert set(openai_keys) == {SERVER_KEY}
+
+
+def test_a_profile_adapted_agent_is_refused_not_returned_unadapted(client, openai_keys):
+    # This step falls back to the original replies when its LLM call fails.
+    config = {"adaptContentToUserProfile": True, "userProfileModel": PROFILE}
+    response = client.post("/besser_api/transform-agent-model-json", json=_agent_diagram(config))
+    assert response.status_code == 401
+    assert openai_keys == []
+
+
+def test_an_agent_without_ai_personalization_needs_nothing(client, openai_keys):
+    response = client.post("/besser_api/generate-output", json=_agent_diagram({"agentPlatform": "websocket"}))
+    assert response.status_code == 200, response.text
+    assert openai_keys == []
+
+
+def test_every_route_carries_the_check(client, openai_keys):
+    """A route added later is covered without asking for it."""
+    router = APIRouter()
+
+    @router.post("/a-later-route")
+    def later_route():  # sync: runs in a worker thread
+        return call_openai_chat("system", "user")
+
+    routes = list(app.router.routes)
+    app.include_router(router)
+    try:
+        assert client.post("/a-later-route").status_code == 401
+    finally:
+        app.router.routes[:] = routes
+    assert openai_keys == []
+
+
+# -- Limits on the server's key --------------------------------------------------
+
+def test_only_listed_models_run_on_the_server_key(client, openai_keys, signed_in):
+    refused = _post(client, "personalize-gui-page", headers=SESSION, model="gpt-5.5")
+    assert refused.status_code == 400
+    assert DEFAULT_OPENAI_MODEL in refused.json()["detail"]
+    assert openai_keys == []
+
+    assert _post(client, "personalize-gui-page", headers=SESSION, model="gpt-5-mini").status_code == 200
+
+
+def test_an_own_key_may_name_any_model(client, openai_keys):
+    response = _post(client, "personalize-gui-page", own={"openai_api_key": OWN_KEY}, model="gpt-5.5")
+    assert response.status_code == 200
+    assert response.json()["model"] == "gpt-5.5"
+    assert openai_keys == [OWN_KEY]
+
+
+def test_input_over_the_size_limit_is_413(client, openai_keys, signed_in, route_settings):
+    route_settings.server_ai_max_input_chars = 1000
+    response = _post(client, "personalize-gui-page", headers=SESSION)
+    assert response.status_code == 413
+    assert "1000 characters" in response.json()["detail"]
+    assert openai_keys == []
+
+
+def test_the_size_limit_covers_all_the_calls_of_a_request(client, openai_keys, signed_in, route_settings):
+    page = {"components": [{"type": "text", "tagName": "p", "content": "word " * 100}], "css": []}
+    body = {"guiPage": page, "userProfileModel": PROFILE, "adaptFromProfile": False,
+            "guiPersonalization": {"presentation": {"languageComplexity": "simple"}}}
+    route_settings.server_ai_max_input_chars = 3000
+    # One rewriting step fits (its reply cannot be used, hence no 200) ...
+    client.post("/besser_api/personalize-gui-page", json=body, headers=SESSION)
+    assert len(openai_keys) == 1
+    # ... and the variants of one agent add up.
+    openai_keys.clear()
+    many = _agent_diagram({"configurations": [
+        {"name": f"v{i}", "configuration": dict(AGENT_CONFIG)} for i in range(50)]})
+    assert client.post("/besser_api/generate-output", json=many, headers=SESSION).status_code == 413
+    assert 0 < len(openai_keys) < 50
+
+
+def test_the_rate_limit_counts_requests_per_account(client, openai_keys, app_state, signed_in):
+    app_state.server_ai_limiter = SlidingWindowRateLimiter(3600, 2, 100, subject="AI features")
+    # The agent request makes two model calls and counts once.
+    assert _post(client, "generate-output", headers=SESSION).status_code == 200
+    assert _post(client, "generate-gui-audio", headers=SESSION).status_code == 200
+    # Signing in again does not reset it; another account has its own.
+    tokens = app_state.github_sessions.user_tokens
+    tokens.set("session-2", {"access_token": "t2", "username": "ada", "user_id": 7})
+    tokens.set("session-3", {"access_token": "t3", "username": "bob", "user_id": 8})
+    calls = len(openai_keys)
+    limited = _post(client, "personalize-gui-page", headers={"X-GitHub-Session": "session-2"})
+    assert limited.status_code == 429
+    assert "AI features" in limited.json()["detail"]
+    assert 3590 <= int(limited.headers["Retry-After"]) <= 3600
+    assert len(openai_keys) == calls
+    assert _post(client, "personalize-gui-page", headers={"X-GitHub-Session": "session-3"}).status_code == 200
+    # An own key is not limited.
+    assert _post(client, "personalize-gui-page", own={"openaiApiKey": OWN_KEY}).status_code == 200
+
+
+def test_a_refused_request_does_not_count(client, app_state, signed_in):
+    app_state.server_ai_limiter = SlidingWindowRateLimiter(3600, 1, 100)
+    assert _post(client, "personalize-gui-page", headers=SESSION, model="gpt-5.5").status_code == 400
+    assert _post(client, "personalize-gui-page", headers=SESSION).status_code == 200
+
+
+# -- Read-aloud audio of the web app export --------------------------------------
+
+def _web_app_project(**config):
+    page = {"wrapper": {"attributes": {"id": "home"}, "components": [
+        {"type": "text", "tagName": "p", "content": "Hello there", "attributes": {
+            "id": "intro", "data-besser-read-aloud": "true"}}]}}
+    diagrams = {
+        "ClassDiagram": [CLASS_DIAGRAM],
+        "GUINoCodeDiagram": [{"id": "gui-1", "title": "GUI", "model": {
+            "pages": [{"name": "Home", "id": "home", "frames": [{"component": page["wrapper"]}]}],
+            "styles": [], "assets": [], "symbols": []}}],
+    }
+    return {"id": "project-1", "type": "BesserProject", "name": "Project", "createdAt": "2026-01-01T00:00:00Z",
+            "currentDiagramType": "GUINoCodeDiagram", "diagrams": diagrams,
+            "settings": {"generator": "web_app", "config": config}}
+
+
+def test_the_export_offers_to_go_on_without_audio(client, openai_keys):
+    """409, not 401: the editor answers it with "generate without audio?", which needs no key."""
+    url = "/besser_api/generate-output-from-project"
+    refused = client.post(url, json=_web_app_project())
+    assert refused.status_code == 409, refused.text
+    assert "Sign in with GitHub" in refused.json()["detail"]
+    assert openai_keys == []
+    assert client.post(url, json=_web_app_project(readAloudAudio=False)).status_code == 200
+    assert openai_keys == []
+
+
+def test_the_export_makes_audio_with_a_session_or_an_own_key(client, openai_keys, signed_in):
+    url = "/besser_api/generate-output-from-project"
+    assert client.post(url, json=_web_app_project(), headers=SESSION).status_code == 200
+    assert client.post(url, json=_web_app_project(openaiApiKey=OWN_KEY)).status_code == 200
+    assert openai_keys == [SERVER_KEY, OWN_KEY]

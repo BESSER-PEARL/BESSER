@@ -236,14 +236,19 @@ async def personalize_gui_page(payload: Dict[str, Any] = Body(...)):
 @handle_endpoint_errors("generate_gui_audio")
 async def generate_gui_audio_endpoint(payload: Dict[str, Any] = Body(...)):
     """Explicit design-time generation; provider and credentials come only from server env."""
+    # The docstrings of this route and of /personalize-gui-page are the OpenAPI text the editor pins
+    # (.github/scripts/check_openapi.py). In fact the OpenAI key may also come with the request, and
+    # the server's own needs a GitHub session: services/server_ai_key.py.
     from besser.generators.gui.tts import create_text2speech
     from besser.generators.gui.gui_audio import generate_gui_audio
     try:
-        provider = create_text2speech()
+        provider = create_text2speech(extract_openai_api_key(payload))
         result = await asyncio.to_thread(generate_gui_audio, payload.get("guiPage"), provider, language=payload.get("language"))
         return Response(content=json.dumps(result), media_type="application/json", headers={"Cache-Control": "no-store"})
     except ValueError as error:
         raise ValidationError(str(error)) from error
+    except HTTPException:
+        raise
     except Exception as error:
         logger.exception("GUI audio generation failed")
         raise GenerationError("Audio generation failed. Check the configured TTS provider and server logs.") from error

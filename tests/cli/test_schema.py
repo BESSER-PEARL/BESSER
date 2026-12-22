@@ -1,6 +1,5 @@
 """``besser schema``: the formats the command reads and writes, described from the code."""
 
-import importlib.util
 import json
 import re
 
@@ -10,9 +9,6 @@ from besser.cli.config import load_config
 from besser.cli.loading import MODEL_KINDS
 from besser.cli.schema import COMMAND_KEYS, result_schema
 from tests.cli.conftest import INVALID_MODEL
-
-needs_backend = pytest.mark.skipif(importlib.util.find_spec("fastapi") is None,
-                                   reason="editor JSON needs the backend's packages")
 
 
 def test_without_a_topic_it_lists_the_topics(besser):
@@ -56,7 +52,6 @@ def test_an_unknown_topic_is_a_usage_error(besser):
     assert "invalid choice: 'petri_net'" in run.json["errors"][0]
 
 
-@needs_backend
 def test_project_is_the_json_schema_the_editor_validates_with(besser):
     result = besser("schema", "project", "--json").json
 

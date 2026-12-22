@@ -305,11 +305,7 @@ def result_schema() -> dict[str, Any]:
 
 
 def project_schema() -> dict[str, Any]:
-    """The JSON Schema of an editor project, from the model the editor backend validates it with.
-
-    Raises:
-        ModuleNotFoundError: The editor backend's packages are not installed.
-    """
+    """The JSON Schema of an editor project, from the model the editor backend validates it with."""
     from besser.utilities.web_modeling_editor.backend.models import ProjectInput
 
     schema = ProjectInput.model_json_schema()

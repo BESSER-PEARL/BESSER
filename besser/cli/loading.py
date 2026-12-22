@@ -88,10 +88,6 @@ class ModelLoadError(Exception):
     """The model file could not be turned into B-UML models."""
 
 
-class MissingDependencyError(ModelLoadError):
-    """The editor backend's converters need packages that are not installed."""
-
-
 class NoModelError(ModelLoadError):
     """The model file loads and holds no B-UML model."""
 
@@ -139,6 +135,8 @@ class LoadedModels:
     project: Project | None = None
     # Dangling references between the diagrams of an editor project.
     errors: list[str] = field(default_factory=list)
+    # What loading the file left undone, each naming the file.
+    warnings: list[str] = field(default_factory=list)
     # Kind -> the model of the diagram the editor project marks as current (``currentDiagramIndices``).
     current: dict[str, CurrentModel] = field(default_factory=dict)
     # Kind -> why the editor project names no current model for it, for each kind it holds several of
@@ -285,16 +283,13 @@ def _load_json(path: Path, text: str) -> LoadedModels:
         raise ModelLoadError(f"{path}: not a JSON file: {exc}") from exc
     payload = _project_payload(data, path)
 
-    try:
-        import pydantic
+    import pydantic
 
-        from besser.utilities.web_modeling_editor.backend.models import ProjectInput
-        from besser.utilities.web_modeling_editor.backend.services.converters import json_to_buml_project
-    except ModuleNotFoundError as exc:
-        # A module missing from besser itself is a packaging bug: keep the traceback for that.
-        if (exc.name or "").split(".")[0] in ("", "besser"):
-            raise
-        raise MissingDependencyError(missing_backend_dependency_message(exc)) from exc
+    from besser.utilities.web_modeling_editor.backend.models import ProjectInput
+    from besser.utilities.web_modeling_editor.backend.services.converters import json_to_buml_project
+    from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
+        untranslated_reason,
+    )
 
     try:
         project_input = ProjectInput.model_validate(payload)
@@ -321,9 +316,13 @@ def _load_json(path: Path, text: str) -> LoadedModels:
         diagram_id = project_input.diagrams[diagram_type][index].id
         models[position] = replace(models[position], diagram=f"{diagram_type} {index} (id {diagram_id!r})")
     current, unresolved = _current_models(project_input, models, positions, problems)
+    untranslated = (untranslated_reason(diagram.model_dump())
+                    for diagram in project_input.diagrams.get("AgentDiagram", []))
     return LoadedModels(
         path=path, models=models, suffix=".json", project=project,
-        errors=list(project._cross_diagram_errors["errors"]), current=current, current_unresolved=unresolved,
+        errors=list(project._cross_diagram_errors["errors"]),
+        warnings=[f"{path}: {reason}" for reason in dict.fromkeys(filter(None, untranslated))],
+        current=current, current_unresolved=unresolved,
     )
 
 
@@ -442,14 +441,3 @@ def _project_payload(data: Any, path: Path) -> dict[str, Any]:
     project.setdefault("name", _project_name(path))
     project.setdefault("createdAt", "")
     return project
-
-
-def missing_backend_dependency_message(exc: ModuleNotFoundError) -> str:
-    """How to install what the editor's JSON converters need, when ``exc`` reports it missing."""
-    from besser.utilities.web_modeling_editor.backend.cli import REQUIREMENTS_FILE, REQUIREMENTS_REPO_PATH
-
-    requirements = REQUIREMENTS_FILE if REQUIREMENTS_FILE.is_file() else REQUIREMENTS_REPO_PATH
-    return (
-        f"editor JSON needs the Web Modeling Editor backend's packages (missing module: {exc.name!r}); "
-        f"install them with: pip install -r {requirements}"
-    )

@@ -288,16 +288,14 @@ def besser_without(tmp_path):
     return run
 
 
-def test_without_the_backend_packages_ocl_is_skipped_with_a_warning_saying_what_to_install(besser_without, write):
+def test_without_the_ocl_extra_the_check_is_skipped_with_a_warning_saying_what_to_install(besser_without, write):
     write("books.py", book_model(pages=-3))
-    run = besser_without(("deep_translator",), "validate", "books.py", "--ocl", "--json")
+    run = besser_without(("bocl",), "validate", "books.py", "--ocl", "--json")
 
     assert run.returncode == 0, run.stdout
-    [warning] = run.json["warnings"]
-    assert warning.startswith(f"{OCL_PREFIX}s not checked: editor JSON needs the Web Modeling Editor backend's "
-                              "packages (missing module: 'deep_translator'); install them with: pip install -r ")
-    assert warning.endswith("requirements.txt")
-    assert besser_without(("deep_translator",), "validate", "books.py", "--ocl", "--strict").returncode == 1
+    assert run.json["warnings"] == [f"{OCL_PREFIX}s not checked: the OCL evaluator is not installed (missing module: "
+                                    "'bocl'); install it with: pip install \"besser[ocl]\""]
+    assert besser_without(("bocl",), "validate", "books.py", "--ocl", "--strict").returncode == 1
 
 
 RANGE_MODEL = '''

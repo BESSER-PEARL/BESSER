@@ -12,8 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
-from besser.cli.loading import LoadedModel, LoadedModels, MissingDependencyError, ModelLoadError
-from besser.cli.loading import missing_backend_dependency_message
+from besser.cli.loading import LoadedModel, LoadedModels, ModelLoadError
 
 
 class _Collect(logging.Handler):
@@ -116,14 +115,9 @@ def _read_drawio(paths: Sequence[Path]) -> _Imported:
 
 
 def _read_csv(paths: Sequence[Path]) -> _Imported:
-    try:
-        from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.csv_reverse import (
-            csv_to_domain_model,
-        )
-    except ModuleNotFoundError as exc:
-        if (exc.name or "").split(".")[0] in ("", "besser"):
-            raise
-        raise MissingDependencyError(missing_backend_dependency_message(exc)) from exc
+    from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.csv_reverse import (
+        csv_to_domain_model,
+    )
 
     return csv_to_domain_model([str(path) for path in paths], model_name=paths[0].stem), []
 
@@ -147,14 +141,9 @@ _CODE_CLASSES = "SQLAlchemy models, Django models, Pydantic models and dataclass
 
 
 def _read_code(paths: Sequence[Path]) -> _Imported:
-    try:
-        from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.code_reverse import (
-            analyze_repository,
-        )
-    except ModuleNotFoundError as exc:
-        if (exc.name or "").split(".")[0] in ("", "besser"):
-            raise
-        raise MissingDependencyError(missing_backend_dependency_message(exc)) from exc
+    from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.code_reverse import (
+        analyze_repository,
+    )
 
     analysis, model = analyze_repository(str(paths[0]))
     if model is None:

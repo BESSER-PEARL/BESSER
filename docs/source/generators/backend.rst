@@ -457,7 +457,14 @@ How the model shapes these endpoints:
 * The request body of a class has the ends it can **navigate**, and also an end
   it cannot navigate when every record must have one and the class holds the
   foreign key: no record could be created without it. An optional end that is
-  not navigable stays out of the body.
+  not navigable stays out of the body, and so does the end whose key is left
+  nullable because two classes require each other.
+* A class **below one with its own identifier** (``Manager`` below ``Employee``
+  with ``badge``, below ``Person``) is addressed by ``id``, while a link it
+  inherits refers to the ``badge``: ``/manager/2/tasks/`` answers tasks whose
+  ``assignee_id`` is that manager's badge, and a task is given to a manager by
+  sending the badge as ``assignee``. ``PUT`` does not change the badge, as it
+  never changes a key.
 * A **text identifier with a** ``/`` cannot be used in a path: the server reads
   ``a%2Fb`` as two segments and answers 404. Such a record can be found with
   ``GET /{entity}/search/`` and deleted with ``DELETE /{entity}/bulk/``.

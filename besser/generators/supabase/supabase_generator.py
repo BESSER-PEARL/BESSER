@@ -25,7 +25,7 @@ class SupabaseGenerator(GeneratorInterface):
         instead ``REFERENCES auth.users(id) ON DELETE CASCADE`` (no default).
         A class with no ``is_id`` attribute uses its attribute named ``id`` as
         that key, or gets an ``"id"`` key column added when it has none.
-      - FK columns targeting a class with an ``is_id`` PK are emitted as UUID.
+      - FK columns are UUIDs that reference the key column of their target.
       - The user-root class (default: the one named "User") is materialized as
         ``public.<name>`` mirroring ``auth.users`` via a ``handle_new_user``
         trigger.
@@ -150,6 +150,22 @@ class SupabaseGenerator(GeneratorInterface):
         """Pre-escaped, lowercased class name, ready to drop inside ``"..."``."""
         return self._safe_ident(cls.name.lower())
 
+    @staticmethod
+    def _key_attribute(cls):
+        """The attribute of ``cls`` that is its table's primary key: its ``is_id`` attribute, else the one named
+        ``id``, else None (the table then gets an ``"id"`` column of its own)."""
+        plain_id = next((attr for attr in cls.attributes if attr.name == "id"), None)
+        return next((attr for attr in cls.attributes if attr.is_id), plain_id)
+
+    def _key_column(self, cls):
+        """Pre-escaped name of the primary key column of the table of ``cls``."""
+        key = self._key_attribute(cls)
+        return self._safe_ident(key.name) if key else "id"
+
+    def _references(self, cls):
+        """The ``REFERENCES`` clause of a foreign key to the table of ``cls``."""
+        return f'REFERENCES public."{self._table_name(cls)}"("{self._key_column(cls)}") ON DELETE CASCADE'
+
     # ---------------- Column / table builders ----------------
 
     def _build_table_columns(self, cls, user_root, per_user):
@@ -158,21 +174,16 @@ class SupabaseGenerator(GeneratorInterface):
         is_user_root = (user_root is not None and cls is user_root)
         cols = []
         elements = []
-        emitted_pk = False
-        # Every FK references "<table>"(id) as UUID, so a plain attribute named
-        # id (no is_id) becomes that key instead of a second "id" column.
-        plain_id = None
-        if not any(attr.is_id for attr in cls.attributes):
-            plain_id = next((attr for attr in cls.attributes if attr.name == "id"), None)
-            if plain_id is not None:
-                logger.warning(
-                    "Supabase: class %s has no is_id attribute; using its 'id' "
-                    "attribute as the UUID primary key", cls.name,
-                )
+        key = self._key_attribute(cls)
+        if key is not None and not key.is_id:
+            logger.warning(
+                "Supabase: class %s has no is_id attribute; using its 'id' "
+                "attribute as the UUID primary key", cls.name,
+            )
 
         for attr in sort_by_timestamp(cls.attributes):
             attr_name = self._safe_ident(attr.name)
-            if attr.is_id or attr is plain_id:
+            if attr is key:
                 if is_user_root:
                     cols.append(
                         f'"{attr_name}" UUID PRIMARY KEY '
@@ -182,7 +193,6 @@ class SupabaseGenerator(GeneratorInterface):
                     cols.append(
                         f'"{attr_name}" UUID PRIMARY KEY DEFAULT gen_random_uuid()'
                     )
-                emitted_pk = True
             else:
                 null_clause = "" if attr.is_optional else " NOT NULL"
                 cols.append(f'"{attr_name}" {self._pg_type(attr)}{null_clause}')
@@ -191,24 +201,21 @@ class SupabaseGenerator(GeneratorInterface):
         # The user-root MUST have an id column referencing auth.users. If the
         # modeler forgot is_id on every attribute, force-emit the canonical id
         # so the auth integration doesn't silently break.
-        if is_user_root and not emitted_pk:
+        if is_user_root and key is None:
             cols.insert(
                 0,
                 '"id" UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE',
             )
             elements.insert(0, (None, "column"))
-        # Every FK and junction column REFERENCES <table>(id), so a class
-        # modelled without is_id still needs that surrogate key.
-        elif not emitted_pk:
+        # Every FK and junction column references the key of its table, so a
+        # class modelled without is_id still needs a surrogate one.
+        elif key is None:
             cols.insert(0, '"id" UUID PRIMARY KEY DEFAULT gen_random_uuid()')
             elements.insert(0, (None, "column"))
 
         # Denormalized user_id for per-user classes (skip the user-root itself)
         if cls in per_user:
-            user_tbl = self._table_name(user_root)
-            cols.append(
-                f'"user_id" UUID NOT NULL REFERENCES public."{user_tbl}"(id) ON DELETE CASCADE'
-            )
+            cols.append(f'"user_id" UUID NOT NULL {self._references(user_root)}')
             elements.append((None, "column"))
 
         return cols, elements
@@ -234,13 +241,9 @@ class SupabaseGenerator(GeneratorInterface):
             elements = []
             fk_col_names = []
             for end in ends:
-                target_tbl = self._table_name(end.type)
                 col_name = self._safe_ident(f"{end.name}_id")
                 fk_col_names.append(col_name)
-                cols.append(
-                    f'"{col_name}" UUID NOT NULL '
-                    f'REFERENCES public."{target_tbl}"(id) ON DELETE CASCADE'
-                )
+                cols.append(f'"{col_name}" UUID NOT NULL {self._references(end.type)}')
                 elements.append((end, "association_end"))
 
             is_per_user = any(
@@ -250,11 +253,7 @@ class SupabaseGenerator(GeneratorInterface):
 
             # Denormalize user_id unless an FK column is already named user_id
             if is_per_user and "user_id" not in fk_col_names:
-                user_tbl = self._table_name(user_root)
-                cols.append(
-                    f'"user_id" UUID NOT NULL '
-                    f'REFERENCES public."{user_tbl}"(id) ON DELETE CASCADE'
-                )
+                cols.append(f'"user_id" UUID NOT NULL {self._references(user_root)}')
                 elements.append((None, "column"))
 
             # Composite PK on the two FK columns (last so constraints follow columns)
@@ -275,7 +274,7 @@ class SupabaseGenerator(GeneratorInterface):
 
     def _association_fks(self, user_root, fkeys):
         """
-        Yield ``(table, column, target_table, nullable, association)`` for each association
+        Yield ``(table, column, references, nullable, association)`` for each association
         FK to emit via ALTER TABLE. Suppresses FKs pointing AT the user-root
         because the denormalized ``user_id`` already covers that relationship.
         """
@@ -297,7 +296,7 @@ class SupabaseGenerator(GeneratorInterface):
             yield (
                 self._safe_ident(fk_class_name.lower()),
                 self._safe_ident(f"{fk_end_name}_id"),
-                self._table_name(target_cls),
+                self._references(target_cls),
                 target_end.multiplicity.min == 0,
                 assoc,
             )
@@ -369,6 +368,7 @@ class SupabaseGenerator(GeneratorInterface):
             tables=tables,
             user_root=user_root,
             user_root_tbl=self._table_name(user_root) if user_root else None,
+            user_root_key=self._key_column(user_root) if user_root else None,
             fk_alters=fk_alters,
             enums=safe_enums,
             filename=filename,

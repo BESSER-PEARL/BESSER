@@ -619,3 +619,15 @@ def test_attribute_value_range_reaches_the_agent():
     assert (attrs["age"]["min_value"], attrs["age"]["max_value"]) == (0, 130)
     assert attrs["price"]["min_value"] == 0.5 and "max_value" not in attrs["price"]
     assert "min_value" not in attrs["name"] and "max_value" not in attrs["name"]
+
+
+def test_attribute_max_length_reaches_the_agent():
+    """An attribute's optional max length is in its entry, and absent when unset."""
+    code = Property(name="code", type=PrimitiveDataType("str"), max_length=50)
+    note = Property(name="note", type=PrimitiveDataType("str"))
+    item = Class(name="Item", attributes={code, note})
+    result = serialize_domain_model(DomainModel(name="M", types={item}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert attrs["code"]["max_length"] == 50
+    assert "max_length" not in attrs["note"]

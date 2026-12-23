@@ -277,6 +277,9 @@ def _attr_row(attr: Property, take_id) -> dict:
         row["minValue"] = attr.min_value
     if attr.max_value is not None:
         row["maxValue"] = attr.max_value
+    # The optional maximum length of a str attribute is written only when set.
+    if attr.max_length is not None:
+        row["maxLength"] = attr.max_length
     return _set_timestamp(row, attr)
 
 

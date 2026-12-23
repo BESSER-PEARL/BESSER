@@ -131,6 +131,8 @@ class SupabaseGenerator(GeneratorInterface):
         """Map a BUML attribute to its Postgres type (already safe-quoted for enums)."""
         if isinstance(attr.type, Enumeration):
             return f'"{self._safe_ident(attr.type.name.lower())}"'
+        if attr.type.name == "str" and attr.max_length is not None:
+            return f"VARCHAR({attr.max_length})"
         return self.POSTGRES_TYPES.get(attr.type.name, "TEXT")
 
     def _classes_for_emit(self, user_root):

@@ -159,6 +159,12 @@ adds a validation error on the attribute when its value falls outside the range,
 generated forms refuse it (``full_clean()`` runs ``clean()``; ``save()`` does not call it on its own).
 A field that is ``None`` is not compared, by a range or by an invariant on one attribute.
 
+Maximum Length
+--------------
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes
+``models.CharField(max_length=n)``. Without one the field keeps ``max_length=255``.
+
 Trace Links
 -----------
 

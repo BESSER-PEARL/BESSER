@@ -107,6 +107,11 @@ one comparison. Negative bounds are supported. The same rules apply as above: th
 on the class itself, stored and single-valued, and the class must have its own table; the check follows
 the ``ocl_check_constraints`` flag.
 
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``
+(``VARCHAR2(n)`` on Oracle), for example ``VARCHAR(50)`` or ``VARCHAR(100)``. Without a length the column
+stays ``TEXT`` (or ``VARCHAR(255)`` on a key column, as before). A foreign key that references a key column
+takes the same length as the key. :doc:`alchemy` lists the longest length written for each database.
+
 Output
 ------
 The generated SQL script, ``tables_sqlite.sql``, will be saved in the ``output/`` folder inside your current working directory.

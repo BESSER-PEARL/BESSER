@@ -9,7 +9,7 @@
 {%- endmacro -%}
 {%- macro get_field(attribute, owner, unique=False) %}
     {%- set options = [] %}
-    {%- if attribute.type.name == "str" %}{% do options.append("max_length=255") %}{% endif %}
+    {%- if attribute.type.name == "str" %}{% do options.append("max_length=" ~ (attribute.max_length or 255)) %}{% endif %}
     {%- if attribute.type is is_enumeration %}{% do options.extend(["max_length=255", "choices=" ~ attribute.type.name ~ ".choices"]) %}{% endif %}
     {%- if attribute.is_id %}{% do options.append("primary_key=True") %}
     {%- elif unique %}{% do options.append("unique=True") %}{% endif %}

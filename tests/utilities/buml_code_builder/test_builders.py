@@ -426,6 +426,29 @@ class TestDomainModelBuilder:
         assert (attrs["limit"].min_value, attrs["limit"].max_value) == (None, 1e-7)
         assert (attrs["count"].min_value, attrs["count"].max_value) == (None, None)
 
+    def test_max_length_roundtrip(self, tmp_path):
+        """max_length survives domain_model_to_code, and only appears when set."""
+        code_field = Property(name="code", type=StringType, max_length=50)
+        note = Property(name="note", type=StringType)
+        person = Class(name="Person", attributes={code_field, note})
+        model = DomainModel(name="People", types={person}, associations=set())
+
+        file_path = str(tmp_path / "length_model.py")
+        domain_model_to_code(model, file_path)
+        with open(file_path, "r", encoding="utf-8") as f:
+            code = f.read()
+
+        lines = {n: next(line for line in code.splitlines() if f'name="{n}"' in line)
+                 for n in ("code", "note")}
+        assert "max_length=50" in lines["code"]
+        assert "max_length" not in lines["note"]
+
+        namespace: dict = {}
+        exec(code, namespace)
+        attrs = {a.name: a for a in namespace["domain_model"].get_class_by_name("Person").attributes}
+        assert attrs["code"].max_length == 50
+        assert attrs["note"].max_length is None
+
     def test_generalization(self, tmp_path):
         """Generalization relationships are generated."""
         animal = Class(name="Animal")

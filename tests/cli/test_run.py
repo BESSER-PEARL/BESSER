@@ -193,9 +193,11 @@ def test_a_run_names_the_database_file_to_delete(project, exists):
     try:
         assert any(line.startswith("Started") for line in process.stderr)
         process.send_signal(signal.SIGTERM)
-        out, printed = process.communicate(timeout=60)
+        # Not communicate(): it passes over what the loop above left in the buffer of stderr.
+        out, printed = process.stdout.read(), process.stderr.read()
     finally:
         process.kill()
+        process.communicate()
     warnings = json.loads(out)["warnings"]
     assert [warning.partition(",")[0] for warning in warnings] == (
         ["api/data/Shop.db was made from an earlier version of the model"] if exists else [])

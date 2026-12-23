@@ -22,6 +22,33 @@ folder and it will look as follows.
    :language: python
    :linenos:
 
+.. _python_association_classes:
+
+Association Classes
+-------------------
+
+An association class, such as ``Enrollment`` (with a ``grade``) on the association between ``Student`` and
+``Course``, holds the two objects it links under the names of the association's ends. Both are required:
+
+.. code-block:: python
+
+    link = Enrollment(grade=5, student=ana, course=maths)
+    ana.enrollments   # frozenset({link})
+    ana.course        # frozenset({maths}): the objects linked by ana.enrollments
+    link.course = physics
+    link.unlink()     # takes the link off both objects
+
+- The links are the only place where the association is stored. ``ana.enrollments`` (the class name in lower case and
+  an ``s``) and ``ana.course`` are read from them and cannot be set: create an ``Enrollment`` to link two objects.
+- A second ``Enrollment`` of the same student and course raises ``ValueError``, and so does a second link of an object
+  whose opposite end holds one object.
+- When one object can be at both ends (an association from a class to itself, or between a class and its subclass), the
+  list says at which: ``algebra.requirements_as_prerequisite``.
+- A name the class has already gets the prefix ``linked_``.
+
+.. versionchanged:: 9.1.0
+   The class was generated without the two objects, and the association as if it had no class.
+
 Trace Links
 -----------
 

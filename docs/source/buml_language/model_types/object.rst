@@ -49,6 +49,24 @@ The following example shows how to create object instances from a structural mod
 
 For objects linked to each other, see the :doc:`../../examples/object_example`.
 
+Linking objects
+---------------
+
+Set an association end to link objects, on either of the two: ``book.author = ana`` is also in ``ana.books``.
+
+.. code-block:: python
+
+    ana.books = {emma, persuasion}   # an object, or a set of objects
+    ana.books = {persuasion}         # replaces the set: emma has no author any more
+    persuasion.author = jane         # moves the book: it leaves ana.books
+    jane.books = None                # or set(): no books
+
+The end then has these objects and no others, and a link that goes is taken from both objects. An object whose end holds
+one object moves when it is linked to another. Reading an end without objects raises ``AttributeError``.
+
+.. versionchanged:: 9.1.0
+   The old link stayed on the other object, and ``None`` was refused.
+
 Validation
 ----------
 

@@ -73,7 +73,7 @@ def _model() -> DomainModel:
 def _router_keys(router_source: str, function: str) -> list[str]:
     """The top-level keys a generated route returns, in order; [] for the bare record."""
     for node in ast.parse(router_source).body:
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == function:
+        if isinstance(node, ast.FunctionDef) and node.name == function:
             for statement in ast.walk(node):
                 if (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Dict)
                         and any(getattr(target, "id", "") == "response_data" for target in statement.targets)):
@@ -107,7 +107,7 @@ def test_every_predicted_key_matches_the_generated_routes(tmp_path):
     assert keys["Node"] == ["node", "twigs_ids"]
     assert keys["Leaf"] == ["leaf", "twigs_ids"]
     assert keys["Shape"] == keys["Circle"] == []
-    assert "async def create_shape" not in (tmp_path / "routers" / "shape.py").read_text(encoding="utf-8")
+    assert "def create_shape" not in (tmp_path / "routers" / "shape.py").read_text(encoding="utf-8")
 
 
 def test_manifest_names_the_actual_keys_and_the_reference_to_use(tmp_path):

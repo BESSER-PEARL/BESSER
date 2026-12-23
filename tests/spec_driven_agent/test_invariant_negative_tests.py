@@ -146,7 +146,7 @@ def test_a_violation_that_crashes_the_handler_is_a_rule_blocker(tmp_path):
     def seed(backend: Path) -> None:
         _without_validator("capacity")(backend)
         router = backend / "routers" / "room.py"
-        head = "async def create_room(room_data: RoomCreate, database: Session = Depends(get_db)) -> Room:\n"
+        head = "def create_room(room_data: RoomCreate, database: Session = Depends(get_db)) -> Room:\n"
         text = router.read_text(encoding="utf-8")
         assert head in text
         router.write_text(text.replace(head, head + "    assert room_data.capacity > 0\n", 1), encoding="utf-8")
@@ -240,7 +240,7 @@ def test_a_refusal_for_another_reason_does_not_pass_the_rule(tmp_path):
     def seed(backend: Path) -> None:
         _without_validator("guests")(backend)
         router = backend / "routers" / "booking.py"
-        head = "async def create_booking(booking_data: BookingCreate, database: Session = Depends(get_db)) -> Booking:\n"
+        head = "def create_booking(booking_data: BookingCreate, database: Session = Depends(get_db)) -> Booking:\n"
         text = router.read_text(encoding="utf-8")
         assert head in text
         router.write_text(text.replace(head, head + (

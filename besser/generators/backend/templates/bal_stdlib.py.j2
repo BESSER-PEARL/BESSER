@@ -5,56 +5,55 @@
 ############################################
 
 
-async def BAL_size(sequence:list) -> int:
+def BAL_size(sequence:list) -> int:
     return len(sequence)
 
-async def BAL_is_empty(sequence:list) -> bool:
+def BAL_is_empty(sequence:list) -> bool:
     return len(sequence) == 0
 
-async def BAL_add(sequence:list, elem) -> None:
+def BAL_add(sequence:list, elem) -> None:
     sequence.append(elem)
 
-async def BAL_remove(sequence:list, elem) -> None:
+def BAL_remove(sequence:list, elem) -> None:
     sequence.remove(elem)
 
-async def BAL_contains(sequence:list, elem) -> bool:
+def BAL_contains(sequence:list, elem) -> bool:
     return elem in sequence
 
-# A function given as an argument is one the method defines: every BAL function is generated as async.
-async def BAL_filter(sequence:list, predicate) -> list:
-    return [elem for elem in sequence if await predicate(elem)]
+def BAL_filter(sequence:list, predicate) -> list:
+    return [elem for elem in sequence if predicate(elem)]
 
-async def BAL_forall(sequence:list, predicate) -> bool:
+def BAL_forall(sequence:list, predicate) -> bool:
     for elem in sequence:
-        if not await predicate(elem):
+        if not predicate(elem):
             return False
     return True
 
-async def BAL_exists(sequence:list, predicate) -> bool:
+def BAL_exists(sequence:list, predicate) -> bool:
     for elem in sequence:
-        if await predicate(elem):
+        if predicate(elem):
             return True
     return False
 
-async def BAL_one(sequence:list, predicate) -> bool:
+def BAL_one(sequence:list, predicate) -> bool:
     found = False
     for elem in sequence:
-        if await predicate(elem):
+        if predicate(elem):
             if found:
                 return False
             found = True
     return found
 
-async def BAL_is_unique(sequence:list, mapping) -> bool:
-    mapped = [await mapping(elem) for elem in sequence]
+def BAL_is_unique(sequence:list, mapping) -> bool:
+    mapped = [mapping(elem) for elem in sequence]
     return len(set(mapped)) == len(mapped)
 
-async def BAL_map(sequence:list, mapping) -> list:
-    return [await mapping(elem) for elem in sequence]
+def BAL_map(sequence:list, mapping) -> list:
+    return [mapping(elem) for elem in sequence]
 
-async def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
+def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
     for elem in sequence:
-        aggregator = await reduce_fn(aggregator, elem)
+        aggregator = reduce_fn(aggregator, elem)
     return aggregator
 
 
@@ -123,6 +122,54 @@ def rows_by_key(query, key, keys):
         for owner, value in query.filter(key.in_(keys[start:start + 500])).all():
             rows.setdefault(owner, []).append(value)
     return rows
+
+
+############################################
+#
+#   Running a method
+#
+############################################
+import contextlib as _contextlib
+import io as _io
+import sys as _sys
+from contextvars import ContextVar as _ContextVar
+from inspect import iscoroutinefunction as _iscoroutinefunction
+
+from fastapi.concurrency import run_in_threadpool as _run_in_threadpool
+
+_output = _ContextVar("output", default=None)
+
+
+class _OutputPerRequest:
+    """``sys.stdout`` once a method ran: what a method prints goes to its own answer, whatever the methods
+    running at the same time in other threads print. All other output goes to the stream it stands for."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def __getattr__(self, name):
+        return getattr(_output.get() or self._stream, name)
+
+
+@_contextlib.contextmanager
+def captured_output():
+    """Collect what this request prints; ``getvalue()`` of the result is the text."""
+    if not isinstance(_sys.stdout, _OutputPerRequest):
+        _sys.stdout = _OutputPerRequest(_sys.stdout)
+    output = _io.StringIO()
+    token = _output.set(output)
+    try:
+        yield output
+    finally:
+        _output.reset(token)
+
+
+async def call_route(route, *args, **kwargs):
+    """A route called by a method whose own code awaits it. The routes are plain functions that wait for the
+    database, so it runs in a worker thread."""
+    if _iscoroutinefunction(route):
+        return await route(*args, **kwargs)
+    return await _run_in_threadpool(route, *args, **kwargs)
 
 
 ############################################

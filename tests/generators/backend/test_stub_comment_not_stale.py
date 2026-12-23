@@ -69,7 +69,7 @@ def test_generated_stub_has_no_stale_comment_and_the_detector_still_fires(tmp_pa
     tree = ast.parse(content)
     stub_functions = [
         node for node in tree.body
-        if isinstance(node, ast.AsyncFunctionDef) and node.name.startswith("execute_booking_")
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("execute_booking_")
     ]
     assert len(stub_functions) == 2, [n.name for n in stub_functions]
     for fn in stub_functions:
@@ -111,5 +111,5 @@ def test_implementing_the_stub_leaves_no_misleading_comment(tmp_path):
     # not a lie), and the detector must now correctly say this is NOT a stub.
     assert "# Booking.cancel" in edited
     tree = ast.parse(edited)
-    fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "execute_booking_cancel")
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "execute_booking_cancel")
     assert _placeholder_reason(fn) is None, "implemented method still reads as an unimplemented stub"

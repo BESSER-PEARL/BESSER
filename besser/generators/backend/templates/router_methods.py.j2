@@ -75,7 +75,7 @@ router = APIRouter()
 {% if is_class_method %}
 {# Class-level method - no entity ID required #}
 @router.post("/{{ class.name | lower }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
-async def {{ class.name | lower }}_{{ clean_name }}(
+def {{ class.name | lower }}_{{ clean_name }}(
     {% if method_params %}
     params: dict = Body(default=None, embed=True),
     {% endif %}
@@ -97,12 +97,9 @@ async def {{ class.name | lower }}_{{ clean_name }}(
     {% endif %}
     """
     try:
-        # {{ class.name }}.{{ clean_name }}: capture stdout to include print outputs in the response
+        # {{ class.name }}.{{ clean_name }}: modules its code can use without importing them
         import io
         import sys
-        _{{ clean_name }}_stdout = io.StringIO()
-        sys.stdout = _{{ clean_name }}_stdout
-
         {% for imp in cross_router_calls(method_code, class.name) %}
         from routers.{{ imp[0] }} import {{ imp[1] }}
         {% endfor %}
@@ -131,11 +128,10 @@ async def {{ class.name | lower }}_{{ clean_name }}(
         def _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
 {{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
-        result = _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
-
-        # Restore stdout
-        sys.stdout = sys.__stdout__
-        output = _{{ clean_name }}_stdout.getvalue()
+        # What {{ clean_name }} prints is part of the answer
+        with captured_output() as _{{ clean_name }}_output:
+            result = _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
+        output = _{{ clean_name }}_output.getvalue()
 
         # Handle result serialization
         if hasattr(result, '__iter__') and not isinstance(result, (str, dict)):
@@ -160,20 +156,16 @@ async def {{ class.name | lower }}_{{ clean_name }}(
         }
         {% else %}
         # {{ class.name }}.{{ clean_name }}
-        sys.stdout = sys.__stdout__
         raise HTTPException(
             status_code=501,
             detail="Method '{{ clean_name }}' of {{ class.name }} is modeled but has no implementation - 501, never a fake success",
         )
         {% endif %}
     except HTTPException:
-        sys.stdout = sys.__stdout__
         raise
     except ValueError as e:  # a refusal: the frontend shows its text, which it reads from `detail`
-        sys.stdout = sys.__stdout__
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        sys.stdout = sys.__stdout__
         raise HTTPException(status_code=500, detail=f"{{ class.name }}.{{ clean_name }} failed: {str(e)}")
 
 {% else %}
@@ -181,8 +173,12 @@ async def {{ class.name | lower }}_{{ clean_name }}(
    the method's name or sits within three lines of one that does: a body-less
    stub must stay quotable by modify_file without "old_text occurs N times"
    (test_method_stubs_are_distinguishable). #}
+{# The route waits for the database, so it is a plain function: FastAPI runs it in a worker thread and the
+   other requests go on. Only a method whose own Python code awaits something is a coroutine. #}
+{% set method_body = method_code | method_body if method_code else '' %}
+{% set awaits = 'await ' in method_body or 'await(' in method_body or 'async ' in method_body %}
 @router.post("/{{ class.name | lower }}/{{ '{' }}{{ own_param }}{{ '}' }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
-async def execute_{{ class.name | lower }}_{{ clean_name }}(
+{% if awaits %}async {% endif %}def execute_{{ class.name | lower }}_{{ clean_name }}(
     {% set own_type = pk_types.get(class.name, 'int') %}
     {% set own_type = ('DurationId' | own) if own_type == 'timedelta' else own_type %}
     {{ own_id }}: {% if own_param == own_id %}{{ own_type }}{% else %}{{ 'typing' | own }}.Annotated[{{ own_type }}, Path(alias="{{ own_param }}")]{% endif %},  # the {{ class.name }} that {{ clean_name }} runs on
@@ -239,30 +235,35 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
     {% endfor %}
     # {{ class.name }}.{{ clean_name }}: execute
     try:
-        # {{ class.name }}.{{ clean_name }}: capture stdout to include print outputs in the response
+        # {{ class.name }}.{{ clean_name }}: modules its code can use without importing them
         import io
         import sys
-        _{{ clean_name }}_stdout = io.StringIO()
-        sys.stdout = _{{ clean_name }}_stdout
-
         {% for imp in cross_router_calls(method_code, class.name) %}
         from routers.{{ imp[0] }} import {{ imp[1] }}
         {% endfor %}
         {% if method_code %}
-        {% set method_body = method_code | method_body %}
-        {% set method_body_replaced = method_body.replace('self', '_' + class.name|lower + '_object') %}
+        {% set body = namespace(code=method_body.replace('self', '_' + class.name|lower + '_object')) %}
+        {% if awaits %}
+        {# The routes are plain functions: code that awaits one goes through call_route. #}
+        {% set routes = cross_router_calls(method_code, class.name) | map(attribute=1) | list %}
+        {% for own in class.methods %}
+        {% do routes.append('execute_' ~ class.name | lower ~ '_' ~ (own.name | clean_method_name)) %}
+        {% endfor %}
+        {% for route in routes %}
+        {% set body.code = body.code | replace('await ' ~ route ~ '(', 'await ' ~ ('call_route' | own) ~ '(' ~ route ~ ', ') %}
+        {% endfor %}
+        {% endif %}
 
-        async def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
-{{ method_body_replaced | indent(4, first=True) | indent(4, first=True) }}
+        {%+ if awaits %}async {% endif %}def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
+{{ body.code | indent(4, first=True) | indent(4, first=True) }}
 
-        result = await wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
-        # Commit DB
-        database.commit()
-        database.refresh(_{{ class.name | lower }}_object)
-
-        # Restore stdout
-        sys.stdout = sys.__stdout__
-        output = _{{ clean_name }}_stdout.getvalue()
+        # What {{ clean_name }} prints is part of the answer
+        with captured_output() as _{{ clean_name }}_output:
+            result = {% if awaits %}await {% endif %}wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
+            # Commit DB
+            database.commit()
+            database.refresh(_{{ class.name | lower }}_object)
+        output = _{{ clean_name }}_output.getvalue()
 
         return {
             "{{ class.name | lower }}_id": {{ class.name | lower }}_id,
@@ -273,20 +274,16 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
         }
         {% else %}
         # {{ class.name }}.{{ clean_name }}
-        sys.stdout = sys.__stdout__
         raise HTTPException(
             status_code=501,
             detail="Method '{{ clean_name }}' of {{ class.name }} is modeled but has no implementation - 501, never a fake success",
         )
         {% endif %}
     except HTTPException:
-        sys.stdout = sys.__stdout__
         raise
     except ValueError as e:  # a refusal: the frontend shows its text, which it reads from `detail`
-        sys.stdout = sys.__stdout__
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
-        sys.stdout = sys.__stdout__
         raise HTTPException(status_code=500, detail=f"{{ class.name }}.{{ clean_name }} failed: {str(e)}")
     {% endif %}
 {% endif %}

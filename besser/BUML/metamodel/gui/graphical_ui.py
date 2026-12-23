@@ -435,14 +435,15 @@ class ViewElement(NamedElement):
         css_classes: list = None,
         custom_attributes: dict = None,
         display_order: float = None,
+        component_type: str = None,
         **kwargs,
     ):
-        super().__init__(name, visibility, timestamp)
+        super().__init__(name, visibility=visibility, timestamp=timestamp)
         self.description: str = description
         self.styling: Styling = styling
         self._owner: "ViewContainer" = None
         self.component_id: str | None = component_id
-        self.component_type: str | None = None
+        self.component_type: str | None = component_type
         self.tag_name: str | None = tag_name
         self.css_classes: list[str] = css_classes if css_classes is not None else []
         self.custom_attributes: dict = custom_attributes if custom_attributes is not None else {}

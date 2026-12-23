@@ -2,18 +2,20 @@
 
 A file can hold models of several kinds. Each kind that can be edited has one entry in ``EDITORS``. An operation
 of one kind (``add-class``, ``add-intent``) goes to the file's model of that kind; one that several kinds have
-(``rename``, ``remove``) goes to the model that holds the element it names.
+(``rename``, ``add-state``) goes to the model that holds the element it names. The kinds share the arguments of
+such an operation too: one that the model's kind does not take is refused.
 """
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from besser.BUML.metamodel.structural import DomainModel
-from besser.cli.agent_edit import AGENT_OPERATIONS, SHARED_OPERATIONS, AgentEditor, names_element
-from besser.cli.loading import LoadedModels
-from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation, pick_model
+from besser.cli import agent_edit, state_machine_edit
+from besser.cli.loading import LoadedModel, LoadedModels
+from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation
 from besser.cli.model_edit import resolve as resolve_in_domain
 
 
@@ -33,16 +35,30 @@ class KindEditor(NamedTuple):
     operations: Mapping[str, Callable[..., Edited]]
     # Whether a path, as ``rename`` and ``remove`` take it, names something the model holds.
     names: Callable[[Any, str], bool]
+    # What the model holds and can never use, a line each: a warning when a change leaves it so.
+    loose_ends: Callable[[Any], list[str]] = lambda model: []
 
 
 # Model kind -> its editor. The order is the one a message lists the kinds in.
 EDITORS: dict[str, KindEditor] = {
     "domain": KindEditor(ModelEditor, {name: run for name, (_, run) in DOMAIN_OPERATIONS.items()}, _names_in_domain),
-    "agent": KindEditor(AgentEditor, {**{name: run for name, (_, run) in AGENT_OPERATIONS.items()},
-                                      **SHARED_OPERATIONS}, names_element),
+    "agent": KindEditor(
+        agent_edit.AgentEditor,
+        {**{name: run for name, (_, run) in agent_edit.AGENT_OPERATIONS.items()}, **agent_edit.SHARED_OPERATIONS},
+        agent_edit.names_element, agent_edit.loose_ends),
+    "state_machine": KindEditor(
+        state_machine_edit.StateMachineEditor,
+        {**{name: run for name, (_, run) in state_machine_edit.STATE_MACHINE_OPERATIONS.items()},
+         **state_machine_edit.SHARED_OPERATIONS},
+        state_machine_edit.names_element, state_machine_edit.loose_ends),
 }
 # Operation name -> its summary with the arguments it takes, for help and batch lines.
-OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {**DOMAIN_OPERATIONS, **AGENT_OPERATIONS}.items()}
+OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {
+    **DOMAIN_OPERATIONS, **agent_edit.AGENT_OPERATIONS, **state_machine_edit.STATE_MACHINE_OPERATIONS}.items()}
+# The operations on a file without the model they are about: they add it.
+ADDS_MODEL = ("add-agent", "add-state-machine")
+# The arguments by which an operation names an element the model holds.
+_ELEMENT_ARGUMENTS = ("path", "source", "state_name")
 
 
 def kinds_of(operation_name: str) -> list[str]:
@@ -65,16 +81,49 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
     named = [kind for kind in held if any(model.names & set(use) for model in loaded.of_kind(kind))]
     if len(held) == 1 or len(named) == 1:
         return named[0] if len(named) == 1 else held[0]
-    path = operation.args.get("path")
+    path = next((operation.args[name] for name in _ELEMENT_ARGUMENTS if name in operation.args), None)
     if path is None:
         raise EditError(f"{loaded.path} holds several models '{operation.name}' can change ({', '.join(held)}): "
                         "name one with --use")
-    holders = [kind for kind in held if EDITORS[kind].names(pick_model(loaded, use, kind).model, path)]
+    holders = [kind for kind in held if any(EDITORS[kind].names(model.model, path) for model in _used(loaded, use, kind))]
     if len(holders) > 1:
-        models = " and ".join(f"the {kind} model" if kind == "domain" else f"the {kind}" for kind in holders)
-        raise EditError(f"both {models} of {loaded.path} have '{path}': name the model with --use, or write "
-                        f"state.{path}, intent.{path} (or llm., tool., ...) for the agent's")
+        models = " and ".join(f"the {_words(kind)}" for kind in holders)
+        prefixed = "" if "domain" not in holders or len(holders) > 2 else \
+            f", or write state.{path}, intent.{path} (or llm., tool., ...) for the agent's" if "agent" in holders else \
+            f", or write state.{path} or event.{path} for the state machine's" if "state_machine" in holders else ""
+        raise EditError(f"both {models} of {loaded.path} have '{path}': name the model with --use{prefixed}")
     return holders[0] if holders else held[0]
+
+
+def _used(loaded: LoadedModels, use: Sequence[str], kind: str) -> list[LoadedModel]:
+    """The file's models of ``kind``: those ``use`` names, else all."""
+    models = loaded.of_kind(kind)
+    return [model for model in models if model.names & set(use)] or models
+
+
+def _words(kind: str) -> str:
+    return "domain model" if kind == "domain" else kind.replace("_", " ")
+
+
+def _takes(kind: str, operation_name: str, argument: str) -> bool:
+    """Whether the operation has the argument on a model of ``kind``."""
+    parameters = inspect.signature(EDITORS[kind].operations[operation_name]).parameters.values()
+    return any(parameter.name == argument or parameter.kind is parameter.VAR_KEYWORD for parameter in parameters)
+
+
+def _arguments(operation: Operation, kind: str) -> dict[str, Any]:
+    """The arguments of ``operation`` that it takes on a model of ``kind``.
+
+    Raises:
+        EditError: One that only another kind of model takes was given.
+    """
+    taken = {name: value for name, value in operation.args.items() if _takes(kind, operation.name, name)}
+    for name, value in operation.args.items():
+        if name not in taken and value is not None and value is not False:
+            others = " or ".join(_words(other) for other in kinds_of(operation.name)
+                                 if _takes(other, operation.name, name))
+            raise EditError(f"--{name.replace('_', '-')} is for the {others} of a file, not for its {_words(kind)}")
+    return taken
 
 
 def run_operation(path: Path, text: str, operation: Operation, kind: str, use: Sequence[str] = ()) -> Edited:
@@ -83,6 +132,6 @@ def run_operation(path: Path, text: str, operation: Operation, kind: str, use: S
     Raises:
         EditError: The operation does not apply to this model, or the file cannot be edited where it is needed.
     """
-    # add-agent is the one operation on a file without the model it is about.
-    editor = EDITORS[kind].editor(path, text, use, required=operation.name != "add-agent")
-    return EDITORS[kind].operations[operation.name](editor, **operation.args)
+    arguments = _arguments(operation, kind)
+    editor = EDITORS[kind].editor(path, text, use, required=operation.name not in ADDS_MODEL)
+    return EDITORS[kind].operations[operation.name](editor, **arguments)

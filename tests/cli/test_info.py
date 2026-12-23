@@ -205,7 +205,8 @@ def test_a_model_that_is_not_a_domain_model_lists_what_it_holds_by_name(besser):
 
     assert run.json["models"][0]["counts"] == {"states": len(states)}
     assert "created" in states
-    assert f"    states: {', '.join(states)}\n" in besser("info", "machine.py").stdout
+    text = besser("info", "machine.py").stdout
+    assert [name for name in states if f"    state {name}" not in text] == []
 
 
 SHAPES_MODEL = '''

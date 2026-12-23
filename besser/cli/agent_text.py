@@ -1,9 +1,10 @@
-"""What a conversational agent holds, in the words of ``besser info`` and of the ``besser model`` answers."""
+"""What a conversational agent or a state machine holds, in the words of ``besser info`` and of the ``besser model``
+answers."""
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Callable
 
 from besser.BUML.metamodel.state_machine.agent import (
     Agent,
@@ -26,7 +27,7 @@ from besser.BUML.metamodel.state_machine.agent import (
     WebSocketReplySpeech,
     llm_provider_key,
 )
-from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction, Event, StateMachine
 
 # The intent the metamodel matches when no other does (AgentState.when_no_intent_matched).
 _FALLBACK_INTENT = "fallback_intent"
@@ -43,7 +44,8 @@ def variable_condition(name: str, operation: str, target: Any) -> str:
 
 
 def trigger_text(transition: Any) -> str:
-    """What makes the agent take ``transition``: ``on greeting``, ``when age >= 18``, ``at once``."""
+    """What makes the model take ``transition``: ``on greeting``, ``when age >= 18``, ``on event paid when
+    in_stock()``, ``at once``."""
     words = []
     for condition in transition.conditions or []:
         if isinstance(condition, IntentMatcher):
@@ -60,9 +62,10 @@ def trigger_text(transition: Any) -> str:
             words.append(f"on form {condition.form_id}" if condition.form_id else "on a form")
         elif not isinstance(condition, Auto):
             words.append(f"when {condition.name}()")
-    if not words:
-        return f"on event {transition.event.name}" if transition.event is not None else "at once"
-    return " and ".join(words)
+    # An event of the agent metamodel says no more than its condition.
+    if transition.event is not None and (type(transition.event) is Event or not words):
+        return " ".join([f"on event {transition.event.name}", *([" and ".join(words)] if words else [])])
+    return " and ".join(words) or "at once"
 
 
 def action_text(action: Any) -> str:
@@ -113,14 +116,28 @@ def describe_agent(agent: Agent) -> dict[str, Any]:
     }
 
 
+def describe_state_machine(machine: StateMachine) -> dict[str, Any]:
+    """The content of a state machine as ``besser info --json`` gives it."""
+    return {"states": [{"name": state.name, "initial": state.initial, "final": state.final, "body": _actions(state.body),
+                        "fallback": _actions(state.fallback_body), "transitions": _transitions(state)}
+                       for state in machine.states]}
+
+
+def _actions(body: Any) -> list[str]:
+    return [action_text(action) for action in (body.actions if body else [])]
+
+
+def _transitions(state: Any) -> list[dict[str, str]]:
+    return [{"to": transition.dest.name, "trigger": trigger_text(transition)} for transition in state.transitions]
+
+
 def _describe_state(state: Any, agent: Agent) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "name": state.name,
         "initial": state.initial,
-        "replies": [action_text(action) for action in (state.body.actions if state.body else [])],
-        "fallback": [action_text(action) for action in (state.fallback_body.actions if state.fallback_body else [])],
-        "transitions": [{"to": transition.dest.name, "trigger": trigger_text(transition)}
-                        for transition in state.transitions],
+        "replies": _actions(state.body),
+        "fallback": _actions(state.fallback_body),
+        "transitions": _transitions(state),
     }
     if isinstance(state, ReasoningState):
         entry["reasoning"] = {"llm": state.llm or agent.default_llm_name, "max_steps": state.max_steps,
@@ -132,14 +149,16 @@ def _describe_state(state: Any, agent: Agent) -> dict[str, Any]:
 _CONDITION_NAME = re.compile(r"\bwhen \w+\(\)")
 
 
-def lost_in(before: Agent, after: Agent) -> list[str]:
-    """What the states of ``before`` do and those of ``after``, the same agent read back from another format, do
+def lost_in(before: StateMachine, after: StateMachine) -> list[str]:
+    """What the states of ``before`` do and those of ``after``, the same model read back from another format, do
     not: ``state hours: code log()``."""
-    kept = {state["name"]: state for state in describe_agent(after)["states"]}
+    describe = describe_agent if isinstance(before, Agent) else describe_state_machine
+    body = "replies" if isinstance(before, Agent) else "body"
+    kept = {state["name"]: state for state in describe(after)["states"]}
     lost = []
-    for state in describe_agent(before)["states"]:
-        new = kept.get(state["name"], {"replies": [], "fallback": [], "transitions": []})
-        missing = [text for key in ("replies", "fallback") for text in state[key] if text not in new[key]]
+    for state in describe(before)["states"]:
+        new = kept.get(state["name"], {body: [], "fallback": [], "transitions": []})
+        missing = [text for key in (body, "fallback") for text in state[key] if text not in new[key]]
         ways = {_way(transition) for transition in new["transitions"]}
         missing += [_way(transition) for transition in state["transitions"] if _way(transition) not in ways]
         if missing:
@@ -179,15 +198,23 @@ def agent_lines(entry: dict[str, Any], full: bool = False) -> list[str]:
                      + ("" if workspace["writable"] else " (read only)"))
     for rag in entry["rags"]:
         lines.append(f"rag {rag['name']} ({rag['llm']})")
+    lines += state_lines(entry, shown)
+    return lines
+
+
+def state_lines(entry: dict[str, Any], shown: Callable[[str], str] = _short) -> list[str]:
+    """The lines of the text report for the states of ``entry`` and their transitions."""
+    lines = []
     for state in entry["states"]:
-        does = [shown(reply) for reply in state["replies"]]
+        does = [shown(reply) for reply in state.get("replies", state.get("body"))]
         reasoning = state.get("reasoning")
         if reasoning:
             prompt = f' "{shown(reasoning["system_prompt"])}"' if reasoning["system_prompt"] else ""
             does.append(f"reasoning{prompt} ({reasoning['llm']}, at most {reasoning['max_steps']} steps)")
         if state["fallback"]:
             does.append(f"else {' + '.join(map(shown, state['fallback']))}")
-        lines.append(f"state {state['name']}{' (initial)' if state['initial'] else ''}"
+        marks = ", ".join(mark for mark in ("initial", "final") if state.get(mark))
+        lines.append(f"state {state['name']}{f' ({marks})' if marks else ''}"
                      + (f": {'; '.join(does)}" if does else ""))
         lines += [f"  -> {transition['to']} {transition['trigger']}" for transition in state["transitions"]]
     return lines

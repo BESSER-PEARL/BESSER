@@ -48,6 +48,17 @@ to ``True``. Conditions can be created from a Python callable or from a raw sour
     cond = Condition(name="is_adult", source='lambda session: session.get("age") >= 18')
 
 
+Automatic transitions
+^^^^^^^^^^^^^^^^^^^^^
+
+``go_to`` alone makes a transition that waits for neither an event nor a condition.
+It is the only transition of its state:
+
+.. code-block:: python
+
+    checked.go_to(shipped)
+
+
 Validation
 ^^^^^^^^^^
 

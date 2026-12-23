@@ -407,6 +407,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             default_tags = {
                 "button": "button",
                 "link": "a",
+                "label": "label",
                 "link-button": "a",
                 "checkbox": "input",
                 "map": "iframe",

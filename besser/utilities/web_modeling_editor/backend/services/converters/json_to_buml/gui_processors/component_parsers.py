@@ -373,7 +373,7 @@ def _drawn_label(component: Dict[str, Any]) -> Optional[str]:
         child = stack.pop(0)
         if not isinstance(child, dict):
             continue
-        if child.get("tagName") == "label":
+        if "label" in (child.get("tagName"), child.get("type")):  # GrapesJS leaves out the tag of its own types
             text = extract_text_content(child).strip()
             return text if text not in _INPUT_BLOCK_NAMES else None
         stack = list(child.get("components") or []) + stack

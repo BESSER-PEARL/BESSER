@@ -129,6 +129,20 @@ def test_the_label_typed_on_the_canvas_is_the_label(page):
     assert '{"Price"}' in source and '{"Number"}' not in source
 
 
+def test_a_label_saved_by_the_editor_without_its_tag_is_a_label(page):
+    """GrapesJS saves its own label type without ``tagName``: a radio group was labelled by its first option."""
+    label = {"type": "label", "components": [_text("Radio Group")]}
+    option = {"tagName": "label", "components": [{"tagName": "input"}, _text(" Red")]}
+    source = page(
+        {**_block("radio", "RadioGroup", "colours", data_options="Red, Blue"), "components": [
+            label, {"tagName": "div", "components": [option]}]},
+        {"type": "label", "components": [_text("Name of the book")]},
+        {"tagName": "input", "type": "input", "attributes": {"id": "t", "name": "title"}})
+
+    assert '{"Colours"}' in source
+    assert source.count('{"Name of the book"}') == 1 and '{"Title"}' not in source
+
+
 def test_an_input_with_only_a_placeholder_keeps_its_design(page):
     source = page({"tagName": "input", "attributes": {"type": "text", "name": "title", "placeholder": "Title"}})
 

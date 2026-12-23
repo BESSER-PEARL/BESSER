@@ -361,6 +361,10 @@ class GuiSerializationMixin:
                     # Clean the method name (remove visibility and parameters if present)
                     clean_method_name = method_name.split('(')[0] if '(' in method_name else method_name
 
+                    # Older projects label the button with the method's code name; a typed label stays
+                    if (element.label or "").strip() in (clean_method_name, f"+ {clean_method_name}"):
+                        node["label"] = attributes["button-label"] = readable_name(clean_method_name)
+
                     # Update attributes with clean names (not IDs)
                     if 'data-method-name' in attributes:
                         attributes['method-name'] = clean_method_name

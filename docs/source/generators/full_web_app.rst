@@ -51,6 +51,9 @@ The Full Web App Generator internally uses these specialized generators:
 ``web_app`` generator) passes the backend generator's option of that name to the backend:
 see :ref:`backend-response-shapes`. The frontend is the same either way.
 
+``WebAppGenerator(..., tests=True)`` (off by default) also writes the backend's API tests in
+``backend/tests/``: see :ref:`backend-api-tests`.
+
 
 Multi-Diagram Projects
 ----------------------

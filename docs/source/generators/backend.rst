@@ -126,6 +126,8 @@ The generator refuses:
 - a class that specializes two classes with a table, since a table extends only one other;
 - an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
 
+.. _backend-api-tests:
+
 Generated API tests
 -------------------
 With ``tests=True`` (off by default) the generator also writes

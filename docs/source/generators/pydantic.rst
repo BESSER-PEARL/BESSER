@@ -45,6 +45,9 @@ whitespace-only value: each ``<Class>Create`` schema has a ``field_validator`` n
 not stripped. Optional ``str`` attributes accept any value, and the classes generated without
 ``backend`` are unchanged.
 
+With ``backend=True``, ``nested_creations=True`` (off by default) lets the association ends of a
+``<Class>Create`` schema take a new object as well as the id of an existing one; see :doc:`backend`.
+
 OCL Constraint Validation
 -------------------------
 

@@ -9,7 +9,7 @@ from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
 from besser.generators.python_names import (
-    discriminator_name, free_name, python_safe_model, register_table_names,
+    discriminator_name, free_name, python_safe_model, register_table_names, require_mappable_inheritance,
 )
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
@@ -218,6 +218,24 @@ class SQLAlchemyGenerator(GeneratorInterface):
         """
         return [class_.name for class_ in self.model.get_classes() if is_tableless(class_)]
 
+    def get_deep_unions(self) -> dict[str, dict[str, list[str]]]:
+        """The abstract classes without a table whose records are not one table per descendant.
+
+        ``specialized``: the direct subclasses that have subclasses. ``elsewhere``: those that also extend a class
+        with a table, and their subclasses. Each by the name its rows carry (``polymorphic_identity``).
+        """
+        unions = {}
+        for cls in self.model.get_classes():
+            if not is_tableless(cls):
+                continue
+            children = sorted(cls.specializations(), key=lambda child: child.name)
+            specialized = [child.name.lower() for child in children if child.specializations()]
+            elsewhere = {name.lower() for child in children if len(child.parents()) > 1
+                         for name in (child.name, *(below.name for below in child.all_specializations()))}
+            if specialized or elsewhere:
+                unions[cls.name] = {"specialized": specialized, "elsewhere": sorted(elsewhere)}
+        return unions
+
     def get_columns_beside_the_key(self, dbms: str) -> dict[str, str]:
         """The column of each attribute that differs only in case from the generated key ``id`` of its table
         (``ID``: ``ID_``), for a database that does not tell the two columns apart."""
@@ -371,10 +389,15 @@ class SQLAlchemyGenerator(GeneratorInterface):
             table arguments. Untranslatable constraints are skipped. Defaults to the generator's option.
             methods (bool, optional): Write the code of the model's methods into the classes. ``SQLGenerator``
             turns it off: it runs the module to print the tables, and must not run code taken from the model.
+            Off also accepts a class with several abstract parents, which has a table but cannot be mapped.
             An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` makes a unique column either way.
 
         Returns:
             None, but stores the generated code as a file named sql_alchemy.py
+
+        Raises:
+            UnusableModelError: If the table of a class cannot extend that of its parents, as with two parents
+                that both have a table, or both have none.
         """
         require_valid_identifiers(self.model)
         dbms = self.dbms if dbms is None else dbms
@@ -388,6 +411,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         # Validate that every attribute type can be mapped to a SQLAlchemy type
         self.validate_attribute_types()
+        require_mappable_inheritance(self.model, tables_only=not methods)
 
         # Read from the model itself: a constraint names columns, which keep the model's names.
         check_constraints = {}
@@ -455,6 +479,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             types=self.TYPES,
             associations=self.model.associations,
             enumerations=self.model.get_enumerations(),
+            mapper_name=free_name("_Mapper", {type_.name for type_ in self.model.types}),
             model_name=self.model.name,
             dbms=dbms,
             ids=self.get_ids(),
@@ -464,6 +489,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             deferred_fks=get_deferred_fk_associations(self.model),
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
+            deep_unions=self.get_deep_unions(),
             linked_to_ancestor=self.get_classes_linked_to_an_ancestor(),
             check_constraints=check_constraints,
             methods=methods,

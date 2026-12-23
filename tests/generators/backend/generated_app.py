@@ -122,9 +122,11 @@ class _Caller:
         self.call("POST", entity["path"], json={field: fresh.get(field, sample.get(field)) for field in required})
 
     def expect_keys(self, route, record, *field_lists):
-        """The answer of a route has the keys the contract lists, under the model's names."""
+        """The answer of a route has the keys the contract lists, under the model's names; a record of an abstract
+        class also has those of its own class."""
         wanted = {field["name"] for fields in field_lists for field in fields}
-        if not isinstance(record, dict) or set(record) != wanted:
+        abstract = self.entities[route["entity"]]["abstract"]
+        if not isinstance(record, dict) or not (wanted <= set(record) if abstract else wanted == set(record)):
             keys = sorted(record) if isinstance(record, dict) else record
             self.found.append(f"{route['method']} {route['path']} answers {keys}, the contract says {sorted(wanted)}")
 
@@ -144,17 +146,20 @@ class _Caller:
             self.call("GET", path)
             return
         entity = self.entities[route["entity"]]
-        records = self.records.get(entity["name"].lower())
+        # No route creates a record of an abstract class: those of its subclasses are its records.
+        records = (self.call("GET", entity["path"]) if entity["abstract"]
+                   else self.records.get(entity["name"].lower()))
         if not records:
             return
         record = records[0]
+        kind = {query["name"]: record[query["name"]] for query in route["query"] if query.get("match") == "class"}
         link = entity["association_class"]
         for part in entity["key"]:
             field = part.get("field", part["name"]) if link else entity["primary_key"]
             path = path.replace("{%s}" % part["name"], str(record[field]))
         op = route["op"]
         if route["group"] == "method":
-            self.call("POST", path, (200,) if route["implemented"] else (501,), json={"params": {}})
+            self.call("POST", path, (200,) if route["implemented"] else (501,), json={"params": {}}, params=kind)
         elif route["group"] == "relation":
             self.call_relation(route, path, entity)
         elif op == "list":
@@ -175,11 +180,11 @@ class _Caller:
                 if found == [] and value is not None:
                     self.found.append(f"GET {path}?{query['name']}={value} finds nothing")
         elif op in ("get", "count"):
-            answer = self.call("GET", path)
+            answer = self.call("GET", path, params=kind)
             if op == "get" and answer:
                 self.expect_keys(route, answer if link else answer.get(entity["name"].lower()), entity["read"])
         elif op == "update":
-            self.call("PUT", path, json=self.payload(entity, record))
+            self.call("PUT", path, json=self.payload(entity, record), params=kind)
         elif op == "create":
             pass  # seed() made the records with it
         elif op == "bulkCreate":
@@ -191,7 +196,7 @@ class _Caller:
         elif op in ("delete", "bulkDelete"):
             body = {"json": []} if op == "bulkDelete" else {}
             # 409: a related record still requires this one; 404: it was deleted with its whole.
-            self.call("DELETE", path, (200, 404, 409), **body)
+            self.call("DELETE", path, (200, 404, 409), params=kind, **body)
 
     def call_relation(self, route, path, entity):
         if route["op"] == "list":

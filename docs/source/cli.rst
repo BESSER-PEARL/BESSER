@@ -114,7 +114,8 @@ Every command takes these options, before or after the command name:
        ``convert``, ``new``). Errors are still printed, and so is the output of
        a command whose output is the result: ``completion`` (so
        ``eval "$(besser completion bash -q)"`` works), ``generators``,
-       ``guide``, ``info``, ``schema``, ``new --list`` and ``--version``. A ``validate --strict`` run that fails on
+       ``guide``, ``info``, ``schema``, ``open``, ``view`` without ``-o``,
+       ``new --list`` and ``--version``. A ``validate --strict`` run that fails on
        warnings alone prints ``error: N warnings (--strict)`` and the warnings.
        With ``--json`` the JSON object is still printed, whole.
    * - ``-v``, ``--verbose``
@@ -164,7 +165,7 @@ A ``<model>`` is one of:
    do not pipe a download you have not read into ``besser validate -``.
 
    Nothing but the files you name is executed (and those ``besser.toml`` names
-   for ``build``, and, with
+   for ``build``, the ``model.py`` that ``init`` finds, and, with
    ``validate --exec-py``, the ``.py`` files found in a directory you name). A file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
@@ -332,7 +333,10 @@ When the interpreter running ``besser`` lacks ``pytest``, ``fastapi`` or
 ``httpx``, the ``test`` line is written commented out and the report says what
 to install, so that a first ``besser apply`` does not fail on an import the
 user did not choose. A ``model.py``, ``besser.toml`` or ``conftest.py``
-that exists is kept, and a note says so. A kind no generator reads gets
+that exists is kept, and a note says so. The ``besser.toml`` written beside a
+``model.py`` that exists builds what that file holds (it is loaded, so executed):
+an agent gets the ``agent`` generator, a class diagram with a GUI ``web_app``; a
+``--kind`` it does not hold is refused. A kind no generator reads gets
 neither a ``besser.toml`` nor the agent files, which describe the
 ``besser apply`` loop; a note says so. For a class diagram ``besser.toml`` reads:
 
@@ -774,7 +778,7 @@ Changes the domain model, the screens or the :ref:`conversational agent
 <cli-model-agent>` of a B-UML ``.py`` file (or its :doc:`state machine
 <cli/state_machine>`, or :doc:`a model of another kind <cli/model_elements>`) with one command per change,
 so that a coding agent does not read the file or write a script that patches
-it. The file is the one named by ``-f FILE`` (``--file``), else the ``model`` of
+it. The file is the one named by ``-f FILE`` (``--file``, ``--model``), else the ``model`` of
 ``besser.toml``, else ``model.py``; ``--use NAME`` picks the domain model when
 the file holds several, and the GUI model ``add-screen`` adds to (repeat it to
 name one of each).
@@ -848,8 +852,9 @@ name one of each).
        made and shows it; without a menu, a button on the main page opens it.
        The line names the title when it is not the screen's name
        (``added screen DealLines titled 'Deal lines'``).
-       Refused when the file has
-       no GUI model, the class has no attribute (own or inherited), a screen shows it already, or
+       The first page of a file without a GUI model adds the model too, and a
+       warning gives the lines to add when no output of ``besser.toml`` builds
+       it. Refused when the class has no attribute (own or inherited), a screen shows it already, or
        a screen has its route or name but for case (the app's routes ignore case) or
        would have the same page file but for case (the React generator names
        it after the title, ``OrderLines`` -> ``Orderlines.tsx``, ``Order_lines``
@@ -941,7 +946,10 @@ name one of each).
        (another class's member of the same name stays). A literal's attribute
        defaults are renamed too, and its quoted name where a constraint compares
        an attribute of its enumeration to it (``self.status <> 'Done'``); a
-       warning names a constraint where that cannot be told. Renaming a class names the association ends
+       warning names a constraint where that cannot be told. The Python code of
+       the methods follows (``self.title`` in the class and its subclasses, a
+       method's own ``def``, a class by its name); a warning names a method
+       where the name is left on another object or in a text. Renaming a class names the association ends
        still named after it, with the ``rename`` that changes each. A column
        label derived from an attribute's name follows it, however the table's
        columns are written (one list, ``.append(...)``, ``[...] + [...]``); a
@@ -1040,7 +1048,7 @@ to the variable in code: a keyword argument (``title=``) or an attribute
 (``x.title``) spelled the same is none, and a renamed variable leaves them as
 they are.
 
-In a file that also holds a GUI model (``besser init --kind gui`` writes one),
+In a file that also holds a GUI model (its first page adds one),
 the tables bound to a class (``DataBinding``) follow it, and each line says
 what changed in them:
 
@@ -1083,8 +1091,8 @@ An operation typed as a command (``besser add-menu``) is run as
 ``besser model add-menu``: no command has the name of an operation.
 After a ``rename`` or a ``remove``, a warning prints each hand-written line
 that still uses the old name, with its file and line number (code files outside
-the generated ones, such as ``extensions.py`` and your tests; at most 20
-lines), so that nobody has to search for them or print them.
+the generated ones, such as ``extensions.py`` and your tests, not other model
+files; at most 20 lines), so that nobody has to search for them or print them.
 When a build changes the tables of a backend and an SQLite file of the app is
 still beside it (``data/*.db``), a warning names the file: the generated app
 creates missing tables and never alters one, so it would answer 500 on it.
@@ -1147,7 +1155,8 @@ Framework (BAF). A project of its own starts with ``besser init --kind agent``:
    * - ``add-transition FROM TO``
      - One trigger: ``--intent INTENT``; ``--no-match`` (none of the state's
        intents); ``--when "age >= 18"``, a comparison (``== != > >= < <=``) on a
-       variable of the user's session; ``--on-file [TYPE...]``; ``--condition
+       variable of the user's session, which is false until your code sets the
+       variable (``session.set("age", 20)``); ``--on-file [TYPE...]``; ``--condition
        CODE``, a function of the session. Without one the agent goes on at once,
        after the replies, and it is then the only transition of the state.
    * - ``remove-transition FROM TO``
@@ -1814,6 +1823,14 @@ under the same file name also writes the same file. An existing output file is o
 input, the direction follows the output's extension and what standard input
 holds. ``-o`` names a file: a directory there, or a file at one of its parents,
 is exit status 2 (``out/library.json cannot be created: out is a file``).
+
+Every model of the file is converted. ``--use NAME`` converts the one of that
+name (repeat it for several), such as the class diagram to write as PlantUML
+from a file that holds two:
+
+.. code-block:: console
+
+   $ besser convert project.json -o shop.puml --use Shop
 
 **Importing another notation.** The same command turns a file that is not
 B-UML into a model, written as ``.py`` or ``.json``. The notation follows the

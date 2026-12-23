@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from tests.cli.conftest import (
     CLASS_DIAGRAM, INVALID_MODEL, LIBRARY_MODEL, PROJECT_EXPORT, WARNING_MODEL, class_model, class_node,
 )
@@ -96,7 +98,15 @@ def test_a_file_of_another_type_is_a_load_error(besser, write):
     run = besser("validate", write("model.yaml", "a: 1\n"))
 
     assert run.returncode == 2
-    assert "expected a B-UML .py file or an editor .json export" in run.stderr
+    assert run.stderr.endswith("expected a B-UML .py file or an editor .json export\n")
+
+
+@pytest.mark.parametrize("arguments", [("validate", "shop.puml"), ("info", "shop.puml"), ("view", "shop.puml"),
+                                       ("generate", "sql", "shop.puml", "-o", "out")])
+def test_a_file_convert_imports_is_sent_there(besser, write, arguments):
+    write("shop.puml", "@startuml\nclass Item\n@enduml\n")
+    run = besser(*arguments)
+    assert run.returncode == 2 and "import it first (besser convert shop.puml -o model.py)" in run.stderr
 
 
 def test_a_file_without_a_model_is_a_load_error(besser, write):

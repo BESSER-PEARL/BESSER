@@ -25,7 +25,8 @@ from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
 from besser.generators.agents.module_names import (
-    condition_arguments, condition_guard, defined_function, module_problems, resource_variables,
+    compares_variables, condition_arguments, condition_guard, defined_function, module_problems, needs_set_variable,
+    resource_variables,
 )
 
 # BESSER utilities
@@ -610,6 +611,8 @@ class BAFGenerator(GeneratorInterface):
         env.globals['session_typed'] = session_typed
         env.globals['condition_arguments'] = condition_arguments
         env.globals['condition_guard'] = condition_guard
+        env.globals['needs_set_variable'] = needs_set_variable
+        env.globals['compares_variables'] = compares_variables
         # Shared helper so generated identifiers match the code builder and are
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name

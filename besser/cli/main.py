@@ -54,7 +54,7 @@ PROG = "besser"
 _EXECUTES_PYTHON = (
     "A B-UML .py model is Python code and is EXECUTED, with your permissions, to load it: "
     "only pass files you trust. Nothing but the files you name is executed (and those besser.toml "
-    "names for 'build', and, with 'validate --exec-py', the .py files found in a directory you name), and a file's "
+    "names for 'build', the model.py 'init' finds, and, with 'validate --exec-py', the .py files found in a directory you name), and a file's "
     "'if __name__ == \"__main__\":' block does not run. A .json model is parsed as data."
 )
 _MODEL_HELP = "a B-UML .py file or an editor .json export; - reads either from standard input"
@@ -66,8 +66,9 @@ convert model files. Every command takes --json, asks nothing and exits with
 by hand.
 
 A model file is a B-UML Python script (.py), the format to write and edit, or
-a Web Modeling Editor export (.json: a project or a single diagram). Where a
-command takes a model file, - reads it from standard input.
+a Web Modeling Editor export (.json: a project or a single diagram). Most
+commands that read a model file read it from standard input when it is named -
+(their --help says so).
 
 {_EXECUTES_PYTHON}
 """
@@ -97,6 +98,7 @@ a coding agent's loop ('besser guide' prints its rules, 'init' writes them to AG
   besser info model.py --class Deal            one class in full, with the generated names to import
   besser model add-attribute Deal score:int=0  change the model without reading or patching model.py
   besser apply                                 after each model change: validate, build, run the tests
+  besser run --check                           start the application, see that it answers, stop it
 
 examples, in the order of a session:
   besser new model.py                          a starter model to edit (--list: the other kinds)
@@ -110,6 +112,11 @@ examples, in the order of a session:
   besser generate backend model.py -o app --dry-run    what would be written
   besser regenerate backend model.py -o app    after a model change: keeps your edits
   besser build                                 every output listed in besser.toml, edits kept
+  besser run app                               start the generated application, and print its address
+  besser view model.py                         a drawing of the model, in the browser (-o model.svg: a file)
+  besser open model.py                         the model in the web editor
+  besser push OWNER/REPO app --model model.py --create    the application and its model, on GitHub
+  besser spec-driven run --model model.py --spec @spec.md -o app    a language model writes the rest (paid)
   besser convert model.py -o project.json      B-UML .py <-> editor JSON
   besser convert diagram.plantuml -o model.py  import another notation (see convert --help)
   eval "$(besser completion bash)"             tab completion (also zsh, fish)
@@ -498,7 +505,7 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
 
 def _add_model_file_options(parser: argparse.ArgumentParser) -> None:
     """``--file`` and ``--use``, accepted before and after the operation."""
-    parser.add_argument("-f", "--file", default=argparse.SUPPRESS, metavar="MODEL",
+    parser.add_argument("-f", "--file", "--model", default=argparse.SUPPRESS, metavar="MODEL",
                         help="the .py model file (default: the model of besser.toml, else model.py)")
     parser.add_argument("--use", action="append", default=argparse.SUPPRESS, metavar="NAME",
                         help="the model to change, or the GUI model add-screen adds to, when the "
@@ -608,11 +615,12 @@ def build_parser() -> argparse.ArgumentParser:
         "class diagram), the agent guide in AGENTS.md (imported by CLAUDE.md) and the .ignore\n"
         "rules that keep the generated folders out of an agent's searches. A model or besser.toml\n"
         "that exists is kept; the guide and the rules are blocks of their files, updated in place.\n"
+        "An existing model.py is loaded (executed) to write the besser.toml that builds what it holds.\n"
         "A kind no generator reads gets no besser.toml, and so no guide.",
     )
     init.add_argument("folder", nargs="?", default=".", help="the project folder (default: the current one)")
-    init.add_argument("--kind", choices=list(STARTERS), default=DEFAULT_KIND,
-                      help=f"the kind of model to start from (default: {DEFAULT_KIND})")
+    init.add_argument("--kind", choices=list(STARTERS),
+                      help=f"the kind of model to start from (default: {DEFAULT_KIND}, or what an existing model.py holds)")
 
     add_command(
         "guide", "print the rules for a coding agent",
@@ -804,6 +812,9 @@ def build_parser() -> argparse.ArgumentParser:
                               "overwritten if it exists")
     convert.add_argument("--from", dest="source_format", choices=[*(fmt.name for fmt in IMPORT_FORMATS), image_import.NAME],
                          help="the notation of the input, when its extension does not say")
+    convert.add_argument("--use", action="append", default=[], metavar="NAME",
+                         help="the model to convert when the file holds several (default: all of them); repeat to "
+                              "name several")
     convert.add_argument("--class-diagram", action="store_true",
                          help="write the class diagram derived from each knowledge graph, instead of the graph")
     add_dry_run(convert)
@@ -933,11 +944,13 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
     if args.command == "model":
         return _model(args, parser)
     if args.command == "convert" and args.source_format == image_import.NAME:
+        if args.use:
+            return failure("convert", "--use names a model of a file that holds several: a picture is read as one")
         return image_import.convert_image(args.input, args.output, dry_run=args.dry_run,
                                           class_diagram=args.class_diagram)
     if args.command == "convert":
         return commands.convert(args.input, args.output, dry_run=args.dry_run, source_format=args.source_format,
-                                class_diagram=args.class_diagram)
+                                class_diagram=args.class_diagram, use=args.use)
     if args.command in _COMMAND_MODULES:
         return _COMMAND_MODULES[args.command].run(args)
     if args.command == "completion":

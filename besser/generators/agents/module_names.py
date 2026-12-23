@@ -2,9 +2,10 @@
 bodies and BAF's own names are all variables."""
 
 import ast
+import operator
 from typing import Dict, Iterable, List, Set, Tuple
 
-from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.BUML.metamodel.state_machine.agent import Agent, VariableOperationMatcher
 from besser.BUML.metamodel.state_machine.state_machine import Condition, CustomCodeAction
 from besser.utilities.buml_code_builder.common import safe_var_name
 
@@ -73,6 +74,21 @@ def condition_guard(condition: Condition, suffix: str = "") -> str:
     """``condition`` as an expression the module calls with the session alone."""
     name, takes_params = _condition_function(condition, suffix)
     return f"lambda session: {name}(session, {{}})" if takes_params else name
+
+
+def needs_set_variable(condition: Condition) -> bool:
+    """Whether ``condition`` compares a session variable in a way that must not see an unset one: BAF passes None
+    for it, ``None >= 18`` raises, and BAF then checks no other transition of the state. An equality is false by
+    itself, and a comparison with None asks whether the variable is set."""
+    return isinstance(condition, VariableOperationMatcher) and condition.target is not None \
+        and condition.operation is not operator.eq
+
+
+def compares_variables(agent: Agent) -> bool:
+    """Whether a transition of ``agent`` has such a condition."""
+    return any(needs_set_variable(condition) for state in agent.states for transition in state.transitions
+               for condition in (transition.conditions if isinstance(transition.conditions, list)
+                                 else [transition.conditions]))
 
 
 def module_problems(code: str, agent: Agent) -> List[str]:

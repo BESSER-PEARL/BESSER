@@ -274,3 +274,36 @@ def test_a_model_the_editor_has_no_diagram_for_is_left_out_of_a_project_that_hol
     assert run.json["warnings"] == ["library_deployment_model (DeploymentModel) was left out: the editor has no "
                                     "diagram for a deployment model"]
     assert [model.kind for model in load_models(tmp_path / "project.json").models] == ["domain"]
+
+
+TWO_MODELS = """from besser.BUML.metamodel.project import Project
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+library = DomainModel(name="Library", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+shop = DomainModel(name="Shop", types={Class(name="Item", attributes={Property(name="label", type=StringType)})})
+project = Project(name="both", models=[library, shop])
+"""
+
+
+def test_use_names_the_models_to_convert(besser, write, tmp_path):
+    """PlantUML holds one class diagram: before, a file of two could not be written as PlantUML at all."""
+    write("two.py", TWO_MODELS)
+    refused = besser("convert", "two.py", "-o", "shop.puml")
+    assert refused.returncode == 2 and refused.stderr.endswith(": name it with --use NAME\n")
+    assert besser("convert", "two.py", "-o", "shop.puml", "--use", "Shop").returncode == 0
+    text = (tmp_path / "shop.puml").read_text(encoding="utf-8")
+    assert "class Item" in text and "Book" not in text
+
+    one = besser("convert", "two.py", "-o", "one.json", "--use", "shop", "--json")
+    assert [model["name"] for model in one.json["models"]] == ["shop"]
+    assert [model["name"] for model in besser("info", "one.json", "--json").json["models"]] == ["Shop"]
+    both = besser("convert", "two.py", "-o", "both.json", "--use", "Shop", "--use", "Library", "--json")
+    assert len(both.json["models"]) == 2
+    unknown = besser("convert", "two.py", "-o", "none.json", "--use", "Nope")
+    assert unknown.returncode == 2 and "two.py holds no model named Nope (it holds: library" in unknown.stderr
+
+
+def test_a_gui_is_converted_with_the_classes_it_shows(besser):
+    assert besser("new", "app.py", "--kind", "gui").returncode == 0
+    alone = besser("convert", "app.py", "-o", "app.json", "--use", "library_gui")
+    assert alone.returncode == 2 and "name that one with --use too (library_model (DomainModel))" in alone.stderr
+    assert besser("convert", "app.py", "-o", "app.json", "--use", "library_gui", "--use", "library_model").returncode == 0

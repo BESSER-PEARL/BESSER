@@ -1402,12 +1402,16 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
     if new_var is not None:
         _rename_variable(editor, var, new_var)
     _rename_in_constraints(editor, element, old_name, new_name)
+    _rename_in_bindings(editor, element, new_name)
+    in_methods = _rename_in_methods(editor, element, new_name) \
+        if not isinstance(element, (Association, Constraint)) else ""
     quoted = ""
     if isinstance(element, EnumerationLiteral):
         _rename_defaults(editor, element, new_name)
         quoted = _rename_literal_texts(editor, element, new_name)
     new_path = f"{path.rsplit('.', 1)[0]}.{new_name}" if "." in path else new_name
-    summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted
+    summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted \
+        + in_methods
     if not keep_pages:
         summary += _rename_in_gui(editor, element, old_name, new_name)
     # A filter names an attribute or a literal as text: a reference, which follows whatever the pages keep.
@@ -1525,11 +1529,11 @@ def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str
                 continue
             changes += _replace_strings(editor, editor.call_of(screen), ("name", "component_id", "description"),
                                         renamed)
-            _replace_strings(editor, editor.call_of(screen), ("route_path",), written)
+            _replace_strings(editor, editor.call_of(screen), ("route_path",), {screen.route_path: new_route})
             if new_route != screen.route_path:
                 routes.append((screen.route_path, new_route))
             for _, _, items in _menus(editor):
-                for _, item in _menu_items_to(items, screen.route_path):
+                for _, item in _menu_items_to(editor, items, screen.route_path):
                     changes += _replace_strings(editor, item, ("label",), renamed)
                     _replace_strings(editor, item, ("url",), {screen.route_path: new_route})
             for heading in contents:
@@ -1876,11 +1880,111 @@ def _rename_in_constraints(editor: ModelEditor, element: Any, old: str, new: str
 
 def _string_code(segment: str, value: str, new_value: str) -> str:
     """``new_value`` as a Python string literal, quoted as ``segment`` (the literal of ``value``) is when it can."""
-    quote = segment[:1]
-    if quote in ("'", '"') and segment[1:-1] == value and quote not in new_value and "\\" not in new_value \
-            and "\n" not in new_value:
+    quote = segment[:3] if segment[:3] in ("'''", '"""') else segment[:1]
+    if quote[:1] in ("'", '"') and segment[len(quote):-len(quote)] == value and quote not in new_value \
+            and "\\" not in new_value and ("\n" not in new_value or len(quote) == 3):
         return f"{quote}{new_value}{quote}"
     return _q(new_value)
+
+
+def _in_method_code(editor: ModelEditor, method: Method, element: Any) -> tuple[list[tuple[int, int]], bool]:
+    """Where the Python code of ``method`` names ``element``: the characters of each place, and whether its name is
+    also somewhere that cannot be told apart (a member of an object other than ``self``, a text)."""
+    name = element.name
+    try:
+        code = _Text(method.code)
+    except (SyntaxError, ValueError):  # another language, such as BESSER's action language
+        return [], re.search(rf"\b{re.escape(name)}\b", method.code) is not None
+    function = next((node for node in code.tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    parameters = [*function.args.posonlyargs, *function.args.args] if function is not None else []
+    itself = parameters[0].arg if parameters else None
+    holders: set[Class] = set()
+    if isinstance(element, (Property, Method)):
+        association = editor.association_of(element) if isinstance(element, Property) else None
+        holder = element.owner if association is None else \
+            next((end.type for end in association.ends if end is not element), element.type)
+        holders = {holder, *holder.all_specializations()}
+    owner = method.owner
+    others = owner not in holders and name in {
+        member.name for cls in (owner, *owner.all_parents())
+        for member in (*cls.attributes, *cls.methods, *cls.association_ends())}
+    places, unclear = [], False
+    if method is element and function is not None and function.name == name:
+        start = code.start(function) + re.match(r"(async\s+)?def\s+", code.text[code.start(function):]).end()
+        places.append((start, start + len(name)))
+    if isinstance(element, (Class, Enumeration)):
+        places += [(code.start(node), code.end(node)) for node in _top_level_names(code.tree) if node.id == name]
+    for node in ast.walk(code.tree):
+        if isinstance(node, ast.Attribute) and node.attr == name:
+            of = node.value.id if isinstance(node.value, ast.Name) else None
+            if (of == itself and owner in holders) or (
+                    isinstance(element, EnumerationLiteral) and of == element.owner.name):
+                places.append((code.end(node) - len(name), code.end(node)))
+            elif not isinstance(element, (Class, Enumeration)) and not (of == itself and others):
+                unclear = True
+        elif isinstance(node, ast.Constant) and node.value == name or isinstance(node, ast.keyword) and node.arg == name:
+            unclear = True
+    return places, unclear
+
+
+# The functions with which a file converted from the editor refers to the domain model by name -> the position of the
+# class name among their arguments; the attributes and ends of the class are named after it.
+_BINDING_FUNCTIONS = {"build_data_binding": 1, "bind_domain_field": 1, "bind_data_source": 2}
+
+
+def _rename_in_bindings(editor: ModelEditor, element: Any, new: str) -> None:
+    """Rename a class, attribute or association end where a converted file binds its GUI to it by name: a table
+    left on the old name would show nothing."""
+    if not isinstance(element, (Class, Property)):
+        return
+    for call in ast.walk(editor.src.tree):
+        function = _callee(call)
+        if function == "bind_association_end" and isinstance(element, Property) and editor.association_of(element):
+            names: list[ast.AST] = call.args[1:]
+        elif function in _BINDING_FUNCTIONS and len(call.args) > _BINDING_FUNCTIONS[function]:
+            index = _BINDING_FUNCTIONS[function]
+            named = getattr(call.args[index], "value", None)
+            cls = editor.model.get_class_by_name(named) if isinstance(named, str) else None
+            if isinstance(element, Class):
+                names = [call.args[index]] if cls is element else []
+            elif cls is not None and element in (*cls.all_attributes(), *cls.all_association_ends()):
+                names = [*call.args[index + 1:], *(keyword_.value for keyword_ in call.keywords if keyword_.arg != "name")]
+            else:
+                continue
+        else:
+            continue
+        for node in (node for name in names for node in ast.walk(name)):
+            if isinstance(node, ast.Constant) and node.value == element.name:
+                editor.src.replace(editor.src.start(node), editor.src.end(node), _q(new))
+
+
+def _methods_with_code(editor: ModelEditor) -> list[Method]:
+    return [method for cls in sorted(editor.model.get_classes(), key=lambda c: c.name)
+            for method in sorted(cls.methods, key=lambda m: m.name) if method.code]
+
+
+def _rename_in_methods(editor: ModelEditor, element: Any, new: str) -> str:
+    """Rename ``element`` in the Python code of the methods, which the generated backend runs; a warning names the
+    methods where its name is left. Returns what changed, for the summary."""
+    changed = []
+    for method in _methods_with_code(editor):
+        places, unclear = _in_method_code(editor, method, element)
+        shown = editor.describe(method)
+        call = editor.call_of(method)
+        node = next((k.value for k in call.keywords if k.arg == "code"), None) if call is not None else None
+        if places and isinstance(node, ast.Constant) and node.value == method.code:
+            code = method.code
+            for start, end in sorted(places, reverse=True):
+                code = code[:start] + new + code[end:]
+            editor.src.replace(editor.src.start(node), editor.src.end(node),
+                               _string_code(editor.src.segment(node), method.code, code))
+            changed.append(shown)
+        elif places:
+            unclear = True
+        if unclear:
+            editor.warnings.append(f"the code of method {shown} still has '{element.name}': if it means "
+                                   f"{editor.describe(element).strip(chr(39))}, change it to {new} there")
+    return f"; and in the code of {', '.join(changed)}" if changed else ""
 
 
 def _rename_defaults(editor: ModelEditor, literal: EnumerationLiteral, new: str) -> None:
@@ -2541,6 +2645,13 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         shown = ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
         summary += f"; and {shown}" + (f" of screen {screen.name}" if screen is not None else "")
     summary += main_pages
+    for method in _methods_with_code(editor):
+        if method not in members and method is not element:
+            used = [editor.describe(item).strip("'") for item in dict.fromkeys([element, *outer, *members])
+                    if not isinstance(item, (Association, Constraint, Generalization))
+                    and _in_method_code(editor, method, item)[0]]
+            if used:
+                editor.warnings.append(f"the code of method {editor.describe(method)} still uses {', '.join(used)}")
 
     def check(model: DomainModel) -> str | None:
         try:
@@ -2713,12 +2824,23 @@ def _gui_model(editor: ModelEditor) -> Any:
     named = [gui for gui in guis if gui.names & set(editor.use)]
     guis = named or guis
     if not guis:
-        raise EditError(f"{editor.path.name} has no GUI model to add a screen to (a project made with "
-                        "'besser init --kind gui' has one)")
+        raise EditError(f"{editor.path.name} has no GUI model: its first page adds one (besser model add-screen CLASS, "
+                        "or add-page TITLE)")
     if len(guis) > 1:
         raise EditError(f"{editor.path.name} holds {len(guis)} GUI models; name one with --use "
                         f"({', '.join(gui.name for gui in guis)})")
     return guis[0].model
+
+
+def new_gui_code(editor: ModelEditor) -> tuple[str, str]:
+    """A GUI model for the domain model, without a screen: its variable and its code."""
+    name = editor.model.name
+    var = editor.free_name(f"{_snake(name)}_gui")
+    return var, (f"# The GUI model: the pages of the application, which show the classes above\n"
+                 f"{var} = {editor._gui('GUIModel')}(\n"
+                 f"    name={_q(f'{name}App')}, package=\"\", versionCode=\"1\", versionName=\"1.0\", "
+                 f"description={_q(f'The pages of {name}')},\n"
+                 f"    modules={{{editor._gui('Module')}(name={_q(f'{_snake(name)}_module')}, screens=set())}},\n)\n")
 
 
 def _clashing_screen(screens: Sequence[Screen], name: str, description: str | None,
@@ -2870,15 +2992,22 @@ def _menus(editor: ModelEditor) -> list[tuple[Menu, str, ast.AST]]:
     return found
 
 
-def _navigation_menus(editor: ModelEditor, screens: Sequence[Screen]) -> list[tuple[Menu, str, ast.AST]]:
-    """The menus (see ``_menus``) shown on every one of ``screens``: a new screen joins them."""
-    return [found for found in _menus(editor) if all(found[0] in _contents(screen) for screen in screens)]
+def _navigation_menus(editor: ModelEditor, screens: Sequence[Screen]) -> list[list[tuple[Menu, str, ast.AST]]]:
+    """The menus (see ``_menus``) shown on every one of ``screens``: a new screen joins them. A file converted from
+    the editor has a menu for each screen, with the same links: those are one navigation, listed together."""
+    alike: dict[Any, list[tuple[Menu, str, ast.AST]]] = {}
+    for found in _menus(editor):
+        alike.setdefault(frozenset((item.label, item.url) for item in found[0].menuItems), []).append(found)
+    return [menus for menus in alike.values()
+            if all(any(menu in _contents(screen) for menu, _, _ in menus) for screen in screens)]
 
 
-def _menu_items_to(literal: ast.AST, route: str) -> list[tuple[int, ast.Call]]:
+def _menu_items_to(editor: ModelEditor, literal: ast.AST, route: str) -> list[tuple[int, ast.Call]]:
     """The items of a menu's literal that link to ``route``, with their index."""
     found = []
     for index, item in enumerate(_items(literal)):
+        if isinstance(item, ast.Name):  # as besser convert writes them, a variable each
+            item = getattr(editor.src.assignment(item.id), "value", None)
         url = _argument(item, "url", 1) if _callee(item) == "MenuItem" else None
         if isinstance(url, ast.Constant) and url.value == route:
             found.append((index, item))
@@ -2895,17 +3024,17 @@ def _link_screen(editor: ModelEditor, screens: Sequence[Screen], anchor: ast.stm
     if main and current is not None and current.is_main_page:
         _unmake_main_page(editor, current)
     said = "the main page" if main or current is None else ""
-    menus = [(menu, var, items) for menu, var, items in _navigation_menus(editor, screens)
-             if editor.src.start(editor.src.assignment(var)) < editor.src.start(anchor)]
+    menus = [menus for menus in _navigation_menus(editor, screens)
+             if all(editor.src.start(editor.src.assignment(var)) < editor.src.start(anchor) for _, var, _ in menus)]
     if menus:
-        for _, _, items in menus:
+        for _, _, items in (menu for alike in menus for menu in alike):
             item = f"{editor._gui('MenuItem')}(label={_q(title)}, url={_q(route)})"
             if _items(items):
                 editor.add_to_literal(items, item)
             else:  # one item a line from the first on
                 editor.src.replace(editor.src.start(items), editor.src.end(items), f"{{\n        {item},\n    }}")
-        said += f"{', ' if said else ''}in menu {', '.join(menu.name for menu, _, _ in menus)}"
-        return [var for _, var, _ in menus], "", said
+        said += f"{', ' if said else ''}in menu {', '.join(alike[0][0].name for alike in menus)}"
+        return [alike[0][1] for alike in menus], "", said
     if current is None:
         return [], "", said
     if not main:
@@ -3050,7 +3179,7 @@ def add_menu(editor: ModelEditor) -> Edited:
     screens = _screens(gui)
     existing = _navigation_menus(editor, screens)
     if existing:  # nothing to do: an error would undo the batch this line is part of
-        return Edited(editor.finish(), f"menu {existing[0][0].name} links the screens of {gui.name} already "
+        return Edited(editor.finish(), f"menu {existing[0][0][0].name} links the screens of {gui.name} already "
                                        "(no change)", lambda model: None)
     module = min(gui.modules, key=lambda m: m.name, default=None)
     literal = editor.collection(module, "screens") if module is not None else None
@@ -3608,7 +3737,7 @@ def _remove_gui_elements(editor: ModelEditor, removed: Sequence[Any], drops: dic
         _remove_gui_element(editor, element, drops, removed_vars)
     for screen in (item for item in removed if isinstance(item, Screen)):
         for _, _, items in _menus(editor):
-            for index, _ in _menu_items_to(items, screen.route_path):
+            for index, _ in _menu_items_to(editor, items, screen.route_path):
                 drops.setdefault(id(items), (items, set()))[1].add(index)
     return _new_main_pages(editor, removed, removed_vars)
 
@@ -3770,7 +3899,7 @@ def set_title(editor: ModelEditor, screen: str, title: str) -> Edited:
         if isinstance(element, Table) and _replace_strings(editor, editor.call_of(element), ("title",), renamed):
             follow.append(f"table {element.name}")
     for _, _, items in _menus(editor):
-        for _, item in _menu_items_to(items, target.route_path):
+        for _, item in _menu_items_to(editor, items, target.route_path):
             if _replace_strings(editor, item, ("label",), renamed):
                 follow.append("menu link")
     buttons = {id(item): item for other in screens for item in _contents(other)

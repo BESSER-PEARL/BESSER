@@ -194,6 +194,16 @@ def test_one_diagram_per_file_is_chosen_with_use(tmp_path, write, capsys):
     assert status == 2 and "no model named nothing" in result["errors"][0]
 
 
+def test_use_is_repeated_for_a_page_of_several(tmp_path, write, capsys):
+    """Before, the last --use won and the others were dropped without a word."""
+    three = tmp_path / write("three.py", "from besser.BUML.metamodel.structural import *\n"
+                                         "a, b, c = DomainModel('A'), DomainModel('B'), DomainModel('C')\n")
+    status, result = run(capsys, three, "-o", tmp_path / "t.html", "--use", "A", "--use", "C")
+    assert status == 0 and [model["name"] for model in result["models"]] == ["a", "c"]
+    status, result = run(capsys, three, "-o", tmp_path / "t.mmd", "--use", "A", "--use", "C")
+    assert status == 2 and result["errors"][0].startswith("--use names 2 models to draw (a (DomainModel")
+
+
 def test_refusals(tmp_path, capsys):
     assert run(capsys, STARTERS / "domain.py", "-o", tmp_path / "x.png")[0] == 2
     assert run(capsys, tmp_path / "missing.py")[0] == 2

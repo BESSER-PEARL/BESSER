@@ -4,6 +4,7 @@ Each change is checked where it shows: the file loads and validates, and the Rea
 generator writes from it hold the new page or column, and no longer the removed one.
 """
 
+import json
 import os
 import re
 
@@ -275,8 +276,30 @@ def test_add_screen_is_refused_when_it_cannot_be_made(besser, write, starter):
     assert "Tag has no attribute, own or inherited, for its table to show: add one first" in refused(
         "add-screen", "Tag")
     write("model.py", DOMAIN_ONLY)
-    assert "model.py has no GUI model to add a screen to" in refused("add-screen", "Book")
-    assert "has no GUI model" in refused("add-class", "Shelf", "name:str", "--screen")
+    assert "model.py has no GUI model: its first page adds one (besser model add-screen CLASS" in refused("add-menu")
+
+
+def test_the_first_page_adds_the_gui_model(besser, change, app, tmp_path):
+    """Before: "a project made with 'besser init --kind gui' has one", so a project started without pages had to
+    be started again, or its GUIModel written by hand."""
+    assert besser("init").returncode == 0
+    first = besser("model", "add-screen", "Book")
+    assert first.stdout.startswith("model.py: added GUI model library_gui; added screen Books at /books (table of Book: ")
+    assert "no output of besser.toml builds the pages" in first.stderr and 'generator = "web_app"' in first.stderr
+    assert change("add-page", "Overview", "--route", "/home", "--main").startswith("model.py: added page Overview")
+    assert besser("validate", "model.py").returncode == 0
+    pages, _, _ = app()
+    assert _columns(pages["Books"]) == ["Title", "Pages", "Release"] and "Overview" in pages
+
+
+@pytest.mark.parametrize("arguments, page", [
+    (("add-class", "Shelf", "name:str", "--screen"), "screen Shelves (main page), /shelves"),
+    (("add-page", "Overview"), "screen Overview (main page), /overview"),
+])
+def test_the_first_page_of_a_project_file_joins_its_project(besser, change, arguments, page):
+    assert besser("new", "model.py", "--kind", "project").returncode == 0
+    assert "added GUI model library_gui; " in change(*arguments)
+    assert page in besser("info", "model.py").stdout
 
 
 def test_a_hand_written_gui_model_follows_its_class(write, change, app, tmp_path):
@@ -664,6 +687,16 @@ def test_a_rename_or_removal_names_the_hand_written_code_left_behind(starter, be
     removed = besser("model", "remove", "Volume.pages")
     assert ("hand-written code still names Volume.pages, on these lines:\n"
             "  web_app/backend/extensions.py:5: app.get('/book/count2/')(lambda: Book.pages)\n") in removed.stderr
+
+
+def test_another_model_file_is_no_hand_written_code(starter, besser, write):
+    """The guide says to change every line the warning prints: an agent would edit an unrelated model."""
+    assert besser("new", "other.py").returncode == 0
+    write("generators/titles.py", "from besser.BUML.metamodel.structural import DomainModel\n\n\n"
+                                  "def titles(model: DomainModel):\n    return model.get_class_by_name('Book')\n")
+    renamed = besser("model", "rename", "Book", "Volume")
+    assert renamed.stderr == ("warning: hand-written code still names Book, on these lines:\n"
+                              "  generators/titles.py:5: return model.get_class_by_name('Book')\n")
 
 
 
@@ -1241,3 +1274,34 @@ def test_batch_accepts_set_main(starter, change, app):
         "is the main page already (no change)")
     _, routes, _ = app()
     assert '<Route path="/" element={<Navigate to="/sales" replace />} />' in routes
+
+
+def test_the_main_page_and_the_menu_survive_the_editor_and_back(starter, change, besser):
+    """The editor opens a project on its first page. Before: that was the first screen by name, and each page's
+    menu took the id of another ("left without one"), so a page added later got a button in place of a link."""
+    change("add-menu")
+    change("add-page", "Overview", "--route", "/home", "--main")
+    for source, target in (("model.py", "model.json"), ("model.json", "back.py"), ("back.py", "again.json")):
+        converted = besser("convert", source, "-o", target)
+        assert converted.returncode == 0 and "editor id" not in converted.stderr, converted.stderr
+        assert "screen Overview (main page), /home" in besser("info", target).stdout, target
+    pages = json.loads((starter.parent / "model.json").read_text(encoding="utf-8"))[
+        "project"]["diagrams"]["GUINoCodeDiagram"][0]["model"]["pages"]
+    assert [page["name"] for page in pages] == ["Overview", "Authors", "Books"]
+
+    line = change("-f", "back.py", "add-class", "Item", "sku:str", "--screen")
+    assert line.endswith("added screen Items at /items (table of Item: sku; in menu menu)")
+    assert (starter.parent / "back.py").read_text(encoding="utf-8").count('MenuItem(label="Items", url="/items")') == 3
+    assert "links the screens of LibraryApp already (no change)" in change("-f", "back.py", "add-menu")
+
+
+def test_a_rename_is_followed_by_a_gui_converted_from_the_editor(starter, change, besser):
+    """Such a file binds its tables to the classes by name. Before: the renamed class's table showed nothing
+    ("unbound table"), and its page kept the route /Books that the answer said had changed."""
+    change("add-menu")
+    for source, target in (("model.py", "model.json"), ("model.json", "back.py")):
+        assert besser("convert", source, "-o", target).returncode == 0
+    change("-f", "back.py", "batch", "-", stdin="rename Book Tome\nrename Tome.title heading\n")
+    info = besser("info", "back.py").stdout
+    assert "screen Tomes, /Tomes: Tome table book_table (heading, pages); menu" in info
+    assert 'MenuItem(label="Tomes", url="/Tomes")' in (starter.parent / "back.py").read_text(encoding="utf-8")

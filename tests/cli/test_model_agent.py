@@ -283,7 +283,7 @@ def test_every_kind_of_reply_generates_python(edit, besser, tmp_path):
     assert besser("generate", "agent", "model.py", "-o", "out").returncode == 0
     code = (tmp_path / "out" / "LibraryAgent.py").read_text(encoding="utf-8")
     compile(code, "LibraryAgent.py", "exec")
-    assert "when_variable_matches_operation('age', operator.ge, 18)" in code
+    assert "when_condition(_variable_matches('age', operator.ge, 18))" in code
 
 
 def test_an_agent_joins_a_file_with_a_domain_model(edit, besser, agent_of):

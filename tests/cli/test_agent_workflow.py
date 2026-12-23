@@ -103,7 +103,8 @@ def test_init_of_a_kind_without_a_build_writes_no_guide_about_apply(besser, kind
 
     assert run.returncode == 0 and run.json["files"] == ["model.py"]
     assert not (tmp_path / "AGENTS.md").exists() and not (tmp_path / "besser.toml").exists()
-    assert "no agent guide: . has no besser.toml for it to describe" in run.json["notes"][-1]
+    # Not "('besser init' sets one up)": that is the command that just ran.
+    assert run.json["notes"][-1] == "no agent guide: . has no besser.toml for it to describe"
 
 
 def test_what_people_wrote_in_the_agent_files_is_kept(besser, write, tmp_path):
@@ -184,6 +185,30 @@ def test_init_keeps_a_model_and_a_configuration_that_exist(besser, write, tmp_pa
     assert run.json["files"] == ["besser.toml", "conftest.py", "AGENTS.md", "CLAUDE.md", ".ignore"]
     assert run.json["notes"] == ["kept model.py: it exists"]
     assert (tmp_path / "model.py").read_text() == "mine = 1\n"
+
+
+@pytest.mark.parametrize("kind, generator", [("agent", "agent"), ("gui", "web_app"), ("domain", "backend"),
+                                             ("state_machine", None)])
+def test_init_beside_a_model_writes_the_build_of_what_it_holds(besser, tmp_path, kind, generator):
+    """Before: an agent in model.py got a 'backend' output, which 'besser apply' refused."""
+    assert besser("new", "model.py", "--kind", kind).returncode == 0
+    run = besser("init", "--json")
+
+    assert run.returncode == 0 and run.json["kind"] == kind
+    config = tmp_path / "besser.toml"
+    assert (f'generator = "{generator}"' in config.read_text()) if generator else not config.exists()
+
+
+def test_init_refuses_a_kind_the_model_does_not_hold(besser, write, tmp_path):
+    assert besser("new", "model.py", "--kind", "agent").returncode == 0
+    run = besser("init", "--kind", "domain")
+    assert run.returncode == 2
+    assert run.stderr == ("error: model.py exists and holds no model for --kind domain (it holds: agent): "
+                          "use --kind agent\n")
+    write("model.py", "x = (\n")
+    run = besser("init")
+    assert run.returncode == 2 and "besser.toml follows what model.py holds: repair it first" in run.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.py"]
 
 
 def _project_guide(text: str, backend: str) -> str:

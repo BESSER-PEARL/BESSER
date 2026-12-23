@@ -17,7 +17,7 @@ from besser.cli import agent_edit, state_machine_edit
 from besser.cli.element_edit import ELEMENT_EDITORS, ELEMENT_OPERATIONS, SHARED_ELEMENT_OPERATIONS, makes
 from besser.cli.element_edit import names_element as names_model_element
 from besser.cli.loading import LoadedModel, LoadedModels
-from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation
+from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation, new_gui_code
 from besser.cli.model_edit import resolve as resolve_in_domain
 
 
@@ -63,6 +63,8 @@ OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {
     **ELEMENT_OPERATIONS}.items()}
 # The operations on a file without the model they are about: they add it.
 ADDS_MODEL = ("add-agent", "add-state-machine")
+# The arguments of add-class that ask for a page of it.
+_PAGE_ARGUMENTS = ("screen", "title", "route", "rows")
 # The arguments by which an operation names an element the model holds.
 _ELEMENT_ARGUMENTS = ("path", "source", "state_name")
 
@@ -83,7 +85,8 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
         return kinds[0]
     held = [kind for kind in kinds if loaded.of_kind(kind)]
     if not held:
-        raise EditError(f"{loaded.path} has no model '{operation.name}' can change ({', '.join(kinds)})")
+        raise EditError(f"{loaded.path} has no model '{operation.name}' can change ({', '.join(kinds)}); start one "
+                        "in a file of its own: besser new FILE --kind KIND")
     named = [kind for kind in held if any(model.names & set(use) for model in loaded.of_kind(kind))]
     if len(held) == 1 or len(named) == 1:
         return named[0] if len(named) == 1 else held[0]
@@ -137,6 +140,22 @@ def _arguments(operation: Operation, kind: str) -> dict[str, Any]:
     return taken
 
 
+def _adds_page(operation: Operation) -> bool:
+    """Whether ``operation`` adds a page, which the first one adds a GUI model for."""
+    return operation.name in ("add-screen", "add-page") or (
+        operation.name == "add-class" and any(operation.args[name] not in (None, False) for name in _PAGE_ARGUMENTS))
+
+
+def _with_gui_model(path: Path, text: str, use: Sequence[str]) -> tuple[str, str]:
+    """``text`` with a GUI model that has no screen yet, when it has none, and what was added, for the summary."""
+    editor = ModelEditor(path, text, use)
+    if editor.gui_models():
+        return text, ""
+    var, code = new_gui_code(editor)
+    state_machine_edit.add_model(editor, var, code)
+    return editor.finish(), f"added GUI model {var}; "
+
+
 def run_operation(path: Path, text: str, operation: Operation, kind: str, use: Sequence[str] = ()) -> Edited:
     """Apply ``operation`` to the model of ``kind`` in the text of the model file at ``path``.
 
@@ -144,5 +163,8 @@ def run_operation(path: Path, text: str, operation: Operation, kind: str, use: S
         EditError: The operation does not apply to this model, or the file cannot be edited where it is needed.
     """
     arguments = _arguments(operation, kind)
+    text, added = _with_gui_model(path, text, use) if _adds_page(operation) else (text, "")
     editor = EDITORS[kind].editor(path, text, use, required=operation.name not in ADDS_MODEL)
-    return EDITORS[kind].operations[operation.name](editor, **arguments)
+    edited = EDITORS[kind].operations[operation.name](editor, **arguments)
+    edited.summary = added + edited.summary
+    return edited

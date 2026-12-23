@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from besser.cli import commands
-from besser.cli.main import main
+from besser.cli.main import build_parser, main
 from besser.cli.output import NORMAL, set_verbosity, stdout_to_stderr
 from besser.utilities.provenance import get_besser_version
 from tests.cli.conftest import INVALID_MODEL, LIBRARY_MODEL, WARNING_MODEL
@@ -285,3 +285,18 @@ def test_ctrl_c_ends_a_command_with_one_line_not_a_traceback(monkeypatch, capsys
     printed = capsys.readouterr()
     assert json.loads(printed.out)["errors"] == ["stopped with Ctrl-C"] and json.loads(printed.out)["command"] == "generators"
     assert "Traceback" not in printed.err
+
+
+@pytest.mark.parametrize("command", [
+    ["model", "remove", "Book"], ["push", "ana/shop"], ["spec-driven", "run", "--spec", "An API", "-o", "app"],
+])
+def test_the_option_that_names_the_model_has_one_set_of_names(command):
+    """Before, 'model' took -f and --file only, 'push' and 'spec-driven' --model only."""
+    parsed = [vars(build_parser().parse_args([*command, option, "shop.py"])) for option in ("-f", "--file", "--model")]
+    assert "shop.py" in parsed[0].values() and parsed[0] == parsed[1] == parsed[2]
+
+
+def test_help_shows_the_commands_after_the_build_in_its_examples(besser):
+    text = besser("--help").stdout
+    for command in ("run", "view", "open", "push", "spec-driven"):
+        assert f"\n  besser {command} " in text

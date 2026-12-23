@@ -587,15 +587,15 @@ def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
     return dirs
 
 
-def _write_agent_files(folder: Path, warnings: list[str], notes: list[str]) -> list[str]:
+def _write_agent_files(folder: Path, warnings: list[str], notes: list[str], advice: str = "") -> list[str]:
     """Write the agent guide and ignore rules in ``folder``; a file that cannot be written is a warning.
 
     Only in a project: the guide sends the agent to ``besser apply`` and ``besser model``, which read
-    ``besser.toml``, so a folder without one gets no guide (and a note saying so).
+    ``besser.toml``, so a folder without one gets no guide (and a note saying so, with ``advice``).
     """
     if not (folder / CONFIG_FILENAME).is_file():
         shown = folder.as_posix()
-        notes.append(f"no agent guide: {shown} has no {CONFIG_FILENAME} for it to describe ('besser init' sets one up)")
+        notes.append(f"no agent guide: {shown} has no {CONFIG_FILENAME} for it to describe{advice}")
         return []
     try:
         return write_agent_files(folder, _generated_dirs(folder / CONFIG_FILENAME))
@@ -640,7 +640,8 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
         beside = _write_starter_files(kind, target.parent, force, notes)
     except OSError as exc:
         return failure("new", f"cannot write {target}: {exc}", EXIT_FAILED, data, cause=exc)
-    guide_files = _write_agent_files(target.parent, warnings, notes) if agent_files else []
+    advice = " ('besser init' sets one up)" if _init_generator(kind) else ""
+    guide_files = _write_agent_files(target.parent, warnings, notes, advice) if agent_files else []
     shown = shlex.quote(str(target))
     brief = f"Wrote a starter {kind} model to {target}"
     if beside:
@@ -740,17 +741,41 @@ def _init_conftest(output: OutputConfig, parts: tuple[str, ...]) -> str:
             f"from {'.'.join(parts)}.conftest import client  # noqa: E402,F401\n")
 
 
-def init(folder: str = ".", kind: str = DEFAULT_KIND) -> Result:
+def _builds(kind: str, held: set[str]) -> bool:
+    """Whether a project of ``kind`` can be set up on a model file that holds models of the kinds ``held``."""
+    generator = _init_generator(kind)
+    return held.issuperset(get_generator(generator).models) if generator else kind in held
+
+
+def init(folder: str = ".", kind: str | None = None) -> Result:
     """Set ``folder`` up as a BESSER project: a starter model, a ``besser.toml`` that builds it, and the
-    agent guide and ignore rules. A model or configuration file that exists is kept. A kind no generator
+    agent guide and ignore rules. A model or configuration file that exists is kept, and the
+    configuration written for a model that exists is one that reads it. A kind no generator
     reads gets no ``besser.toml``, and so no guide."""
     root = Path(folder)
-    data: dict[str, Any] = {"folder": folder, "kind": kind}
-    if kind not in STARTERS:
+    data: dict[str, Any] = {"folder": folder, "kind": kind or DEFAULT_KIND}
+    if kind is not None and kind not in STARTERS:
         return failure("init", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
     files: list[str] = []
     notes: list[str] = []
     warnings: list[str] = []
+    if (root / _INIT_MODEL).is_file() and not (root / CONFIG_FILENAME).exists():
+        try:
+            held = {model.kind for model in load_models(root / _INIT_MODEL).models}
+        except NoModelError:  # not written yet
+            held = set()
+        except ModelLoadError as exc:
+            return failure("init", f"{exc}; besser.toml follows what {_INIT_MODEL} holds: repair it first", data=data,
+                           cause=exc)
+        # A GUI before the class diagram it shows, and one a generator reads before one none does.
+        fits = sorted((other for other in dict.fromkeys(("gui", DEFAULT_KIND, *STARTERS))
+                       if other in held and _builds(other, held)), key=lambda other: _init_generator(other) is None)
+        if held and kind is not None and not _builds(kind, held):
+            return failure("init", f"{(root / _INIT_MODEL).as_posix()} exists and holds no model for --kind {kind} "
+                                   f"(it holds: {', '.join(sorted(held))})"
+                                   + (f": use --kind {fits[0]}" if fits else ""), data=data)
+        kind = kind or next(iter(fits), None)
+    kind = data["kind"] = kind or DEFAULT_KIND
     try:
         root.mkdir(parents=True, exist_ok=True)
         missing = _missing_test_packages()
@@ -1781,6 +1806,9 @@ def _lost_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]
 _LOST_SHOWN = 10
 
 
+_NAME_ONE = ": name it with --use NAME"
+
+
 def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
     """Write the file's knowledge graph as RDF: Turtle, or RDF/XML for ``.owl`` and ``.rdf``."""
     from besser.BUML.metamodel.kg import KGNodeConstraint, KGPropertyConstraint
@@ -1791,7 +1819,7 @@ def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
         held = ", ".join(model.label for model in loaded.models)
         raise _Stopped(failure(
             "convert", f"{output_path.name} is RDF, which is written from one knowledge graph, and {loaded.path} "
-                       f"holds {len(graphs) or 'none'} (it holds: {held})",
+                       f"holds {len(graphs) or 'none'} (it holds: {held}){_NAME_ONE if graphs else ''}",
         ))
     graph = graphs[0]
     # Constraints that all came from one vocabulary go back to it: written in both, they would be read as two.
@@ -1821,7 +1849,7 @@ def _write_plantuml(loaded: LoadedModels, output_path: Path) -> list[str]:
         held = ", ".join(model.label for model in loaded.models)
         raise _Stopped(failure(
             "convert", f"{output_path.name} is a PlantUML class diagram, which is written from one domain model, and "
-                       f"{loaded.path} holds {len(domains) or 'none'} (it holds: {held})",
+                       f"{loaded.path} holds {len(domains) or 'none'} (it holds: {held}){_NAME_ONE if domains else ''}",
         ))
     text, warnings = domain_model_to_plantuml(domains[0].model)
     output_path.write_text(text, encoding="utf-8", newline="\n")
@@ -1927,12 +1955,13 @@ def _derive_class_diagrams(loaded: LoadedModels) -> tuple[LoadedModels, list[str
 
 
 def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False,
-            source_format: str | ImportFormat | None = None, class_diagram: bool = False) -> Result:
+            source_format: str | ImportFormat | None = None, class_diagram: bool = False,
+            use: Sequence[str] = ()) -> Result:
     """Convert a model file to another format, or import a file of another notation as a model.
 
     ``source_format`` is or names the import format of ``inputs`` (see ``besser.cli.importing``) when
     their suffix does not; ``class_diagram`` writes the class diagram derived from each
-    knowledge graph instead of the graph.
+    knowledge graph instead of the graph; ``use`` names the models to convert (default: all).
     """
     inputs = [inputs] if isinstance(inputs, str) else list(inputs)
     data: dict[str, Any] = {"input": inputs[0], "inputs": inputs, "output": output_path, "dry_run": dry_run}
@@ -1962,6 +1991,11 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         else:
             loaded, warnings = import_models(fmt, inputs)
         source = loaded.path
+        classes, loaded = loaded.of_kind("domain"), loaded.only(use)
+        bound = [model.label for kind in ("gui", "object") for model in loaded.of_kind(kind)]
+        if bound and classes and not loaded.of_kind("domain"):
+            return failure("convert", f"{', '.join(bound)} refers to the classes of a domain model: name that one with "
+                                      f"--use too ({', '.join(model.label for model in classes)})", data=data)
         if class_diagram:
             loaded, derived = _derive_class_diagrams(loaded)
             warnings.extend(derived)
@@ -2503,10 +2537,19 @@ _SKIPPED_FOLDERS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dis
 _MAX_LEFT_BEHIND = 20
 
 
+def _is_other_model(text: str, model_module: str) -> bool:
+    """Whether ``text`` is a B-UML model file (it builds a model) that takes nothing from ``model_module``: its
+    elements are its own, whatever their names."""
+    models = "|".join(model_class.__name__ for _, model_class in loading.MODEL_KINDS)
+    return bool(re.search(r"^from besser\.BUML\.metamodel\b", text, re.M)
+                and re.search(rf"^\w[^\n]*=\s*({models})\(", text, re.M)
+                and not re.search(rf"^(from|import) {re.escape(model_module)}\b", text, re.M))
+
+
 def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]:
     """One warning per rename or removal whose old name hand-written code still uses: the files and lines,
     so that nobody has to search for them. Generated files (those a ``.besser_generated.json`` records)
-    and the model file are not hand-written code."""
+    and model files, this one or another, are not hand-written code."""
     names = []
     for operation in operations:
         if operation.name in ("rename", "remove"):
@@ -2533,9 +2576,11 @@ def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]
             if file.resolve() in generated or file.resolve() == model_path.resolve():
                 continue
             with contextlib.suppress(OSError, UnicodeDecodeError):
+                text = file.read_text(encoding="utf-8")
+                if _is_other_model(text, model_path.stem):
+                    continue
                 found += [f"{file.relative_to(root).as_posix()}:{number}: {_cut(line.strip())}"
-                          for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1)
-                          if pattern.search(line)]
+                          for number, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
         if found:
             # The lines themselves: with only their numbers, the next thing done was to print them.
             more = [f"and {len(found) - _MAX_LEFT_BEHIND} more lines"] if len(found) > _MAX_LEFT_BEHIND else []
@@ -2561,16 +2606,19 @@ def _agent_refusals(agent: Agent) -> list[str]:
         logging.disable(level)
 
 
-def _agent_not_built(path: Path) -> list[str]:
-    """A warning when ``besser.toml`` has no output that builds the agent just added to the file at ``path``."""
+def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
+    """A warning when ``besser.toml`` has no output that builds the model of ``kind`` just added to the file at
+    ``path``: ``what`` it is, and the ``generator`` to build it with."""
     try:
         outputs = load_config(CONFIG_FILENAME)
     except ConfigError:
         return []
-    if any(output.generator == "agent" and Path(output.model).resolve() == path.resolve() for output in outputs):
+    readers = {spec.id for spec in all_generators() if kind in spec.models}
+    if any(output.generator in readers and Path(output.model).resolve() == path.resolve() for output in outputs):
         return []
-    return [f"no output of {CONFIG_FILENAME} builds the agent; add:\n  [output.agent]\n  generator = \"agent\"\n"
-            "  dir = \"agent\""]
+    options = f"\n  options = {_INIT_OPTIONS[generator]}" if generator in _INIT_OPTIONS else ""
+    return [f"no output of {CONFIG_FILENAME} builds {what}; add:\n  [output.{generator}]\n  "
+            f"generator = \"{generator}\"\n  dir = \"{generator}\"{options}"]
 
 
 def _cut(line: str, width: int = 140) -> str:
@@ -2586,7 +2634,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     path = Path(model_path or default_model_path())
     data: dict[str, Any] = {"model": path.as_posix(), "changes": []}
     if path.suffix.lower() != ".py":
-        return failure("model", f"{path}: 'besser model' edits a B-UML .py file; for editor JSON, "
+        return failure("model", f"{path}: 'besser model' edits a B-UML .py file: "
                                 f"'besser convert {path} -o model.py' first", data=data)
     try:
         raw = _read_model_text(path)
@@ -2662,7 +2710,9 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []
         warnings += [problem for problem in loose_ends(loaded_model.model) if problem not in before]
     if any(operation.name == "add-agent" for operation in operations):
-        warnings += _agent_not_built(path)
+        warnings += _not_built(path, "agent", "the agent", "agent")
+    if all_after.of_kind("gui") and not loaded_before.of_kind("gui"):
+        warnings += _not_built(path, "gui", "the pages (web_app: the backend and the React pages)", "web_app")
     warnings += [f"still invalid: {error}" for error in errors_after]
     # What a generator refused before the change and still does: the change was not the cause.
     warnings += [*refused, *check_warnings]

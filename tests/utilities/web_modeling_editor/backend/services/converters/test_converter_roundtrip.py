@@ -718,6 +718,44 @@ class TestClassDiagramRoundtrip:
             process_class_diagram(minimal_class_diagram_json)
         assert "Book" in str(excinfo.value) and attr_name in str(excinfo.value)
 
+    @pytest.mark.parametrize("patch, expected", [
+        ({"maxLength": 50}, 50),
+        ({"maxLength": "100"}, 100),
+        ({"maxLength": ""}, None),
+        ({"maxLength": None}, None),
+        ({}, None),
+    ])
+    def test_attribute_max_length_roundtrip(self, minimal_class_diagram_json, patch, expected):
+        """`maxLength` survives JSON -> BUML -> JSON as a number, and is absent when unset."""
+        self._book_attribute(minimal_class_diagram_json, "title").update(patch)
+
+        domain_model = process_class_diagram(minimal_class_diagram_json)
+        attr = next(a for a in domain_model.get_class_by_name("Book").attributes if a.name == "title")
+        assert attr.max_length == expected
+
+        result = class_buml_to_json(domain_model)
+        result_title = self._book_attribute(result, "title")
+        if expected is None:
+            assert "maxLength" not in result_title
+        else:
+            assert result_title["maxLength"] == expected
+        assert "maxLength" not in self._book_attribute(result, "pages")
+
+    @pytest.mark.parametrize("attr_name, patch, message", [
+        ("pages", {"maxLength": 10}, "Only str attributes"),
+        ("title", {"maxLength": 0}, "at least 1"),
+        ("title", {"maxLength": -5}, "at least 1"),
+        ("title", {"maxLength": 2.5}, "whole number"),
+        ("title", {"maxLength": "long"}, "whole number"),
+        ("title", {"maxLength": True}, "whole number"),
+    ])
+    def test_attribute_max_length_invalid(self, minimal_class_diagram_json, attr_name, patch, message):
+        """A bad length becomes a ConversionError naming the class and the attribute."""
+        self._book_attribute(minimal_class_diagram_json, attr_name).update(patch)
+        with pytest.raises(ConversionError, match=message) as excinfo:
+            process_class_diagram(minimal_class_diagram_json)
+        assert "Book" in str(excinfo.value) and attr_name in str(excinfo.value)
+
     def test_methods_preserved(self, minimal_class_diagram_json):
         domain_model = process_class_diagram(minimal_class_diagram_json)
         result = class_buml_to_json(domain_model)

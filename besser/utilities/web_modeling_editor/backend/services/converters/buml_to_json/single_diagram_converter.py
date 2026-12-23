@@ -80,6 +80,8 @@ class _ConstructorCalls:
         self._modules: Set[str] = set()
         self._functions: Dict[str, ast.FunctionDef] = {}
         self._entered: Set[str] = set()
+        # What each binding replaced: (name, constructor, is a module, function).
+        self._replaced: List[Tuple[str, Optional[str], bool, Optional[ast.FunctionDef]]] = []
 
     def read(self, statements: Iterable[ast.stmt]) -> None:
         for stmt in statements:
@@ -114,17 +116,33 @@ class _ConstructorCalls:
             self._enter(name)
 
     def _bind(self, name: str) -> None:
+        self._replaced.append((name, self._names.get(name), name in self._modules, self._functions.get(name)))
+        self._clear(name)
+
+    def _clear(self, name: str) -> None:
         self._names.pop(name, None)
         self._modules.discard(name)
         self._functions.pop(name, None)
 
+    def _undo_bindings(self, start: int) -> None:
+        """Take back the bindings made since ``_replaced`` had ``start`` entries, the last one first."""
+        while len(self._replaced) > start:
+            name, constructor, is_module, function = self._replaced.pop()
+            self._clear(name)
+            if constructor is not None:
+                self._names[name] = constructor
+            if is_module:
+                self._modules.add(name)
+            if function is not None:
+                self._functions[name] = function
+
     def _enter(self, name: str) -> None:
         if name in self._functions and name not in self._entered:
             self._entered.add(name)
-            outer = self._names, self._modules, self._functions
-            self._names, self._modules, self._functions = (scope.copy() for scope in outer)
-            self.read(outer[2][name].body)
-            self._names, self._modules, self._functions = outer
+            # Undone afterwards rather than made on a copy: a copy per function takes minutes for a large file.
+            start = len(self._replaced)
+            self.read(self._functions[name].body)
+            self._undo_bindings(start)
 
     def _call(self, func: ast.expr) -> None:
         if isinstance(func, ast.Name):

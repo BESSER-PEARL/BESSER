@@ -29,10 +29,13 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
+    get_table_keys,
     is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
+    is_tableless,
+    key_attribute,
     path_parameters,
 )
 from besser.utilities.utils import sort_by_timestamp
@@ -142,16 +145,13 @@ class _ContractBuilder:
         self.fkeys = get_foreign_keys(model)
         self.deferred = get_deferred_fk_associations(model)
         self.pk_types = get_pk_py_types(model)
+        self.table_keys = get_table_keys(model)
         self.assoc_classes = {cls.name: cls for cls in self.classes if isinstance(cls, AssociationClass)}
         self.assoc_by_association = {cls.association.name: cls.name for cls in self.assoc_classes.values()}
         self.pk_names = get_pk_names(model)
         # Classes whose key is one of their attributes; the others get a surrogate `id` column.
-        self.declared_ids = {cls.name for cls in self.classes
-                             if any(a.is_id or a.name == "id" for a in cls.attributes)}
-        self.concrete_parents = {
-            cls.name for cls in self.classes
-            if cls.is_abstract and not cls.parents() and not cls.association_ends()
-        }
+        self.declared_ids = {cls.name for cls in self.classes if key_attribute(cls)}
+        self.concrete_parents = {cls.name for cls in self.classes if is_tableless(cls)}
         self.referenced_links = {
             end.type.name for association in model.associations for end in association.ends
             if end.type.name in self.assoc_classes and end.type.association is not association
@@ -189,7 +189,7 @@ class _ContractBuilder:
             return columns
         table_parents = [p for p in cls.parents() if p.name not in self.concrete_parents]
         if table_parents:
-            columns.append(_field("id", self.pk_type(sorted(table_parents, key=lambda p: p.name)[0].name)))
+            columns.append(_field("id", self.table_keys[sorted(table_parents, key=lambda p: p.name)[0].name][1]))
         elif cls.name not in self.declared_ids:
             columns.append(_field("id", "int"))
         columns.extend(self._attribute_columns(cls))

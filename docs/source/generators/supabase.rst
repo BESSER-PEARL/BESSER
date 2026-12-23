@@ -79,6 +79,9 @@ Two terms used throughout:
   associations. The generator denormalizes a ``user_id`` column onto each one
   so a single RLS predicate (``user_id = auth.uid()``) covers it.
 
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes ``VARCHAR(n)``;
+without one it stays ``TEXT``.
+
 **For the user-root class:**
 
 - Its ``is_id`` attribute, under its own name, as ``UUID PRIMARY KEY REFERENCES

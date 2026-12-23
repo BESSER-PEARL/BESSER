@@ -364,6 +364,7 @@ Generated Structure
    ├── index.html
    ├── vite.config.ts
    ├── package.json
+   ├── package-lock.json
    └── tsconfig.json
 
 One ``.tsx`` file is written per page in the GUI model, named after that page
@@ -374,6 +375,27 @@ only emitted when the model contains a ``Map`` component, ``TableBlock.tsx`` and
 ``components/table/`` only when it contains a table, and
 ``components/AgentComponent.tsx`` with its ``public/img`` background only when
 it contains an agent component.
+
+Dependencies
+------------
+
+The app needs Node.js 20 or newer. It is built with Vite 6 and uses React 19, React Router 7
+(imported from ``react-router-dom``), Recharts and Tailwind CSS 4; a model with a ``Map``
+component adds Leaflet.
+
+``package-lock.json`` is generated with ``package.json``, so ``npm install`` and ``npm ci``
+install the same versions on every machine. To add a package, run ``npm install <package>``,
+which updates both files. After adding one to ``package.json`` by hand, run ``npm install``:
+``npm ci`` refuses a lockfile that does not match. If ``regenerate()`` leaves conflict markers
+in ``package-lock.json``, resolve ``package.json`` first and run ``npm install``, which
+resolves the lockfile.
+
+*For contributors:* after changing a dependency in
+``besser/generators/react/templates/package.json.j2``, run
+``python .github/scripts/update_react_lockfile.py`` (it needs npm and network access). It
+resolves the app with and without a Map, writes ``package-lock.json.j2`` and fails on a high or
+critical ``npm audit`` finding. Run it before a release too: a lockfile keeps its versions until
+it is written again, so new fixes reach generated apps only then.
 
 Design stylesheet
 -----------------

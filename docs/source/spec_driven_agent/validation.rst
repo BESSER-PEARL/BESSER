@@ -36,8 +36,8 @@ that was already broken is never refused, so it can be repaired.
   ``validate_app``, which writes no source file (a build still writes its
   output folder), does not report a file that step would restore.
   Several other common mistakes are repaired outright without spending
-  an LLM turn (``npm ci`` with no lockfile anywhere in the project becomes
-  ``npm install``; a ``COPY`` of a non-existent ``package-lock.json`` is
+  an LLM turn (``npm ci`` with no lockfile anywhere in the project, or with
+  one that does not match its ``package.json``, becomes ``npm install``; a ``COPY`` of a non-existent ``package-lock.json`` is
   dropped).
 - Known-incompatible dependencies — a table of pairs that pip resolves
   without complaint but that break at runtime (``passlib`` needs
@@ -781,9 +781,10 @@ they survive every Phase 3 pass.
   Phase 3 exit it is read again: it stays a blocker while the files the generator
   wrote are unchanged, is dropped once the delivered app started, and is otherwise
   not confirmed (the code was changed and nothing started it).
-- Other warnings (an attribute and an association end sharing a name, isolated
-  classes, abstract classes without a concrete subclass, parts with several
-  mandatory owners, duplicate associations) describe an app that is generated but
+- Other warnings (inherited members sharing a name, an attribute and an
+  association end sharing a name, isolated classes, abstract classes without a
+  concrete subclass, parts with several mandatory owners, duplicate
+  associations) describe an app that is generated but
   degraded, and stay warnings.
 
 Severities

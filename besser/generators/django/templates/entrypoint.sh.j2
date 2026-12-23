@@ -14,7 +14,8 @@ export DJANGO_SUPERUSER_USERNAME=admin
 export DJANGO_SUPERUSER_EMAIL=admin@example.com
 export DJANGO_SUPERUSER_PASSWORD=admin
 
-# Create and apply migrations
+# Create and apply migrations; stop when one cannot be made, the app would not match its database
+set -e
 python manage.py makemigrations
 python manage.py migrate
 

@@ -95,6 +95,7 @@ from besser.utilities.web_modeling_editor.backend.services.governance.swarm_bind
     attach_entry_role_to_agents,
     attach_governance_to_agents,
 )
+from besser.utilities.web_modeling_editor.backend.services.server_ai_key import GitHubSessionExpired
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
     agent_diagram_without_states,
     agent_without_states_message,
@@ -912,6 +913,8 @@ async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir
     try:
         await asyncio.to_thread(generator_instance.generate)
     except ReadAloudAudioError as error:
+        if isinstance(error.__cause__, GitHubSessionExpired):
+            raise error.__cause__  # 401: the editor marks the sign-in as expired
         # 409: the request is fine but audio cannot be made; the editor asks whether
         # to generate again without audio (``readAloudAudio: false``).
         raise HTTPException(status_code=READ_ALOUD_AUDIO_STATUS, detail=str(error)) from error

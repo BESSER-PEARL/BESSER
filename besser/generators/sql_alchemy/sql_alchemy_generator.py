@@ -1,7 +1,8 @@
 import logging
 import os
+from functools import partial
 from besser.generators.default_literals import register_default_literals
-from besser.BUML.metamodel.structural import DomainModel, AssociationClass
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
@@ -17,9 +18,13 @@ from besser.generators.structural_utils import (
     external_id_key,
     get_deferred_fk_associations,
     get_foreign_keys,
+    is_alternate_key,
     is_shadowed_by_association_end,
+    is_tableless,
+    key_attribute,
     normalize_method_code,
     get_pk_py_types,
+    get_table_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -91,6 +96,12 @@ class SQLAlchemyGenerator(GeneratorInterface):
     # Primary-key and unique ``str`` columns: MySQL, SQL Server and Oracle cannot index TEXT.
     KEY_STRING_TYPE = "String_(255)"
 
+    # The longest VARCHAR(n) written for a ``max_length``; a database left out has no limit in practice.
+    # MySQL and MariaDB take 16383, but the columns of a row share 65535 bytes, up to 4 for a character.
+    MAX_STRING_LENGTH = {"mysql": 4000, "mariadb": 4000, "mssql": 8000, "oracle": 4000}
+    # The same for a primary-key or unique column: the longest one the database can index.
+    MAX_KEY_LENGTH = {"mysql": 768, "mariadb": 768, "mssql": 900, "oracle": 4000}
+
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
     # Databases that tell the quoted column "ID" from id.
     CASE_SENSITIVE_DBMS = {"postgresql", "oracle"}
@@ -158,22 +169,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
     def get_ids(self):
         """
-        Returns a dictionary with the class names as keys and the id attributes as values.
+        Returns a dictionary with the class names as keys and the id attributes as values
+        (see ``structural_utils.key_attribute``); a class without one is left out.
         """
-        ids_dict = {}
-        for cls in self.model.get_classes():
-            # First, look for the first attribute marked with is_id
-            id_attr = next((attr.name for attr in cls.attributes if attr.is_id), None)
-
-            # If no attribute with is_id is found, check for an attribute with name "id"
-            if not id_attr:
-                id_attr = next((attr.name for attr in cls.attributes if attr.name == "id"), None)
-
-            # Only add to the dictionary if an is_id or "id" attribute is found
-            if id_attr:
-                ids_dict[cls.name] = id_attr
-
-        return ids_dict
+        keys = {cls.name: key_attribute(cls) for cls in self.model.get_classes()}
+        return {name: key.name for name, key in keys.items() if key}
 
     def separate_classes(self):
         """
@@ -216,11 +216,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         Returns:
             list: A list of class parents that use concrete table inheritance.
         """
-        concrete_parents = []
-        for class_ in self.model.get_classes():
-            if class_.is_abstract and not class_.parents() and not class_.association_ends():
-                concrete_parents.append(class_.name)
-        return concrete_parents
+        return [class_.name for class_ in self.model.get_classes() if is_tableless(class_)]
 
     def get_columns_beside_the_key(self, dbms: str) -> dict[str, str]:
         """The column of each attribute that differs only in case from the generated key ``id`` of its table
@@ -233,6 +229,27 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 for cls in self.model.get_classes() for attribute in cls.attributes
                 if attribute.name != "id" and attribute.name.lower() == "id"
                 and (cls.name not in keys or any(parent.name not in tableless for parent in cls.parents()))}
+
+    def get_string_type(self, attribute: Property, is_key: bool, dbms: str) -> str:
+        """The column type of a ``str`` attribute: ``String(max_length)``, with a variant for each database that
+        cannot hold it, because the module can be used with another database than ``dbms``."""
+        length = attribute.max_length
+        if length is None:
+            return self.KEY_STRING_TYPE if is_key else self.TYPES["str"]
+        column = f"String_({length})"
+        limits = self.MAX_KEY_LENGTH if is_key else self.MAX_STRING_LENGTH
+        for database, limit in limits.items():
+            if length > limit:
+                # Oracle's TEXT is a CLOB, which cannot be compared.
+                variant = f"String_({limit})" if is_key or database == "oracle" else "Text_()"
+                column += f'.with_variant({variant}, "{database}")'
+        if length > limits.get(dbms, length):
+            logger.warning("The max_length of %s.%s is %d, more than a %s %s holds: %s.",
+                           attribute.owner.name, attribute.name, length, dbms,
+                           "key column" if is_key else "VARCHAR column",
+                           f"the column gets {limits[dbms]} characters" if is_key or dbms == "oracle"
+                           else "the column gets no length")
+        return column
 
     def get_classes_linked_to_an_ancestor(self) -> set[str]:
         """Classes with a foreign key to or from the table of an ancestor (a folder that contains items and is
@@ -416,9 +433,10 @@ class SQLAlchemyGenerator(GeneratorInterface):
         env = traced_environment(templates_path)
         env.globals.update(normalize_code=normalize_method_code,
                            is_shadowed_by_association_end=is_shadowed_by_association_end,
+                           is_alternate_key=is_alternate_key,
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
-                           key_string_type=self.KEY_STRING_TYPE,
+                           string_type=partial(self.get_string_type, dbms=dbms),
                            orm_names=orm_names)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
         env.filters['orm'] = lambda name: orm_names.get(name, name)
@@ -441,6 +459,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             dbms=dbms,
             ids=self.get_ids(),
             pk_types=self.get_pk_py_types(),
+            table_keys=get_table_keys(self.model),
             fkeys=get_foreign_keys(self.model),
             deferred_fks=get_deferred_fk_associations(self.model),
             sort=sort_by_timestamp,

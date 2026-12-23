@@ -111,6 +111,39 @@ In the web modeling editor's class diagram JSON, the bounds are the optional ``m
 ``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
 rejects makes the conversion fail with a message naming the class and the attribute.
 
+.. _buml-property-max-length:
+
+Attribute Maximum Length
+------------------------
+
+A ``str`` attribute can declare the most characters it accepts with the optional ``max_length``
+of its ``Property`` (``None`` by default: any length). The generators turn it into ``VARCHAR(n)``
+or the equivalent limit of their target.
+
+The setter fails fast with a ``ValueError`` when:
+
+- the length is not a whole number (``bool`` and ``50.0`` are rejected);
+- the length is below ``1``;
+- the attribute's type is not ``str`` (``int``, ``bool``, date, enumeration, class...).
+
+Changing the type of an attribute that has a length re-checks it against the new type, so
+``name.type = IntegerType`` raises while ``name`` has a length; clear the length first.
+``DomainModel.validate()`` warns about a ``str`` default value longer than its ``max_length``.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+
+    code = Property(name="code", type=StringType, max_length=10)
+    name = Property(name="name", type=StringType, max_length=50)
+    note = Property(name="note", type=StringType)   # no length: plain str
+    item = Class(name="Item", attributes={code, name, note})
+
+In the web modeling editor's class diagram JSON, the length is the optional ``maxLength`` of a
+``ClassAttribute``; it is written only when set, and a length that is not a whole number of at
+least 1, or that sits on a non-``str`` attribute, makes the conversion fail with a message naming
+the class and the attribute.
+
 Association Navigability
 ------------------------
 
@@ -200,13 +233,15 @@ The structural metamodel performs validation at multiple levels:
   whitespace-only names and warn when the name is a Python keyword.
 - **Attribute shadowing**: ``DomainModel.validate()`` checks that subclass attributes do not
   shadow inherited attributes from parent classes. An error is reported if a subclass defines
-  an attribute with the same name as one already present in a superclass, or if a class inherits
-  attributes of the same name from two parents. An attribute of a common ancestor counts once.
+  an attribute with the same name as one already present in a superclass. A class that inherits
+  attributes of the same name from two parents gets a warning. An attribute of a common ancestor
+  counts once.
 - **Rules checked at construction**: a duplicate name, a second identifier or a wrong multiplicity is
   refused when the element is added. ``DomainModel.validate()`` checks them again, for elements renamed
   or changed later.
-- **Method names**: ``DomainModel.validate()`` reports a method with the name of an attribute or
-  association end of the class, also when one of the two is inherited. Overriding a method is allowed.
+- **Method names**: ``DomainModel.validate()`` reports an error for a class that defines a method with
+  the name of one of its attributes (inherited ones included) or association ends, and a warning when
+  the method or the association end is inherited. Overriding a method is allowed.
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
   `Association Navigability`_).
@@ -270,6 +305,15 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Attribute typed by a type outside the model
      - error
      - Attribute 'color' of class 'Car' has type 'Color', which is not in the domain model.
+   * - Inherited attributes with one name
+     - warning
+     - Inherited attributes share a name: class 'StaffCustomer' inherits more than one attribute
+       named 'email', from 'Customer' and 'Employee'. The generated Python, Java, SQLAlchemy and
+       Django code does not work with both.
+   * - Inherited method and attribute or association end with one name
+     - warning
+     - Inherited member name clash: class 'OnlineOrder' has an attribute or association end
+       'total' with the name of a method it inherits from 'Order'.
    * - Mandatory creation cycle
      - warning
      - Mandatory creation cycle: Brand -> BrandURL -> Brand. … Relax one of the association

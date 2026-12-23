@@ -146,7 +146,8 @@ class {{ class.name }}(
     {%- endif -%}
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
-    id: Mapped_[{{ helper.mapped_type(pk_types.get(parent.name, 'int')) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ids.get(parent.name, 'id') | column}}"), primary_key=True)
+    {%- set key_column, key_type = table_keys[parent.name] %}
+    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 
@@ -200,7 +201,7 @@ class {{ class.name }}(
     {#- An association between the class and an ancestor is a second foreign key between their tables. #}
     {%- set inherit_condition %}{% for parent in class.parents() if class.name in linked_to_ancestor and parent.name not in concrete_parents %}
 
-        "inherit_condition": id == {{ parent.name }}.{{ ids.get(parent.name, 'id') | orm }},{% endfor %}{% endset %}
+        "inherit_condition": id == {{ parent.name }}.{{ table_keys[parent.name][0] | orm }},{% endfor %}{% endset %}
     {%- if (class.specializations()|length > 0
        and class.name not in concrete_parents) %}
     type_spec: Mapped_[str] = mapped_column(String_(50))

@@ -731,6 +731,32 @@ def _describe_range(min_value: int | float | None, max_value: int | float | None
     return f"at most {_format_range_bound(max_value)}"
 
 
+def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
+    """Validate the maximum length of a str attribute and return it.
+
+    The length must be a whole number of at least 1 (not a bool) and the type must be the str
+    primitive.
+
+    Raises:
+        ValueError: when the length or the type does not allow a maximum length.
+    """
+    if isinstance(max_length, bool) or not isinstance(max_length, int):
+        raise ValueError(
+            f"The max_length of '{attr_name}' must be a whole number; got {max_length!r}."
+        )
+    if max_length < 1:
+        raise ValueError(
+            f"The max_length of '{attr_name}' must be at least 1; got {max_length!r}."
+        )
+    type_name = getattr(type_, "name", None)
+    if not isinstance(type_, PrimitiveDataType) or type_name != "str":
+        raise ValueError(
+            f"Only str attributes can have a max_length; '{attr_name}' is of type "
+            f"{type_name if type_name is not None else type_!r}."
+        )
+    return max_length
+
+
 # Properties are owned by a class or an association and point to a type with a multiplicity
 class Property(TypedElement):
     """A property can represents an attribute of a class or an end of an association.
@@ -754,6 +780,8 @@ class Property(TypedElement):
             Only allowed when the type is int or float; an int property only accepts integer bounds.
         max_value (int | float | None): Optional inclusive upper bound of the attribute's values (None as default).
             Same rules as ``min_value``; it may not be lower than ``min_value``.
+        max_length (int | None): Optional maximum number of characters of the attribute's values (None as
+            default, meaning unbounded). Only allowed when the type is str; a whole number of at least 1.
         timestamp (datetime): Object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
          is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
@@ -773,6 +801,7 @@ class Property(TypedElement):
         default_value (Any): The default value of the property (None as default).
         min_value (int | float | None): Optional inclusive lower bound of the values (None when unbounded).
         max_value (int | float | None): Optional inclusive upper bound of the values (None when unbounded).
+        max_length (int | None): Optional maximum number of characters of a str attribute (None when unbounded).
         timestamp (datetime): Inherited from NamedElement; object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
@@ -785,11 +814,13 @@ class Property(TypedElement):
                  default_value: Any = None,
                  timestamp: datetime = None, metadata: Metadata = None, is_derived: bool = False,
                  uncertainty: float = 0.0, id: str = None,
-                 min_value: int | float | None = None, max_value: int | float | None = None):
+                 min_value: int | float | None = None, max_value: int | float | None = None,
+                 max_length: int | None = None):
 
         # The bounds exist before the type setter runs, so it can re-check them.
         self.__min_value = None
         self.__max_value = None
+        self.__max_length = None
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.owner: Type = owner
         self.multiplicity = multiplicity if multiplicity is not None else Multiplicity(1, 1)
@@ -807,6 +838,7 @@ class Property(TypedElement):
         self.default_value: Any = default_value
         self.min_value = min_value
         self.max_value = max_value
+        self.max_length = max_length
 
     @property
     def type(self) -> Type:
@@ -820,14 +852,17 @@ class Property(TypedElement):
 
         Raises:
             ValueError: if the property has a value range the new type cannot hold
-                (a type other than int or float, or int with a fractional bound), or is an
-                association end and the new class already has an end of the same name.
+                (a type other than int or float, or int with a fractional bound), has a
+                max_length and the new type is not str, or is an association end
+                and the new class already has an end of the same name.
             TypeError: if the property is an association end and the type is not a Class.
         """
         min_value, max_value = (
             None if bound is None else _check_range_bound(self.name, type, bound)
             for bound in (self.__min_value, self.__max_value)
         )
+        if self.__max_length is not None:
+            _check_max_length(self.name, type, self.__max_length)
         # ``owner`` does not exist yet when __init__ sets the type.
         association = getattr(self, "_Property__owner", None)
         if isinstance(association, Association) and type is not self.type:
@@ -894,6 +929,24 @@ class Property(TypedElement):
                     f"its min_value ({self.__min_value})."
                 )
         self.__max_value = max_value
+
+    @property
+    def max_length(self) -> int | None:
+        """int | None: Get the maximum number of characters of the values (None when unbounded)."""
+        return self.__max_length
+
+    @max_length.setter
+    def max_length(self, max_length: int | None):
+        """
+        int | None: Set the maximum number of characters of the values (None removes it).
+
+        Raises:
+            ValueError: if the length is not a whole number of at least 1 (a bool is refused),
+                or the type is not str.
+        """
+        if max_length is not None:
+            max_length = _check_max_length(self.name, self.type, max_length)
+        self.__max_length = max_length
 
     def has_value_range(self) -> bool:
         """bool: Whether the property has a lower or an upper bound."""
@@ -1059,6 +1112,7 @@ class Property(TypedElement):
             f'is_external_id={self.is_external_id}, '
             f'default_value={self.default_value}, '
             f'min_value={self.min_value}, max_value={self.max_value}, '
+            f'max_length={self.max_length}, '
             f'{self.timestamp}, {self.metadata}, '
             f'is_derived={self.is_derived})'
         )
@@ -2771,12 +2825,12 @@ class DomainModel(Model):
         self._validate_constraints(errors)
         self._validate_circular_inheritance(errors)
         self._validate_attribute_shadowing(errors, hierarchy)
-        self._validate_inherited_attribute_clashes(errors, hierarchy)
-        self._validate_member_name_collisions(errors, hierarchy)
+        self._validate_member_name_collisions(errors, warnings, hierarchy)
         self._validate_unique_end_names(errors, hierarchy)
         self._validate_identifier_names(errors)
         self._validate_attribute_types(errors)
         self._validate_enumeration_defaults(errors)
+        self._validate_inherited_attribute_clashes(warnings, hierarchy)
         self._validate_mandatory_cycles(warnings)
         self._validate_duplicate_associations(warnings)
         self._validate_attribute_end_collisions(warnings, hierarchy)
@@ -2789,6 +2843,7 @@ class DomainModel(Model):
         self._validate_empty_enumerations(warnings)
         self._validate_class_typed_attributes(warnings)
         self._validate_range_defaults(warnings)
+        self._validate_length_defaults(warnings)
         self._validate_isolated_classes(warnings)
         self._validate_abstract_classes_without_concrete_subclass(warnings)
         self._validate_shared_composite_parts(warnings)
@@ -3121,6 +3176,20 @@ class DomainModel(Model):
                     warnings.append(ValidationIssue(
                         f"Attribute '{attr.name}' of class '{cls.name}' has the default {default!r}, which is "
                         f"outside its value range ({_describe_range(attr.min_value, attr.max_value)}).",
+                        attr, cls,
+                    ))
+
+    def _validate_length_defaults(self, warnings: list[str]):
+        """Warn about a str default that is longer than the attribute's ``max_length``."""
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                default = attr.default_value
+                if attr.max_length is None or not isinstance(default, str):
+                    continue
+                if len(default) > attr.max_length:
+                    warnings.append(ValidationIssue(
+                        f"Attribute '{attr.name}' of class '{cls.name}' has a default of {len(default)} "
+                        f"characters, which is longer than its max_length ({attr.max_length}).",
                         attr, cls,
                     ))
 
@@ -3519,11 +3588,12 @@ class DomainModel(Model):
                         attr, cls,
                     ))
 
-    def _validate_inherited_attribute_clashes(self, errors: list[str], hierarchy: _ValidationHierarchy):
-        """Validate that the parents of a class do not bring it two attributes of the same name.
+    def _validate_inherited_attribute_clashes(self, warnings: list[str], hierarchy: _ValidationHierarchy):
+        """Warn when the parents of a class bring it two attributes of the same name.
 
         Reported on the class that joins the parents only. An attribute reached along two paths (a diamond)
-        is one attribute.
+        is one attribute. Not an error: Pydantic, JSON Schema and RDF generate correctly from it, and the
+        knowledge graph conversion builds it for two restrictions on one data property.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             lineages = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
@@ -3536,13 +3606,16 @@ class DomainModel(Model):
             for name, owners in sorted(declared.items()):
                 if len(owners) > 1 and not any(lineage.issuperset(owners) for lineage in lineages):
                     listed = " and ".join(f"'{owner}'" for owner in sorted(owner.name for owner in owners))
-                    errors.append(ValidationIssue(
-                        f"Class '{cls.name}' inherits more than one attribute named '{name}', from {listed}. "
-                        f"Rename one of them, or move the attribute to a common parent class.",
+                    warnings.append(ValidationIssue(
+                        f"Inherited attributes share a name: class '{cls.name}' inherits more than one attribute "
+                        f"named '{name}', from {listed}. The generated Python, Java, SQLAlchemy and Django code "
+                        f"does not work with both. If they mean the same, move the attribute to a common parent "
+                        f"class; otherwise rename one of them.",
                         cls,
                     ))
 
-    def _validate_member_name_collisions(self, errors: list[str], hierarchy: _ValidationHierarchy):
+    def _validate_member_name_collisions(self, errors: list[str], warnings: list[str],
+                                         hierarchy: _ValidationHierarchy):
         """Validate that a method does not share its name with an attribute or association end of the class.
 
         Generated code reaches both through the same name, so one of them wins
@@ -3550,19 +3623,22 @@ class DomainModel(Model):
         self.check_in`` subtracts two methods instead of two dates.
 
         Inherited members count too. A clash is reported on the class where the
-        two meet, not again on its subclasses.
+        two meet, not again on its subclasses. An inherited method or an inherited
+        association end gives a warning: only the outputs that carry methods lose a member.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             inherited = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
-            lineage = {cls}.union(*inherited)
+            lineage = sorted({cls}.union(*inherited), key=lambda c: (c is not cls, c.name))
             if not any(owner.methods for owner in lineage):
                 continue
+            # Inherited ends last: only the first clash of a name is reported, and an error goes first.
+            members = [(attr, owner) for owner in lineage for attr in owner.attributes]
+            members += [(end, owner) for owner in lineage for end in owner.association_ends()]
             features: dict[str, list[tuple[Property, Class]]] = {}
-            for owner in lineage:
-                for feature in owner.attributes | owner.association_ends():
-                    features.setdefault(feature.name, []).append((feature, owner))
+            for feature, owner in members:
+                features.setdefault(feature.name, []).append((feature, owner))
             reported = set()
-            for method_class in sorted(lineage, key=lambda c: (c is not cls, c.name)):
+            for method_class in lineage:
                 for method in sorted(method_class.methods, key=lambda m: m.name):
                     name = method.name
                     for feature, feature_class in features.get(name, ()):
@@ -3571,15 +3647,23 @@ class DomainModel(Model):
                         reported.add(name)
                         if method_class is cls:
                             clash = f"defines method '{name}' with the name of one of its attributes or association ends"
+                            if feature_class is cls or feature in feature_class.attributes:
+                                errors.append(ValidationIssue(
+                                    f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
+                                    f"under that name.",
+                                    method, cls,
+                                ))
+                                continue
                         elif feature_class is cls:
                             clash = (f"has an attribute or association end '{name}' with the name of a method "
                                      f"it inherits from '{method_class.name}'")
                         else:
                             clash = (f"inherits a method '{name}' from '{method_class.name}' and an attribute or "
                                      f"association end of that name from '{feature_class.name}'")
-                        errors.append(ValidationIssue(
-                            f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
-                            f"under that name.",
+                        warnings.append(ValidationIssue(
+                            f"Inherited member name clash: class '{cls.name}' {clash}. Objects of the generated "
+                            f"Python, SQLAlchemy, Django and backend classes can only carry one of them under that "
+                            f"name. Rename one of them.",
                             method if method_class is cls else feature, cls,
                         ))
 

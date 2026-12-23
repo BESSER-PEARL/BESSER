@@ -46,7 +46,19 @@ application.log
 
 generated/*
 .agents/
-.claude/
+# Claude Code: the project's shared settings, hooks and skills are committed; personal ones
+# (settings.local.json, skills installed locally) stay out.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/add-generator/
+!.claude/skills/traceable-generator/
+!.claude/skills/metamodel-change/
+!.claude/skills/spec-agent-change/
+!.claude/skills/backend-api-change/
+!.claude/skills/verify/
 skills-lock.json
 /scripts/
 

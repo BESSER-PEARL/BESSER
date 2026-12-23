@@ -278,6 +278,8 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "check": {"type": "boolean", "description": "whether --check was given"},
         "answered": {"type": "boolean", "description": "whether it answered before it was stopped or ended"},
         "output_tail": {**_STRINGS, "description": "the last lines of its output, when it failed"},
+        "conversation": {"type": "array", "description": "with --say: each message (say; null for what the agent says "
+                                                         "first) and the replies to it (replies)"},
     },
     "convert": {
         "input": {"type": "string"}, "inputs": _STRINGS, "output": {"type": "string"},

@@ -4,6 +4,7 @@
 runs a function through a ``CustomCodeAction``. The model left is read back with ``besser info --json``.
 """
 
+import argparse
 import difflib
 
 import pytest
@@ -147,6 +148,17 @@ def test_replies_are_replaced_added_and_removed(edit, agent_of, source):
 
     edit(text, "remove-reply welcome")
     assert agent_of()["states"]["welcome"]["replies"] == []
+
+
+def test_the_text_of_a_reply_can_follow_an_option(edit, agent_of):
+    """argparse leaves the text over up to Python 3.11: a session's batch of 18 lines failed on it."""
+    edit(STARTER, 'set-reply idle --fallback "Only the library."')
+    assert agent_of()["states"]["idle"]["fallback"] == ['"Only the library."']
+    from besser.cli.main import _take_options
+
+    args = argparse.Namespace(text=None)
+    assert _take_options("set-reply", args, ["Only the library."]) == [] and args.text == "Only the library."
+    assert _take_options("set-reply", args, ["again"]) == ["again"]
 
 
 @BOTH

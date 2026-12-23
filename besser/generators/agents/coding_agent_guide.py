@@ -37,7 +37,11 @@ back says what changed, and it writes only a valid model.
 Then `besser apply`: it validates the model and brings `{dir}/` up to it, keeping your edits. Never `--force`
 or `overwrite = true`: they discard edits.
 
+Then try it: `besser run --check --say "When are you open?" --say "Tell me a joke"` starts the agent, says these
+messages in one conversation, prints the replies and stops it (`--install` first, once, when a package is missing).
+Without an LLM the intents are matched by similarity: say also what no intent covers, and give such sentences an
+intent of their own when one answers them wrongly.
+
 Edit one generated file, `{dir}/config.yaml`: the API keys of the LLMs, ports and databases. Never print or
-commit its keys. Run the agent with `python <AgentName>.py` in `{dir}/`, after the install that
-`{dir}/readme.txt` gives.
+commit its keys. `besser run` starts the agent and its chat page.
 """

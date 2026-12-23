@@ -228,7 +228,7 @@ def test_guide_prints_the_rules_in_little_space(besser):
     # (Raised again, from 4850 bytes and 62 lines, for what sessions read generated code to find or lost
     # calls on: a route with its database imports as code to copy, 14 lines; derived and read-only on an
     # attribute that exists; a rename that runs once.)
-    assert len(GUIDE.encode("utf-8")) < 5350 and len(GUIDE.splitlines()) <= 77
+    assert len(GUIDE.encode("utf-8")) < 5700 and len(GUIDE.splitlines()) <= 81
     assert "`set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it)" in GUIDE
     assert "Run a rename once: again, it fails (the old name is gone)." in GUIDE
     # After hand-written code too: a run that edited extensions.tsx at three steps ran no apply at those
@@ -249,7 +249,7 @@ def test_the_guide_has_the_lines_on_pages_only_in_a_project_that_builds_a_gui(be
     assert "set it in `web_app/backend/extensions.py`" in guide and "(`web_app/backend/data/*.db`)" in guide
     assert "`extensions.py`" not in guide and "data/*.db` there" not in guide
     gui_lines = GUI_GUIDE.replace("`<dir>/frontend/src/extensions.tsx`", "`web_app/frontend/src/extensions.tsx`")
-    assert run.stdout == guide and gui_lines in run.stdout and "add-screen" not in GUIDE
+    assert run.stdout == guide and gui_lines in run.stdout and "add-menu`: a menu" not in GUIDE
     assert guide in (tmp_path / "AGENTS.md").read_text()
     # What a project with a web_app output pays for them, besides the guide's budget above.
     # (Raised from 1950 bytes and 21 lines: how a card, chart, link or page is removed, and how a

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import collections
 import contextlib
+import dataclasses
 import json
 import os
 import re
@@ -42,6 +43,34 @@ _COMPOSE_DOWN_SECONDS = 180
 _POLL_SECONDS = 0.1
 # The end of an application's output that is reported when it fails.
 _TAIL_LINES = 20
+# Run by the Python of an agent, whose BAF installs websockets: says each message of the JSON list on standard
+# input in one conversation, and prints the replies to each. An agent does not say that it is done: a reply is
+# the last one when none follows within a second.
+_SAY = """
+import json, sys
+from websockets.sync.client import connect
+
+def replies(first):
+    said, wait = [], first
+    while len(said) < 20:  # an agent can go round for ever
+        try:
+            payload = json.loads(chat.recv(timeout=wait))
+        except TimeoutError:
+            return said
+        if payload["action"].startswith("agent_reply_") and not payload.get("history") and payload["action"] not in (
+                "agent_reply_reasoning_step", "agent_reply_task_list_update"):
+            message = payload["message"]
+            said.append(message if isinstance(message, str) else json.dumps(message, ensure_ascii=False))
+            wait = 1
+    return said
+
+with connect(f"ws://localhost:{sys.argv[1]}", max_size=None) as chat:
+    talk = [{"say": None, "replies": replies(1)}]
+    for message in json.load(sys.stdin):
+        chat.send(json.dumps({"action": "user_message", "message": message}))
+        talk.append({"say": message, "replies": replies(20)})
+print(json.dumps(talk))
+"""
 # "localhost" is either address: Node listens on one of them, Python servers on the first.
 _LOCALHOSTS = ("127.0.0.1", "::1")
 _COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
@@ -802,7 +831,7 @@ class _Run:
                         if broken:
                             process.stop()
                             return self._failed(f"{app.what} started, and {broken}", process.tail)
-                        return self._succeeded(started)
+                        return self._talk(process, started) if self.args.say else self._succeeded(started)
                     self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} (Ctrl-C stops it)")
                     self._warn_of_old_database(process)
             if deadline and time.monotonic() > deadline:
@@ -816,6 +845,24 @@ class _Run:
             return self._succeeded(started)
         self.result.text = f"{app.what[0].upper()}{app.what[1:]} ended."
         return self.result
+
+    def _talk(self, process: _Process, started: float) -> Result:
+        """Say the messages of ``--say`` to the agent, and report what it replies to each."""
+        talk = subprocess.run([self.app.argv[0], "-c", _SAY, str(self.app.port)], input=json.dumps(self.args.say),
+                              env={**os.environ, **self.app.env}, capture_output=True, text=True, encoding="utf-8",
+                              check=False)
+        if talk.returncode:
+            process.stop()
+            return self._failed("the conversation with the agent broke off: "
+                                f"{(talk.stderr.strip().splitlines() or ['no message'])[-1]}", process.tail)
+        # What it says before the first message is worth a line only when there is something.
+        conversation = [turn for turn in json.loads(talk.stdout) if turn["say"] is not None or turn["replies"]]
+        self.result.data["conversation"] = conversation
+        result = self._succeeded(started)
+        for turn in conversation:
+            said = [f"> {turn['say']}"] if turn["say"] is not None else []
+            result.text += "".join(f"\n{line}" for line in said + (turn["replies"] or ["(no reply)"]))
+        return result
 
     def _warn_of_old_database(self, process: _Process) -> None:
         file = self.app.cwd / process.old_database if process.old_database else None
@@ -876,6 +923,8 @@ def run(args: argparse.Namespace) -> Result:
     """Start the output ``args`` names and stop it with everything it started; see the module."""
     if args.timeout and not args.check:
         return failure("run", "--timeout is how long --check waits: give it with --check")
+    if args.say and not args.check:
+        return failure("run", "--say is what --check says to an agent: give it with --check")
     try:
         folder, generator_id = _find_output(args.output, args.config)
         generator_id = _generator_of(folder) or generator_id
@@ -887,6 +936,10 @@ def run(args: argparse.Namespace) -> Result:
                 if failed:
                     return failed
                 app = _plan(request, generator_id)  # with the Python just installed
+            if args.check and not args.port and _takes_port(app) and _listens(app.port):
+                app = _plan(dataclasses.replace(request, port=_free_port()), generator_id)  # any port will do
+            if args.say and app.scheme != "ws":
+                raise _CannotRun(f"--say is for an agent, and {folder.as_posix()} holds {app.what}")
             taken = [str(port) for port in filter(None, (app.port, *app.other_ports)) if _listens(port)]
             if taken:
                 raise _CannotRun(f"port {', '.join(taken)} is already in use: stop what listens there"
@@ -903,6 +956,13 @@ def run(args: argparse.Namespace) -> Result:
             return current.start()
     except _CannotRun as exc:
         return failure("run", str(exc), cause=exc)
+
+
+def _free_port() -> int:
+    """A port of this computer nothing listens on."""
+    with socket.socket() as probe:
+        probe.bind((_LOCALHOSTS[0], 0))
+        return probe.getsockname()[1]
 
 
 def _takes_port(app: App) -> bool:
@@ -959,6 +1019,9 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
                         help="start it, wait until it answers, stop it: exit 0 when it did. A backend and a Django "
                              "project get an empty database of their own, and the list of each class has to answer; "
                              "Docker runs in a project of its own, removed with its images and data")
+    parser.add_argument("--say", action="append", metavar="MESSAGE",
+                        help="with --check, to an agent: say this once it has started, and print its replies; repeat it "
+                             "for the next messages of the same conversation")
     parser.add_argument("--timeout", type=_seconds, metavar="SECONDS",
                         help=f"how long --check waits for the answer (default: {_CHECK_TIMEOUT}, "
                              f"{_CHECK_TIMEOUT_OF_AGENT} for an agent, {_CHECK_TIMEOUT_WITH_BUILD} with Docker or "

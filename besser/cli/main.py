@@ -92,35 +92,25 @@ that writes or checks files prints a one-line summary, the warnings and the
 errors, and no notes. BESSER_OUTPUT=full prints the whole report anyway;
 BESSER_OUTPUT=terse prints the summary on a terminal too.
 
-a coding agent's loop ('besser guide' prints its rules, 'init' writes them to AGENTS.md):
-  besser init                                  model.py, besser.toml, AGENTS.md, CLAUDE.md, .ignore
+start a project ('init' writes model.py, besser.toml and the rules for a coding agent, AGENTS.md):
+  besser init                                  a REST API and its database, from a class diagram
+  besser init --kind gui                       ... with web pages (React)
+  besser init --kind agent                     a chatbot (besser new --list: every kind of model)
+  besser convert shop.puml -o model.py         first, when you have a diagram: 'init' keeps this model.py
+
+then, again and again:
   besser info model.py                         the model and the API's routes, in place of reading files
-  besser info model.py --class Deal            one class in full, with the generated names to import
   besser model add-attribute Deal score:int=0  change the model without reading or patching model.py
-  besser apply                                 after each model change: validate, build, run the tests
+  besser apply                                 after each change: validate, build, run the tests
   besser run --check                           start the application, see that it answers, stop it
 
-examples, in the order of a session:
-  besser new model.py                          a starter model to edit (--list: the other kinds)
-  besser schema domain                         the classes and arguments to write it with
-  besser validate model.py --json              errors and warnings, with file and line, as JSON
-  besser validate models/ --strict             every editor .json export under models/
-  besser validate models/ --exec-py --ocl      ... and the .py models, with their OCL constraints
-  besser info project.json                     the models, classes and generators of a file
-  besser generators                            the generators and their options
-  besser generate sqlalchemy model.py -o out --option dbms=postgresql
-  besser generate backend model.py -o app --dry-run    what would be written
-  besser regenerate backend model.py -o app    after a model change: keeps your edits
-  besser build                                 every output listed in besser.toml, edits kept
-  besser run app                               start the generated application, and print its address
-  besser view model.py                         a drawing of the model, in the browser (-o model.svg: a file)
-  besser open model.py                         the model in the web editor
-  besser push OWNER/REPO app --model model.py --create    the application and its model, on GitHub
-  besser spec-driven run --model model.py --spec @spec.md -o app    a language model writes the rest (paid)
-  besser convert model.py -o project.json      B-UML .py <-> editor JSON
-  besser convert diagram.plantuml -o model.py  import another notation (see convert --help)
-  eval "$(besser completion bash)"             tab completion (also zsh, fish)
-  besser mcp --root .                          the commands as MCP tools for an AI agent
+without a project:
+  besser new order.py --kind state_machine     a starter model; besser schema state_machine: how to write it
+  besser view order.py -o order.mmd            a drawing (Mermaid, .svg or .html; no -o: in the browser)
+  besser generate sqlalchemy model.py -o out --option dbms=postgresql    one generator; 'generators' lists them
+  besser regenerate sqlalchemy model.py -o out                           after a model change: keeps your edits
+  besser push OWNER/REPO app --model model.py --create                   an application and its model, on GitHub
+  eval "$(besser completion bash)"                                       tab completion (also zsh, fish)
 """
 
 
@@ -854,7 +844,12 @@ _TEXT_ARGUMENTS = ("title", "label", "text")
 
 def _take_options(operation: Optional[str], args: argparse.Namespace, unknown: List[str]) -> List[str]:
     """Give an operation on elements the OPTION=VALUE words written after an option (``--in Staff priority=2``),
-    which argparse leaves over; returns the words that stay unknown."""
+    and a reply its text (``--fallback "Sorry?"``), which argparse leaves over (the text up to Python 3.11);
+    returns the words that stay unknown."""
+    if (operation in ("add-reply", "set-reply") and args.text is None and len(unknown) == 1
+            and not unknown[0].startswith("-")):
+        args.text = unknown[0]
+        return []
     name = "words" if operation == "add-element" else "options"
     if operation not in ELEMENT_OPERATIONS or any(word.startswith("-") for word in unknown):
         return unknown

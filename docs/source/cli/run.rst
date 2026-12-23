@@ -88,12 +88,29 @@ Options
    migrations. A volume the Compose file gives a ``name`` is the same one in every project: when it exists
    already, the check is refused, because it would remove your data.
 
+   When the usual port is in use, the check takes another one, unless ``--port`` names it.
+
+``--say MESSAGE``
+   With ``--check``, to an agent: once it has started, say this message and print the replies. Repeat the option
+   for the next messages of the same conversation. A message that gets no reply within 20 seconds is marked
+   ``(no reply)``; whether the replies are the right ones is for you to judge.
+
+   .. code-block:: console
+
+      $ besser run --check --say "When are you open?" --say "Tell me a joke"
+      OK: the agent answers at ws://localhost:8765 (14 s)
+      > When are you open?
+      We are open from 9:00 to 18:00.
+      > Tell me a joke
+      Sorry, I did not understand that.
+
 ``--timeout SECONDS``
    How long ``--check`` waits: 120 by default, 300 for an agent, 900 with Docker or Maven, which download and
    build first. What runs before the start (``--install``, ``npm install``, the migrations) is not counted.
 
 ``--port N``
-   The port to listen on, where the table above has a default. A port in use is an error that names it.
+   The port to listen on, where the table above has a default. A port in use is an error that names it (a check
+   without this option takes a free one).
 
 ``-c FILE``, ``--config FILE``
    The configuration file, ``besser.toml`` by default.
@@ -105,7 +122,8 @@ Exit status: 0, it was stopped or the check passed; 1, it failed, or did not sta
 started (a missing package or tool, a port in use, an output that is not an application).
 
 With ``--json``, the keys are ``output_dir``, ``app``, ``run`` (the command), ``cwd``, ``address``,
-``other_addresses``, ``check``, ``answered`` and ``output_tail`` (the end of the output, after a failure).
+``other_addresses``, ``check``, ``answered``, ``output_tail`` (the end of the output, after a failure) and, with
+``--say``, ``conversation`` (each message with its replies).
 
 .. _run-old-database:
 

@@ -61,6 +61,10 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
   what an earlier line adds.
 Never patch `model.py` with a script; edit it by hand only where a command says so.
 
+Web pages (React) come from the model too: `besser model add-screen Invoice` (a table to add, edit and delete),
+`add-page Overview --main`, `add-card Overview "Paid" sum:Invoice.total`, `add-chart Overview "By status"
+count:Invoice --by status`, `add-menu`. The first one says what to change in `besser.toml`.
+
 Then one command, `besser apply`, after any change (your own code too): it validates, builds every output
 keeping your edits, runs `test` of `besser.toml`; one line on success, else only the errors or failing
 tests. Never `--force` or `overwrite = true`: they discard edits.
@@ -105,10 +109,10 @@ constraint is enforced (422) when `add-constraint` says so; write the others in 
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 """
 
-# The GUI lines go after the model commands, before the line that starts with this.
-_GUI_GUIDE_BEFORE = "Then one command, `besser apply`"
-# The guide's lines on the GUI model, only in a project with an output that reads one (``web_app``):
-# every other project would pay for them in each session's context.
+# What GUIDE says about pages, in place of which a project with an output that reads a GUI model (``web_app``)
+# reads GUI_GUIDE: every other project would pay for those lines in each session's context. Without this pointer
+# sessions asked for a web app read the help of every operation.
+_NO_GUI_GUIDE = GUIDE[GUIDE.index("Web pages (React)"):GUIDE.index("Then one command, `besser apply`")]
 # The line on hand-written UI: only where an output's frontend loads such a file (not flutter).
 _OWN_UI_GUIDE = '''\
 - Anything else in the UI: `<dir>/frontend/src/extensions.tsx`, yours (never edit a generated page). Type each
@@ -190,8 +194,7 @@ def guide_text(gui: bool = False, tests: bool = True, uniform_responses: bool = 
     if not uniform_responses:
         text = text.replace(_UNIFORM_GUIDE, _NOT_UNIFORM_GUIDE)
     if gui:
-        before, after = text.split(_GUI_GUIDE_BEFORE, 1)
-        text = f"{before}{GUI_GUIDE}{_GUI_GUIDE_BEFORE}{after}"
+        text = text.replace(_NO_GUI_GUIDE, GUI_GUIDE)
     return text
 
 

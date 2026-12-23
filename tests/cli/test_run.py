@@ -204,6 +204,14 @@ def test_a_run_names_the_database_file_to_delete(project, exists):
     assert ("delete that file" in printed) == exists
 
 
+def test_a_check_takes_another_port_when_the_usual_one_is_in_use(project, capsys, monkeypatch):
+    """A check stops at once: which port it used does not matter, unless --port names it."""
+    listens = run_command._listens
+    monkeypatch.setattr(run_command, "_listens", lambda port: port == 8000 or listens(port))
+    assert main(["run", "api", "--check", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["address"].startswith("http://localhost:")
+
+
 def test_a_port_in_use_is_named_and_nothing_is_started(project, capsys):
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
@@ -457,6 +465,75 @@ def test_generated_agent(generated, capsys):
     # BAF starts 'streamlit' by name: it has to come from the Python that runs the agent.
     assert app.env["PATH"].split(os.pathsep)[0] == os.path.dirname(app.argv[0])
     assert "set platforms.websocket.port in" in error_of(capsys, str(folder), "--port", "9000")
+
+
+# An agent of BAF as a client sees it: it greets, sends a step of its reasoning before a reply, and says nothing
+# to a message it has no answer for.
+FAKE_AGENT = """
+import json
+from websockets.sync.server import serve
+
+def talk(chat):
+    def reply(message, kind="str"):
+        chat.send(json.dumps({"action": f"agent_reply_{kind}", "message": message}))
+    reply("Welcome!")
+    for payload in chat:
+        said = json.loads(payload)["message"]
+        if said == "loop":
+            while True:
+                reply("again")
+        if said == "hang up":
+            return
+        reply({"step": 1}, "reasoning_step")
+        reply(f"You said: {said}")
+        reply(["Yes", "No"], "options")
+
+class Agent:
+    def run(self):
+        # platform.use_websocket_platform(use_ui=False)
+        serve(talk, "localhost", PORT).serve_forever()
+
+def main(agent):
+    agent.run()
+
+main(Agent())
+"""
+
+
+@pytest.fixture
+def chatbot(project):
+    """The port of 'bot', an agent output whose script is the stand-in."""
+    pytest.importorskip("websockets.sync.server")
+    port = free_port()
+    write(project / "bot" / "Bot.py", FAKE_AGENT.replace("PORT", str(port)))
+    write(project / "bot" / "config.yaml", f"platforms: {{websocket: {{port: {port}}}}}\n")
+    return port
+
+
+def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, capsys):
+    """Before: a session that wanted to try the chatbot it built wrote a server and a client for it, in 8 calls."""
+    assert main(["run", "bot", "--check", "--say", "Hello", "--say", "for 4"]) == 0
+    printed = capsys.readouterr().out
+    assert printed.split("\n", 1)[1].splitlines() == [
+        "Welcome!", "> Hello", "You said: Hello", '["Yes", "No"]', "> for 4", "You said: for 4", '["Yes", "No"]']
+    talk = run_json(capsys, "bot", "--check", "--say", "Hello")["conversation"]
+    assert talk == [{"say": None, "replies": ["Welcome!"]},
+                    {"say": "Hello", "replies": ["You said: Hello", '["Yes", "No"]']}]
+
+
+def test_an_agent_that_never_stops_replying_does_not_hold_the_check(chatbot, capsys):
+    talk = run_json(capsys, "bot", "--check", "--say", "loop")["conversation"]
+    assert talk[1]["replies"] == ["again"] * 20
+
+
+def test_an_agent_that_hangs_up_fails_the_check(chatbot, capsys):
+    result = run_json(capsys, "bot", "--check", "--say", "hang up")
+    assert result["exit_code"] == 1 and "the conversation with the agent broke off: " in result["errors"][0]
+
+
+def test_say_is_for_the_check_of_an_agent(project, capsys):
+    assert error_of(capsys, "api", "--say", "Hello") == "--say is what --check says to an agent: give it with --check"
+    assert error_of(capsys, "api", "--check", "--say", "Hello") == "--say is for an agent, and api holds the FastAPI backend"
 
 
 @pytest.mark.parametrize("taken", [False, True])

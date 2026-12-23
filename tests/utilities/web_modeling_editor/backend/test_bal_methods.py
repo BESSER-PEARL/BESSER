@@ -9,17 +9,17 @@ import zipfile
 import pytest
 
 
-def _diagram(code):
+def _diagram(code, generator):
     method = {"id": "m1", "name": "add", "visibility": "public", "implementationType": "bal", "code": code}
     attribute = {"id": "a1", "name": "n", "attributeType": "int", "visibility": "public"}
-    return {"title": "Bank", "generator": "backend", "model": {
+    return {"title": "Bank", "generator": generator, "model": {
         "version": "4.0.0", "type": "ClassDiagram", "edges": [],
         "nodes": [{"id": "c1", "type": "class", "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
                    "data": {"name": "Account", "methods": [method], "attributes": [attribute]}}]}}
 
 
-def _post(client, endpoint, code):
-    return client.post(f"/besser_api/{endpoint}", json=_diagram(code))
+def _post(client, endpoint, code, generator="backend"):
+    return client.post(f"/besser_api/{endpoint}", json=_diagram(code, generator))
 
 
 def test_code_under_the_seeded_comment_is_generated(client):
@@ -51,3 +51,12 @@ def test_an_error_in_the_code_is_a_warning_and_refuses_generation(client, code, 
     generated = _post(client, "generate-output", code)
     assert generated.status_code == 400, generated.text
     assert "Method Account.add" in generated.text and reason in generated.json()["detail"]
+
+
+def test_the_warning_names_only_generators_that_refuse(client):
+    """It named the REST API generator, which does not read BAL and generates the diagram."""
+    code = "def add() -> nothing { this.n = = 3; }"
+    [warning] = _post(client, "validate-diagram", code).json()["warnings"]
+    assert warning.startswith("The Backend and Web Application generators refuse this diagram.")
+    assert _post(client, "generate-output", code).status_code == 400
+    assert _post(client, "generate-output", code, "rest_api").status_code == 200

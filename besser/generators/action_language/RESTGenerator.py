@@ -40,7 +40,7 @@ def method_issues(model: DomainModel) -> list[ValidationIssue]:
                 bal_to_rest(parse_bal(model, cls, method.code or ""), cls.name)
             except Exception as exc:  # also a defect of the parser: it must not fail the whole validation
                 issues.append(ValidationIssue(
-                    f"The REST API, Backend and Web Application generators refuse this diagram. {exc}", method, cls))
+                    f"The Backend and Web Application generators refuse this diagram. {exc}", method, cls))
     return issues
 
 

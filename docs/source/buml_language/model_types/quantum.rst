@@ -57,17 +57,19 @@ Example Usage
 
 .. code-block:: python
 
-    from besser.BUML.metamodel.quantum import QuantumCircuit, QuantumRegister, ClassicalRegister, HadamardGate, CNOT
+    from besser.BUML.metamodel.quantum import QuantumCircuit, ClassicalRegister, HadamardGate, CNOT, Measurement
 
     # Create a quantum circuit with 2 qubits and 2 classical bits
-    qreg = QuantumRegister(name="q", size=2)
-    creg = ClassicalRegister(name="c", size=2)
-    circuit = QuantumCircuit(name="BellState", quantum_registers=[qreg], classical_registers=[creg])
+    circuit = QuantumCircuit(name="BellState", qubits=2)
+    circuit.add_creg(ClassicalRegister(name="c", size=2))
 
-    # Add gates
-    circuit.add_gate(HadamardGate(target=qreg.qubits[0]))
-    circuit.add_gate(CNOT(control=qreg.qubits[0], target=qreg.qubits[1]))
+    # Add gates; a qubit is referred to by its number
+    circuit.add_operation(HadamardGate(target_qubit=0))
+    circuit.add_operation(CNOT(control_qubit=0, target_qubit=1))
 
     # Measure
-    circuit.measure(qreg.qubits[0], creg.bits[0])
-    circuit.measure(qreg.qubits[1], creg.bits[1])
+    circuit.add_operation(Measurement(target_qubit=0, output_bit=0))
+    circuit.add_operation(Measurement(target_qubit=1, output_bit=1))
+
+Most gates also take ``control_qubits`` and ``control_states`` (``ControlState.CONTROL`` or
+``ControlState.ANTI_CONTROL``), for example ``QFTGate([1, 2, 3], control_qubits=[0])``.

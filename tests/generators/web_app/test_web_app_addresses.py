@@ -6,6 +6,7 @@ the page showed "Error loading data" and no chat connected.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,6 @@ from besser.BUML.metamodel.gui.dashboard import AgentComponent, Table
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.generators.web_app import WebAppGenerator
-from besser.generators.web_app.web_app_generator import agent_slug
 
 PHONE = "192.168.1.20"
 # Names the editor accepts; a space or a hyphen of a diagram's title is an underscore in the agent's name.
@@ -291,68 +291,156 @@ def test_agents_whose_names_differ_only_in_capitals_each_start(tmp_path):
         assert f"{name}.py" in os.listdir(folder)
         assert service["command"] == ["python", f"{name}.py"]
         assert (folder / service["build"]["dockerfile"]).is_file()
-        assert command.startswith(f"cd agents/{folder.name}\n") and command.endswith(f'\npython "{name}.py"\n')
+        assert command.startswith(f"cd agents/{folder.name}\n") and command.endswith(f' "{name}.py"\n')
 
 
-def _config_after(command, agent_dir):
+# Stands in for the agent framework, which is not installed with BESSER: an agent that keeps its settings as BAF
+# 4.6.1 does (config.yaml flattened, read when it runs) and says which it runs with. Every other module is a mock.
+FRAMEWORK = {
+    "baf/__init__.py": """
+import importlib.machinery
+import sys
+from unittest.mock import MagicMock
+
+class Mocks:
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self, is_package=True) if name.startswith("baf.") else None
+
+    def create_module(self, spec):
+        return MagicMock(__all__=[])
+
+    def exec_module(self, module):
+        pass
+
+sys.meta_path.append(Mocks())
+""",
+    "baf/platforms/websocket.py": """
+from types import SimpleNamespace
+
+WEBSOCKET_HOST = SimpleNamespace(name="platforms.websocket.host", type=str)
+WEBSOCKET_PORT = SimpleNamespace(name="platforms.websocket.port", type=int)
+""",
+    "baf/core/agent.py": """
+import json
+from unittest.mock import MagicMock
+
+import yaml
+
+class Agent:
+    def __init__(self, name, **options):
+        pass
+
+    def __getattr__(self, name):
+        return MagicMock()
+
+    def load_properties(self, path):
+        self.settings = {}
+        with open(path, encoding="utf-8") as config:
+            self._flatten(yaml.safe_load(config) or {}, "")
+
+    def _flatten(self, value, name):
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                self._flatten(inner, f"{name}.{key}" if name else key)
+        else:
+            self.settings[name] = value
+
+    def set_property(self, prop, value):
+        assert isinstance(value, prop.type)
+        self.settings[prop.name] = value
+
+    def run(self):
+        print(json.dumps(self.settings))
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def framework(tmp_path_factory):
+    """The environment of a shell in which the agent framework is installed."""
+    pytest.importorskip("yaml")
+    folder = tmp_path_factory.mktemp("framework")
+    for name, source in FRAMEWORK.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(source, encoding="utf-8")
+    return {**os.environ, "PYTHONPATH": str(folder)}
+
+
+def _started_with(run):
+    """The settings the agent runs with. It ran once: a second start would print them again."""
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def _start(app, block, env):
+    """Run the README's commands of one agent; return the settings the agent runs with."""
+    folder, *commands = block.splitlines()
+    for command in commands:
+        python, *arguments = shlex.split(command)
+        assert python == "python"
+        run = subprocess.run([sys.executable, *arguments], cwd=app / folder.removeprefix("cd "), env=env,
+                             capture_output=True, text=True, check=False)
+    return _started_with(run)
+
+
+def _address(settings):
+    return settings["platforms.websocket.host"], settings["platforms.websocket.port"]
+
+
+def _address_in_the_image(agent_dir):
+    """Run the step of the agent's Dockerfile that changes config.yaml, which the image has a copy of."""
     yaml = pytest.importorskip("yaml")
-    subprocess.run([sys.executable, "-c", command], cwd=agent_dir, check=True)
+    command = re.search(r'^RUN python -c "(.*config\.yaml.*)"$', _read(agent_dir, "Dockerfile"), re.MULTILINE)
+    subprocess.run([sys.executable, "-c", command.group(1)], cwd=agent_dir, check=True)
     websocket = yaml.safe_load((agent_dir / "config.yaml").read_text(encoding="utf-8"))["platforms"]["websocket"]
     return websocket["host"], websocket["port"]
 
 
-def test_the_readme_starts_each_agent_on_the_network_on_its_own_port(tmp_path):
-    app = _generate(tmp_path, "Alpha", "Beta")
-    for slug, script, port in (("alpha", "Alpha.py", 8765), ("beta", "Beta.py", 8766)):
-        block = next(block for block in _readme_commands(app) if block.startswith(f"cd agents/{slug}\n"))
-        _, listen, start = block.splitlines()
-        agent_dir = app / "agents" / slug
+def test_the_readme_starts_each_agent_on_the_network_on_its_own_port(app, framework):
+    blocks = [block for block in _readme_commands(app) if block.startswith("cd agents/")]
 
-        assert start == f'python "{script}"' and (agent_dir / script).is_file()
-        assert _config_after(re.fullmatch(r'python -c "(.*)"', listen).group(1), agent_dir) == ("0.0.0.0", port)
-
-        # An image built after that still listens on the port docker-compose.yml publishes.
-        in_image = re.search(r'^RUN python -c "(.*config\.yaml.*)"$', _read(agent_dir, "Dockerfile"), re.MULTILINE)
-        assert _config_after(in_image.group(1), agent_dir) == ("0.0.0.0", 8765)
+    assert [block.splitlines()[0] for block in blocks] == ["cd agents/alpha", "cd agents/beta"]
+    assert [_address(_start(app, block, framework)) for block in blocks] == [("0.0.0.0", 8765), ("0.0.0.0", 8766)]
 
 
-def test_the_readme_starts_an_agent_whatever_its_name(tmp_path):
+def test_the_readme_starts_an_agent_whatever_its_name(named_app, framework, tmp_path):
     """``python Q&A_Agent.py`` runs ``python Q``, and then a command the shell does not have."""
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("needs bash to run the README's commands")
-    app = _generate(tmp_path / "app", *NAMES)
-    programs = tmp_path / "bin"
-    programs.mkdir()
-    (programs / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
-    (programs / "python").chmod(0o755)
-    path = f"{programs}{os.pathsep}{os.environ['PATH']}"
-    blocks = [block for block in _readme_commands(app) if block.startswith("cd agents/")]
+    (tmp_path / "python").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    (tmp_path / "python").chmod(0o755)
+    env = {**framework, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    blocks = [block for block in _readme_commands(named_app) if block.startswith("cd agents/")]
 
     assert len(blocks) == len(NAMES)
-    for name, block in zip(NAMES, blocks):
-        # In place of the agent, which needs its framework: a script that says it was started.
-        script = app / "agents" / agent_slug(name) / f"{name}.py"
-        assert script.is_file()
-        script.write_text("print('started')\n", encoding="utf-8")
-        run = subprocess.run([bash, "-ec", block], cwd=app, env={**os.environ, "PATH": path},
-                             capture_output=True, text=True, check=False)
-        assert (run.returncode, run.stdout) == (0, "started\n"), run.stderr
+    for place, block in enumerate(blocks):
+        run = subprocess.run([bash, "-ec", block], cwd=named_app, env=env, capture_output=True, text=True, check=False)
+        assert _address(_started_with(run)) == ("0.0.0.0", 8765 + place)
     # An interactive shell reads "!" inside double quotes as a command of its history.
-    assert blocks[NAMES.index("Help_me!")].endswith("\npython 'Help_me!.py'\n")
+    assert blocks[NAMES.index("Help_me!")].endswith(" 'Help_me!.py'\n")
 
 
-@pytest.mark.parametrize("config", ["nlp:\n  openai:\n    api_key: x\n", "platforms:\n", "# nothing yet\n"])
-def test_the_readme_starts_an_agent_that_has_its_own_config(tmp_path, config):
-    """A config.yaml written in the editor is delivered as it is, with or without ``platforms``."""
-    app = _generate(tmp_path, "Alpha", agent_config_yamls={"Alpha": config})
+@pytest.mark.parametrize("config", [
+    "# mine\nnlp:\n  openai:\n    api_key: 'x'  # the team's key\n",
+    "nlp: {openai: {api_key: x}}\nplatforms:\n  websocket:\n    # this computer only\n    host: localhost\n"
+    "    port: 9000  # 8765 is taken\n",
+    "platforms:\n",
+    "# nothing yet\n",
+])
+def test_the_readme_starts_an_agent_with_its_own_config_and_leaves_the_file_alone(tmp_path, framework, config):
+    """The command wrote config.yaml anew, without its comments. The user's file may have no ``platforms``."""
+    app = _generate(tmp_path, "Alpha")
     agent_dir = app / "agents" / "alpha"
-    listen = next(block for block in _readme_commands(app) if block.startswith("cd agents/")).splitlines()[1]
-    in_image = re.search(r'^RUN (python -c ".*config\.yaml.*")$', _read(agent_dir, "Dockerfile"), re.MULTILINE)
+    (agent_dir / "config.yaml").write_text(config, encoding="utf-8")
+    block = next(block for block in _readme_commands(app) if block.startswith("cd agents/"))
 
-    for command in (listen, in_image.group(1)):
-        code = re.fullmatch(r'python -c "(.*)"', command).group(1)
-        assert _config_after(code, agent_dir) == ("0.0.0.0", 8765)
+    settings = _start(app, block, framework)
+
+    assert _address(settings) == ("0.0.0.0", 8765)
+    assert settings.get("nlp.openai.api_key") == ("x" if "api_key" in config else None)
+    assert _read(agent_dir, "config.yaml") == config
+    assert _address_in_the_image(agent_dir) == ("0.0.0.0", 8765)
 
 
 def test_the_api_contract_names_no_localhost_address(app):

@@ -92,8 +92,8 @@ WebSocket services.
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` in
   its ``config.yaml`` to ``0.0.0.0`` so the published ports reach it; the ``config.yaml`` in
-  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` make
-  each agent listen on the network, on its own port, and ``npm run dev`` reads the map from
+  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
+  each agent on the network, on its own port, and ``npm run dev`` reads the map from
   ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
   ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
 * **Database access** — every agent is connected to the web app's database, so a
@@ -405,11 +405,11 @@ agent, with its folder, its file and its port. The first agent of an app, called
 .. code-block:: bash
 
    cd agents/helper
-   python -c "import yaml; p = 'config.yaml'; c = yaml.safe_load(open(p, encoding='utf-8')) or {}; pf = c['platforms'] = c.get('platforms') or {}; ws = pf['websocket'] = pf.get('websocket') or {}; ws['host'] = '0.0.0.0'; ws['port'] = 8765; yaml.safe_dump(c, open(p, 'w'), sort_keys=False)"
-   python "Helper.py"
+   python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); agent.set_property(ws.WEBSOCKET_PORT, 8765); agent.run()" "Helper.py"
 
-The ``python -c`` line makes the agent listen on the network, on its port: 8765 for the first agent, 8766
-for the second, and so on. Install the agent first, as its ``readme.txt`` says.
+The second line starts the agent on the network, on its port, whatever host and port its ``config.yaml`` has,
+and leaves that file as it is. The port is 8765 for the first agent, 8766 for the second, and so on.
+Install the agent first, as its ``readme.txt`` says.
 
 **Frontend** (Node.js 22 or newer):
 

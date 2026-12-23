@@ -73,6 +73,8 @@ What is Generated
   ``@OneToOne``, ``@OneToMany``, ``@ManyToOne`` or ``@ManyToMany`` — with
   ``@JoinColumn`` on the owning side, ``@JoinTable`` for many-to-many, and
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
+  A foreign key column is named after the role it stores, ``origin_id`` for the end
+  ``origin``, or ``origin_id_fk`` when an attribute already uses that column.
 - **Repositories**: one ``I<Class>Repository extends JpaRepository`` per concrete
   class, with a derived finder for each simple attribute, plus a ``...Between``
   finder for date and time attributes.

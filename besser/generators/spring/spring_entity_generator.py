@@ -53,8 +53,11 @@ class SpringEntityGenerator(SpringSubGenerator):
         self.package_name: str = validate_java_package(package_name)
         self.association_views: dict[str, List[AssociationView]] = self._build_association_views(model)
         self.relation_owners: dict[BinaryAssociation, str] = self._get_relation_owner_map(model)
+        # Class name -> the columns its table has so far.
+        self._columns: dict[str, set[str]] = {}
 
     def generate(self):
+        self._columns.clear()
         for enum in sorted(self.enumerations, key=lambda e: e.name):
             self._generate_enum_file(enum)
 
@@ -118,6 +121,19 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         return owners
 
+    def _foreign_key_column(self, holder: Class, role: Property) -> str:
+        """The column of the table of ``holder`` that stores the end ``role``.
+
+        It is named after the role, as two associations may lead to the same class (the origin and the
+        destination of a flight), and gives way to an attribute stored under that name.
+        """
+        taken = self._columns.setdefault(holder.name, {to_snake_case(attr.name) for attr in holder.all_attributes()})
+        column = f"{to_snake_case(role.name)}_id"
+        while column in taken:
+            column += "_fk"
+        taken.add(column)
+        return column
+
     def _prepare_relations(self, views: List[AssociationView]) -> List[dict]:
         relations: List[dict] = []
 
@@ -129,9 +145,6 @@ class SpringEntityGenerator(SpringSubGenerator):
             relation: str | None = None
             mapped_by: str | None = None
             owning: bool = True
-            # The foreign key lives in the table of whichever side holds the
-            # single-valued end, so the column is named after the other one.
-            join_column: str = f"{to_snake_case(target.type.name)}_id"
 
             if not source_many and not target_many:
                 relation = "OneToOne"
@@ -140,9 +153,6 @@ class SpringEntityGenerator(SpringSubGenerator):
                     mapped_by = to_java_field_name(source.name)
             elif not source_many and target_many:
                 relation = "OneToMany"
-                # A unidirectional @OneToMany puts the foreign key in the target
-                # table, pointing back at the source.
-                join_column = f"{to_snake_case(source.type.name)}_id"
                 if bidirectional:
                     owning = False
                     mapped_by = to_java_field_name(source.name)
@@ -156,19 +166,21 @@ class SpringEntityGenerator(SpringSubGenerator):
 
             target_type: str = to_java_class_name(target.type.name)
             join_table: str = to_snake_case(assoc.name)
-            source_column: str = f"{to_snake_case(source.type.name)}_id"
-            target_column: str = f"{to_snake_case(target.type.name)}_id"
 
             annotations: List[str] = [
                 f"@{relation}" + (f'(mappedBy = "{mapped_by}")' if mapped_by else "")
             ]
-            if relation == "ManyToOne" or (owning and relation in ("OneToOne", "OneToMany")):
+            if owning and relation != "ManyToMany":
+                # A unidirectional @OneToMany puts the foreign key in the target
+                # table, pointing back at the source.
+                join_column = (self._foreign_key_column(target.type, source) if relation == "OneToMany"
+                               else self._foreign_key_column(source.type, target))
                 annotations.append(f'@JoinColumn(name = "{join_column}")')
             elif relation == "ManyToMany" and owning:
                 annotations.append(
                     f'@JoinTable(name = "{join_table}",\n'
-                    f'        joinColumns = @JoinColumn(name = "{source_column}"),\n'
-                    f'        inverseJoinColumns = @JoinColumn(name = "{target_column}"))'
+                    f'        joinColumns = @JoinColumn(name = "{to_snake_case(source.name)}_id"),\n'
+                    f'        inverseJoinColumns = @JoinColumn(name = "{to_snake_case(target.name)}_id"))'
                 )
 
             relations.append({
@@ -176,12 +188,9 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "assoc": join_table,
                 "source_property": to_java_field_name(source.name),
                 "target_property": to_java_field_name(target.name),
-                "source_column": source_column,
-                "target_column": target_column,
                 "annotations": annotations,
                 "relation": relation,
                 "mapped_by": mapped_by,
-                "join_column": join_column,
                 "owning": owning,
                 "is_list": target_many,
                 "type": f"List<{target_type}>" if target_many else target_type,

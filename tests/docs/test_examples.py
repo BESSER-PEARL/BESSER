@@ -5,7 +5,9 @@ quantum, GUI, map, object, JSON Schema and mobile app samples with CI green. A s
 stands on its own goes in ``examples/documentation/``, included with ``literalinclude``.
 """
 import os
+import re
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -54,6 +56,19 @@ def test_the_agent_sample_is_valid_and_answers_a_greeting(tmp_path):
     code = (tmp_path / "Greetings_Agent.py").read_text(encoding="utf-8")
     assert "initial_state.when_intent_matched(hello_intent).go_to(hello_state)" in code
     assert "session.reply('Hi!')" in code
+
+
+def test_the_dpp_sample_writes_the_file_its_page_names(tmp_path):
+    """The page sent the reader to ``output/models.py``, which nothing writes."""
+    pytest.importorskip("django")
+    shutil.copytree(ROOT / "docs/source/code_eg/dpp", tmp_path, dirs_exist_ok=True)
+    run = subprocess.run([sys.executable, "dpp.py"], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+
+    page = (ROOT / "docs/source/examples/dpp.rst").read_text(encoding="utf-8")
+    named = re.search(r"will be stored in the ``(.+?)``", page).group(1)
+    assert "class" in (tmp_path / named).read_text(encoding="utf-8")
 
 
 def test_the_generator_skeleton_generates(library_book_author_model, tmp_path, monkeypatch):

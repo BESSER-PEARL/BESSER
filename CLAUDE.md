@@ -1,364 +1,132 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+BESSER is a low-code, model-driven platform: the B-UML metamodel (Python), code generators from B-UML models,
+the Spec-Driven Agent (deterministic scaffold, then an LLM customization loop, then validation with a bounded
+auto-fix loop), and the FastAPI backend of the web modeling editor at https://editor.besser-pearl.org. The editor
+frontend is the git submodule `besser/utilities/web_modeling_editor/frontend` (its own repo and `CLAUDE.md`).
+Long-form contributor docs: `docs/source/` (start at `contributor_guide.rst`).
 
-## Overview
+This file holds what the code does not show. Step-by-step procedures are project skills in `.claude/skills/`:
+`add-generator`, `traceable-generator`, `metamodel-change`, `spec-agent-change`, `backend-api-change`, `verify`.
 
-BESSER is a low-code platform for model-driven engineering:
-- **B-UML**: a Python metamodel for domain, object, state-machine, GUI, agent, BPMN, neural-network,
-  quantum, deployment, feature and project models, plus OCL constraints
-- **Code generators**: B-UML → Django, FastAPI, SQLAlchemy, React, Flutter, Qiskit, Terraform, etc.
-- **Spec-Driven Agent**: a *hybrid* generator — deterministic scaffold, then an LLM customization loop,
-  then validation with a bounded auto-fix loop. A first-class peer of the deterministic generators.
-- **Web Modeling Editor backend**: FastAPI services behind https://editor.besser-pearl.org
-- **Frontend**: git submodule at `besser/utilities/web_modeling_editor/frontend` (has its own `CLAUDE.md`)
+## Commands
 
-Long-form contributor docs live in `docs/source/` (start at `contributor_guide.rst`; published at
-https://besser.readthedocs.io/). Examples: https://github.com/BESSER-PEARL/BESSER-examples
-
-## Essential Commands
-
-### Setup
 ```bash
-python -m venv venv
-source venv/bin/activate            # Windows: venv\Scripts\activate
-pip install -e .                    # editable install — this is what makes `besser` importable
-# Required to run or test the editor backend. FastAPI, openpyxl, openai etc. are NOT in the root requirements.txt.
-pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
-pip install -r docs/requirements.txt   # docs toolchain (optional)
+python -m venv venv && source venv/bin/activate
+pip install -e ".[dev]"                                                      # makes `besser` importable; pytest, xdist
+pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt # FastAPI, openpyxl, governancedsl, ...
+pip install ruff import-linter==2.15                                         # the lint job's tools
+pip install -r docs/requirements.txt                                         # only for the docs gate
 ```
+The backend requirements are not in the root `requirements.txt`, and most tests need them: without `openpyxl`
+pytest fails at collection. `governancedsl` depends on `besser`, so install it after `pip install -e .`, or pip
+pulls `besser` from PyPI over your checkout.
 
-### Testing
 ```bash
-python -m pytest tests/                                             # ALWAYS scope to tests/
-python -m pytest tests/ -n auto -q --tb=short                         # what CI runs (Python 3.11 + 3.12; -n is pytest-xdist, in the dev extra)
-python -m pytest tests/generators -k sqlalchemy                     # targeted
-python tests/BUML/metamodel/structural/library/library.py           # standalone example, verifies the install
+python -m pytest tests/generators/sqlalchemy -q          # targeted: the tests mirror the source tree
+python -m pytest tests -n auto -q --tb=short             # the whole suite, a few minutes
+ruff check besser/                                        # CI lint, rules in pyproject.toml
+lint-imports                                              # CI import layers, contracts in pyproject.toml
+python docs/check_docs.py --offline                       # CI docs gate: fails on any Sphinx warning
+python -m besser.utilities.web_modeling_editor.backend.backend   # backend alone on :9000
+docker compose up --build                                 # backend :9000 + frontend :8080
 ```
-- Without `openpyxl`, pytest fails at *collection* (`test_spreadsheet_import.py` imports it at module level) —
-  an error, not a test failure. It ships in the backend requirements file.
-- `torch` / `tensorflow` are not needed: `tests/generators/nn/` skips what needs them (CI installs CPU torch).
-- CI installs `bubblewrap`; without it the shell-sandbox tests skip and shell tests run unconfined.
-- `governancedsl` (backend requirements, pinned `==0.1.1`) parses the Governance DSL of governed BPMN
-  gateways; without it the governance tests skip. It depends on `besser`, so install it after `pip install -e .`
-  or pip pulls `besser` from PyPI.
+CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.11
+and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; CI has them all,
+so a local skip is not a pass for those paths.
 
-### Linting
-```bash
-# Exactly what CI runs; the rules live in pyproject.toml ([tool.ruff], [tool.importlinter]).
-ruff check besser/
-lint-imports            # pip install import-linter==2.15
-```
+## Linting
 `lint-imports` enforces the layers: editor backend -> Spec-Driven Agent -> generators -> notations ->
-metamodel, each importing only the layers below it, and `besser.utilities` (outside the backend) never
-importing the generators, the agent or the backend. `besser.llm` imports none of its callers (of the
-utilities it uses `secret_redaction`, which brings `workspace_fs`), so every layer can use it. Inside the backend, `services/` never imports
-`routers/`. Known exceptions are listed, with the change that
-removes each, in `ignore_imports`; do not add one to make a new import pass.
-`F821` (undefined names) is on because `from __future__ import annotations` hides them from every other
-rule here. The `mockup_to_buml/llm_assistant` prompt examples are few-shot snippets, not importable
-modules, so they alone are exempt from it.
+metamodel, each importing only the layers below it; `besser.utilities` (outside the backend) never imports the
+generators, the agent or the backend; `besser.llm` imports none of its callers, so every layer can use it; in
+the backend, `services/` never imports `routers/`. The known exceptions in `ignore_imports` each name the change
+that removes them; do not add one to make a new import pass, because each exception is a cycle someone has to
+untangle later. `F821` is on because `from __future__ import annotations` hides undefined names from every other
+rule. CI's ruff ignores `E501`; still keep lines near 120 characters (pylint's `max-line-length`).
 
-### Documentation
-```bash
-cd docs && make html                # output in docs/build/html/
-python docs/check_docs.py           # what CI runs (check-docs-warnings.sh is a wrapper)
-```
-The docs gate fails on **any** Sphinx warning or error, except an unreachable external intersphinx inventory
-(an outage at docs.python.org is not a docs defect). Pass `--offline` to skip fetching them.
+## Engineering standard
+What is merged ships to https://editor.besser-pearl.org as is, so every change is production code.
+- Reuse before writing: an existing BESSER helper (`constants/constants.py`, `buml_code_builder/common.py`, the
+  converters, the `tests/conftest.py` fixtures) or a maintained library, not a new parser, diff, retry or
+  validator. Review treats a second way of doing something as a finding. A new dependency is pinned,
+  MIT-compatible, and in the requirements file the code runs from.
+- Simplest design that solves the problem: no options or flags without a caller or a rollout reason. When a new
+  path replaces an old one, remove the old one.
+- Logic lives in the layer that owns it (metamodel rules in the metamodel, conversion in
+  `services/converters/`, request/response models in `models/`). Define a shared data shape once and name the
+  other side of the contract (for example the frontend type in `shared/api/`).
+- One name per concept across backend, frontend, modeling-agent, docs and UI copy.
+- No silent behavior: a fallback or skip that changes the outcome logs at warning level and is reported to the
+  user or the agent, because a silent skip is how a "successful" generation ships a broken app.
+- A fix comes with a test that fails before it. Verify a defect before reporting or fixing it.
 
-### Running locally
-```bash
-docker compose up --build           # backend on :9000, frontend on :8080
-python -m besser.utilities.web_modeling_editor.backend.backend   # backend alone, on :9000
-besser-wme-backend --port 9000      # same, via the console script (--host, --port, --log-level)
-```
-The Spec-Driven Agent's Local (Ollama) provider needs `BESSER_LLM_ALLOW_CUSTOM_BASE_URL=true`
-(the local `docker-compose.yml` sets it; running the backend alone does not). Gateway providers such as
-PIA, and the key dialog's model lists, come from the model catalog (`BESSER_MODEL_CATALOG`, default in
-`besser/llm/data/model_catalog.json`).
-
-### Docker images
-The root `Dockerfile` has two targets. `backend` is Python + requirements + `besser`, no compilers.
-`smartgen-worker` adds Node 22/`tsc`, JDK 21, Rust, `kotlinc`, build-essential, bubblewrap and
-`chromium-headless-shell` (the screen check; build arg `SCREEN_CHECK_BROWSER=0` leaves it out), for the
-Spec-Driven Agent's Phase 3 and `run_command`. Production runs `backend:latest` for the backend service
-and `smartgen_worker:latest` for `besser-wme-smartgen`; the local `docker-compose.yml` builds the worker
-target, since one container serves both. Behind a TLS-inspecting proxy, put its certs in `ca-certs-extra/`
-(gitignored) and build with `--build-arg TRUST_EXTRA_CAS=1`; both targets strip them before shipping.
-Host requirements: `docs/source/spec_driven_agent/production_deployment.rst`.
-
-## Where Things Live
-
-Core flow: frontend JSON ⇄ (`json_to_buml` / `buml_to_json`) ⇄ B-UML objects → generators → code,
-optionally followed by the Spec-Driven Agent's LLM customization + validation.
-
-| Path | What |
-|------|------|
-| `besser/BUML/metamodel/` | Abstract syntax: `structural/` (DomainModel, Class, Property, associations, generalization), `state_machine/`, `gui/`, `action_language/` (BAL), `bpmn/`, `deployment/`, `feature_model/`, `nn/`, `object/`, `ocl/`, `project/`, `quantum/`, `traceability/` (traces kept apart from models) |
-| `besser/BUML/notations/` | ANTLR-based parsers (PlantUML class/object, OCL, NN, deployment, BAL), draw.io import, LLM-assisted mockup → model, knowledge graph ↔ OWL/RDF/SHACL: import, export and the projection the conversion reads (`kg_rdf/`), KG → class diagram (`kg_to_buml/`) |
-| `besser/llm/` | What every LLM call shares: OpenAI chat over HTTP (`openai_chat.py`: timeout, optional retries, errors that never echo the provider's body), the one retry policy (`retry.py`, also used by the Spec-Driven Agent's clients), lazy `openai`/`anthropic` SDK clients (`sdk.py`), JSON-from-reply helpers, the model catalog (`catalog.py`) and per-model token prices (`pricing.py`), both reading `data/`. The agent's provider clients are still in `spec_driven_agent/providers/llm_client.py` (they move with its split). `besser.utilities.llm_utils` re-exports the old names |
-| `besser/utilities/image_to_buml.py`, `kg_llm_to_buml.py` | Image → class diagram; TTL/RDF/JSON knowledge graph → class diagram via an LLM (`kg_to_buml.py` is its deprecated alias) |
-| `besser/utilities/buml_code_builder/` | B-UML instance → Python code that `exec()`s back into the model; `common.py` has `safe_var_name()` and `_escape_python_string()` (use it for any user-controlled string) |
-| `besser/generators/` | Deterministic generators, all `GeneratorInterface`; Jinja2 templates in `generators/<name>/templates/`; `registry.py` is the one list of generators (web editor + agent tools) |
-| `besser/spec_driven_agent/` | Spec-Driven Agent engine (see below) |
-| `…/web_modeling_editor/backend/` | FastAPI app (`backend.py`: middleware, routers, lifespan tasks; per-app state on `app.state` — spec-driven runs, GitHub sign-in stores, agent-simulator limits, KG/SDMX slots — handed to routes by `dependencies.py`) |
-| `…/backend/routers/` | One thin router per concern (generation, conversion, validation, deployment, kg, spec_driven, telemetry, agent_simulator, github_oauth, github_deploy_api, traceability): parse the request, call a service, map the result/exception to HTTP; `error_handler.py` has `@handle_endpoint_errors` |
-| `…/backend/config/generators.py` | `SUPPORTED_GENERATORS` (`GeneratorInfo`, derived from `besser/generators/registry.py`) + `get_filename_for_generator` |
-| `…/backend/constants/constants.py` | API version, temp prefixes, CORS origins. Deploy-time configuration (the `BESSER_LLM_*` caps and flags, SDMX, agent simulation) is `BackendSettings` in `…/backend/settings.py` |
-| `…/backend/models/` | Pydantic request/response models (`diagram.py`, `project.py`, `responses.py`, `spec_driven.py`, `kg.py`, `traceability.py`) |
-| `…/backend/services/converters/` | `json_to_buml/` and `buml_to_json/`, one processor per diagram type + the project converter |
-| `…/backend/services/validators/ocl_checker.py` | Metamodel + OCL validation behind `/validate-diagram` |
-| `…/backend/services/generation/` | Generator dispatch behind `/generate-output*` and the traced `/traceability/generate-output*`: `dispatch.py` (path from the registry entry, per-generator option builders; every path returns a `Generation`: download + diagrams read), `agents.py` (BAF), `downloads.py` (`GeneratedOutput`: ZIP + provenance, or one file + version comment, with the generators' `traced_files` by delivered path) |
-| `…/backend/services/deployment/` | Docker Compose deploy, the GitHub API client (`github_service.py`), repo model files, model merge, Render blueprints |
-| `…/backend/services/kg/` | Knowledge Graph service layer behind `routers/kg_router.py` (endpoints under `/besser_api/kg`): request parsing, Refine-KG decisions, the user's-own-LLM adapter, the consistency check under its concurrency cap |
-| `…/backend/services/spec_driven/` | Spec-Driven service layer (see below) |
-| `…/backend/services/exceptions.py` | `BesserError` → `ConversionError`, `ValidationError` (incl. `CodeValidationError` → 400), `GenerationError`, `ConfigurationError` |
-| `…/web_modeling_editor/agent_simulator/` | Separate container that runs generated BAF agents in a bubblewrap sandbox; only `agent_simulator_router.py` talks to it |
-
-(`…` = `besser/utilities/web_modeling_editor`.) Router layout, middleware, endpoint list and environment
-variables are documented in `docs/source/web_editor_backend.rst`. Backend facts that are easy to get wrong:
-- Every router mounts under `/besser_api`, so a path is `/besser_api` + the decorator path. Exceptions
-  declared on the app itself: `GET /health` (no prefix) and `GET /besser_api/`. OpenAPI UI is at `/docs`,
-  not `/besser_api/docs`.
-- Unhandled exceptions are deliberately flattened to a generic HTTP 500; the traceback is in the server log.
-- UML diagrams travel in the v4 React Flow shape (`{version: "4.x", nodes, edges}`); the converters read only
-  that. A v3 model (`elements` / `relationships`) is refused with HTTP 400 (`services/validators/legacy_format.py`),
-  never converted to an empty model. GUI and quantum models keep their own formats. The per-type wire contract
-  is `docs/source/migrations/uml-v4-shape.md`; update it with any converter field change.
+## Rules the code does not make obvious
+- Generator output is deterministic (identical input, identical bytes; no timestamps or random names): the
+  registry snapshots, the traceability tests and users' diffs all depend on it.
+- `besser/generators/registry.py` is the one list of generators. The editor's `SUPPORTED_GENERATORS` and the
+  agent's generator tools are derived from it; never rename an existing `download_filename`, users script
+  against it.
+- Converters stay symmetric: a feature `json_to_buml` reads, `buml_to_json` writes, or the editor loses it on
+  the next save. Round-trip tests prove it. The per-type wire contract is `docs/source/migrations/uml-v4-shape.md`.
+- UML diagrams travel in the v4 shape (`{version: "4.x", nodes, edges}`). A v3 payload with content is refused with 400
+  (`services/validators/legacy_format.py`), never converted to an empty model. GUI and quantum models keep their own formats.
+- Temp folders use a `besser_*` prefix from `constants.py` (a new one goes in `TEMP_DIR_PREFIXES`), not a bare
+  `TemporaryDirectory()`, so the hourly cleanup on the shared server finds them.
+- User-controlled strings written into generated Python go through `_escape_python_string` / `safe_var_name`
+  (`buml_code_builder/common.py`); the generated code is executed, so anything else is code injection.
+- Metamodel setters validate and fail fast; `validate()` collects errors instead of raising, so
+  `/validate-diagram` returns every metamodel and OCL error in one response.
+- Backend routes mount under `/besser_api` (only `GET /health` and `GET /besser_api/` sit on the app). Unhandled
+  exceptions are flattened to a generic 500 on purpose; the traceback is in the server log.
+- Any change to a backend route, model or route docstring changes `app.openapi()`, and CI's `openapi` job fails
+  until the editor's committed schema is regenerated (`backend-api-change` skill).
+- Secret redaction is `besser/utilities/secret_redaction.py`, imported eagerly; a fallback that disables it
+  leaks users' API keys into SSE frames, ZIPs and GitHub pushes.
+- Two security defaults stay off in code: `BESSER_LLM_ENABLE_SHELL_TOOLS` (shell on a shared BYOK host is RCE;
+  `docker-compose.prod.yml` enables it only on the isolated, bubblewrapped `besser-wme-smartgen` worker) and
+  `BESSER_LLM_ALLOW_CUSTOM_BASE_URL` (a user-supplied URL is SSRF; only the local `docker-compose.yml` sets it,
+  which the Local/Ollama provider needs). Changing either default is a maintainer decision.
 - The server's `OPENAI_API_KEY` serves a request only with a GitHub session, an allowed model, a bounded input and
-  a per-account rate limit (`services/server_ai_key.py`, on every route through an app-level dependency).
-  `BESSER_SERVER_AI_ALLOW_ANONYMOUS` drops the session only, for an installation without GitHub sign-in. New code that
-  calls OpenAI with the environment's key must call `besser.llm.environment_key.check_environment_key` first.
-- Per-client rate limits only on the agent simulator and on that key; otherwise
-  the throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on spec-driven runs (429 when full, 409 when
-  that run id is already active).
+  a per-account rate limit (`services/server_ai_key.py`); `BESSER_SERVER_AI_ALLOW_ANONYMOUS` drops only the session.
+  New code that calls OpenAI with the environment's key calls `besser.llm.environment_key.check_environment_key`
+  first, or anyone could spend the server's key.
+- Configuration is `BESSER_LLM_*` env vars declared once: backend caps and flags on `BackendSettings`
+  (`backend/settings.py`), engine knobs on `AgentSettings` (`spec_driven_agent/settings.py`); documented in
+  `docs/source/spec_driven_agent/configuration.rst`.
+- Behind a TLS-inspecting proxy, Docker builds need its certs in `ca-certs-extra/` (gitignored) and
+  `--build-arg TRUST_EXTRA_CAS=1`.
+- `deploy-wme.yml` (manual) deploys to production and `python-publish.yml` releases to PyPI; both are for
+  maintainers to trigger.
 
-### Multi-diagram projects
-Some generators need several diagrams (e.g. `WebAppGenerator` = `ClassDiagram` + `GUINoCodeDiagram` + optional
-`AgentDiagram`) and go through `POST /besser_api/generate-output-from-project`. `ProjectInput.diagrams` is
-`Dict[str, List[DiagramInput]]`; `currentDiagramIndices` picks the active diagram per type, and per-diagram
-`references` resolve cross-diagram dependencies by ID (stable across deletion/reordering). Old single-diagram
-payloads are auto-converted by a Pydantic validator. Diagram types: `ClassDiagram`, `ObjectDiagram`,
-`StateMachineDiagram`, `AgentDiagram`, `GUINoCodeDiagram`, `QuantumCircuitDiagram`, `UserDiagram`, `NNDiagram`, `BPMN`,
-`ComponentDiagram`, `DeploymentDiagram`, `KnowledgeGraphDiagram` (a single BPMN payload has type `BPMNDiagram`).
-
-## Spec-Driven Agent
-
-Pipeline, tools, severities, caps and configuration are documented in `docs/source/spec_driven_agent/`
-(`how_it_works.rst`, `tools.rst`, `validation.rst`, `configuration.rst`, `runs.rst`). Map:
-
-- `pipeline/orchestrator.py` (`LLMOrchestrator`) — Phase 1 deterministic scaffold (+ Phase 0.5 stack metadata
-  when no generator fits, Phase 1.5 scaffold validation), Phase 2 LLM loop and its guards.
-  `pipeline/phase3_repair.py` — Phase 3 validation + bounded auto-fix with best-tree snapshot/restore.
-  `pipeline/constants.py` — loop caps (the rest are `LLMOrchestrator` class constants).
-- `agent/tools.py` — the LLM's tool surface; `agent/tool_executor.py` — tool implementations and the
-  `task_list` checklist; `agent/edit_apply.py` — the lenient match ladder behind `modify_file`;
-  `agent/compaction.py` / `agent/history_eviction.py` — context management.
-- `providers/llm_client.py` — provider clients, keyless `free` and `sponsored` tiers, planning-model
-  routing, free-tier fallback chain. Its retry policy is `besser.llm.retry`, its prices `besser.llm.pricing`.
-- `planning/gap_analyzer.py` — produces the Phase 2 checklist. Its return value is load-bearing: `None` =
-  analysis failed, `[]` = scaffold already sufficient (Phase 2 may be skipped), a list = the tasks.
-- `validation/` — code checks; `validation/issues.py::_classify_issue` assigns severity.
-- `state/checkpoint.py`, `state/tracing.py` — per-run checkpoint and run log (`.besser_trace.jsonl`).
-- `state/trace_model.py` — the run trace: a B-UML `TraceModel` fragment built at packaging from the run log,
-  the recipe and the attribution, sent as `done.trace` and zipped as `.besser_trace_model.json`, only when the
-  request sets `traceabilityEnabled` (opt-in). Three names,
-  three records: run log, Agent Trace record, run trace (see the agent's README).
-- `state/agent_trace.py` — line-level attribution (`.besser_attribution.json`: line hashes per contributor,
-  updated on generator writes, on seeding and at packaging) and the run's Agent Trace record
-  (`.agent-trace/<run id>.json`, shipped in the ZIP and the GitHub push).
-- Service layer `backend/services/spec_driven/`: `runner.py` (drives a run, emits SSE), `github_sync.py` (push a run
-  to GitHub, import a repo as a run), `run_manager.py`
-  (durable runs: SQLite event store, sequence numbers assigned *before* any subscriber sees a frame, replay
-  via `?after=` / `Last-Event-ID`, `interrupted` marking on restart), `sse_events.py` (typed event schema).
-- Secret redaction: one module, `besser/utilities/secret_redaction.py` (every SSE frame, the workspace before
-  packaging, repo writes, the agent's trace, `besser.llm.openai_chat`'s error logs, generator-config logs). Imported eagerly; never
-  add a fallback that turns it off. The one exception is `api_probe._scrub`: that probe's child process
-  imports no BESSER package.
-
-Invariants and rules:
-- **A new agent tool needs three edits**: `agent/tools.py`, `_TOOL_MODEL_REQUIREMENTS` in the same file, and a
-  handler in `ToolExecutor._handlers` (`agent/tool_executor.py`); without the requirements entry it is
-  offered on projects that cannot satisfy it. A generator tool is instead the `agent_tool` of its entry in
-  `besser/generators/registry.py` (schema, requirements, `output_dir`, run `inputs`) and its id in
-  `AGENT_TOOL_ORDER`; every generator tool runs through `ToolExecutor._run_generator`, so it needs no handler.
-  `tests/spec_driven_agent/test_added_generator_tools.py` asserts every generator tool has a requirements entry
-  and a handler.
-- **New validator findings need a stable message prefix** classified in `_classify_issue` — the classifier
-  keys on prefixes, not on which validator produced them. Severities: `blocker` (drives the auto-fix loop),
-  `warning` (recorded), `style` (truncation-count notes, recorded; the lint selects no cosmetic rule).
-  Full table: `validation.rst`.
-- **Runtime gate**: every Phase 3 exit, including budget exhaustion, runs a gate — a run cannot report
-  complete while the delivered app cannot boot or create a record.
-- **Client-visible contract**: request = `backend/models/spec_driven.py` (API key is a `SecretStr`, caps clamped
-  by validators); stream = `services/spec_driven/sse_events.py`. Both are consumed by the frontend's
-  spec-driven trigger — adding a field to a client-visible event means editing `sse_events.py`.
-- Configuration is via `BESSER_LLM_*` / `BESSER_FREE_LLM_*` / `BESSER_SPONSORED_LLM_*` env vars, each declared
-  once: backend caps and flags on `BackendSettings` (`backend/settings.py`), engine knobs (compaction, history
-  eviction, planning model, keyless tiers, shell sessions, …) on `AgentSettings` (`spec_driven_agent/settings.py`).
-  All documented in `configuration.rst`.
-
-### Security defaults — do not flip
-- `BESSER_LLM_ENABLE_SHELL_TOOLS` — code default **off** (arbitrary shell on a shared BYOK host is RCE).
-  `docker-compose.prod.yml` enables it only on the isolated `besser-wme-smartgen` worker, which has no
-  `env_file`, receives only LLM credentials, and confines each run's shell with bubblewrap. Enable per
-  service, never through the shared `.env`; changing the code default is a maintainer decision.
-- `BESSER_LLM_ALLOW_CUSTOM_BASE_URL` — **off** by default (SSRF: the server would open a user-supplied URL).
-  Requests carrying `base_url` (Local/Ollama) are rejected unless set. Keep it off on shared hosts and
-  in `docker-compose.prod.yml`; only the local `docker-compose.yml` turns it on.
-
-### Debugging a run
-Each run workspace holds `.besser_trace.jsonl` (phases, turns, tool calls, costs, checkpoints, snapshots,
-rollbacks, regeneration, findings; compactions are counted in the recipe), `.besser_tool_inputs.jsonl` (untruncated
-write-tool inputs), `.besser_checkpoint.json` (kept unless Phase 2 exited cleanly and Phase 3 finished with no
-blocker or `validation unverified:` finding, uncompiled sources aside (`issues.keeps_checkpoint`) — that is what
-makes a run resumable) and `.besser_recipe.json`
-(final summary, validation issues, authorship split). The download sits beside it in `<run dir>.download/`. The
-durable event store is SQLite at `BESSER_LLM_RUN_STORE_PATH` or the system temp directory.
-
-## Conventions
-
-### Engineering standard
-Every change is production code: what is merged ships to https://editor.besser-pearl.org as is.
-- **Reuse before writing.** Use the existing BESSER helper (`constants/constants.py`,
-  `buml_code_builder/common.py`, the converters, the `tests/conftest.py` fixtures) or a maintained library before
-  writing a parser, diff, merge, retry or validator yourself. A new dependency is pinned, MIT-compatible, and in
-  the requirements file the code runs from.
-- **Simplest design that solves the problem.** No options, flags or layers nobody asked for. A flag needs a
-  rollout reason. When a new path replaces an old one, remove the old one.
-- **Put logic in the layer that owns it**: metamodel rules in the metamodel, conversion in
-  `services/converters/`, request/response models in `models/`, Spec-Driven planning and checks in `planning/`
-  and `validation/`. Define a shared data shape once and name the other side of the contract (e.g. the
-  frontend type in `shared/api/`).
-- **One name per concept** across backend, frontend, modeling-agent, docs and UI copy.
-- **No silent behaviour.** A fallback or skip that changes the outcome logs at warning level and is reported to
-  the user or the agent.
-- **Readable**: one job per function, names that say what a thing is, thresholds as named constants with a
-  one-line reason, short factual comments.
-- **Prove it.** A fix comes with a test that fails before it; verify a defect before reporting or fixing it.
-
-### Code style
-- PEP 8, 4-space indentation, 120-char line target (pylint `max-line-length` in `pyproject.toml`; CI's ruff
-  ignores `E501`, so long lines won't fail the build — keep them short anyway)
-- Type hints on public APIs, docstrings; `snake_case` / `PascalCase` / `UPPER_CASE`; imports stdlib → third-party → local
-- Metamodel classes use private attributes with validating setters (`NamedElement.name` rejects None/blank
-  and warns on Python keywords); fail fast in setters
-- `UNLIMITED_MAX_MULTIPLICITY = 9999` (`besser/BUML/metamodel/structural/structural.py`)
-
-### Validation
-Three modeling-side layers: construction (setters), metamodel (`.validate()`), OCL constraints. Collect
-errors rather than raising, for unified reporting — `/validate-diagram` returns every metamodel and OCL error
-in one response. (Spec-Driven code validation is a separate, fourth layer; see above.)
-
-### Adding a deterministic generator
-1. Package in `besser/generators/<name>/` implementing `GeneratorInterface` (`__init__(model, output_dir=None)`,
-   `generate()`; `output_dir=None` means `<cwd>/output`); templates in `generators/<name>/templates/`
-2. Register with one `GeneratorSpec` in `besser/generators/registry.py` (`GENERATORS`); the editor's
-   `SUPPORTED_GENERATORS` and the agent's generator tools are derived from it. Fields: `class_path`
-   (`"module:Class"`, imported lazily), `output_type` `"file"`/`"zip"`, `requires_class_diagram`,
-   `required_diagram_type`, `download_filename` (without one the download falls back to
-   `<key>_output<ext>`), `keep_generated_filename` (keeps a single-file generator's own filename),
-   `needs_beyond_one_diagram` (what it needs besides one diagram; `/generate-output` refuses it), `agent_tool`. Don't rename an existing `download_filename` — users rely on it.
-   `tests/generators/test_generator_registry.py` pins both derived lists (snapshots in
-   `tests/generators/snapshots/`)
-3. Tests in `tests/generators/<name>/`
-4. `docs/source/generators/<name>.rst`, added to a toctree **and** the "Choosing a Generator" table in
-   `docs/source/generators.rst`
-5. If the LLM agent should call it: an `agent_tool` (with its preview `label`) on its registry entry, its id in
-   `AGENT_TOOL_ORDER` (the prompt order; `agent_tools()` raises on a tool missing from it), the tool's `output_dir`
-   and run `inputs` on the `agent_tool`, a row in `docs/source/spec_driven_agent/tools.rst`, and the tool in the
-   pinned lists and snapshots of `test_generator_registry.py` and in `_HANDLER_CALLS` of
-   `tests/spec_driven_agent/test_generic_generator_runner.py`
-
-Walkthrough: `docs/source/generators/build_generator.rst` and `docs/source/contributing/create_generator.rst`.
-
-The NN generators register like any other: their modules do not import `torch` / `tensorflow`. The Spec-Driven
-Agent is not in `SUPPORTED_GENERATORS`; it has its own router rather than `/generate-output`.
-
-### Making a generator traceable
-Every generator already gets file-level trace links (each input model -> each text file it writes) from the
-traced endpoints, with no code. Instrumenting adds which lines come from which element; full guide:
-`docs/source/generators/traceable_generator.rst`. Helpers: `besser/utilities/generation_trace.py` and
-`GeneratorInterface`.
-1. Build the Jinja env with `traced_environment(templates_dir_or_loader, **env_options)` (adds `TraceExtension`).
-2. In templates wrap an element's block in `{% trace element, "label" %}…{% endtrace %}` (rule
-   `<template>#<label>`; label defaults to the metaclass). Elements without an `id` render untraced.
-3. Write each render with `self._write_traced(relative_path, rendered, *sources, output_dir=None)`: strips the
-   markers, writes UTF-8 with `\n` endings and records `self.traced_files[relative_path]` (a `FileTrace`). A file
-   generated as a whole from one element passes `trace_source(element, rule)` as a source. Text that is not a
-   render (a user's own config) goes through `self._write_file` (no extraction). Never assign
-   `traced_files` (a property, always present, `{}` by default).
-4. A composite calls `self._merge_traced_files(child, prefix)` after `child.generate()` (`prefix` = the child's
-   folder relative to the composite's output dir, `""` if the same). Files an LLM step wrote go in `ai_files`
-   (with `ai_llm`); merging moves a child's there too, and a trace links them by `AIEvidence`, not a rule.
-5. Test that `traced_files` points at the right lines and that a model with ids generates the same bytes as
-   one without (`tests/generators/backend/test_backend_trace.py`). The backend needs no change: it reads
-   `traced_files` from the generator instance after any run.
-6. Elements drawn in the editor get their ids from the `json_to_buml` processors (`converters/element_ids.py`:
-   `EditorIds` gives each element the id the editor's trace records it by, once per model). A new element kind a
-   generator traces needs its processor to set it, and `test_traced_generation_all.py` to check it.
-
-### Pitfalls
-1. **Keep converters symmetric**: if `json_to_buml` supports a feature, `buml_to_json` must too
-   (e.g. `class_diagram_processor.py` ↔ `class_diagram_converter.py`); test round-trips (JSON→BUML→JSON is identity)
-2. **Determinism**: identical input → identical output (no timestamps in file names)
-3. **Shared helpers** belong in `besser/utilities`, not in individual generators
-4. **Temp directories** use the `besser_*` prefixes from `constants.py` (`besser_`, `besser_agent_`,
-   `besser_csv_`, `besser_llm_`, `besser_user_profile_`) so the hourly cleanup task (`services/cleanup.py`,
-   >24 h) finds them — never a bare `TemporaryDirectory()`; a new prefix goes in `TEMP_DIR_PREFIXES`, which
-   cleanup reads; clean up with try/finally; stream large outputs as ZIPs
-5. **Backend contract changes** (endpoints, request/response shapes) must be coordinated with the frontend's
-   `shared/api/` layer
-6. **Docs sync**: public-surface changes usually need `docs/source/` updates (see below)
-
-## Testing Conventions
-- Tests in `tests/` mirroring the source tree, named `test_*.py`; add tests for behavioral changes,
-  especially metamodel and generator logic; assert structure (names, endpoints) and content
-- Reuse fixtures from `tests/conftest.py` (`library_book_author_model`, `employee_self_assoc_model`,
-  `simple_library_book_model`, `player_team_domain_model`, …) and `tests/generators/conftest.py`
-- `pyproject.toml` sets `--import-mode=importlib` to avoid test/source namespace collisions
-
-## Frontend Submodule
-
-`besser/utilities/web_modeling_editor/frontend` → `BESSER-PEARL/BESSER-Web-Modeling-Editor`, branch `main`.
-```bash
-git submodule update --init --recursive                                       # first time
-git submodule update --remote besser/utilities/web_modeling_editor/frontend   # fast-forward to tracked branch
-git add besser/utilities/web_modeling_editor/frontend                         # record the new pointer
-```
-Cross-repo changes: implement each side in its own repo, update the submodule pointer here, link both PRs
-and note the merge order.
-
-## CI/CD
-- `.github/workflows/ci.yml` — on PRs to `master`/`development`: tests (3.11, 3.12), the ruff command above,
-  and the docs gate. It does **not** build the frontend, but `.github/scripts/check_openapi.py` fails when the
-  editor's committed `packages/webapp/openapi/besser-openapi.json` (frontend submodule) differs from
-  `app.openapi()`: a backend change to a route, model or docstring then needs the editor's `npm run api:generate`.
-- `security.yml` — CodeQL. `python-publish.yml` — PyPI release.
-- `deploy-wme.yml` — manual (`workflow_dispatch`) build + push of backend, `smartgen_worker`, frontend and
-  agent-simulator images, then EC2 deploy. A backend deploy recreates `besser-wme-backend` and
-  `besser-wme-smartgen` and verifies the build stamp in both; it aborts before pushing if the host's compose
-  file is missing a service or the worker is not on the `smartgen_worker` image. Images go through
-  `.github/scripts/publish_image.sh` (Buildx push as an OCI index, then a check that the registry serves that
-  digest): a plain `docker push` to Artifactory does not move a tag that already holds an index.
+## Tests
+Tests mirror the source tree under `tests/`. Reuse the fixtures of `tests/conftest.py`
+(`library_book_author_model`, `simple_library_book_model`, `player_team_domain_model`, ...) and
+`tests/generators/conftest.py` instead of rebuilding models. Generator tests assert both structure (file names,
+endpoints) and content. `--import-mode=importlib` (pyproject) is why test files may share source file names.
+`tests/live/` runs only against a live backend when explicitly enabled; `TEST.md` maps the suite.
 
 ## Documentation Sync
-Keep `docs/source/` in step with code:
-- `buml_language.rst` — metamodel additions
-- `generators.rst` + `generators/<name>.rst` — generators (toctree **and** choosing table)
-- `spec_driven_agent/` — pipeline, tools, severities, caps, config
-- `web_editor.rst` — editor workflows; `spec_driven_agent/api.rst` — the spec-driven API contract
-- `web_editor_backend.rst` — endpoint and environment-variable tables
-- `utilities.rst`, `utilities/` — utilities (incl. `buml_code_builder.rst`, `agent_simulator.rst`)
-- `contributor_guide.rst`, `ai_assistant_guide.rst` — workflow changes
+Public-surface changes update `docs/source/`: `buml_language/` (metamodel), `generators.rst` and
+`generators/<name>.rst` (toctree and the "Choosing a Generator" table), `spec_driven_agent/` (pipeline, tools,
+severities, config; `api.rst` for its API), `web_editor.rst` (editor workflows), `web_editor_backend.rst`
+(endpoint and environment-variable tables), `utilities.rst` and `utilities/`, `contributor_guide.rst` and
+`ai_assistant_guide.rst` (workflow changes).
+
+## Frontend submodule
+`besser/utilities/web_modeling_editor/frontend` tracks `main` of BESSER-PEARL/BESSER-Web-Modeling-Editor.
+```bash
+git submodule update --init --recursive                                       # first time
+git submodule update --remote besser/utilities/web_modeling_editor/frontend   # fast-forward to the tracked branch
+git add besser/utilities/web_modeling_editor/frontend                         # record the new pointer
+```
+A cross-repo change is implemented in each repo, then the pointer is bumped here; link both PRs and state the
+merge order.
 
 ## Commits and PRs
-- Conventional Commits (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`); short imperative subjects;
-  topic branches (`feature/add-generator`)
-- **Open pull requests against `development`, not `master`.**
-- `.github/copilot-instructions.md` and `.cursorrules` only point here — edit `CLAUDE.md`, not them.
-  See also `CONTRIBUTING.md`, `DEVELOPMENT_SETUP.md`, `GOVERNANCE.md`.
+- Conventional Commits (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`), short imperative subjects, topic branches.
+- Pull requests target `development`; `master` only takes merges from `development`.
+- `.github/copilot-instructions.md` and `.cursorrules` only point here; edit this file, not them. Automated
+  review rules are in `REVIEW.md`. See also `CONTRIBUTING.md`, `DEVELOPMENT_SETUP.md`, `GOVERNANCE.md`.
 
 ## Agent skills
 

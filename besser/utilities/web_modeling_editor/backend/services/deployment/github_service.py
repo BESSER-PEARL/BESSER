@@ -47,6 +47,9 @@ _MAX_REPO_PAGES = 10
 _MAX_BRANCH_PAGES = 10
 # GitHub refuses a larger file.
 GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
+# Text files up to this many bytes in all are sent in the one request that makes the tree;
+# any other file takes a request of its own.
+_MAX_INLINE_BYTES = 4 * 1024 * 1024
 
 
 # Caps on an unpacked archive, shared by a repo imported from GitHub and generated code
@@ -67,6 +70,14 @@ def git_blob_sha(content: bytes) -> str:
 def content_hash(content: bytes) -> str:
     """The hash a run records of each file it got from a repo (``push_directory_to_repo``'s ``base_hashes``)."""
     return hashlib.sha256(content).hexdigest()
+
+
+def _as_text(content: bytes) -> Optional[str]:
+    """``content`` as text that gives the same bytes back, or None for a binary file."""
+    try:
+        return None if b"\0" in content else content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _merge_message(branch: str, commit_message: str) -> str:
@@ -472,6 +483,7 @@ class GitHubService:
 
         tree_entries = []
         uploaded = []
+        inlined = 0
         for path, (content, executable) in local.items():
             old = parent.get(path)
             kept_mode = old["mode"] if old and old["mode"] in _FILE_MODES else None
@@ -488,11 +500,16 @@ class GitHubService:
                 unchanged = same_model_file(current and current.get("content"), content)
             if unchanged and old["mode"] == mode:
                 continue
+            uploaded.append(path)
+            text = _as_text(content)
+            if text is not None and inlined + len(content) <= _MAX_INLINE_BYTES:
+                inlined += len(content)
+                tree_entries.append({"path": path, "mode": mode, "type": "blob", "content": text})
+                continue
             blob_sha = await self.create_blob(owner=owner, repo_name=repo_name, content=content)
             if not blob_sha:
                 raise RuntimeError(f"GitHub did not return a blob SHA for {path}.")
             tree_entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob_sha})
-            uploaded.append(path)
 
         deleted = []
         if not preserve_existing_files:
@@ -1146,7 +1163,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/trees",
                 headers=self.headers,
                 json=payload,
-                timeout=30
+                timeout=60
             )
             response.raise_for_status()
             return response.json().get("sha", "")

@@ -103,6 +103,30 @@ def test_create_makes_a_private_repository_the_editor_opens(github, project, pus
     assert push("saved.json", command="validate").status == 0
 
 
+def test_text_files_are_sent_in_one_request_and_a_binary_one_as_it_is(github, project, push, monkeypatch):
+    """One request a file took half a minute for 20 files, and GitHub limits the requests that make content."""
+    from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
+
+    alone = []
+    create_blob = GitHubService.create_blob
+
+    async def recorded(self, owner, repo_name, content):
+        alone.append(content)
+        return await create_blob(self, owner, repo_name, content)
+
+    monkeypatch.setattr(GitHubService, "create_blob", recorded)
+    exact = {"app/logo.png": b"\x89PNG\x00\xff", "app/crlf.txt": "\ufeffé\r\nb".encode(), "app/latin.txt": b"\xe9\n",
+             "app/empty.txt": b""}
+    for path, content in exact.items():
+        (project / path).write_bytes(content)
+
+    assert push("ana/shop", "--create").status == 0
+    assert sorted(alone) == sorted([exact["app/logo.png"], exact["app/latin.txt"]])
+    pushed = github.files(github.repos["ana/shop"])
+    assert {path: pushed[path][1] for path in exact} == exact
+    assert push("ana/shop").json["status"] == "unchanged"
+
+
 def test_public_makes_a_public_repository(github, project, push):
     assert push("ana/shop", "--create", "--public").status == 0
     assert github.repos["ana/shop"].private is False
@@ -168,12 +192,12 @@ def test_a_rate_limit_is_not_blamed_on_the_token(github, project, push, monkeypa
     from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
 
     async def limited(self, *args, **kwargs):
-        request = httpx.Request("POST", "https://api.github.com/repos/ana/shop/git/blobs")
+        request = httpx.Request("POST", "https://api.github.com/repos/ana/shop/git/trees")
         response = httpx.Response(403, json={"message": "You have exceeded a secondary rate limit."}, request=request)
         raise httpx.HTTPStatusError("403", request=request, response=response)
 
     github.create_repo("shop")
-    monkeypatch.setattr(GitHubService, "create_blob", limited)
+    monkeypatch.setattr(GitHubService, "_create_tree", limited)
     result = push("ana/shop")
     assert result.status == 1
     assert "secondary rate limit" in result.error and "token" not in result.error

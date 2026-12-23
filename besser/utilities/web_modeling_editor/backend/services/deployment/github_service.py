@@ -690,7 +690,7 @@ class GitHubService:
                 await self.delete_branch(owner, repo_name, code_branch)
             merged = None
             if merged_head is not None:
-                base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=parent_sha)
+                base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=model_merge.base_sha or parent_sha)
                 theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
                 merged = await asyncio.to_thread(
                     model_merge.merge,

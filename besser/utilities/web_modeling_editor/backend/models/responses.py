@@ -47,6 +47,16 @@ class DeployToGitHubResponse(BaseModel):
     is_first_deploy: bool
     # Deployment flavor: ``webapp`` (Class+GUI) or ``chatbot`` (Agent-only).
     deployment_type: Literal["webapp", "chatbot"]
+    # The outcome of the push, as ``SaveProjectResponse`` reports a save. On a
+    # ``conflict`` the deploy is on ``conflict_branch`` and ``success`` is False.
+    status: CommitStatus
+    branch: str
+    conflict_branch: Optional[str]
+    commit_sha: str
+    # The commit holding exactly this deploy: the base of the next one, sent in
+    # ``deploy_config.deploy_commit_shas``. Differs from ``commit_sha`` after a merge.
+    own_commit_sha: str
+    warnings: List[str]
 
 
 class DiagramExportResponse(ResponseModel):

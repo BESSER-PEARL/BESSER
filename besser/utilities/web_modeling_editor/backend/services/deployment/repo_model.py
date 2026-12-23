@@ -709,7 +709,9 @@ class ModelMerge:
     model_file = MODEL_FILE
     is_model_path = staticmethod(is_model_path)
 
-    def __init__(self, ours_export: dict):
+    def __init__(self, ours_export: dict, base_sha: Optional[str] = None):
+        #: The commit ``ours_export`` was derived from, when it is not the parent of the commit to merge.
+        self.base_sha = base_sha
         # Compared as stored: the repo copy has its credentials redacted.
         self.ours, _ = redact_credentials(ours_export, yaml_fields=AGENT_CONFIG_YAML_FIELDS)
 

@@ -1,0 +1,352 @@
+"""The generated backend has a README, and what it says to type works."""
+import json
+import logging
+import re
+import shlex
+from pathlib import Path
+
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, Generalization,
+    IntegerType, Multiplicity, Property, StringType,
+)
+from besser.generators.backend import BackendGenerator
+from tests.generators.backend.generated_app import booted
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+URL = "http://localhost:8000"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _class(name, /, **attributes):
+    return Class(name=name, attributes={Property(name=key, type=kind) for key, kind in attributes.items()})
+
+
+def _requires(source, target):
+    """Each ``source`` needs one ``target``."""
+    return BinaryAssociation(name=f"{source.name}_{target.name}", ends={
+        Property(name=f"{source.name.lower()}s", type=source, multiplicity=Multiplicity(0, "*")),
+        Property(name=target.name.lower(), type=target, multiplicity=Multiplicity(1, 1))})
+
+
+def _library(**more):
+    return DomainModel(name="Library", types={_class("Book", title=StringType, pages=IntegerType, **more)})
+
+
+def _first_class_needs_another():
+    book, writer = _class("Book", title=StringType), _class("Writer", name=StringType)
+    return DomainModel(name="Library", types={book, writer}, associations={_requires(book, writer)})
+
+
+def _rules_enumeration_and_date():
+    level = Enumeration(name="Level", literals={EnumerationLiteral("GOLD"), EnumerationLiteral("SILVER")})
+    member = _class("Member", age=IntegerType, code=StringType, joined=DateType, level=level)
+    return DomainModel(name="Club", types={member, level}, constraints={
+        Constraint(name="adult", context=member, language="OCL", expression="context Member inv: self.age >= 18"),
+        Constraint(name="code_format", context=member, language="OCL",
+                   expression="context Member inv: self.code.matches('[A-Z]{3}-[0-9]{4}')")})
+
+
+def _accented_class():
+    return DomainModel(name="Ecole", types={_class("Élève", prénom=StringType)})
+
+
+def _own_id_below_an_abstract_parent(kind):
+    person = Class(name="Person", attributes={Property(name="name", type=StringType)}, is_abstract=True)
+    member = Class(name="Member", attributes={Property(name="code", type=kind, is_id=True)})
+    return DomainModel(name="Club", types={person, member, _class("Zone", label=StringType)},
+                       generalizations={Generalization(general=person, specific=member)})
+
+
+def _int_id_below_an_abstract_parent():
+    return _own_id_below_an_abstract_parent(IntegerType)
+
+
+def _text_id_below_an_abstract_parent():
+    return _own_id_below_an_abstract_parent(StringType)
+
+
+def _generate(folder, model, **options):
+    BackendGenerator(model, output_dir=str(folder), **options).generate()
+    return (folder / "README.md").read_text(encoding="utf-8")
+
+
+def _command_blocks(readme):
+    return [block.splitlines() for block in re.findall(r"^```bash\n(.*?)^```", readme, re.S | re.M)]
+
+
+def _curl(client, command):
+    """What ``command`` gets from the API: the method, the body and the headers as a shell passes them to curl."""
+    program, *words = shlex.split(command)
+    assert program == "curl"
+    method, address, headers, body = "GET", None, {}, None
+    while words:
+        word = words.pop(0)
+        if word == "-X":
+            method = words.pop(0)
+        elif word == "-H":
+            headers.update([words.pop(0).split(": ")])
+        elif word == "-d":
+            body = words.pop(0)
+        else:
+            address = word
+    assert address.startswith(URL + "/")
+    answer = client.request(method, address[len(URL):], content=body, headers=headers)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+@pytest.mark.parametrize("nested_creations", [False, True])
+@pytest.mark.parametrize("model", [
+    _library, _first_class_needs_another, _rules_enumeration_and_date, _accented_class,
+    _int_id_below_an_abstract_parent, _text_id_below_an_abstract_parent])
+def test_its_commands_create_a_record_and_read_it_back(tmp_path, model, nested_creations):
+    readme = _generate(tmp_path, model(), nested_creations=nested_creations, tests=True)
+    create, read = _command_blocks(readme)[1]
+
+    with booted(tmp_path) as (client, _):
+        assert _curl(client, read) == []
+        created = _curl(client, create)
+        records = _curl(client, read)
+
+    assert len(records) == 1
+    assert created.get("id", next(iter(created.values()))) is not None
+    # The docs page lists the route under the name the README gives.
+    route = re.search(r"open `POST (.*?)` in the docs", readme).group(1)
+    contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
+    assert ("POST", route) in {(entry["method"], entry["path"]) for entry in contract["routes"]}
+
+
+def test_a_single_quote_in_the_record_does_not_end_the_shell_word(tmp_path):
+    book = _class("Book", title=StringType)
+    rule = Constraint(name="title", context=book, language="OCL", expression="context Book inv: self.title = \"Joe's\"")
+    readme = _generate(tmp_path, DomainModel(name="Library", types={book}, constraints={rule}), tests=True)
+    create, read = _command_blocks(readme)[1]
+    with booted(tmp_path) as (client, _):
+        _curl(client, create)
+        assert [record["title"] for record in _curl(client, read)] == ["Joe's"]
+
+
+def test_its_install_and_start_commands_name_files_that_are_there(tmp_path):
+    readme = _generate(tmp_path, _library())
+    assert _command_blocks(readme)[0] == [
+        "python3 -m venv .venv", "source .venv/bin/activate", "pip install -r requirements.txt", "python main_api.py"]
+    for file in ("requirements.txt", "main_api.py", "API.md"):
+        assert (tmp_path / file).is_file()
+        assert file in readme
+
+
+def test_it_names_the_api_its_address_and_its_data_file(tmp_path):
+    readme = _generate(tmp_path, _library(), port=9100, tests=True)
+    assert readme.startswith("# Library API\n")
+    assert "http://localhost:9100/docs" in readme and "8000" not in readme
+
+    # The same three facts, from the app itself.
+    with booted(tmp_path) as (client, _):
+        assert client.get("/openapi.json").json()["info"]["title"] == "Library API"
+    assert "9100" in (tmp_path / "main_api.py").read_text(encoding="utf-8")
+    folder = re.search(r"a SQLite file in the folder `(.*?)`", readme).group(1)
+    assert f"sqlite:///./{folder}/" in (tmp_path / "database.py").read_text(encoding="utf-8")
+
+
+def test_a_name_with_markup_characters_reads_as_it_is(tmp_path):
+    readme = _generate(tmp_path / "title", _library(), api_title="# My `draft` *API* for _a_ [x](y) <b>")
+    assert readme.startswith("# \\# My \\`draft\\` \\*API\\* for \\_a\\_ \\[x\\](y) \\<b\\>\n")
+
+    # The model's name, which the data file is called after, breaks nothing else.
+    plain, named = _library(), _library()
+    named.name = "a`b#c?d"
+    texts = [_generate(tmp_path / str(n), model).split("\n", 1)[1] for n, model in enumerate((plain, named))]
+    assert texts[0] == texts[1]
+
+
+def test_it_mentions_the_tests_only_when_there_are_some(tmp_path):
+    assert "python -m pytest" not in _generate(tmp_path / "without", _library())
+    assert "python -m pytest" in _generate(tmp_path / "with", _library(), tests=True)
+
+
+def test_it_promises_no_record_it_cannot_create(tmp_path):
+    """No POST route, or two classes that need each other first."""
+    assert "curl" not in _generate(tmp_path / "read_only", _library(), http_methods=["GET"])
+
+    hen, egg = _class("Hen", name=StringType), _class("Egg", size=IntegerType)
+    first = DomainModel(name="Farm", types={hen, egg}, associations={_requires(hen, egg), _requires(egg, hen)})
+    readme = _generate(tmp_path / "circle", first)
+    assert "curl" not in readme
+    assert "python main_api.py" in readme
+
+
+def test_your_own_readme_is_kept(tmp_path, caplog):
+    readme = tmp_path / "README.md"
+    readme.write_text("# Ours\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert _generate(tmp_path, _library()) == "# Ours\n"
+    assert "README.md was not written by BESSER and is kept as it is" in caplog.text
+
+
+def test_generating_again_updates_its_own_readme(tmp_path):
+    _generate(tmp_path, _library())
+    assert "http://localhost:9100" in _generate(tmp_path, _library(), port=9100)
+
+
+def test_what_it_says_about_a_model_change_is_true(tmp_path):
+    pytest.importorskip("pygit2")
+    readme, schemas, extensions = (tmp_path / name for name in ("README.md", "pydantic_classes.py", "extensions.py"))
+
+    def add(path, line):
+        path.write_text(f"{line}\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    text = " ".join(_generate(tmp_path, _library()).split())  # as the quickstart does: no record to merge from
+    extensions.write_text("# mine\n", encoding="utf-8")
+
+    # The steps are in the guide: adopt the folder with the old model, then regenerate with the new one.
+    page, section = re.search(r"can merge those edits instead: follow \[these steps\]\(\S+/(\w+)\.html#([\w-]+)\)\.",
+                              text).groups()
+    guide = (REPO_ROOT / f"docs/source/generators/{page}.rst").read_text(encoding="utf-8")
+    steps = guide.split(f"\n{section.replace('-', ' ').capitalize()}\n---", 1)[1].split("\n---", 1)[0]
+    assert steps.index(".regenerate(adopt=True)") < steps.index(".regenerate()")
+    add(schemas, "# edited")
+    assert _regenerate(tmp_path, _library(), adopt=True).differs_from_model == ["pydantic_classes.py"]
+    assert not _regenerate(tmp_path, _library(isbn=StringType)).conflicted
+    merged = schemas.read_text(encoding="utf-8")
+    assert merged.startswith("# edited\n") and "isbn: str" in merged
+
+    assert "generate the backend again. This replaces the generated files, with any edits you made in them" in text
+    _generate(tmp_path, _library())
+    assert "# edited" not in schemas.read_text(encoding="utf-8")
+
+    assert "delete the comment on its last line" in text
+    add(readme, "Ours.")
+    kept = readme.read_text(encoding="utf-8").rstrip().rsplit("\n", 1)[0]
+    readme.write_text(kept, encoding="utf-8")
+    assert _generate(tmp_path, _shelf("Atlas")) == kept
+
+    assert "BESSER never changes that file" in text
+    assert extensions.read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_what_it_says_about_the_old_data_is_true(tmp_path):
+    readme = _generate(tmp_path, _library(), tests=True)
+    assert "A data file made by the old model may no longer fit; deleting it deletes its records." in readme
+    with booted(tmp_path) as (client, _):
+        _curl(client, _command_blocks(readme)[1][0])
+
+    create, read = _command_blocks(_generate(tmp_path, _library(isbn=StringType), tests=True))[1]
+    with booted(tmp_path) as (client, _):
+        assert client.get("/book/").status_code == 500
+    (tmp_path / "boot_gate.db").unlink()
+    with booted(tmp_path) as (client, _):
+        assert _curl(client, read) == []
+        assert _curl(client, create)["isbn"]
+
+
+OURS = "# Ours\n\nPrint labels with F8.\n"
+
+
+def _shelf(*names):
+    """The library with one class per name: another README for another first class."""
+    return DomainModel(name="Library", types={_class(name, title=StringType) for name in names})
+
+
+def _regenerate(folder, model, **options):
+    return BackendGenerator(model, output_dir=str(folder)).regenerate(**options)
+
+
+def _recorded_before_there_was_a_readme(folder):
+    """A project whose record has no README, as a BESSER without one left it."""
+    _regenerate(folder, _shelf("Book"))
+    (folder / "README.md").unlink()
+    record = folder / ".besser_generated.json"
+    content = json.loads(record.read_text(encoding="utf-8"))
+    del content["files"]["README.md"]
+    record.write_text(json.dumps(content), encoding="utf-8")
+
+
+def _recorded_with_its_readme(folder):
+    _regenerate(folder, _shelf("Book"))
+    assert "curl" in (folder / "README.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("project", [_recorded_before_there_was_a_readme, _recorded_with_its_readme, None],
+                         ids=["recorded without a README", "README replaced", "folder with only a README"])
+def test_regenerating_keeps_your_own_readme(tmp_path, caplog, project):
+    pytest.importorskip("pygit2")
+    if project:
+        project(tmp_path)
+    readme = tmp_path / "README.md"
+    readme.write_text(OURS, encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        for names in (("Atlas", "Book"), ("Book",), ("Atlas", "Book", "Chart")):  # a pending conflict would refuse
+            report = _regenerate(tmp_path, _shelf(*names))
+            assert not report.conflicted
+            assert readme.read_text(encoding="utf-8") == OURS
+    assert "README.md was not written by BESSER and is kept as it is" in caplog.text
+    assert "Chart" in (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")
+
+    assert _generate(tmp_path, _shelf("Atlas")) == OURS
+
+
+def test_regenerating_merges_into_the_readme_besser_wrote(tmp_path):
+    pytest.importorskip("pygit2")
+    _regenerate(tmp_path, _shelf("Book"))
+    readme = tmp_path / "README.md"
+    title, rest = readme.read_text(encoding="utf-8").split("\n", 1)
+    readme.write_text(f"{title} of the reading room\n{rest}", encoding="utf-8")
+
+    assert not _regenerate(tmp_path, _shelf("Atlas", "Book")).conflicted
+    text = readme.read_text(encoding="utf-8")
+    assert text.startswith(f"{title} of the reading room\n") and f"{URL}/atlas/" in text
+
+
+@pytest.mark.parametrize("below", ["\nPrint labels with F8.\n", "\n>>>>>>> generated\n"])
+def test_text_below_the_last_line_makes_the_readme_yours(tmp_path, below):
+    """A README in which BESSER's line is not the last one holds text of yours, a merge conflict's included."""
+    yours = _generate(tmp_path, _library()) + below
+    (tmp_path / "README.md").write_text(yours, encoding="utf-8")
+    assert _generate(tmp_path, _shelf("Atlas")) == yours
+
+
+def _web_app(model, folder, **options):
+    from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
+    from besser.generators.web_app import WebAppGenerator
+
+    screen = Screen(name="Home", description="", view_elements={Text(name="hello", content="Hello")})
+    gui = GUIModel(name="LibraryGUI", package="", versionCode="1", versionName="1.0", description="",
+                   modules={Module(name="M", screens={screen})})
+    return WebAppGenerator(model=model, gui_model=gui, output_dir=str(folder), **options)
+
+
+def test_only_a_backend_on_its_own_has_a_readme(tmp_path):
+    """A web app says at its root how to run both parts; a README.md in its ``backend`` is the user's."""
+    readme = tmp_path / "backend" / "README.md"
+    _web_app(_library(), tmp_path).generate()
+    assert not readme.exists()
+    assert "python main_api.py" in (tmp_path / "README.md").read_text(encoding="utf-8")
+
+    readme.write_text(OURS, encoding="utf-8")
+    _web_app(_shelf("Atlas"), tmp_path).generate()
+    assert readme.read_text(encoding="utf-8") == OURS
+
+
+def test_regenerating_a_web_app_leaves_a_backend_readme_alone(tmp_path):
+    pytest.importorskip("pygit2")
+    readme = tmp_path / "backend" / "README.md"
+    assert not _web_app(_shelf("Book"), tmp_path).regenerate().conflicted
+    readme.write_text(OURS, encoding="utf-8")
+    for names in (("Atlas", "Book"), ("Book",)):
+        assert not _web_app(_shelf(*names), tmp_path).regenerate().conflicted
+        assert readme.read_text(encoding="utf-8") == OURS
+
+
+def test_an_agent_run_has_one_readme_at_its_root(tmp_path):
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    from besser.spec_driven_agent.repair.scaffold_repair import ensure_run_instructions
+
+    result = ToolExecutor(str(tmp_path), domain_model=_library()).execute_typed("generate_fastapi_backend", {})
+    assert result.status == "ok", result.payload
+    assert ensure_run_instructions(str(tmp_path), app_name="Reading") == ["README.md"]
+    assert [path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("README.md")] == ["README.md"]

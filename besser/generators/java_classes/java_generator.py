@@ -4,7 +4,7 @@ import os
 
 from jinja2 import Environment
 
-from besser.BUML.metamodel.structural import DomainModel
+from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -20,6 +20,20 @@ def _template_environment() -> Environment:
     env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
     env.globals["sort_by_timestamp"] = sort_by_timestamp
     return env
+
+
+def _inherited_attributes(cls: Class) -> list[Property]:
+    """The attributes of every ancestor of ``cls``, in the order the constructor of its parent takes them."""
+    attributes, visited = [], {cls}
+
+    def collect(child: Class) -> None:
+        for parent in sorted(child.parents() - visited, key=lambda c: c.name):
+            visited.add(parent)
+            attributes.extend(sort_by_timestamp(parent.attributes))
+            collect(parent)
+
+    collect(cls)
+    return attributes
 
 
 class JavaGenerator(GeneratorInterface):
@@ -46,6 +60,7 @@ class JavaGenerator(GeneratorInterface):
             file_name = class_obj.name + ".java"
             template = env.get_template('java_template.py.j2')
             generated_code = template.render(class_obj=class_obj,
+                                             inherited=_inherited_attributes(class_obj),
                                              processed_associations=processed_associations,
                                              package_name=package_name)
             self._write_traced(file_name, generated_code, trace_source(class_obj, "java_template.py.j2#file"))

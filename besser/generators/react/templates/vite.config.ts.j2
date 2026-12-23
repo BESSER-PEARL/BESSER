@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 3000,
+    // Listen on the network too, so a phone can open the app
+    host: true,
   },
   build: {
     outDir: "build",

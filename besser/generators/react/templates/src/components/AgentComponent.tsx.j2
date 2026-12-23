@@ -7,6 +7,8 @@ interface Props {
   styles?: CSSProperties;
 }
 
+const agentOnThisHost = (port: number): string => `ws://${window.location.hostname}:${port}`;
+
 export const AgentComponent: React.FC<Props> = ({
   id,
   "agent-name": agentName = "",
@@ -33,14 +35,15 @@ export const AgentComponent: React.FC<Props> = ({
         if (parsed && typeof parsed === "object") {
           const key = agentName in parsed ? agentName : agentName.replace(/\s+/g, "_");
           if (parsed[key]) {
-            return parsed[key] as string;
+            // A number is a port of the host the page was opened on.
+            return typeof parsed[key] === "number" ? agentOnThisHost(parsed[key]) : (parsed[key] as string);
           }
         }
       } catch {
         // Fall through to the single-URL variable if the map can't be parsed.
       }
     }
-    return import.meta.env.VITE_AGENT_URL || "ws://localhost:8765";
+    return import.meta.env.VITE_AGENT_URL || agentOnThisHost(8765);
   }, [agentName]);
 
   useEffect(() => {

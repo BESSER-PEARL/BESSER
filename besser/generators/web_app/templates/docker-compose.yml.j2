@@ -4,13 +4,13 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        VITE_API_URL: http://localhost:8000
+        # Without a value: the one of the shell that runs docker compose. When it is not set there,
+        # the app calls port 8000 of the host it was opened on.
+        - VITE_API_URL
 {% if agent_models %}
-        VITE_AGENT_URL: ws://localhost:8765
-        # JSON map keyed by agent name so each AgentComponent in the React app
-        # can connect to its own backing service. Quoted so the YAML parser
-        # treats it as a literal string, not an inline mapping.
-        VITE_AGENT_URLS: '{ {%- for agent in agent_models %}{{ agent.name | tojson }}:"ws://localhost:{{ 8765 + loop.index0 }}"{% if not loop.last %},{% endif %}{% endfor %} }'
+        # The port of each agent below, by agent name, on the host the app was opened on.
+        # A full address (ws://... or wss://...) in place of a port is used as it is.
+        - 'VITE_AGENT_URLS={ {%- for agent in agent_models %}{{ agent.name | tojson }}:{{ 8765 + loop.index0 }}{% if not loop.last %},{% endif %}{% endfor -%} }'
 {% endif %}
     ports:
       - "3000:3000"
@@ -19,12 +19,6 @@ services:
 {% for agent in agent_models %}
       - {{ agent | agent_slug }}_agent
 {% endfor %}
-    environment:
-      - VITE_API_URL=http://localhost:8000
-{% if agent_models %}
-      - VITE_AGENT_URL=ws://localhost:8765
-      - 'VITE_AGENT_URLS={ {%- for agent in agent_models %}{{ agent.name | tojson }}:"ws://localhost:{{ 8765 + loop.index0 }}"{% if not loop.last %},{% endif %}{% endfor %} }'
-{% endif %}
 
   backend:
     build:

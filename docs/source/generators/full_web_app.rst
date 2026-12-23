@@ -84,14 +84,16 @@ WebSocket services.
   renames in the UI, and the generation endpoint returns HTTP 400 on duplicates as a
   safety net.
 * **Runtime routing** — the generated React ``AgentComponent`` reads a ``VITE_AGENT_URLS``
-  JSON map (``{"Alpha": "ws://localhost:8765", ...}``) and opens the WebSocket matching its
-  own ``agent-name`` prop. A legacy ``VITE_AGENT_URL`` variable is still emitted and used as a
-  fallback for single-agent back-compat.
+  JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
+  matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
+  string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
+  port 8765 of that host.
 * **Local docker-compose** — one service block per agent with port offsets
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` in
   its ``config.yaml`` to ``0.0.0.0`` so the published ports reach it; the ``config.yaml`` in
-  the output keeps ``localhost`` for running the agent outside Docker.
+  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` make
+  each agent listen on the network, on its own port, and give the frontend the same map.
 * **Database access** — every agent is connected to the web app's database, so a
   ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
   the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an
@@ -377,6 +379,10 @@ This starts:
 - Backend at ``http://localhost:8000``
 - Frontend at ``http://localhost:3000``
 
+On a phone in the same network, open ``http://<address of the computer>:3000``: the app calls the
+backend and the agents of the host it was opened on. To use another backend, set ``VITE_API_URL``
+when building: ``VITE_API_URL=https://api.example.com docker compose up --build``.
+
 Without Docker
 ^^^^^^^^^^^^^^
 
@@ -388,7 +394,7 @@ Without Docker
    pip install -r requirements.txt
    uvicorn main_api:app --reload
 
-**Frontend** (Node.js 20 or newer):
+**Frontend** (Node.js 22 or newer):
 
 .. code-block:: bash
 

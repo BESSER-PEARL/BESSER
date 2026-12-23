@@ -19,6 +19,9 @@ docker compose up --build
 | Agent {{ agent.name }} | ws://localhost:{{ 8765 + loop.index0 }} |
 {% endfor %}
 
+On a phone or another computer in the same network, open `http://<address of this computer>:3000`,
+for example `http://192.168.1.20:3000`. `npm run dev` prints that address as `Network`.
+
 ## Run it without Docker
 
 Backend (Python 3.11 or later), on port 8000:
@@ -29,12 +32,29 @@ pip install -r requirements.txt
 python main_api.py
 ```
 
-Frontend (Node.js 20 or later), on port 3000:
+{% if agent_models %}
+{{ 'Each agent' if agent_models | length > 1 else 'The agent' }}, in a terminal of its own, after the installation in its `readme.txt`. The second
+line makes it listen on the network, on its port above:
+
+{% for agent in agent_models %}
+```bash
+cd agents/{{ agent | agent_slug }}
+python -c "import yaml; c = yaml.safe_load(open('config.yaml')); c['platforms']['websocket'].update(host='0.0.0.0', port={{ 8765 + loop.index0 }}); yaml.safe_dump(c, open('config.yaml', 'w'), sort_keys=False)"
+python {{ agent.name }}.py
+```
+
+{% endfor %}
+{% endif %}
+Frontend (Node.js 22 or later), on port 3000:
 
 ```bash
 cd frontend
 npm install
+{% if agent_models | length > 1 %}
+VITE_AGENT_URLS='{ {%- for agent in agent_models %}{{ agent.name | tojson }}:{{ 8765 + loop.index0 }}{% if not loop.last %},{% endif %}{% endfor -%} }' npm run dev
+{% else %}
 npm run dev
+{% endif %}
 ```
 
 ## Data
@@ -45,13 +65,16 @@ database.
 
 ## Pointing the frontend at another backend
 
-The frontend reads the API address from `VITE_API_URL` and falls back to
-`http://localhost:8000`:
+The frontend calls port 8000 of the host it was opened on. Set `VITE_API_URL` to
+use another address:
 
 ```bash
 cd frontend
-VITE_API_URL=http://localhost:8080 npm run dev
+VITE_API_URL=https://api.example.com npm run dev
 ```
 
-Vite reads `VITE_*` variables at build time, so a production image takes the
-address as a build argument: `docker-compose.yml` passes it that way.
+Vite reads `VITE_*` variables at build time, so the frontend image is built with it:
+
+```bash
+VITE_API_URL=https://api.example.com docker compose up --build
+```

@@ -144,12 +144,15 @@ def _repairing_binary_association(warnings: list[str]):
     return binary_association
 
 
-def parse_buml_content(content: str, warnings: list[str] | None = None) -> DomainModel:
+def parse_buml_content(
+    content: str, warnings: list[str] | None = None, extra_names: dict | None = None,
+) -> DomainModel:
     """Parse B-UML content from a Python file and return a DomainModel and OCL constraints.
 
     Args:
         content: The BUML source.
         warnings: Receives a message for every repair made to load the model.
+        extra_names: Further names the file may use, for a model another converter reads from it.
     """
     if warnings is None:
         warnings = []
@@ -163,6 +166,7 @@ def parse_buml_content(content: str, warnings: list[str] | None = None) -> Domai
         allowed_names = {
             **structural_allowed_names(),
             "BinaryAssociation": _repairing_binary_association(warnings),
+            **(extra_names or {}),
         }
 
         if not isinstance(content, str):

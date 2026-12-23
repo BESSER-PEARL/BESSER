@@ -2,6 +2,8 @@
 
 import pytest
 
+from besser.utilities.web_modeling_editor.backend.services.converters import detect_diagram_type
+
 IMPORTS = ["get-json-model", "get-project-json-model"]
 
 
@@ -71,3 +73,127 @@ def test_a_large_class_diagram_can_be_imported_again(client, endpoint, as_projec
     [imported] = found["ClassDiagram"]
     assert len(imported["nodes"]) == 220
     assert all(len(node["data"]["attributes"]) == 8 for node in imported["nodes"])
+
+
+def _edge(edge_id, edge_type, source, target, **data):
+    return {"id": edge_id, "type": edge_type, "source": source, "target": target, "data": data}
+
+
+def _method(name, code):
+    return {"id": f"m-{name}", "name": name, "code": code, "implementationType": "code"}
+
+
+# The body mentions what the old detection looked for in the text of the file.
+_STATE_MACHINE = _model("StateMachineDiagram", [
+    _node("start", "StateInitialNode", name=""),
+    _node("red", "State", name="Red", bodies=[{"id": "b", "name": "stop"}], fallbackBodies=[]),
+    _node("green", "State", name="Green", bodies=[], fallbackBodies=[]),
+    _node("code", "StateCodeBlock", name="stop", language="python",
+          code="def stop(session):\n    session.reply('stop')\n    call_agent(Agent())"),
+], [
+    _edge("t0", "StateTransition", "start", "red", name=""),
+    _edge("t1", "StateTransition", "red", "green", name="timer"),
+])
+
+_AGENT = _model("AgentDiagram", [
+    _node("hello", "AgentState", name="hello", initial=True, fallbackBodies=[],
+          bodies=[{"id": "b", "name": "Hi", "replyType": "text"}]),
+])
+
+_COMPONENT = _model("ComponentDiagram", [_node("shop", "component", name="Shop")])
+_AGENTIC_COMPONENT = _model("ComponentDiagram", [
+    _node("helper", "component", name="Helper", stereotype="agent", agentCategory="llmAgent"),
+])
+_DEPLOYMENT = _model("DeploymentDiagram", [
+    _node("host", "deploymentNode", name="Host"), _node("backup", "deploymentNode", name="Backup"),
+], [_edge("path", "DeploymentAssociation", "host", "backup")])
+_BPMN = _model("BPMNDiagram", [_node("task", "bpmnTask", name="Pack", taskType="default")])
+_KNOWLEDGE_GRAPH = {
+    "version": "1.0.0", "type": "KnowledgeGraphDiagram", "edges": [],
+    "nodes": [{"id": "k1", "nodeType": "class", "label": "Product", "iri": "http://example.org/Product"}],
+}
+
+_CLASS_DIAGRAMS = {
+    "method that names an agent": _model("ClassDiagram", [_class("t", "Ticket", methods=[
+        _method("assign_agent", "def assign_agent(self):\n    self.contact_agent(1)\n    return Agent()"),
+    ])]),
+    "method that names a transition": _model("ClassDiagram", [_class("t", "Ticket", methods=[
+        _method("add_transition", "def add_transition(self):\n    self.log.add_transition(Project())"),
+    ])]),
+    "classes named like models": _model("ClassDiagram", [
+        _class("a", "Agent"), _class("p", "Project"), _class("s", "StateMachine"), _class("n", "NN"),
+    ]),
+}
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+@pytest.mark.parametrize("model", [
+    pytest.param(_STATE_MACHINE, id="state machine"),
+    pytest.param(_AGENT, id="agent"),
+    pytest.param(_COMPONENT, id="component"),
+    pytest.param(_AGENTIC_COMPONENT, id="agentic component"),
+    pytest.param(_DEPLOYMENT, id="deployment"),
+    pytest.param(_BPMN, id="bpmn"),
+    pytest.param(_KNOWLEDGE_GRAPH, id="knowledge graph"),
+    *(pytest.param(model, id=name) for name, model in _CLASS_DIAGRAMS.items()),
+])
+def test_an_exported_diagram_comes_back_as_its_own_type(client, endpoint, model):
+    """The type was guessed from words in the file: every state machine (``.new_state(``) and each
+    class diagram with ``agent(`` in a method came back as an agent, often empty and without a
+    warning; the project import also refused deployment diagrams and knowledge graphs."""
+    found, warnings = _import(client, endpoint, _export(client, model))
+    assert {diagram_type: [_size(m) for m in models] for diagram_type, models in found.items()} == {
+        model["type"]: [_size(model)]}
+    assert not warnings
+
+
+_ORDER_CLASSES = [_class("s", "SupportAgent"), _class("a", "Agent"), _class("p", "Project")]
+_ORDER_LINK = _edge("serves", "ClassBidirectional", "s", "p", name="serves", sourceRole="helper", targetRole="work",
+                    sourceMultiplicity="1", targetMultiplicity="0..*")
+_OBJECTS = _model("ObjectDiagram", [
+    _node("joe", "objectName", name="joe", classId="s", attributes=[]),
+    _node("smith", "objectName", name="smith", classId="a", attributes=[]),
+    _node("move", "objectName", name="move", classId="p", attributes=[]),
+], [_edge("l", "ObjectLink", "joe", "move", name="work", associationId="serves")])
+
+
+def _export_objects(client):
+    return _export(client, _OBJECTS, referenceDiagramData=_model("ClassDiagram", _ORDER_CLASSES, [_ORDER_LINK]))
+
+
+def test_an_exported_object_diagram_comes_back_with_its_classes(client):
+    """The objects were left out ("ObjectModel is not part of B-UML"), and with a class called
+    ``SupportAgent`` the file came back as an empty agent."""
+    found, warnings = _import(client, "get-project-json-model", _export_objects(client))
+    assert {t: [_size(m) for m in models] for t, models in found.items()} == {
+        "ClassDiagram": [(3, 1)], "ObjectDiagram": [(3, 1)]}
+    assert warnings is None
+    class_ids = {node["id"]: node["data"]["name"] for node in found["ClassDiagram"][0]["nodes"]}
+    objects = {node["data"]["name"]: class_ids[node["data"]["classId"]] for node in found["ObjectDiagram"][0]["nodes"]}
+    assert objects == {"joe": "SupportAgent", "smith": "Agent", "move": "Project"}
+
+
+def test_a_one_diagram_import_of_objects_says_the_classes_are_separate(client):
+    found, warnings = _import(client, "get-json-model", _export_objects(client))
+    [objects] = found["ObjectDiagram"]
+    assert _size(objects) == (3, 1)
+    assert _size(objects["referenceDiagramData"]) == (3, 1)
+    assert [w["code"] for w in warnings] == ["buml-import-partial"]
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("def build():\n    return DomainModel(name='D')\nmodel = build()\n", "ClassDiagram"),
+    ("def build():\n    return StateMachine(name='S')\n", "StateMachineDiagram"),
+    ("if __name__ == '__main__':\n    agent = Agent('a')\n", "AgentDiagram"),
+    ("from besser.BUML.metamodel.state_machine.state_machine import StateMachine as Machine\nm = Machine('m')\n",
+     "StateMachineDiagram"),
+    ("import besser.BUML.metamodel.structural as uml\nm = uml.DomainModel(name='D')\n", "ClassDiagram"),
+    ("def body(session):\n    Agent('x')\nsm = StateMachine('s')\ns = sm.new_state('a')\ns.set_body(body)\n",
+     "StateMachineDiagram"),
+    ("Agent = Class(name='Agent')\nmodel = DomainModel(name='D', types={Agent})\njoe = Agent('joe')\n",
+     "ClassDiagram"),
+    ("Book = Class(name='Book')\nBook.add_attribute(Property(name='t', type=StringType))\n", "ClassDiagram"),
+    ("# DomainModel(\nx = 'Agent('\n", ""),
+])
+def test_the_type_comes_from_the_constructor_the_file_calls(source, expected):
+    assert detect_diagram_type(source) == expected

@@ -824,7 +824,9 @@ Conversion
 
 - ``POST /export-buml`` -- Diagram JSON to BUML Python code
 - ``POST /export-project-as-buml`` -- Full project to BUML Python code. An optional ``trace`` (trace file JSON) is written as a ``TRACEABILITY`` section, without file contents (hashes, paths and line ranges are kept; the editor's JSON export keeps the contents); an invalid trace is a 400. When the file with the trace would be over ``MAX_BUML_SIZE`` (2 MB, what the import accepts), the trace is left out: the file starts with a ``# BESSER: trace left out:`` comment and the response carries the reason in the ``X-BESSER-Warning`` header
-- ``POST /get-json-model`` -- BUML Python file to JSON (auto-detects diagram type)
+- ``POST /get-json-model`` -- BUML Python file to JSON. The diagram type comes from the model constructor the file
+  calls (``StateMachine(...)``, ``Agent(...)``, ``Project(...)``). A file of an object diagram also holds its classes:
+  this endpoint returns the objects, ``/get-project-json-model`` both diagrams
 - ``POST /get-project-json-model`` -- BUML project file to JSON. Both import endpoints answer 400 with the
   reason when a model cannot be read, and list in ``warnings`` (``{code, message}``) what they repaired to
   load it, e.g. a composition whose owner end was not navigable. ``/get-json-model`` also lists the parts of an

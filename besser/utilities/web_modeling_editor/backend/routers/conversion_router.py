@@ -70,15 +70,13 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     # BUML to JSON converters
     class_buml_to_json,
     parse_buml_content,
-    bpmn_buml_to_json,
-    state_machine_to_json,
     agent_buml_to_json,
-    gui_buml_to_json,
     project_to_json,
-    nn_buml_to_json,
-    kg_buml_to_json,
-    component_buml_to_json,
-    deployment_buml_to_json,
+    PROJECT_CONSTRUCTOR,
+    SINGLE_DIAGRAM_TYPES,
+    detect_diagram_type,
+    model_constructors,
+    single_diagram_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import adopt_element_ids
 from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import adopt_existing_layout
@@ -450,253 +448,46 @@ async def get_single_json_model(buml_file: UploadFile = File(...), existing_mode
     validate_file_content(content, buml_file.filename or "")
     buml_content = content.decode("utf-8")
 
-    # First, try to detect what type of file this is by analyzing the content
-    diagram_data = None
-    diagram_type = None
-    parse_error = None
+    safe_filename = os.path.basename(buml_file.filename) if buml_file.filename else ""
+    title = safe_filename.rsplit('.', 1)[0] if safe_filename else "Imported Diagram"
+    # Loading a model is CPU work: off the event loop.
+    return await asyncio.to_thread(_import_single_diagram, buml_content, title, existing_model)
+
+
+def _import_single_diagram(buml_content: str, title: str, existing_model: str | None) -> dict:
+    """The ``/get-json-model`` response for a B-UML file: its model, or a project's active diagram."""
     repairs: list[str] = []
     unread: list[str] = []
-    safe_filename = os.path.basename(buml_file.filename) if buml_file.filename else ""
-    diagram_title = safe_filename.rsplit('.', 1)[0] if safe_filename else "Imported Diagram"
-
-    # Analyze content to determine the type
-    content_lower = buml_content.lower()
-
-    # Check for specific BUML patterns to determine the diagram type
-    is_agent = any(keyword in content_lower for keyword in [
-        'agent(', '.new_intent(', '.new_state(', 'when_intent_matched', 'session.reply'
-    ])
-
-    is_state_machine = any(keyword in content_lower for keyword in [
-        'statemachine(', 'when_event_go_to', '.add_transition', '.new_body'
-    ]) and not is_agent
-
-    is_domain_model = any(keyword in content_lower for keyword in [
-        'domainmodel(', '.create_class(', '.add_attribute(', '.create_association'
-    ])
-
-    is_gui_model = any(keyword in content_lower for keyword in [
-        'guimodel(', '.new_screen(', '.new_module(', 'viewcomponent', 'viewcontainer'
-    ])
-
-    is_nn_model = any(keyword in content_lower for keyword in [
-        '.add_layer(', '.add_tensor_op(', '.add_sub_nn(', '.add_configuration(',
-        '.add_train_data(', '.add_test_data('
-    ])
-
-    is_bpmn = any(keyword in content_lower for keyword in [
-        'bpmnmodel(', '.add_process(', '.add_flow_node(', '.add_sequence_flow('
-    ])
-
-    is_kg = any(keyword in content_lower for keyword in [
-        'knowledgegraph(', 'kgclass(', 'kgproperty(', 'kgindividual('
-    ])
-
-    # UML Component / Deployment markers: only calls specific to one of the two
-    # builders (both emit `.add_relationship(`, so it identifies neither).
-    is_uml_component = any(keyword in content_lower for keyword in [
-        'componentmodel(', '.add_component(', 'agenticedge(',
-    ])
-
-    is_uml_deployment = any(keyword in content_lower for keyword in [
-        'deploymentmodel(', 'deploymentrelation(', 'communicationpath(',
-        '.add_nested_node(',
-    ])
-
-    is_project = 'project(' in content_lower or 'def create_project' in content_lower
-
-    # Try to parse based on detected type
-    if is_project:
-        try:
-            parsed_project = project_to_json(buml_content, repairs)
-
-            # project_to_json emits the schemaVersion=3 project envelope with
-            # v4 diagram models:
-            #   { diagrams: { ClassDiagram: [ {id,title,model,...}, ... ], ... },
-            #     currentDiagramType: "...",
-            #     currentDiagramIndices: { ClassDiagram: 0, ... } }
-            # Pick the currently-active diagram first; fall back through the
-            # remaining types in the legacy priority order so single-diagram
-            # endpoints still surface *something* if the active one is empty.
-            diagrams_map = parsed_project.get("diagrams") or {}
-            current_indices = parsed_project.get("currentDiagramIndices") or {}
-            current_type = parsed_project.get("currentDiagramType")
-
-            def _entry_is_populated(entry):
-                # v4 and Knowledge Graph models carry {nodes, edges}; GUI
-                # models keep their bespoke {pages} shape.
-                model = (entry or {}).get("model") or {}
-                return bool(
-                    model.get("nodes")
-                    or model.get("edges")
-                    or model.get("pages")
-                )
-
-            def _pick_entry(dtype):
-                entries = diagrams_map.get(dtype) or []
-                if not entries:
-                    return None
-                idx = current_indices.get(dtype, 0)
-                if not isinstance(idx, int) or idx < 0 or idx >= len(entries):
-                    idx = 0
-                entry = entries[idx]
-                return entry if _entry_is_populated(entry) else None
-
-            priority = []
-            if current_type:
-                priority.append(current_type)
-            for dtype in (
-                "ClassDiagram", "ObjectDiagram", "StateMachineDiagram",
-                "AgentDiagram", "GUINoCodeDiagram", "NNDiagram",
-                "QuantumCircuitDiagram", BPMN_PROJECT_DIAGRAM_KEY,
-                KG_DIAGRAM_TYPE, "ComponentDiagram",
-                DEPLOYMENT_DIAGRAM_TYPE,
-            ):
-                if dtype not in priority:
-                    priority.append(dtype)
-
-            for dtype in priority:
-                entry = _pick_entry(dtype)
-                if entry is not None:
-                    diagram_data = entry
-                    # The project bucket key is "BPMN"; the model type on
-                    # the wire is BPMN_DIAGRAM_TYPE ("BPMNDiagram").
-                    diagram_type = BPMN_DIAGRAM_TYPE if dtype == BPMN_PROJECT_DIAGRAM_KEY else dtype
-                    break
-
-            if diagram_data and diagram_data.get("title"):
-                diagram_title = diagram_data["title"]
-
-        except Exception as project_error:
-            logger.error("Project parsing failed: %s", str(project_error))
-            parse_error = project_error
-
-    elif is_agent:
-        try:
-            logger.info("Detected Agent diagram, parsing...")
-            agent_json = agent_buml_to_json(buml_content, unread)
-            diagram_data = {
-                "title": diagram_title,
-                "model": agent_json
-            }
-            # The editor keeps the default LLM on the diagram config envelope;
-            # model.config stays too, the processor reads it underneath.
-            if isinstance(agent_json.get("config"), dict):
-                diagram_data["config"] = dict(agent_json["config"])
-            diagram_type = "AgentDiagram"
-        except Exception as agent_error:
-            logger.error("Agent diagram parsing failed: %s", str(agent_error))
-            parse_error = agent_error
-
-    elif is_state_machine:
-        try:
-            logger.info("Detected State Machine diagram, parsing...")
-            state_machine_json = state_machine_to_json(buml_content)
-            diagram_data = {
-                "title": diagram_title,
-                "model": state_machine_json
-            }
-            diagram_type = "StateMachineDiagram"
-        except Exception as sm_error:
-            logger.error("State machine parsing failed: %s", str(sm_error))
-            parse_error = sm_error
-
-    elif is_domain_model:
-        try:
-            logger.info("Detected Domain Model (Class diagram), parsing...")
-            domain_model = parse_buml_content(buml_content, repairs)
-            if domain_model and len(domain_model.types) > 0:
-                diagram_json = class_buml_to_json(domain_model)
-                diagram_data = {
-                    "title": diagram_title,
-                    "model": diagram_json
-                }
-                diagram_type = "ClassDiagram"
-            else:
+    is_project = PROJECT_CONSTRUCTOR in model_constructors(buml_content)
+    diagram_type = None if is_project else detect_diagram_type(buml_content)
+    model = None
+    try:
+        if is_project:
+            diagram_type, entry = _active_project_diagram(project_to_json(buml_content, repairs))
+            if entry is not None:
+                title = entry.get("title") or title
+                model = entry["model"]
+        elif diagram_type:
+            logger.info("Detected %s, parsing...", diagram_type)
+            diagram_type, model = single_diagram_to_json(buml_content, diagram_type, repairs, unread)
+            if diagram_type == "ClassDiagram" and not model["nodes"]:
                 raise ValueError("No types found in domain model")
-        except Exception as class_error:
-            logger.error("Class diagram parsing failed: %s", str(class_error))
-            parse_error = class_error
+            if diagram_type == "ObjectDiagram":
+                unread.append("The file also holds the class diagram of these objects. "
+                              "Import it as a project to get both diagrams.")
+    except ConversionError:
+        raise  # It names the problem itself.
+    except Exception as error:
+        logger.error("Parsing the B-UML file as %s failed: %s", diagram_type or "a project", error)
+        raise ValueError(f"Could not import the BUML file: {error}") from error
 
-    elif is_gui_model:
-        try:
-            logger.info("Detected GUI Model diagram, parsing...")
-            gui_json = gui_buml_to_json(buml_content)
-            diagram_data = {
-                "title": diagram_title,
-                "model": gui_json
-            }
-            diagram_type = "GUINoCodeDiagram"
-        except Exception as gui_error:
-            logger.error("GUI diagram parsing failed: %s", str(gui_error))
-            parse_error = gui_error
-
-    elif is_nn_model:
-        try:
-            logger.info("Detected NN diagram, parsing...")
-            nn_json = nn_buml_to_json(buml_content)
-            diagram_data = {
-                "title": diagram_title,
-                "model": nn_json
-            }
-            diagram_type = "NNDiagram"
-        except Exception as nn_error:
-            logger.error("NN diagram parsing failed: %s", str(nn_error))
-            parse_error = nn_error
-
-    elif is_bpmn:
-        try:
-            logger.info("Detected BPMN diagram, parsing...")
-            bpmn_json = bpmn_buml_to_json(buml_content)
-            diagram_data = {
-                "title": diagram_title,
-                "model": bpmn_json
-            }
-            diagram_type = BPMN_DIAGRAM_TYPE
-        except Exception as bpmn_error:
-            logger.error("BPMN diagram parsing failed: %s", str(bpmn_error))
-            parse_error = bpmn_error
-
-    elif is_kg:
-        # A ConversionError from the converter names the actual problem and is
-        # reported as such (HTTP 400) rather than as "format not recognized".
-        logger.info("Detected Knowledge Graph diagram, parsing...")
-        diagram_data = {
-            "title": diagram_title,
-            "model": kg_buml_to_json(buml_content),
-        }
-        diagram_type = KG_DIAGRAM_TYPE
-
-    elif is_uml_component:
-        # A ConversionError from the converter names the actual problem and is
-        # reported as such (HTTP 400) rather than as "format not recognized".
-        logger.info("Detected UML Component diagram, parsing...")
-        diagram_data = {
-            "title": diagram_title,
-            "model": component_buml_to_json(buml_content, repairs),
-        }
-        diagram_type = "ComponentDiagram"
-
-    elif is_uml_deployment:
-        logger.info("Detected UML Deployment diagram, parsing...")
-        diagram_data = {
-            "title": diagram_title,
-            "model": deployment_buml_to_json(buml_content),
-        }
-        diagram_type = DEPLOYMENT_DIAGRAM_TYPE
-
-    # Check if we successfully parsed any diagram
-    if diagram_data is None or diagram_type is None:
-        if parse_error is not None:
-            raise ValueError(f"Could not import the BUML file: {parse_error}") from parse_error
+    if model is None:
         raise ValueError(
             "Could not parse BUML file. The file format was not recognized as a valid BUML diagram or project. "
-            "Supported formats: ClassDiagram, ObjectDiagram, StateMachineDiagram, "
-            "AgentDiagram, GUINoCodeDiagram, NNDiagram, BPMNDiagram, "
-            "KnowledgeGraphDiagram, ComponentDiagram, DeploymentDiagram, or Project."
+            f"Supported formats: {', '.join(SINGLE_DIAGRAM_TYPES)}, or Project."
         )
 
-    model = {**diagram_data.get("model", {}), "type": diagram_type}
+    model = {**model, "type": diagram_type}
     warnings = _import_repair_warnings(repairs, unread) or []
     if existing_model is not None:
         model, layout_warnings = adopt_existing_layout(existing_model, model, diagram_type)
@@ -704,13 +495,40 @@ async def get_single_json_model(buml_file: UploadFile = File(...), existing_mode
 
     # Return the diagram in the format expected by the frontend
     return {
-        "title": diagram_title,
+        "title": title,
         "model": model,
         "diagramType": diagram_type,
         "exportedAt": datetime.now(timezone.utc).isoformat(),
         "version": API_VERSION,
         "warnings": warnings or None,
     }
+
+
+def _active_project_diagram(project: dict) -> tuple[str | None, dict | None]:
+    """``(model type, entry)`` of the diagram a one-diagram import takes from a project.
+
+    The active diagram when it has content, else the first type that has one.
+    """
+    diagrams = project.get("diagrams") or {}
+    indices = project.get("currentDiagramIndices") or {}
+    priority = [
+        project.get("currentDiagramType"),
+        "ClassDiagram", "ObjectDiagram", "StateMachineDiagram", "AgentDiagram", "GUINoCodeDiagram", "NNDiagram",
+        "QuantumCircuitDiagram", BPMN_PROJECT_DIAGRAM_KEY, KG_DIAGRAM_TYPE, "ComponentDiagram",
+        DEPLOYMENT_DIAGRAM_TYPE, "UserDiagram",
+    ]
+    for diagram_type in priority:
+        entries = diagrams.get(diagram_type) or []
+        if not entries:
+            continue
+        index = indices.get(diagram_type, 0)
+        entry = entries[index if isinstance(index, int) and 0 <= index < len(entries) else 0]
+        model = entry.get("model") or {}
+        # GUI models hold pages and quantum circuits cols; the others nodes and edges.
+        if any(model.get(key) for key in ("nodes", "edges", "pages", "cols")):
+            # The project bucket key is "BPMN"; the model type on the wire is "BPMNDiagram".
+            return (BPMN_DIAGRAM_TYPE if diagram_type == BPMN_PROJECT_DIAGRAM_KEY else diagram_type), entry
+    return None, None
 
 @router.post("/get-svg")
 @handle_endpoint_errors("get_svg")

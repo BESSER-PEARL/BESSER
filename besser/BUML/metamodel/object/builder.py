@@ -47,7 +47,7 @@ class ObjectBuilder:
 
         targets = {}  # setting an end replaces its objects, so each one gets all of its objects at once
         for target, tgt_end in self._links:
-            targets.setdefault(tgt_end.name, set()).update(target if isinstance(target, set) else {target})
+            targets.setdefault(tgt_end.name, set()).update(obj._objects_for(tgt_end.name, target))
         for end_name, objects in targets.items():
             obj._handle_association_end(end_name, objects)
 

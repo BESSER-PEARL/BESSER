@@ -60,12 +60,14 @@ Set an association end to link objects, on either of the two: ``book.author = an
     ana.books = {persuasion}         # replaces the set: emma has no author any more
     persuasion.author = jane         # moves the book: it leaves ana.books
     jane.books = None                # or set(): no books
+    ana.add_link(emma, "books")      # keeps every other link
 
 The end then has these objects and no others, and a link that goes is taken from both objects. An object whose end holds
-one object moves when it is linked to another. Reading an end without objects raises ``AttributeError``.
+one object moves when it is linked to another. ``add_link`` never takes a link away, so it can also build a model that
+breaks a multiplicity, which ``validate()`` then reports. Reading an end without objects raises ``AttributeError``.
 
 .. versionchanged:: 9.1.0
-   The old link stayed on the other object, and ``None`` was refused.
+   The old link stayed on the other object, and ``None`` was refused. ``add_link`` is new.
 
 Validation
 ----------

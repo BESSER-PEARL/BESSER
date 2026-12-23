@@ -1,6 +1,8 @@
 """Setting an association end again replaces its links on both objects: the old link used to stay on the other object,
 so ``a.author`` was still ``x`` after ``x.books = b`` and the object model kept a link nobody had set."""
 
+import random
+
 import pytest
 
 from besser.BUML.metamodel.object import Link, LinkEnd, ObjectModel
@@ -149,3 +151,70 @@ def test_exported_code_keeps_links_drawn_from_both_objects(tmp_path, author):
     [association] = writer.associations
     _draw(association, {"author": x, "books": a}, {"books": b, "author": x})
     assert _end(_exported(tmp_path, association, x, a, b)["x"], "books") == ["a", "b"]
+
+
+def _links(objects):
+    """What an object model says of its links: (end, object) at both sides of each, and what ``validate`` reports."""
+    model = ObjectModel("m", set(objects))
+    return (sorted(sorted((end.association_end.name, end.object.name_) for end in link.connections)
+                   for link in model.links),
+            sorted(map(str, model.validate(raise_exception=False)["errors"])))
+
+
+@pytest.mark.parametrize("author, books, pairs", [
+    (ONE, MANY, ["xa", "ya"]),  # a book with two authors, who may have one
+    (ONE, ONE, ["xa", "xb"]),
+    (ONE, ONE, ["xa", "ya"]),
+    (ONE, ONE, ["xa", "xb", "ya", "yb"]),  # no end can be set without losing a link
+    (MANY, MANY, ["xa", "xa"]),
+])
+def test_exported_code_keeps_the_links_a_multiplicity_forbids(tmp_path, author, books, pairs):
+    """Each assignment took the object from the one before, so a wrong model was exported as a valid one."""
+    writer, book = _classes(author=author, books=books)
+    objects = {obj.name_: obj for obj in (*_build(writer, "xy"), *_build(book, "ab"))}
+    [association] = writer.associations
+    _draw(association, *({"author": objects[x], "books": objects[a]} for x, a in pairs))
+    before = _links(objects.values())
+    assert len(before[0]) == len(pairs)
+    assert _links(_exported(tmp_path, association, *objects.values()).values()) == before
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_exported_code_keeps_the_links_of_any_model(tmp_path, seed):
+    """Links drawn at random from either side, valid or not, also in a self association."""
+    pick = random.Random(seed)
+    multiplicities = [OPTIONAL, ONE, MANY, Multiplicity(0, 2)]
+    writer, book = _classes(pick.choice(multiplicities), pick.choice(multiplicities), to_itself=pick.random() < 0.4)
+    writers = _build(writer, "xyz")
+    books = writers if book is writer else _build(book, "abc")
+    [association] = writer.associations
+    for _ in range(pick.randint(1, 6)):
+        ends = [("author", pick.choice(writers)), ("books", pick.choice(books))]
+        _draw(association, dict(pick.sample(ends, 2)))
+    objects = {*writers, *books}
+    before = _links(objects)
+    assert _links(_exported(tmp_path, association, *objects).values()) == before
+
+
+def test_add_link_keeps_the_other_links():
+    writer, book = _classes(author=ONE, books=ONE)
+    [x, y], [a, b] = _build(writer, "xy"), _build(book, "ab")
+    x.books = a
+    x.add_link(b, "books")
+    y.add_link(a, "books")
+    assert (_end(x, "books"), _end(a, "author")) == (["a", "b"], ["x", "y"])
+    with pytest.raises(ValueError, match="'title' not found in class 'Writer'"):
+        x.add_link(a, "title")
+    with pytest.raises(TypeError, match="expected Object"):
+        x.add_link("b", "books")
+
+
+def test_a_list_is_refused_as_the_type_it_is():
+    """It said ``unhashable type: 'list'``."""
+    writer, book = _classes()
+    [x], [a] = _build(writer, "x"), _build(book, "a")
+    with pytest.raises(TypeError, match="'books': expected Object or set of Objects, but received list"):
+        x.books = [a]
+    with pytest.raises(TypeError, match="'books': expected Object or set of Objects, but received list"):
+        writer("y").link([a], "books").build()
+    assert a.links == set()

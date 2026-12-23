@@ -68,4 +68,9 @@ Object models
 Setting an association end again replaces its links on both objects. The old link used to stay on the other object:
 after ``x.books = b``, the book ``a`` that ``x`` had before still had the author ``x``. An object whose end holds one
 object now moves when it is linked to another, ``.link()`` can be repeated on the object builder, and ``None`` or an
-empty set removes the links. See :doc:`../../buml_language/model_types/object`.
+empty set removes the links. ``x.add_link(b, "books")`` keeps the others. See
+:doc:`../../buml_language/model_types/object`.
+
+The Python code exported for an object model gives the same links when it is run, also those a multiplicity forbids. A
+file exported by an earlier version, with links of one association drawn from both sides, can lose some when it is run:
+import it in the editor, which keeps them all, and export it again.

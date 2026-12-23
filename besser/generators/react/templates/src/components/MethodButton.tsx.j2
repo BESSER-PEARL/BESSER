@@ -4,6 +4,8 @@ import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
 import { humanize } from "./runtime/humanize";
+import { coerceLookupTarget } from "./runtime/lookup";
+import { recordPath } from "./runtime/recordPath";
 
 export interface MethodParameter {
   name: string;
@@ -13,6 +15,9 @@ export interface MethodParameter {
   inputKind?: "primitive" | "enum" | "lookup";
   entity?: string;
   lookupField?: string;
+  // Identifying attribute of the entity (not necessarily `id`) and its type
+  targetField?: string;
+  targetType?: string;
   options?: string[];
 }
 
@@ -21,6 +26,8 @@ export interface MethodButtonProps {
   endpoint?: string;
   isInstanceMethod?: boolean;
   instanceSourceTableId?: string;
+  // Identifying attribute of the class when it is not `id`
+  instanceKeyFields?: string[];
   // Asked before the method runs (the button's "Confirmation required")
   confirmMessage?: string;
   
@@ -80,6 +87,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   endpoint: endpointProp,
   isInstanceMethod = false,
   instanceSourceTableId,
+  instanceKeyFields,
   confirmMessage,
   entityType,
   entityId,
@@ -159,11 +167,15 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     return !primitiveTypes.has(normalizedType) && !isEnumParameter(param);
   };
 
-  const coerceLookupValue = (rawValue: string): string | number => {
-    if (/^-?\d+$/.test(rawValue)) {
-      return parseInt(rawValue, 10);
-    }
-    return rawValue;
+  const getLookupKey = (param: MethodParameter, option: any): any => {
+    const key = param.targetField ? option?.[param.targetField] : undefined;
+    return key ?? option?.id ?? option?.ID ?? option?.Id;
+  };
+
+  // The key's declared type decides: a text key "007" is not the number 7.
+  const coerceLookupKey = (param: MethodParameter, rawValue: string): string | number | null => {
+    const targetType = param.targetType ?? (/^-?\d+$/.test(rawValue) ? "int" : "str");
+    return coerceLookupTarget({ targetType }, rawValue);
   };
 
   const getOptionLabel = (option: any, lookupField?: string): string => {
@@ -239,13 +251,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           }
           
           // Get the ID from the selected row
-          const rowId = selectedRow.id;
+          const rowId = recordPath(selectedRow, instanceKeyFields);
           if (!rowId) {
             throw new Error("Selected row does not have an ID");
           }
           
           // Replace placeholders like {book_id}, {entity_id}, etc.
-          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, String(rowId));
+          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => rowId);
           
           console.log(`[MethodButton] Using selected row ID: ${rowId}`);
         }
@@ -418,6 +430,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
     if (isLookupParameter(param)) {
       const options = lookupOptions[param.name] || [];
+      const coerceLookupValue = (rawValue: string) => coerceLookupKey(param, rawValue);
       return (
         <div>
           <select
@@ -437,7 +450,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           >
             <option value="">-- Select {humanize(param.name)} --</option>
             {options.map((option: any) => {
-              const optionId = option?.id ?? option?.ID ?? option?.Id;
+              const optionId = getLookupKey(param, option);
               if (optionId === undefined || optionId === null) {
                 return null;
               }

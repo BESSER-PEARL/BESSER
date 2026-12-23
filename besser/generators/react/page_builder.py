@@ -1084,6 +1084,9 @@ class PageBuilderMixin:
                             parameter["entity"] = str(param_meta.get("entity"))
                         if param_meta.get("lookup_field"):
                             parameter["lookupField"] = str(param_meta.get("lookup_field"))
+                        if param_meta.get("target_field"):
+                            parameter["targetField"] = str(param_meta.get("target_field"))
+                            parameter["targetType"] = str(param_meta.get("target_type"))
                         if isinstance(param_meta.get("options"), list):
                             parameter["options"] = param_meta.get("options")
                         parameters.append(parameter)
@@ -1124,6 +1127,7 @@ class PageBuilderMixin:
                     "parameters": parameters if parameters else None,
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
+                    "instanceKeyFields": attributes.get("instance-key-fields"),
                     "confirmMessage": attributes.get("confirm-message"),
                 },
             )

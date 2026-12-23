@@ -108,6 +108,10 @@ Executes class and instance methods with:
 - Parameter input modal for methods with parameters, each labelled by its
   name made readable (``min_pages`` shows as "Min pages"), as in the table dialog
 - Automatic type handling (int, float, bool, string, date, time)
+- An instance method runs on the row selected in its table, addressed by the
+  class's key (its ``is_id`` attribute, else ``id``); a parameter typed by a
+  class is chosen from that class's records and sent as their key. A method
+  without ``self`` needs no row
 - Detailed error display for 500 errors; a method modeled without an
   implementation (the backend answers 501) shows "This action is not
   available yet."

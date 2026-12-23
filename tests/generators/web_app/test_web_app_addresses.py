@@ -322,6 +322,13 @@ def test_the_compose_file_gives_the_frontend_image_no_api_address(app):
     assert _image_api_url(str(app), str(app / "frontend")) == ""
 
 
+def test_the_spec_driven_agent_finds_nothing_wrong_with_the_frontends_imports(app):
+    """It took 'node:fs' of vite.config.ts for a missing package and advised to declare it: npm refuses that."""
+    from besser.spec_driven_agent.validation.frontend_resolution import collect_frontend_resolution_issues
+
+    assert collect_frontend_resolution_issues(str(app)) == []
+
+
 def test_the_documentation_gives_the_commands_of_the_readme(tmp_path):
     app = _generate(tmp_path, "Helper")
     docs = Path(__file__).parents[3] / "docs" / "source" / "generators" / "full_web_app.rst"

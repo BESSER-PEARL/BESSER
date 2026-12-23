@@ -7,6 +7,7 @@ Emits the v4 wire shape (``{nodes, edges}``) directly.
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 import ast
 import logging
+from datetime import timedelta
 from typing import Dict, Any, List
 
 from besser.utilities.buml_code_builder.common import safe_class_name
@@ -30,8 +31,9 @@ def _attribute_value(node: ast.AST):
 
     Mirrors what ``object_model_to_code`` writes: literals (including negative
     numbers), enumeration literals as ``Enum.LITERAL`` (read back as the literal
-    name) and datetimes as ``datetime.datetime.fromisoformat("...")`` (read
-    back as the ISO string).
+    name), datetimes as ``datetime.datetime.fromisoformat("...")`` (read back
+    as the ISO string) and durations as ``datetime.timedelta(days=1, ...)``
+    (read back as ``1 day, 2:30:00``).
     """
     try:
         return ast.literal_eval(node)
@@ -48,6 +50,15 @@ def _attribute_value(node: ast.AST):
         and isinstance(node.args[0].value, str)
     ):
         return node.args[0].value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "timedelta"
+    ):
+        try:
+            return str(timedelta(**{kw.arg: ast.literal_eval(kw.value) for kw in node.keywords}))
+        except (TypeError, ValueError, OverflowError):
+            return None
     return None
 
 
@@ -125,6 +136,8 @@ def object_buml_to_json(
     try:
         reference_diagram_json = domain_json or {}
         class_name_to_id, class_id_to_attributes = _resolve_class_index(reference_diagram_json)
+        class_names = {node.get("id"): (node.get("data") or {}).get("name", "")
+                       for node in reference_diagram_json.get("nodes") or []}
 
         # Superclasses per class (ClassInheritance: source = specific, target = general).
         parents_of: Dict[str, List[str]] = {}
@@ -285,15 +298,14 @@ def object_buml_to_json(
             node_payload: dict = {
                 "name": obj_info["instance_name"],
                 "classId": class_id,
+                # The key that also fits the class diagram already in the editor, whose ids differ.
+                "className": class_names[class_id],
                 "attributes": attribute_rows,
                 "methods": [],
             }
             if is_user_diagram:
-                # The editor resolves user-model classes from its own copy of
-                # the user metamodel, whose class ids differ from the ones
-                # generated here; the class name is the stable key.
+                # The editor resolves user-model classes from its own copy of the user metamodel.
                 node_payload["classId"] = None
-                node_payload["className"] = obj_info["class_name"]
             object_nodes.append(make_node(
                 node_id=object_id,
                 type_=object_node_type,
@@ -360,6 +372,14 @@ def object_buml_to_json(
                         source_handle="right",
                         target_handle="top-left",
                     ))
+
+        if is_user_diagram:
+            # Imported here: that module imports the converters.
+            from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+                fold_hidden_containers,
+            )
+            nodes, edges = fold_hidden_containers(nodes, edges)
+            grid_layout(nodes, origin=(-460, -300), columns=4, gap_x=50, gap_y=80)
 
         # Comments (``comment`` nodes + ``CommentLink`` edges — the types
         # the React Flow frontend registers).

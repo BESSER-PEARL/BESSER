@@ -4,6 +4,7 @@ Chart component parsers for GUI diagrams.
 
 import logging
 import json
+import math
 import re
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,31 @@ def _parse_aggregation(*sources: Dict[str, Any]):
             if parsed is not None:
                 return parsed
     return None
+
+
+def _float_attr(attrs: Dict[str, Any], key: str, default: float) -> float:
+    """The number setting ``key`` of a component, which the editor stores as text.
+
+    A cleared field is ``''`` and means the default; so does a text that is no finite number,
+    with a warning naming the component.
+    """
+    value = attrs.get(key)
+    if value is None or not str(value).strip():
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if math.isfinite(number):
+        return number
+    owner = attrs.get('chart-title') or attrs.get('metric-title') or attrs.get('map-title') or attrs.get('id')
+    logger.warning("Setting %s of the component %r is not a number (%r); using %s", key, owner, value, default)
+    return default
+
+
+def _int_attr(attrs: Dict[str, Any], key: str, default: int) -> int:
+    """``_float_attr`` for a setting that holds a whole number; ``1.5`` is rounded."""
+    return round(_float_attr(attrs, key, default))
 
 
 def _parse_endpoint(attrs: Dict[str, Any], owner: str = "component") -> Optional[str]:
@@ -282,7 +308,7 @@ def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Li
     line_chart = LineChart(
         name=chart_title,
         series=series_objs,
-        line_width=int(attrs.get('line-width', 2)),
+        line_width=_int_attr(attrs, 'line-width', 2),
         show_grid=parse_bool(attrs.get('show-grid'), True),
         show_legend=parse_bool(attrs.get('show-legend'), True),
         show_tooltip=parse_bool(attrs.get('show-tooltip'), True),
@@ -290,7 +316,7 @@ def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Li
         animate=parse_bool(attrs.get('animate'), True),
         legend_position=attrs.get('legend-position', 'top'),
         grid_color=attrs.get('grid-color', '#e0e0e0'),
-        dot_size=int(attrs.get('dot-size', 5)),
+        dot_size=_int_attr(attrs, 'dot-size', 5),
         title=title_value,
         primary_color=primary_color
     )
@@ -331,7 +357,7 @@ def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Bar
     bar_chart = BarChart(
         name=chart_title,
         series=series_objs,
-        bar_width=int(attrs.get('bar-width', 30)),
+        bar_width=_int_attr(attrs, 'bar-width', 30),
         orientation=attrs.get('orientation', 'vertical'),
         show_grid=parse_bool(attrs.get('show-grid'), True),
         show_legend=parse_bool(attrs.get('show-legend'), True),
@@ -340,7 +366,7 @@ def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Bar
         animate=parse_bool(attrs.get('animate'), True),
         legend_position=attrs.get('legend-position', 'top'),
         grid_color=attrs.get('grid-color', '#e0e0e0'),
-        bar_gap=int(attrs.get('bar-gap', 4)),
+        bar_gap=_int_attr(attrs, 'bar-gap', 4),
         title=title_value,
         primary_color=primary_color
     )
@@ -405,11 +431,11 @@ def parse_pie_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Pie
         legend_position=legend_position,
         show_labels=show_labels,
         label_position=label_position,
-        padding_angle=int(attrs.get('padding-angle', 0)),
-        inner_radius=int(attrs.get('inner-radius', 0)),
-        outer_radius=int(attrs.get('outer-radius', 80)),
-        start_angle=int(attrs.get('start-angle', 0)),
-        end_angle=int(attrs.get('end-angle', 360)),
+        padding_angle=_int_attr(attrs, 'padding-angle', 0),
+        inner_radius=_int_attr(attrs, 'inner-radius', 0),
+        outer_radius=_int_attr(attrs, 'outer-radius', 80),
+        start_angle=_int_attr(attrs, 'start-angle', 0),
+        end_angle=_int_attr(attrs, 'end-angle', 360),
         title=title_value,
         primary_color=primary_color
     )
@@ -455,9 +481,9 @@ def parse_radar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> R
         show_radius_axis=parse_bool(attrs.get('show-radius-axis'), True),
         show_legend=parse_bool(attrs.get('show-legend'), True),
         legend_position=attrs.get('legend-position', 'top'),
-        dot_size=int(attrs.get('dot-size', 3)),
+        dot_size=_int_attr(attrs, 'dot-size', 3),
         grid_type=attrs.get('grid-type', 'polygon'),
-        stroke_width=int(attrs.get('stroke-width', 2)),
+        stroke_width=_int_attr(attrs, 'stroke-width', 2),
         title=title_value,
         primary_color=primary_color
     )
@@ -500,10 +526,10 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     radial_bar_chart = RadialBarChart(
         name=chart_title,
         series=series_objs,
-        start_angle=int(attrs.get('start-angle', 0)),
-        end_angle=int(attrs.get('end-angle', 360)),
-        inner_radius=int(attrs.get('inner-radius', 30)),
-        outer_radius=int(attrs.get('outer-radius', 80)),
+        start_angle=_int_attr(attrs, 'start-angle', 0),
+        end_angle=_int_attr(attrs, 'end-angle', 360),
+        inner_radius=_int_attr(attrs, 'inner-radius', 30),
+        outer_radius=_int_attr(attrs, 'outer-radius', 80),
         show_legend=parse_bool(attrs.get('show-legend'), True),
         legend_position=attrs.get('legend-position', 'top'),
         show_tooltip=parse_bool(attrs.get('show-tooltip'), True),
@@ -671,12 +697,6 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     def _bool_attr(key: str, default: bool) -> bool:
         return parse_bool(attrs.get(key), default)
 
-    def _int_attr(key: str, default: int) -> int:
-        try:
-            return int(attrs.get(key, default))
-        except (TypeError, ValueError):
-            return default
-
     # Parse columns from the JSON trait
     columns_json = attrs.get('columns', '')
     columns_list = _parse_table_columns(columns_json, domain_class, class_model)
@@ -686,7 +706,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
         show_header=_bool_attr('show-header', True),
         striped_rows=_bool_attr('striped-rows', False),
         show_pagination=_bool_attr('show-pagination', True),
-        rows_per_page=_int_attr('rows-per-page', 5),
+        rows_per_page=_int_attr(attrs, 'rows-per-page', 5),
         title=title_value,
         primary_color=primary_color,
         columns=columns_list,
@@ -748,7 +768,7 @@ def parse_metric_card(view_comp: Dict[str, Any], class_model, domain_model) -> M
     metric_title = attrs.get('metric-title', 'Metric Title')
     format_value = attrs.get('format', 'number')
     value_color = attrs.get('value-color', '#2c3e50')
-    value_size = int(attrs.get('value-size', 32))
+    value_size = _int_attr(attrs, 'value-size', 32)
     show_trend = parse_bool(attrs.get('show-trend'), True)
     positive_color = attrs.get('positive-color', '#27ae60')
     negative_color = attrs.get('negative-color', '#e74c3c')
@@ -863,18 +883,9 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
 
     # --- static map properties ---
     title = attrs.get("map-title", "Location Map")
-    try:
-        center_latitude = float(attrs.get("map-latitude", 0.0))
-    except (TypeError, ValueError):
-        center_latitude = 0.0
-    try:
-        center_longitude = float(attrs.get("map-longitude", 0.0))
-    except (TypeError, ValueError):
-        center_longitude = 0.0
-    try:
-        zoom = int(attrs.get("map-zoom", 10))
-    except (TypeError, ValueError):
-        zoom = 10
+    center_latitude = _float_attr(attrs, "map-latitude", 0.0)
+    center_longitude = _float_attr(attrs, "map-longitude", 0.0)
+    zoom = _int_attr(attrs, "map-zoom", 10)
 
     # --- layers (emitted as a JSON string by the layer-manager trait) ---
     layers: List[MapLayer] = []

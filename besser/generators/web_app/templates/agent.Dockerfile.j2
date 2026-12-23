@@ -35,5 +35,5 @@ RUN python -c "import yaml; p = 'config.yaml'; c = yaml.safe_load(open(p)) or {}
 EXPOSE 8765 5000
 
 # Run the agent
-CMD ["python", "{{ agent_model.name }}.py"]
+CMD ["python", {{ (agent_model.name ~ ".py") | tojson }}]
 

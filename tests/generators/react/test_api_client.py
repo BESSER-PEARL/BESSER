@@ -15,7 +15,7 @@ import pytest
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, BooleanType, Class, DomainModel, Enumeration, EnumerationLiteral, Method,
+    BinaryAssociation, BooleanType, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, Method,
     MethodImplementationType, Multiplicity, Parameter, Property, StringType,
 )
 from besser.generators.backend.api_contract import build_api_contract
@@ -225,6 +225,33 @@ export async function demo(): Promise<string> {
   return `${health.status} ${systems.length} ${page.total} ${created.id} ${record.label} ${detailed.length}`;
 }
 """, model=_colliding_model())
+    assert code == 0, output
+
+
+def _key_model(key):
+    record = Class("Slot", attributes={Property("key", key, is_id=True), Property("label", StringType)})
+    return DomainModel(name="Keys", types={record} | ({key} if isinstance(key, Enumeration) else set()))
+
+
+COLOR_KEY = Enumeration("Color", {EnumerationLiteral("RED"), EnumerationLiteral("BLUE")})
+
+
+def test_an_enumeration_key_is_imported_from_the_types(tmp_path):
+    """The key was typed ``number`` as the backend took any key it did not know for an ``int``."""
+    client = _read(_generate(tmp_path, _key_model(COLOR_KEY)) / "api" / "generated" / "client.ts")
+    assert "(slot_id: T.Color)" in client
+    assert "ids: T.Color[]" in client
+
+
+@pytest.mark.parametrize("key, value", [(COLOR_KEY, '"RED"'), (BooleanType, "true"), (DateType, '"2026-01-01"')])
+def test_a_key_of_any_type_type_checks(typecheck, key, value):
+    code, output = typecheck("""import { slotApi } from "./client";
+export async function demo(): Promise<string> {
+  const slot = await slotApi.get(%s);
+  await slotApi.bulkDelete([slot.key]);
+  return slot.label;
+}
+""" % value, model=_key_model(key))
     assert code == 0, output
 
 

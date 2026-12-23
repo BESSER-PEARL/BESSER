@@ -9,6 +9,8 @@ its own labels and submit text and shows the outcome.
 import json
 import re
 
+import pytest
+
 from besser.BUML.metamodel.gui import Form, InputField
 
 CLASSES = {
@@ -241,3 +243,23 @@ def test_an_unbound_form_keeps_the_classes_of_its_submit_button(build_app):
     app = build_app(CLASSES, {"Contact": [form]})
 
     assert '<button type="submit" className="btn btn-primary">{"Send"}</button>' in app.page("Contact")
+
+
+@pytest.mark.parametrize("input_type, component", [
+    ("Toggle", "ToggleInput"), ("Slider", "SliderInput"), ("Rating", "RatingInput"), ("Tags", "TagsInput"),
+    ("OTP", "OTPInput"), ("DateRange", "DateRangeInput"), ("MultiSelect", "MultiSelectInput"),
+])
+def test_a_special_input_inside_a_form_is_imported(build_app, input_type, component):
+    """The page used <SliderInput> without importing it when the slider was inside a form: ``vite build``
+    passed and the page was blank in the browser ("SliderInput is not defined")."""
+    form = _editor_form()
+    form["components"].append({
+        "type": f"gui-input-{input_type.lower()}",
+        "attributes": {"class": "gui-input-field", "data-gui-type": input_type, "data-field-name": "extra",
+                       "data-label": "Extra"},
+    })
+    page = build_app(CLASSES, {"Register": [form]}).page("Register")
+
+    assert f"<{component} " in page
+    imported = re.search(r'import \{ (.*) \} from "\.\./components/InputComponents";', page)
+    assert imported and component in imported.group(1).split(", ")

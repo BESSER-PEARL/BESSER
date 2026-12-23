@@ -43,6 +43,11 @@ from .buml_to_json import (
     component_buml_to_json,
     deployment_object_to_json,
     deployment_buml_to_json,
+    PROJECT_CONSTRUCTOR,
+    SINGLE_DIAGRAM_TYPES,
+    detect_diagram_type,
+    model_constructors,
+    single_diagram_to_json,
     parse_trace_code,
     trace_buml_to_json,
 )
@@ -86,6 +91,11 @@ __all__ = [
     "component_buml_to_json",
     "deployment_object_to_json",
     "deployment_buml_to_json",
+    "PROJECT_CONSTRUCTOR",
+    "SINGLE_DIAGRAM_TYPES",
+    "detect_diagram_type",
+    "model_constructors",
+    "single_diagram_to_json",
     "parse_trace_code",
     "trace_buml_to_json",
 ]

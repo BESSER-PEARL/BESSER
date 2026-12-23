@@ -92,6 +92,7 @@ _DIST_TO_IMPORT_ROOT = {
     "pillow": "PIL",
     "pyyaml": "yaml",
     "beautifulsoup4": "bs4",
+    "besser-agentic-framework": "baf",
     "opencv-python": "cv2",
     "scikit-learn": "sklearn",
     "python-dateutil": "dateutil",
@@ -122,6 +123,10 @@ _DIST_NAME_PREFIXES = ("python_", "py_", "django_")
 # A quoted requirement-looking token, for manifests read as text: setup.py,
 # setup.cfg, and a TOML file that does not parse.
 _LOOSE_REQUIREMENT_RE = _re.compile(r"[\"']([A-Za-z0-9._-]{2,})[><=!~\s\"']")
+
+
+# The arguments of a ``pip install`` in a Dockerfile, up to the end of that command.
+_PIP_INSTALL_RE = _re.compile(r"\bpip3?\s+install\s+([^&|;\n]+)")
 
 
 def _requirement_name(line: str) -> str | None:
@@ -215,11 +220,32 @@ def _declared_dependency_roots(output_dir: str) -> set[str]:
             except OSError:
                 continue
             for dist in _manifest_dependency_names(low, text):
-                dist = canonicalize_name(dist)
-                roots.add(_DIST_TO_IMPORT_ROOT.get(dist, dist.replace("-", "_")))
+                roots.add(_import_root(dist))
     return roots
 
 
+def _import_root(dist: str) -> str:
+    dist = canonicalize_name(dist)
+    return _DIST_TO_IMPORT_ROOT.get(dist, dist.replace("-", "_"))
+
+
+def _image_dependency_roots(output_dir: str) -> dict[str, set[str]]:
+    """Per folder with a Dockerfile, the import roots its ``pip install`` lines provide. Only the code
+    of that folder runs in the image: a generated agent's installs ``baf``, the backend's does not."""
+    images: dict[str, set[str]] = {}
+    for root, dirs, files in walk_plain(output_dir):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", _SNAPSHOT_DIR, "__pycache__", ".git")]
+        if "Dockerfile" not in files:
+            continue
+        try:
+            with open(os.path.join(root, "Dockerfile"), "r", encoding="utf-8", errors="replace") as fh:
+                text = _re.sub(r"\\\r?\n", " ", fh.read())
+        except OSError:
+            continue
+        images[os.path.normpath(root)] = {
+            _import_root(name) for arguments in _PIP_INSTALL_RE.findall(text)
+            for word in arguments.split() for name in _requirement_names(word.strip("\"'"))}
+    return images
 
 
 def _is_declared(root: str, declared: set[str], whole_name: bool = False) -> bool:
@@ -443,6 +469,7 @@ def _unresolvable_local_imports(output_dir: str) -> list[str]:
             directory = parent
 
     declared = _declared_dependency_roots(output_dir)
+    images = _image_dependency_roots(output_dir)
     # A module or package the app itself ships somewhere is local: a declared
     # ``auth-lib`` does not provide the app's own ``auth``.
     shipped = {name for names in provided.values() for name in names}
@@ -458,9 +485,11 @@ def _unresolvable_local_imports(output_dir: str) -> list[str]:
         # Everything importable from this file: its own folder plus every
         # ancestor folder up to the app root (the service's cwd).
         reachable: set[str] = set()
+        installed = set(declared)
         probe = os.path.dirname(path)
         while True:
             reachable |= provided.get(probe, set())
+            installed |= images.get(os.path.normpath(probe), set())
             if os.path.normpath(probe) == os.path.normpath(output_dir):
                 break
             parent = os.path.dirname(probe)
@@ -478,7 +507,7 @@ def _unresolvable_local_imports(output_dir: str) -> list[str]:
             if (root_name in _EXTERNAL_IMPORT_ROOTS
                     or root_name in _STDLIB_ROOTS
                     or root_name in reachable
-                    or _is_declared(root_name, declared, whole_name=root_name in shipped)):
+                    or _is_declared(root_name, installed, whole_name=root_name in shipped)):
                 continue
             if any(os.path.basename(d) == root_name and os.path.dirname(d) ==
                    os.path.dirname(path) for d in package_dirs):

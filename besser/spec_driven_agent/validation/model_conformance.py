@@ -253,6 +253,56 @@ def _parse(path: str, workspace: str) -> _Module | None:
         return None  # the syntax check reports it
 
 
+def _declaration(field: _Field) -> dict:
+    """What a field declares, whatever way it is written: its type, optionality, default and call arguments."""
+    column, inner = field.column_call(), field.mapped_annotation()
+    inner, optional = _unwrap_optional(field.annotation if inner is None else inner)
+    type_arg = field.column_type_arg()
+    declared = {
+        "optional": not field.is_not_null if column is not None else optional,
+        "type": _ANNOTATION_TYPES.get(_bare(_name(inner)) or "") or (inner is not None and ast.unparse(inner)),
+        "column": _column_type(type_arg) if type_arg is not None else None,
+    }
+    if isinstance(field.value, ast.Call):
+        declared.update({k.arg: ast.unparse(k.value) for k in field.value.keywords if k.arg != "nullable"})
+    elif field.value is not None:
+        declared["default"] = ast.unparse(field.value)
+    return declared
+
+
+def follows_change(old: str, new: str, current: str) -> bool | None:
+    """Whether the classes of ``current`` have the fields as the change from ``old`` to ``new`` left them.
+
+    The three are one generated Python file: two outputs of the generator, and the app's. A field that
+    is only a relationship may have another name in the app. None when the change touches no field."""
+    def fields(module: _Module) -> dict:
+        return {(cls, name): field for group in (module.fields, module.outside_fields)
+                for cls, members in group.items() for name, field in members.items()}
+
+    try:
+        before, after, now = (fields(_Module(ast.parse(text))) for text in (old, new, current))
+    except SyntaxError:
+        return None
+    changed = False
+    for key in before.keys() | after.keys():
+        was, wanted = (_declaration(side[key]) if key in side else None for side in (before, after))
+        if was == wanted:
+            continue
+        changed = True
+        if wanted is None:
+            if key in now:
+                return False
+        elif key not in now:
+            if was is not None or not after[key].is_relationship:
+                return False
+        elif was is not None:
+            has = _declaration(now[key])
+            if any(has.get(part) != wanted.get(part) for part in was.keys() | wanted.keys()
+                   if was.get(part) != wanted.get(part)):
+                return False
+    return True if changed else None
+
+
 def _files(workspace: str, name: str) -> list[str]:
     found = []
     for root, dirs, files in walk_plain(workspace):
@@ -452,15 +502,23 @@ def _links(module: _Module, cls: str) -> set[str]:
 def _model_ends(domain_model) -> dict[str, set[str]]:
     """The association ends each class of ``domain_model`` may carry in the generated ORM code: those it
     and its parents reach, an association class's own (its association's ends), and the generator's
-    ``<association class>s`` collection on each class an association class links."""
+    ``<association class>s`` collection on each class an association class links. An end Python cannot
+    name as the model does counts under both names (``from`` and ``from_``)."""
     from besser.BUML.metamodel.structural import AssociationClass
+    from besser.generators.python_names import link_rows_names, python_safe_model
 
+    safe_model, model_names = python_safe_model(domain_model)
+    if model_names:
+        renamed = _model_ends(safe_model)
+        given = {name: {model_names.get(end, end) for end in class_ends} for name, class_ends in renamed.items()}
+        return {name: class_ends | given[name] for name, class_ends in renamed.items()}
+    link_rows = link_rows_names(domain_model)
     ends = {cls.name: {end.name for end in cls.all_association_ends()} for cls in domain_model.get_classes()}
     for cls in domain_model.get_classes():
         if isinstance(cls, AssociationClass):
             ends[cls.name] |= {end.name for end in cls.association.ends}
             for end in cls.association.ends:
-                ends.setdefault(end.type.name, set()).add(f"{cls.name.lower()}s")
+                ends.setdefault(end.type.name, set()).add(link_rows[cls.name])
     return ends
 
 
@@ -567,6 +625,8 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
     element: ``classes``, ``attributes`` (``Class.attribute``, of a class the code has) and
     ``associations`` (by name, between classes the code has, when no end of it is reachable in the
     code from the class at its other end as a relationship or foreign key), each sorted. ``None`` as for :func:`model_drift`."""
+    from besser.generators.python_names import python_safe_model
+
     modules = [module for module in map(lambda path: _parse(path, workspace), _files(workspace, _ORM_FILE))
                if module is not None]
     if not modules:
@@ -577,8 +637,10 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
 
     def links(cls: str, end: str) -> bool:
         """A relationship or foreign key for ``end``: a plain column of that name is a value, not the link."""
-        return any(end in _links(module, c) for module in modules for c in module.lineage(cls))
+        return any({end, in_python.get(end)} & _links(module, c) for module in modules for c in module.lineage(cls))
 
+    # The name of a member Python cannot name as the model does (from: from_).
+    in_python = {name: python_name for python_name, name in python_safe_model(domain_model)[1].items()}
     in_code = {cls for module in modules for cls in module.fields}
     missing = {"classes": set(), "attributes": set(), "associations": set()}
     for cls in domain_model.get_classes():

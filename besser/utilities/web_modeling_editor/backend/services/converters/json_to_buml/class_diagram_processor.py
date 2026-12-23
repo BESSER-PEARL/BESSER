@@ -30,6 +30,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     absolute_bounds, node_data,
 )
 from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
@@ -898,10 +899,12 @@ def _process_association_classes(
             attributes=attributes,
             association=association,
             timestamp=class_obj.timestamp if class_obj.has_explicit_timestamp else None,
+            metadata=class_obj.metadata,
             id=class_obj.id,
+            methods=methods,
+            is_abstract=class_obj.is_abstract,
         )
-        if methods:
-            association_class.methods = methods
+        class_id_to_class[class_id] = association_class
 
         domain_model.types.discard(class_obj)
         domain_model.types.add(association_class)
@@ -923,9 +926,11 @@ def _process_association_classes(
             if generalization.specific is class_obj:
                 generalization.specific = association_class
         for some_type in domain_model.types:
-            for prop in getattr(some_type, "attributes", None) or ():
-                if prop.type is class_obj:
-                    prop.type = association_class
+            some_methods = getattr(some_type, "methods", None) or ()
+            for typed in (*(getattr(some_type, "attributes", None) or ()), *some_methods,
+                          *(param for method in some_methods for param in method.parameters)):
+                if typed.type is class_obj:
+                    typed.type = association_class
 
 
 def _ocl_box_to_full_text(
@@ -957,7 +962,7 @@ def _ocl_box_to_full_text(
         if on_rejection is not None:
             on_rejection(code, reason)
 
-    if raw.lstrip().lower().startswith("context"):
+    if blank_comments(raw).lstrip().lower().startswith("context"):
         return raw
 
     legacy_kind = ocl_row.get("kind")
@@ -1278,6 +1283,8 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
         association_class_candidates, association_by_id,
         nodes, domain_model, class_id_to_class, all_warnings,
     )
+    # The comments below go on the promoted classes, not on the ones they replace.
+    type_lookup = _build_type_lookup(domain_model)
 
     _process_constraints(
         nodes, edges, domain_model, all_warnings,

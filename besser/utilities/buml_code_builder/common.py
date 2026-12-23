@@ -1,9 +1,12 @@
 """
 Common utilities for BUML code builders
 """
+import ast
 import hashlib
 import keyword
+import numbers
 import re
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from besser.utilities.identifiers import sanitize_identifier
@@ -40,6 +43,25 @@ def _escape_python_string(value: str) -> str:
             .replace('\n', '\\n')
             .replace('\r', '\\r')
             .translate(_LITERAL_ESCAPES))
+
+
+def literal_expr(value: Any, what: str = "value") -> str:
+    """Python literal of ``value``, a number of another type as the plain number; ``ValueError`` if it has none."""
+    # A numpy scalar: ``item()`` is its Python value (numpy's bool is not registered as a number).
+    plain = value.item() if getattr(value, "shape", None) == () else value
+    if isinstance(plain, Decimal):
+        expression = str(plain)
+    elif isinstance(plain, numbers.Integral) and not isinstance(plain, bool):
+        expression = repr(int(plain))
+    elif isinstance(plain, numbers.Real) and not isinstance(plain, bool):
+        expression = repr(float(plain))
+    else:
+        expression = repr(plain)
+    try:
+        ast.literal_eval(expression)
+    except (ValueError, SyntaxError):
+        raise ValueError(f"The {what} {value!r} ({type(value).__name__}) cannot be written to B-UML code.") from None
+    return expression
 
 
 def _comment_safe(name: str) -> str:
@@ -203,6 +225,21 @@ def safe_var_name(name: str, lowercase: bool = True) -> str:
     )
 
 
+def sole_function_name(source: Optional[str]) -> Optional[str]:
+    """Name of the function when ``source`` is exactly one plain ``def``, else ``None``.
+
+    Only such code can be written at module level and passed as ``callable=``; an
+    expression or free text has to be written as a string.
+    """
+    try:
+        body = ast.parse(source or "").body
+    except (SyntaxError, ValueError):
+        return None
+    if len(body) == 1 and isinstance(body[0], ast.FunctionDef) and not body[0].decorator_list:
+        return body[0].name
+    return None
+
+
 def identifier_part(name: str) -> str:
     """Return ``name`` when it is a valid identifier, else a sanitised one.
 
@@ -310,13 +347,18 @@ class NameDispenser:
             candidate = prefix if base == prefix else stem
         else:
             stem = candidate = base
-        suffix = 1
-        while candidate in self._used:
-            candidate = f"{stem}_{suffix}"
-            suffix += 1
-        self._used.add(candidate)
-        self._for_obj[obj] = candidate
+        self._for_obj[obj] = candidate = self.unique(candidate, stem)
         return candidate
+
+    def unique(self, name: str, stem: Optional[str] = None) -> str:
+        """Return ``name``, or ``stem`` (``name`` by default) with a numeric suffix when it is taken."""
+        stem = stem or name
+        suffix = 1
+        while name in self._used:
+            name = f"{stem}_{suffix}"
+            suffix += 1
+        self._used.add(name)
+        return name
 
 
 def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:

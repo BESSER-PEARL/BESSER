@@ -110,7 +110,7 @@ def test_supabase_references_only_existing_id_columns(tmp_path):
     SupabaseGenerator(_library_model(), output_dir=str(tmp_path)).generate()
     sql = next(tmp_path.glob("*.sql")).read_text(encoding="utf-8")
     tables = dict(re.findall(r'CREATE TABLE IF NOT EXISTS public\."(\w+)" \((.*?)\n\);', sql, re.S))
-    referenced = set(re.findall(r'REFERENCES public\."(\w+)"\(id\)', sql))
+    referenced = set(re.findall(r'REFERENCES public\."(\w+)"\("id"\)', sql))
     assert referenced
     for table in referenced:
         assert '"id" UUID PRIMARY KEY' in tables[table], table

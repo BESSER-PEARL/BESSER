@@ -180,6 +180,22 @@ def test_annotated_dependencies_are_not_demands():
     assert _messages(content) == []
 
 
+def test_an_aliased_path_parameter_is_not_a_demand():
+    """The backend reads the id of a class named outside ASCII through an alias (``étudiant_id``
+    from ``{etudiant_id}``), and that id was reported as a value the caller must send."""
+    content = (
+        _HEADER
+        + "from typing import Annotated\n"
+        '@router.post("/loan/{loan_id}/methods/renew/", response_model=None)\n'
+        'def renew(prêt_id: Annotated[int, Path(alias="loan_id")]%s):\n'
+        "    return {\"success\": True}\n"
+    )
+    assert _messages(content % "") == []
+    # An alias of anything else is still the caller's to send.
+    [message] = _messages(content % ', days: Annotated[int, Query(alias="extra_days")]')
+    assert "`days`" in message and "prêt_id" not in message
+
+
 def test_an_annotated_query_parameter_without_default_is_a_demand():
     content = (
         _HEADER

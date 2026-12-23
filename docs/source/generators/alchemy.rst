@@ -28,6 +28,14 @@ external-id key or unique through an OCL invariant (below) becomes ``String(255)
 these long types; foreign keys that reference it get the same type. To index or constrain another
 ``str`` column as unique, give it ``String(255)`` first.
 
+The primary key of a table is the ``is_id`` attribute of its class, else an attribute named ``id``, else a
+surrogate integer ``id``. An abstract class without parents or associations has no table: its columns are
+copied into the table of each direct subclass, and it is read as the union of these tables, which therefore
+share one primary key. That is the identifier of the abstract class when it has one, else the surrogate
+``id``. An ``is_id`` attribute of such a subclass is then a ``unique=True`` column beside that key; the
+routes of the :doc:`backend` and the foreign keys to the subclass use it, unless the abstract class has an
+identifier too.
+
 The external ids (``is_external_id``) a class declares together form its key; an external id that is
 also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique
 together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` (capped at 30 characters) in the
@@ -36,6 +44,9 @@ external ids are the parent's key, enforced on the parent's table, or on each ch
 abstract parent that has none. An external id named like a to-one association end of the class is its
 foreign-key column in the key; when there is no such column, the key gets no constraint rather than a
 stricter one over its other members.
+
+A foreign-key column gets an index (``index=True``) unless it is unique or comes first in the primary key,
+which index it already. ``create_all`` adds no index to a table that exists: create it there yourself.
 
 An attribute that must be unique on its own, besides the key, is written as an OCL invariant of this
 exact form, and becomes a ``unique=True`` column whatever ``ocl_check_constraints`` says:

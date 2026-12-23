@@ -14,6 +14,7 @@ import asyncio
 import ipaddress
 
 from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
@@ -182,4 +183,5 @@ async def feedback_endpoint(feedback: FeedbackSubmission):
     Raises:
         HTTPException: If feedback processing fails
     """
-    return submit_feedback(feedback)
+    # The mail server may take up to its 30 s timeout: off the event loop.
+    return await run_in_threadpool(submit_feedback, feedback)

@@ -5,6 +5,7 @@ import json
 import logging
 
 import httpx
+import pytest
 from pydantic import SecretStr
 from fastapi.testclient import TestClient
 
@@ -130,3 +131,24 @@ def test_the_oauth_callback_hands_the_session_over_in_the_url_fragment(monkeypat
     base, _, fragment = location.partition("#")
     assert "github_session" not in base and fragment.startswith("github_session=")
     assert fragment.endswith("&username=octocat")
+
+
+@pytest.mark.parametrize("query, error", [
+    ("error=access_denied&error_description=The+user+has+denied&state=state-1", "access_denied"),
+    ("error=%22%3E%3Cscript%3E&state=state-1", "access_denied"),
+    ("error=access_denied&state=unknown", "invalid_state"),
+    ("error=access_denied", "invalid_state"),
+])
+def test_cancelling_the_github_sign_in_returns_to_the_editor(monkeypatch, tmp_path, query, error):
+    """Cancel on GitHub's permission page comes back without a code; the user was left on a
+    raw 422 JSON page of the backend."""
+    states = SessionStore(store_path=str(tmp_path / "states.enc"), ttl=600)
+    states.set("state-1", {"client_ip": "test"})
+    monkeypatch.setattr(app.state.github_sessions, "oauth_states", states)
+
+    response = TestClient(app).get(f"/besser_api/github/auth/callback?{query}", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"].endswith(f"?error={error}")
+    if error == "access_denied":
+        assert states.get("state-1") is None  # used up, like a completed sign-in's

@@ -6,7 +6,8 @@ real merge results. Only the endpoints BESSER calls exist, with the status codes
 GitHub documents for them (422 for a non-fast-forward ref update, 409 for a merge
 conflict, 204 for a merge with nothing to merge, ``Link`` headers for paging,
 409 from the git data API on a repository with no commit, which only the
-contents API can give its first one).
+contents API can give its first one, a redirect to ``/repositories/{id}`` for the
+old name of a renamed or moved one).
 
 ``use_fake_github(monkeypatch, fake)`` routes the GitHub requests of every
 ``httpx.AsyncClient`` that does not bring its own transport to the fake, so the
@@ -60,6 +61,8 @@ class FakeGitHub:
         self.token = token
         self.root = root or tempfile.mkdtemp(prefix="besser_fake_github_")
         self.repos: dict[str, FakeRepo] = {}
+        # Old ``owner/name`` of a renamed or moved repository -> its current one.
+        self.renamed: dict[str, str] = {}
         self.revoked: list[str] = []
         self.gists: dict[str, dict] = {}
         # Called as ``(repo, branch)`` before a ref update is checked: a test can
@@ -165,6 +168,13 @@ class FakeGitHub:
             self.commit_files(repo, files, "Initial commit")
         return repo
 
+    def rename_repo(self, repo: FakeRepo, name: str, owner: Optional[str] = None) -> None:
+        """Rename or transfer ``repo``: its old name redirects from now on."""
+        old = repo.full_name.lower()
+        repo.owner, repo.name = owner or repo.owner, name
+        self.repos[repo.full_name.lower()] = self.repos.pop(old)
+        self.renamed[old] = repo.full_name
+
     def commit_files(self, repo: FakeRepo, files: dict, message: str, branch: Optional[str] = None,
                      author: Optional[str] = None) -> str:
         """Commit ``files`` (path -> str/bytes, or ``(content, mode)``, None deletes) as a person would."""
@@ -233,9 +243,13 @@ class FakeGitHub:
             "parents": [{"sha": p} for p in parents.split()],
         }
 
+    def repo_id(self, repo: FakeRepo) -> int:
+        """Stable across a rename, like GitHub's (the bare repository's folder keeps its first name)."""
+        return abs(hash(repo.path)) % 10**8
+
     def repo_json(self, repo: FakeRepo) -> dict:
         return {
-            "id": abs(hash(repo.full_name)) % 10**8, "name": repo.name, "full_name": repo.full_name,
+            "id": self.repo_id(repo), "name": repo.name, "full_name": repo.full_name,
             "owner": {"login": repo.owner}, "description": None,
             "html_url": f"https://github.com/{repo.full_name}", "private": repo.private,
             "updated_at": "2026-10-29T10:00:00Z", "default_branch": repo.default_branch,
@@ -255,6 +269,26 @@ class FakeGitHub:
             if request.headers.get("authorization") != f"Bearer {fake.token}" \
                     and not request.url.path.startswith(("/applications/", "/login/oauth/")):
                 return JSONResponse({"message": "Bad credentials"}, status_code=401)
+            return await call_next(request)
+
+        @app.middleware("http")
+        async def moved(request: Request, call_next):
+            """GitHub's redirect for an old name: 301 for a GET, 307 otherwise, to the repository's id URL."""
+            path = request.scope["path"]
+            by_id = re.match(r"/repositories/(\d+)", path)
+            if by_id:
+                full_name = next((r.full_name for r in fake.repos.values()
+                                  if str(fake.repo_id(r)) == by_id.group(1)), "none/none")
+                request.scope["path"] = f"/repos/{full_name}" + path[by_id.end():]
+                return await call_next(request)
+            old = re.match(r"/repos/([^/]+/[^/]+)", path)
+            if old and old.group(1).lower() in fake.renamed:
+                repo = fake.repos[fake.renamed[old.group(1).lower()].lower()]
+                rest = request.scope["raw_path"].decode().removeprefix(old.group(0))
+                query = f"?{request.url.query}" if request.url.query else ""
+                url = f"{API}/repositories/{fake.repo_id(repo)}{rest}{query}"
+                return JSONResponse({"message": "Moved Permanently", "url": url}, headers={"Location": url},
+                                    status_code=301 if request.method == "GET" else 307)
             return await call_next(request)
 
         def find(owner: str, name: str) -> FakeRepo:

@@ -390,6 +390,15 @@ class PrimitiveDataType(DataType):
             raise ValueError("Invalid primitive data type")
         super(PrimitiveDataType, PrimitiveDataType).name.fset(self, name)
 
+    # A primitive type is its name: the one of a converted diagram or of a copied model is ``IntegerType`` too.
+    def __eq__(self, other):
+        if not isinstance(other, PrimitiveDataType):
+            return NotImplemented
+        return self.name == other.name
+
+    def __hash__(self):
+        return hash(self.name)
+
     def __repr__(self):
         return f"PrimitiveDataType({self.name}, {self.timestamp}, {self.metadata})"
 
@@ -843,8 +852,10 @@ class Property(TypedElement):
 
         Raises:
             ValueError: if the property has a value range the new type cannot hold
-                (a type other than int or float, or int with a fractional bound), or a
-                max_length and the new type is not str.
+                (a type other than int or float, or int with a fractional bound), has a
+                max_length and the new type is not str, or is an association end
+                and the new class already has an end of the same name.
+            TypeError: if the property is an association end and the type is not a Class.
         """
         min_value, max_value = (
             None if bound is None else _check_range_bound(self.name, type, bound)
@@ -852,8 +863,26 @@ class Property(TypedElement):
         )
         if self.__max_length is not None:
             _check_max_length(self.name, type, self.__max_length)
-        TypedElement.type.fset(self, type)
+        # ``owner`` does not exist yet when __init__ sets the type.
+        association = getattr(self, "_Property__owner", None)
+        if isinstance(association, Association) and type is not self.type:
+            self._move_end(association, type)
+        else:
+            TypedElement.type.fset(self, type)
         self.__min_value, self.__max_value = min_value, max_value
+
+    def _move_end(self, association: "Association", type: "Class") -> None:
+        """Make this end of ``association`` refer to another class, and both classes agree with it."""
+        _validation.require_instance(type, Class)
+        previous = self.type
+        previous._delete_association(association)
+        TypedElement.type.fset(self, type)
+        try:
+            association.ends = association.ends  # checks the end names and registers with every class
+        except Exception:
+            TypedElement.type.fset(self, previous)
+            previous._add_association(association)
+            raise
 
     @property
     def min_value(self) -> int | float | None:
@@ -2012,6 +2041,8 @@ class AssociationClass(Class):
         timestamp (datetime): Object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the association class (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
+        methods (set[Method]): The set of methods of the association class (None as default).
+        is_abstract (bool): Indicates whether the association class is abstract (False as default).
 
     Attributes:
         name (str): Inherited from Class, represents the name of the association class.
@@ -2023,9 +2054,10 @@ class AssociationClass(Class):
     """
 
     def __init__(self, name: str, attributes: set[Property], association: Association, timestamp: datetime = None,
-                 metadata: Metadata = None, is_derived: bool = False, uncertainty: float = 0.0, id: str = None):
-        super().__init__(name, attributes, timestamp=timestamp, metadata=metadata, is_derived=is_derived,
-                         uncertainty=uncertainty, id=id)
+                 metadata: Metadata = None, is_derived: bool = False, uncertainty: float = 0.0, id: str = None,
+                 methods: set[Method] = None, is_abstract: bool = False):
+        super().__init__(name, attributes, methods, is_abstract, timestamp=timestamp, metadata=metadata,
+                         is_derived=is_derived, uncertainty=uncertainty, id=id)
         self.association: Association = association
 
     @property
@@ -2499,6 +2531,20 @@ class DomainModel(Model):
         return any(cls.is_placeholder for cls in self.get_classes()) or any(
             literal.is_placeholder for enum in self.get_enumerations() for literal in enum.literals)
 
+    def __deepcopy__(self, memo: dict) -> "DomainModel":
+        """Copy the model without following its links from class to class.
+
+        The default copy recurses through every association, which overflows the stack at about 100 classes.
+        Here the copies of the linked elements exist, empty, before the content of any of them is copied.
+        """
+        linked = [e for e in (self, *self.get_classes(), *self.associations, *self.generalizations)
+                  if id(e) not in memo]
+        for element in linked:
+            memo[id(element)] = element.__class__.__new__(element.__class__)
+        for element in linked:
+            memo[id(element)].__dict__.update(_copy.deepcopy(element.__dict__, memo))
+        return memo[id(self)]
+
     def without_placeholders(self, copies: dict = None) -> "DomainModel":
         """The model as validation and generators see it: without the classes and enumeration literals named
         ``PLACEHOLDER_NAME`` (``"..."``), the editor's mark for elements hidden from the diagram.
@@ -2555,6 +2601,13 @@ class DomainModel(Model):
         """
         associations = _validation.checked_set(associations, Association)
         _validation.require_unique_names((item.name for item in associations), "The model cannot have associations")
+        # The classes know their associations: tell them which ones left the model and which are in it.
+        for association in getattr(self, "_DomainModel__associations", set()) - associations:
+            for end in association.ends:
+                end.type._delete_association(association)
+        for association in associations:
+            for end in association.ends:
+                end.type._add_association(association)
         self.__associations = associations
         self._update_elements()
 
@@ -2591,7 +2644,14 @@ class DomainModel(Model):
         Raises:
             TypeError: if any element in generalizations is not a Generalization instance.
         """
-        self.__generalizations = _validation.checked_set(generalizations, Generalization)
+        generalizations = _validation.checked_set(generalizations, Generalization)
+        for generalization in getattr(self, "_DomainModel__generalizations", set()) - generalizations:
+            generalization.general._delete_generalization(generalization)
+            generalization.specific._delete_generalization(generalization)
+        for generalization in generalizations:
+            generalization.general._add_generalization(generalization)
+            generalization.specific._add_generalization(generalization)
+        self.__generalizations = generalizations
         self._update_elements()
 
     def add_generalization(self, generalization: Generalization):
@@ -2761,14 +2821,16 @@ class DomainModel(Model):
         self._validate_generalizations(errors)
         self._validate_associations(errors)
         self._validate_multiplicities(errors)
+        self._validate_unique_names(errors)
         self._validate_constraints(errors)
         self._validate_circular_inheritance(errors)
         self._validate_attribute_shadowing(errors, hierarchy)
-        self._validate_member_name_collisions(errors, hierarchy)
+        self._validate_member_name_collisions(errors, warnings, hierarchy)
         self._validate_unique_end_names(errors, hierarchy)
         self._validate_identifier_names(errors)
         self._validate_attribute_types(errors)
         self._validate_enumeration_defaults(errors)
+        self._validate_inherited_attribute_clashes(warnings, hierarchy)
         self._validate_mandatory_cycles(warnings)
         self._validate_duplicate_associations(warnings)
         self._validate_attribute_end_collisions(warnings, hierarchy)
@@ -2825,27 +2887,56 @@ class DomainModel(Model):
 
     def _validate_multiplicities(self, errors: list[str]):
         """Validate that multiplicities on association ends and attributes are well-formed."""
-        for association in self.__associations:
-            for end in association.ends:
-                mult = end.multiplicity
-                if mult.min < 0:
-                    errors.append(ValidationIssue(
-                        f"Association '{association.name}', end '{end.name}': "
-                        f"min multiplicity ({mult.min}) cannot be negative.",
-                        association,
-                    ))
-                if mult.max <= 0:
-                    errors.append(ValidationIssue(
-                        f"Association '{association.name}', end '{end.name}': "
-                        f"max multiplicity ({mult.max}) must be greater than 0.",
-                        association,
-                    ))
-                if mult.min > mult.max:
-                    errors.append(ValidationIssue(
-                        f"Association '{association.name}', end '{end.name}': "
-                        f"min multiplicity ({mult.min}) cannot exceed max ({mult.max}).",
-                        association,
-                    ))
+        features = [(f"Association '{association.name}', end '{end.name}'", end, association)
+                    for association in self.__associations for end in association.ends]
+        features += [(f"Class '{cls.name}', attribute '{attr.name}'", attr, cls)
+                     for cls in self.get_classes() for attr in cls.attributes]
+        for label, feature, owner in features:
+            mult = feature.multiplicity
+            elements = (owner,) if isinstance(owner, Association) else (feature, owner)
+            if mult.min < 0:
+                errors.append(ValidationIssue(
+                    f"{label}: min multiplicity ({mult.min}) cannot be negative.", *elements,
+                ))
+            if mult.max <= 0:
+                errors.append(ValidationIssue(
+                    f"{label}: max multiplicity ({mult.max}) must be greater than 0.", *elements,
+                ))
+            if mult.min > mult.max:
+                errors.append(ValidationIssue(
+                    f"{label}: min multiplicity ({mult.min}) cannot exceed max ({mult.max}).", *elements,
+                ))
+
+    def _validate_unique_names(self, errors: list[str]):
+        """Validate the rules on names and identifiers that construction enforces.
+
+        Construction refuses a duplicate, but renaming an element or setting ``is_id`` afterwards does not.
+        """
+        classes = sorted(self.get_classes(), key=lambda c: c.name)
+        enumerations = sorted(self.get_enumerations(), key=lambda e: e.name)
+        model = f"Domain model '{self.name}'"
+        groups = [
+            (model, "type", self.types, ()),
+            (model, "association", self.associations, ()),
+            (model, "constraint", self.constraints, ()),
+            *((f"Class '{cls.name}'", "attribute", cls.attributes, (cls,)) for cls in classes),
+            *((f"Class '{cls.name}'", "method", cls.methods, (cls,)) for cls in classes),
+            *((f"Enumeration '{enum.name}'", "literal", enum.literals, (enum,)) for enum in enumerations),
+        ]
+        for scope, kind, elements, owner in groups:
+            by_name: dict[str, list[NamedElement]] = {}
+            for element in elements:
+                by_name.setdefault(element.name, []).append(element)
+            for name, same in sorted(by_name.items()):
+                if len(same) > 1:
+                    errors.append(ValidationIssue(f"{scope} has more than one {kind} named '{name}'.", *same, *owner))
+        for cls in classes:
+            identifiers = sorted((attr for attr in cls.attributes if attr.is_id), key=lambda a: a.name)
+            if len(identifiers) > 1:
+                listed = ", ".join(f"'{attr.name}'" for attr in identifiers)
+                errors.append(ValidationIssue(
+                    f"Class '{cls.name}' has more than one attribute marked as 'id': {listed}.", *identifiers, cls,
+                ))
 
     def _mandatory_dependencies(self) -> dict[str, set[str]]:
         """``{class: classes it needs to exist before it can be created}``.
@@ -3142,16 +3233,20 @@ class DomainModel(Model):
     def _validate_python_keyword_names(self, warnings: list[str]):
         """Warn about a name that is a Python keyword (``from``, ``class``, ``None``).
 
-        Legal for the Java or TypeScript generators, so a warning, but the
-        Python-based generators (SQLAlchemy, FastAPI backend, Django, Pydantic,
-        Python classes) emit it verbatim and the generated module does not parse.
+        Legal for the Java or TypeScript generators, so a warning. No Python
+        generator can define a class or enumeration of that name. Any other name
+        only stops the Django and Python class generators: the FastAPI backend,
+        SQLAlchemy and Pydantic generators work around it (``python_names.py``).
         """
         for label, name, elements in self._code_names():
             if keyword.iskeyword(name):
+                generators = ("The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
+                              if isinstance(elements[0], (Class, Enumeration))
+                              else "The Django and Python class generators")
                 warnings.append(ValidationIssue(
-                    f"Python keyword name: {label} is the Python keyword '{name}'. The Python generators "
-                    f"(SQLAlchemy, FastAPI backend, Django, Pydantic) emit it verbatim, so the generated "
-                    f"code will not parse. Rename it, e.g. '{name}_' or a more specific name.",
+                    f"Python keyword name: {label} is the Python keyword '{name}'. {generators} "
+                    f"cannot use it: the generated code would not parse. Rename it, e.g. '{name}_' or a more "
+                    f"specific name.",
                     *elements,
                 ))
 
@@ -3166,7 +3261,7 @@ class DomainModel(Model):
         for cls in self.get_classes():
             groups.setdefault(cls.name.lower(), []).append(cls)
         for classes in sorted(groups.values(), key=lambda group: sorted(c.name for c in group)):
-            if len(classes) < 2:
+            if len({item.name for item in classes}) < 2:
                 continue
             classes = sorted(classes, key=lambda c: c.name)
             listed = ", ".join(f"'{c.name}'" for c in classes)
@@ -3189,7 +3284,7 @@ class DomainModel(Model):
             for attr in cls.attributes:
                 groups.setdefault(attr.name.lower(), []).append(attr)
             for attrs in sorted(groups.values(), key=lambda group: sorted(a.name for a in group)):
-                if len(attrs) < 2:
+                if len({item.name for item in attrs}) < 2:
                     continue
                 attrs = sorted(attrs, key=lambda a: a.name)
                 listed = ", ".join(f"'{a.name}'" for a in attrs)
@@ -3206,8 +3301,8 @@ class DomainModel(Model):
         The SQLAlchemy generator (and with it the FastAPI backend and web app)
         stores a many-to-many association without an association class in a
         join table named after the association, in lower case, alongside one
-        table per class (also lower case). Two tables with one name stop the
-        application at startup ("Table 'enrollment' is already defined").
+        table per class (also lower case). The generator gives the join table
+        another name, which the modeler may not expect in the database.
         """
         class_tables: dict[str, list[tuple[str, Class]]] = {}
         for cls in self.get_classes():
@@ -3224,7 +3319,7 @@ class DomainModel(Model):
             warnings.append(ValidationIssue(
                 f"Join table name clash: {' and '.join(label for label, _ in owners)} map to the same table "
                 f"'{table}' (a many-to-many association gets a join table named after it, in lower case). The "
-                f"application fails at startup because the table is defined twice. Rename the association.",
+                f"generated join table is called '{table}_' instead. Rename the association to choose its name.",
                 *(element for _, element in reversed(owners)),
             ))
 
@@ -3233,9 +3328,8 @@ class DomainModel(Model):
 
         A to-one end ``author`` is stored as a foreign-key column ``author_id``
         (SQLAlchemy, FastAPI backend, Django). An attribute with that name is
-        the relational key modeled by hand: the generated FastAPI router passes
-        ``author_id=`` twice and does not compile, and Django reports a field
-        clash (models.E006).
+        the relational key modeled by hand: the FastAPI backend leaves it out, and
+        Django reports a field clash (models.E006).
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             attr_names = {attr.name.lower(): attr.name for attr in cls.attributes}
@@ -3249,8 +3343,8 @@ class DomainModel(Model):
                 warnings.append(ValidationIssue(
                     f"Foreign key column clash: attribute '{attr.name}' of class "
                     f"'{cls.name}' has the name of the foreign key generated for association end "
-                    f"'{end.name}' ('{column}'). The generated backend and Django define it twice and "
-                    f"fail to load. Delete the attribute; the association already stores the reference.",
+                    f"'{end.name}' ('{column}'). Django defines it twice and fails to load, and the generated "
+                    f"backend leaves the attribute out. Delete it; the association already stores the reference.",
                     attr, cls, end.owner,
                 ))
 
@@ -3286,16 +3380,15 @@ class DomainModel(Model):
     def _validate_empty_enumerations(self, warnings: list[str]):
         """Warn about an enumeration without literals.
 
-        No attribute of that type can hold a value, and the SQLAlchemy,
-        Pydantic (with them the FastAPI backend) and Django generators emit an
-        empty ``class Status(Enum):`` body, which does not parse, even when no
-        attribute uses the enumeration.
+        No attribute of that type can hold a value, and the Django generator
+        emits an empty ``class Status(TextChoices):`` body, which does not parse,
+        even when no attribute uses the enumeration.
         """
         for enum in sorted(self.get_enumerations(), key=lambda e: e.name):
             if not enum.literals:
                 warnings.append(ValidationIssue(
                     f"Empty enumeration: '{enum.name}' has no literals, so no attribute of that type can hold "
-                    f"a value, and the SQLAlchemy, Pydantic and Django generators emit an empty class body that does "
+                    f"a value, and the Django generator emits an empty class body that does "
                     f"not parse. Add its literals, or delete it.",
                     enum,
                 ))
@@ -3495,26 +3588,84 @@ class DomainModel(Model):
                         attr, cls,
                     ))
 
-    def _validate_member_name_collisions(self, errors: list[str], hierarchy: _ValidationHierarchy):
-        """Validate that a method does not share its name with a feature of the class.
+    def _validate_inherited_attribute_clashes(self, warnings: list[str], hierarchy: _ValidationHierarchy):
+        """Warn when the parents of a class bring it two attributes of the same name.
+
+        Reported on the class that joins the parents only. An attribute reached along two paths (a diamond)
+        is one attribute. Not an error: Pydantic, JSON Schema and RDF generate correctly from it, and the
+        knowledge graph conversion builds it for two restrictions on one data property.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            lineages = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
+            if len(lineages) < 2:
+                continue
+            declared: dict[str, list[Class]] = {}
+            for ancestor in set().union(*lineages):
+                for attr in ancestor.attributes:
+                    declared.setdefault(attr.name, []).append(ancestor)
+            for name, owners in sorted(declared.items()):
+                if len(owners) > 1 and not any(lineage.issuperset(owners) for lineage in lineages):
+                    listed = " and ".join(f"'{owner}'" for owner in sorted(owner.name for owner in owners))
+                    warnings.append(ValidationIssue(
+                        f"Inherited attributes share a name: class '{cls.name}' inherits more than one attribute "
+                        f"named '{name}', from {listed}. The generated Python, Java, SQLAlchemy and Django code "
+                        f"does not work with both. If they mean the same, move the attribute to a common parent "
+                        f"class; otherwise rename one of them.",
+                        cls,
+                    ))
+
+    def _validate_member_name_collisions(self, errors: list[str], warnings: list[str],
+                                         hierarchy: _ValidationHierarchy):
+        """Validate that a method does not share its name with an attribute or association end of the class.
 
         Generated code reaches both through the same name, so one of them wins
         and the other becomes unreachable: a body reading ``self.check_out -
         self.check_in`` subtracts two methods instead of two dates.
+
+        Inherited members count too. A clash is reported on the class where the
+        two meet, not again on its subclasses. An inherited method or an inherited
+        association end gives a warning: only the outputs that carry methods lose a member.
         """
-        for cls in self.get_classes():
-            if not cls.methods:
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            inherited = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
+            lineage = sorted({cls}.union(*inherited), key=lambda c: (c is not cls, c.name))
+            if not any(owner.methods for owner in lineage):
                 continue
-            feature_names = {attr.name for attr in cls.all_attributes(ancestors=hierarchy.ancestors(cls))}
-            feature_names |= {end.name for end in cls.association_ends()}
-            for method in cls.methods:
-                if method.name in feature_names:
-                    errors.append(ValidationIssue(
-                        f"Class '{cls.name}' defines method '{method.name}' with the name "
-                        f"of one of its attributes or association ends. A generated object "
-                        f"can only carry one of them under that name.",
-                        method, cls,
-                    ))
+            # Inherited ends last: only the first clash of a name is reported, and an error goes first.
+            members = [(attr, owner) for owner in lineage for attr in owner.attributes]
+            members += [(end, owner) for owner in lineage for end in owner.association_ends()]
+            features: dict[str, list[tuple[Property, Class]]] = {}
+            for feature, owner in members:
+                features.setdefault(feature.name, []).append((feature, owner))
+            reported = set()
+            for method_class in lineage:
+                for method in sorted(method_class.methods, key=lambda m: m.name):
+                    name = method.name
+                    for feature, feature_class in features.get(name, ()):
+                        if name in reported or any({method_class, feature_class} <= line for line in inherited):
+                            continue
+                        reported.add(name)
+                        if method_class is cls:
+                            clash = f"defines method '{name}' with the name of one of its attributes or association ends"
+                            if feature_class is cls or feature in feature_class.attributes:
+                                errors.append(ValidationIssue(
+                                    f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
+                                    f"under that name.",
+                                    method, cls,
+                                ))
+                                continue
+                        elif feature_class is cls:
+                            clash = (f"has an attribute or association end '{name}' with the name of a method "
+                                     f"it inherits from '{method_class.name}'")
+                        else:
+                            clash = (f"inherits a method '{name}' from '{method_class.name}' and an attribute or "
+                                     f"association end of that name from '{feature_class.name}'")
+                        warnings.append(ValidationIssue(
+                            f"Inherited member name clash: class '{cls.name}' {clash}. Objects of the generated "
+                            f"Python, SQLAlchemy, Django and backend classes can only carry one of them under that "
+                            f"name. Rename one of them.",
+                            method if method_class is cls else feature, cls,
+                        ))
 
     def _validate_unique_end_names(self, errors: list[str], hierarchy: _ValidationHierarchy):
         """Validate that no class reaches two association ends with the same name.

@@ -399,6 +399,7 @@ legacy lowercase data). Map v3 element `type`:
 type ObjectNodeData = {
   name: string;                              // e.g. "myInstance: Customer"
   classId?: string;                          // link to ClassDiagram class
+  className?: string;                        // its name, used when classId is not in the class diagram
   attributes: ObjectAttribute[];
   methods: ObjectAttribute[];
   fillColor?: string; strokeColor?: string; textColor?: string;

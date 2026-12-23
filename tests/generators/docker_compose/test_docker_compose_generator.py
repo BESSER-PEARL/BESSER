@@ -121,6 +121,16 @@ def test_multiplicity_max_gt_1_emits_replicas(tmp_path):
     assert svc["deploy"]["replicas"] == 3
 
 
+@pytest.mark.parametrize("low, replicas", [(0, None), (1, None), (2, 2)])
+def test_an_unlimited_maximum_starts_the_minimum(tmp_path, low, replicas):
+    """``[*]`` was written as ``replicas: 9999``, the internal value for "unlimited"."""
+    node = Node("Cluster", kind=NodeKind.EXECUTION_ENVIRONMENT)
+    art = Artifact("api", locality=Locality.LOCAL)
+    dr = DeploymentRelation(art, node, multiplicity=Multiplicity(low, "*"))
+    parsed = _parse(_generate(DeploymentModel("m", nodes={node}, artifacts={art}, relationships={dr}), tmp_path))
+    assert parsed["services"]["api"].get("deploy", {}).get("replicas") == replicas
+
+
 def test_multiplicity_1_1_no_deploy_block(tmp_path):
     node = Node("Host", kind=NodeKind.DEVICE)
     art = Artifact("app", locality=Locality.LOCAL)
@@ -228,6 +238,19 @@ def test_deployment_dependency_emits_depends_on(tmp_path):
     svc = parsed["services"]["gateway"]
     assert "depends_on" in svc
     assert "advisor" in svc["depends_on"]
+
+
+@pytest.mark.parametrize("stereotype", ["llm", "db", "rag", "tool", "skill"])
+def test_depends_on_names_services_only(tmp_path, stereotype):
+    """A capability is not a service, but ``depends_on`` still named it: Compose refused the file with
+    'service "api" depends on undefined service "cache"'."""
+    api, worker = Artifact("api", locality=Locality.LOCAL), Artifact("worker", locality=Locality.LOCAL)
+    cache = Artifact("cache", locality=Locality.EXTERNAL, stereotypes=[stereotype])
+    model = DeploymentModel("m", artifacts={api, worker, cache}, relationships={
+        DeploymentDependency(api, cache), DeploymentDependency(api, worker)})
+    services = _parse(_generate(model, tmp_path))["services"]
+    assert set(services) == {"api", "worker"}
+    assert services["api"]["depends_on"] == ["worker"]
 
 
 # ---------------------------------------------------------------------------

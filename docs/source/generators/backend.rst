@@ -27,11 +27,13 @@ To generate the complete backend for a B-UML model, follow the steps below. The 
     backend = BackendGenerator(model=library_model, http_methods=['GET', 'POST', 'PUT', 'DELETE'], nested_creations = True, docker_image = True)
     backend.generate()
 
-You can customize the code generation patterns by selecting specific HTTP methods such as ``GET``, ``POST``, ``PUT``, and ``DELETE``.
+You can customize the code generation patterns by selecting specific HTTP methods: ``GET``, ``POST``, ``PUT``, and ``DELETE``, in upper or lower case.
+Another value (the backend has no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when none is left.
 This selection allows for targeted code generation tailored to only the necessary components of the API.
 If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
 Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
-the linking of existing entities via identifiers and the nested creation of new entities. If set to False, the API only permits linking existing 
+the linking of existing entities via identifiers and, for many-to-many ends and within the known limits listed below, the nested
+creation of new entities. If set to False, the API only permits linking existing 
 entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the 
 ``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
 
@@ -65,6 +67,15 @@ This method will generate a modular project (rather than one large file) so each
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
 
+Install the dependencies in the application's own environment, then start it from the output folder:
+
+.. code-block:: console
+
+    cd output_backend
+    pip install -r requirements.txt
+    python main_api.py
+
+It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
@@ -75,6 +86,61 @@ enumeration and attribute and each OCL constraint's validator in ``pydantic_clas
 ``routers/<class>.py`` is recorded as generated as a whole from its class.
 Recording them does not change the generated files. The web editor turns them into a :doc:`trace
 <../buml_language/model_types/traceability>` of the run.
+
+Names in the generated code
+---------------------------
+
+Every valid model gives a backend that starts, or a ``ValueError`` that says what to change, raised before any
+file is written.
+
+The routes, the JSON and the database use the names of the model. Where Python, FastAPI, Pydantic or SQLAlchemy
+cannot use a name, only the generated Python code differs, mostly by a trailing underscore:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 33 33
+
+   * - In the model
+     - In the generated code
+     - For a client
+   * - Class ``Return``
+     - ``routers/return_.py``
+     - ``/return/``
+   * - Attribute ``from``, ``self`` or ``model_config``
+     - ``mail.from_``, ``mail.self_``, ``mail.model_config_``
+     - ``{"from": ...}``, column ``from``
+   * - Class ``Depends``
+     - ``Depends``; FastAPI's is imported as ``Depends_``
+     - ``/depends/``
+   * - Literal ``None``
+     - ``Kind["None"]``
+     - ``"None"``
+   * - Many-to-many association ``Global``
+     - join table variable ``global_``
+     - table ``global``
+   * - Class ``Étudiant``
+     - ``Étudiant``; the path parameter is ``{etudiant_id}``, as FastAPI reads only ASCII ones
+     - ``/étudiant/1/``
+
+The database differs from the model in three cases:
+
+- a join table named like a class or another join table gets the underscore (``enrollment_``);
+- an attribute such as ``ID``, which differs only in case from the generated key ``id``, is the column ``ID_``;
+- an attribute that repeats a foreign key (``owner_id`` beside an association end ``owner``) is left out, with
+  a warning in the log.
+
+The generator refuses:
+
+- classes whose names differ only in case, and such attributes of one class;
+- a class or enumeration named like a Python keyword (``class``; ``Class`` is fine), like a primitive type the
+  model uses, or like one of the few names the generated modules cannot give up, such as ``Base``, ``app`` or
+  ``router``;
+- a class named like the request schema of another one (``BookCreate`` beside ``Book``);
+- a literal that Python enumerations reserve, such as ``mro`` or ``__init__``;
+- a class that specializes two classes with a table, since a table extends only one other;
+- an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
+
+.. _backend-api-tests:
 
 Generated API tests
 -------------------
@@ -102,11 +168,7 @@ the tests of the API it generates, regenerated with the model like every other f
 
 A class no valid payload can be derived for gets a skipped test whose reason says why, never a failing one:
 an abstract class (its subclasses' tests create it), an association class, a cycle of required association
-ends (``Node -> Node`` when every node needs a parent), a constraint no generated value satisfies. A valid
-model whose generated app does not run is skipped too, the reason naming the generator's limitation: a
-many-to-many self association, a to-one association between a class and its parent or child, or a class with two
-parent tables or two abstract bases (no mapper can be configured, so every test), and a one-to-one self
-association (creating that class or a subclass). The
+ends (``Node -> Node`` when every node needs a parent), a constraint no generated value satisfies. The
 tests need ``pytest``, ``fastapi`` and ``httpx``; run them with ``python -m pytest`` from the backend folder or
 any folder above it. ``web_app`` takes the same option for the backend it writes in ``backend/``.
 
@@ -429,6 +491,10 @@ How the model shapes these endpoints:
   every answer keep the model's name, which ``PasswordFreeJSONResponse``
   restores in each answer. A model method or a route of your own that reads
   the record uses the mapped name.
+* A primary key (``is_id=True``) can have any plain type or be an enumeration: the
+  routes, schemas and foreign keys take its type (``GET /slot/2026-01-01/``). A
+  duration in a path is a number of seconds, as in a record, or ISO 8601
+  (``/slot/90/``, ``/slot/PT90S/``).
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
   ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before
@@ -448,9 +514,10 @@ Known limits:
   deleted (``409``) until the cycle is broken. In a one-to-many from a class to
   itself that is not a composition, deleting a record whose to-one end points
   at the record itself answers ``500``; clear that end with an update first.
-* With ``nested_creations=True``, a many-to-many end that carries a new object
-  instead of an id answers ``500``; create the related record first and send
-  its id.
+* With ``nested_creations=True``, only ``POST /x/`` creates the new objects of a
+  many-to-many end, with their attributes and not their own relations. ``PUT`` takes
+  ids there and answers ``500`` for an object: create the related record first
+  and send its id.
 
 .. versionchanged:: 8.0.0
    The request bodies of ``POST`` and ``PUT`` (the Pydantic ``<Class>Create``
@@ -546,9 +613,10 @@ For many-to-many relationships, additional endpoints are generated:
      - Remove a relationship
 
 When an association class carries the association, the ``POST`` body holds the link's attributes
-(``{"savedAt": "2026-12-09T10:00:00"}``). Each is parsed as the same field of
-``<AssocClass>LinkCreate``, as the create and update routes parse links: a date or time arrives as ISO
-text, and a value that does not parse is refused with ``422`` naming the attribute.
+(``{"savedAt": "2026-12-09T10:00:00"}``). It is read as ``<AssocClass>LinkCreate``, as the create and
+update routes read links: a date or time arrives as ISO text, an attribute left out takes its default, and
+a value that does not parse, or that breaks a rule or value range of the association class, is refused
+with ``422`` naming the attribute.
 
 
 Model Rules Across Associations

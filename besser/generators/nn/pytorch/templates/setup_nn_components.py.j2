@@ -40,7 +40,8 @@ from datetime import datetime {%- set ti.torch_imported = True %}{% endif %}
 {% elif perm.imported == False and "Permute" in module_details[0] %}from besser.generators.nn.utils_nn import Permute {% set perm.imported = True %} 
 {% elif perm.imported == False and module_name.endswith("nn") %}{%- for subnn_key, subnn_value in module_details.items() %}{% if perm.imported == False and "Permute" in subnn_value[0] %}from besser.generators.nn.utils_nn import Permute{%- set perm.imported = True -%} {%- endif %}{%- endfor %}
 {%- endif %}{%- endfor %}
-{% if model.train_data.input_format == "csv" %}import pandas as pd {%- endif %}
+{% if modules_details | uses_same_padding %}from besser.generators.nn.utils_nn import SamePadding
+{% endif %}{% if model.train_data.input_format == "csv" %}import pandas as pd {%- endif %}
 from torch import nn
 import torch.nn.functional as F
 
@@ -107,7 +108,7 @@ class Lambda(nn.Module):
         {% trace element_of(modules_details, module_name), "sub_nn" %}self.{{ module_name[:-3] }} = nn.Sequential(
             {%- for subnn_key, subnn_value in module_details.items() %}
                 {%- if subnn_key not in ["in_out_variable", "subnn_input", "subnn_output"] %}
-                    {%- if "op" in subnn_key %}
+                    {%- if subnn_key.endswith("_op") %}
             {% trace element_of(module_details, subnn_key), "tensorop" %}{{ subnn_value[0] }},{% endtrace %}
                     {%- else %}
             {% trace element_of(module_details, subnn_key), "layer" %}{{ subnn_value[0].split('=', 1)[1].strip() }},{% endtrace %}
@@ -249,11 +250,21 @@ class Lambda(nn.Module):
     {%- endif %}
 {% endmacro -%}
 
-{%- macro get_loss_function(configuration) %}
+{#- The raw score 0 is the probability 0.5. -#}
+{%- macro binary_threshold(configuration, output_activation) -%}
+    {{ 0 if configuration.loss_function == "binary_crossentropy" and output_activation not in ("sigmoid", "softmax") else 0.5 }}
+{%- endmacro -%}
+
+
+{%- macro get_loss_function(configuration, output_activation) %}
     {%- if configuration.loss_function == "crossentropy" -%}
+        {%- if output_activation == "softmax" -%}
+        lambda outputs, labels: F.nll_loss(torch.log(outputs.clamp_min(1e-7)), labels)
+        {%- else -%}
         nn.CrossEntropyLoss()
+        {%- endif -%}
     {%- elif configuration.loss_function == "binary_crossentropy" -%}
-        nn.BCELoss()
+        {{- "nn.BCELoss()" if output_activation in ("sigmoid", "softmax") else "nn.BCEWithLogitsLoss()" }}
     {%- else -%}
         nn.MSELoss()
     {%- endif -%}
@@ -292,7 +303,7 @@ IMAGE_SIZE = {{ IMAGE_SIZE }}
 {%- set _ = transformations.append("transforms.ToTensor()") %}
 
         {%- if train_data.image.normalize %}
-scale, mean, std = compute_mean_std("{{ train_data.path_data }}", 
+scale, mean, std = compute_mean_std({{ train_data.path_data | str_literal }}, 
                                     num_samples=100, target_size=IMAGE_SIZE)
 {%- set _ = transformations.append("transforms.Normalize(mean, std)")%}
         {%- endif %}
@@ -305,11 +316,11 @@ transform = transforms.Compose([
 # Directory structure: root/class1/img1.jpg, root/class1/img2.jpg,
 # root/class2/img1.jpg, ...
 train_dataset = datasets.ImageFolder(
-    root="{{ train_data.path_data }}", transform=transform)
+    root={{ train_data.path_data | str_literal }}, transform=transform)
 
 # Load the testing dataset that is in a similar directory structure
 test_dataset = datasets.ImageFolder(
-    root="{{ test_data.path_data }}", transform=transform)
+    root={{ test_data.path_data | str_literal }}, transform=transform)
 
     {%- else -%}
     def load_dataset(csv_file):
@@ -317,7 +328,7 @@ test_dataset = datasets.ImageFolder(
     data = pd.read_csv(csv_file)
     # Extract features and targets
     features = data.iloc[:, :-1].values.astype("float32")
-    targets = data.iloc[:, -1].values.astype("float32")
+    targets = data.iloc[:, -1].values.astype("{{ 'int64' if train_data.task_type in ('binary', 'multi_class') else 'float32' }}")
     # Convert to PyTorch tensors
     features_tensor = torch.tensor(features)
     targets_tensor = torch.tensor(targets)
@@ -326,8 +337,8 @@ test_dataset = datasets.ImageFolder(
     return dataset
 
 # Loading data
-train_dataset = load_dataset("{{ train_data.path_data }}")
-test_dataset = load_dataset("{{ test_data.path_data }}")
+train_dataset = load_dataset({{ train_data.path_data | str_literal }})
+test_dataset = load_dataset({{ test_data.path_data | str_literal }})
     {%- endif %}
 
 # Create data loaders
@@ -365,7 +376,7 @@ for epoch in range(epochs):
         if labels.dim() == 1:  # one target per row; several targets keep their shape
             labels = labels.unsqueeze(1)
         {% elif prediction_task == "binary" %}
-        outputs = outputs.squeeze()
+        outputs = outputs.reshape(-1)
         labels = labels.float()
         {%- endif %}
         loss = criterion(outputs, labels)
@@ -387,7 +398,7 @@ print('Training finished')
 {%- endmacro -%}
 
 
-{% macro evaluate_model_body(model, prediction_task) -%}
+{% macro evaluate_model_body(model, prediction_task, output_activation) -%}
 print('##### Evaluating the model')
 model.eval()  # dropout off, batch norm on its running statistics
 # Disable gradient calculation during inference
@@ -403,9 +414,9 @@ with torch.no_grad():
         # Forward pass
         outputs = model(inputs)
         {% if prediction_task == "binary" -%}
-        predicted = (outputs.numpy() > 0.5).astype(int)
+        outputs = outputs.reshape(-1)
+        predicted = (outputs.numpy() > {{ binary_threshold(model.configuration, output_activation) }}).astype(int)
         labels = labels.float()
-        outputs = outputs.squeeze()
         {%- elif prediction_task == "multi_class" -%}
         _, predicted = torch.max(outputs.data, 1)
         {%- else -%}
@@ -424,6 +435,11 @@ metrics = {{ model.configuration.metrics }}
 {%- if prediction_task != "regression" %}
 report = classification_report(true_labels, predicted_labels, output_dict=True)
 for metric in metrics:
+{%- if "accuracy" in model.configuration.metrics %}
+    if metric == "accuracy":  # one value for the whole report, not one per class
+        print(f"Accuracy: {report['accuracy']}")
+        continue
+{%- endif %}
     {%- if prediction_task == "binary" %}
     print(f"{metric.capitalize()}: {report['1'][metric]}")
     {%- elif prediction_task == "multi_class" %}

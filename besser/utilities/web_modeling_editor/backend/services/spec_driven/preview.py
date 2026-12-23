@@ -25,6 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
     AssembledModels,
 )
@@ -318,6 +319,8 @@ def _build_notes(
     instructions: str,
 ) -> list[str]:
     notes: list[str] = []
+    if assembled.types_not_read:
+        notes.append(run_record.not_read_message(assembled.types_not_read))
     if target_generator is None and assembled.domain_model is None:
         notes.append(
             "No domain model — the LLM will infer entity structure from "

@@ -55,4 +55,4 @@ websockets >= 15.0
 # (setup.cfg), as only besser.BUML.notations.kg_to_buml.consistency uses it.
 pyshacl>=0.25.0
 
-httpx >= 0.27.0, < 0.28.0
+httpx >= 0.27.0, < 0.30

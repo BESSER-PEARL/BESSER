@@ -84,26 +84,31 @@ without one it stays ``TEXT``.
 
 **For the user-root class:**
 
-- ``id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE`` (no
-  ``gen_random_uuid()`` default -- the id comes from ``auth.users``). If the
-  modeler forgot to mark any attribute with ``is_id``, this column is injected
-  automatically so the auth integration doesn't silently break.
+- Its ``is_id`` attribute, under its own name, as ``UUID PRIMARY KEY REFERENCES
+  auth.users(id) ON DELETE CASCADE`` (no ``gen_random_uuid()`` default -- the id
+  comes from ``auth.users``). If the modeler forgot to mark any attribute with
+  ``is_id``, an ``id`` column is injected automatically so the auth integration
+  doesn't silently break.
 - A ``handle_new_user()`` trigger function with ``SECURITY DEFINER`` and
   ``SET search_path = ''`` (defense in depth against search-path injection).
-  The insert uses ``ON CONFLICT (id) DO NOTHING`` so re-runs and admin
+  The insert uses ``ON CONFLICT (<key>) DO NOTHING`` so re-runs and admin
   pre-seeding don't break signup.
+- Every other column, foreign keys included, is nullable, also for a required
+  attribute: the trigger creates the row with only its key, and the app fills
+  in the profile after the sign-up.
 - RLS enabled with all four policies (``SELECT`` / ``INSERT`` / ``UPDATE`` /
   ``DELETE``), each ``TO authenticated`` and keyed on
-  ``(SELECT auth.uid()) = id``.
+  ``(SELECT auth.uid()) = <key>``.
 
 **For every other class:**
 
-- ``id UUID PRIMARY KEY DEFAULT gen_random_uuid()`` for any attribute with
-  ``is_id=True``. If the modeler marked no attribute with ``is_id``, an
-  attribute named ``id`` becomes this key; without one, this column is injected
-  automatically so the foreign keys that reference ``(id)`` still resolve.
-- A denormalized ``user_id UUID NOT NULL REFERENCES public.<user_root>(id) ON
-  DELETE CASCADE`` column *if* the class is reachable from the user-root via
+- ``UUID PRIMARY KEY DEFAULT gen_random_uuid()`` for the attribute with
+  ``is_id=True``, under its own name (``isbn``, ``authorId``). If the modeler
+  marked no attribute with ``is_id``, an attribute named ``id`` becomes this key;
+  without one, an ``id`` column is injected automatically. Foreign keys
+  reference the key by its name.
+- A denormalized ``user_id UUID NOT NULL REFERENCES public.<user_root>(<key>)
+  ON DELETE CASCADE`` column *if* the class is reachable from the user-root via
   associations.
 - An index on ``user_id``.
 - RLS enabled with all four policies, each ``TO authenticated`` and keyed on
@@ -165,14 +170,14 @@ the following (abbreviated for brevity):
     -- auth.users. See Known limitations #3.
     CREATE TABLE IF NOT EXISTS public."user" (
         "id" UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-        "display_name" TEXT NOT NULL
+        "display_name" TEXT  -- nullable: the trigger inserts only the key
     );
 
     -- per-user table, with denormalized user_id and its index
     CREATE TABLE IF NOT EXISTS public."intakeschedule" (
         "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         "time" TIMESTAMPTZ NOT NULL,
-        "user_id" UUID NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE
+        "user_id" UUID NOT NULL REFERENCES public."user"("id") ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS "idx_intakeschedule_user_id"
         ON public."intakeschedule"("user_id");
@@ -182,8 +187,8 @@ the following (abbreviated for brevity):
     RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
     AS $$
     BEGIN
-        INSERT INTO public."user" (id) VALUES (NEW.id)
-        ON CONFLICT (id) DO NOTHING;
+        INSERT INTO public."user" ("id") VALUES (NEW.id)
+        ON CONFLICT ("id") DO NOTHING;
         RETURN NEW;
     END;
     $$;

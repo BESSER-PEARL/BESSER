@@ -40,8 +40,8 @@ def test_library_model_emits_tables_and_mn_junction(library_book_author_model, t
 
     # Author <-->> Book is M:N -> junction with composite PK and both FK columns.
     assert 'CREATE TABLE IF NOT EXISTS public."book_author"' in sql
-    assert 'REFERENCES public."book"(id) ON DELETE CASCADE' in sql
-    assert 'REFERENCES public."author"(id) ON DELETE CASCADE' in sql
+    assert 'REFERENCES public."book"("id") ON DELETE CASCADE' in sql
+    assert 'REFERENCES public."author"("id") ON DELETE CASCADE' in sql
     assert "PRIMARY KEY (" in sql
 
     # No user-root in the fixture, so no auth integration and no RLS.
@@ -90,7 +90,7 @@ def test_user_root_mirrors_auth_users(user_rooted_model, tmp_path):
     assert "CREATE OR REPLACE FUNCTION public.handle_new_user" in sql
     assert "SECURITY DEFINER" in sql
     assert "SET search_path = ''" in sql
-    assert "ON CONFLICT (id) DO NOTHING" in sql
+    assert 'ON CONFLICT ("id") DO NOTHING' in sql
     assert "AFTER INSERT ON auth.users" in sql
 
 
@@ -103,7 +103,7 @@ def test_per_user_table_gets_denormalized_user_id_and_rls(user_rooted_model, tmp
     sql = _read_generated_sql(str(out))
 
     assert 'CREATE TABLE IF NOT EXISTS public."note"' in sql
-    assert '"user_id" UUID NOT NULL REFERENCES public."user"(id) ON DELETE CASCADE' in sql
+    assert '"user_id" UUID NOT NULL REFERENCES public."user"("id") ON DELETE CASCADE' in sql
     assert 'CREATE INDEX IF NOT EXISTS "idx_note_user_id" ON public."note"("user_id")' in sql
 
     # RLS policies follow Supabase best practices.

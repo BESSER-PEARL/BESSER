@@ -9,8 +9,9 @@ two models without any LLM call (#659):
   model the user sent, before a modify run's model-sync added classes to it.
 * ``describe_model_change`` lists the changes for the modify run: classes
   (added, removed, renamed, abstract, parents), attributes (added, removed,
-  renamed, type, optional/required, value range, max length), enumeration literals and association
-  ends. Methods and OCL constraints are not compared.
+  renamed, type, optional/required, value range, max length, default, read-only), enumeration
+  literals and association ends (multiplicity, composite, navigable). Methods, ``is_id`` and
+  OCL constraints are not compared.
 * ``compare_models`` gives a verdict (small / large / unrelated) so the UI can
   ask "update the existing app / start fresh" before a run.
 
@@ -77,9 +78,19 @@ def _range_bounds(value_range) -> tuple:
     return bounds
 
 
+def _default_text(attr) -> str | None:
+    """An attribute's default as JSON text (an enumeration literal by its name), None without one."""
+    default = attr.default_value
+    return None if default is None else str(getattr(default, "name", default))
+
+
 def model_summary(domain_model) -> dict:
-    """Classes (abstract, parents, attribute types, optional/required, value ranges),
-    enumerations and associations of ``domain_model``, as stored in the recipe."""
+    """Classes (abstract, parents, attribute types, optional/required, value ranges, defaults, read-only),
+    enumerations and associations of ``domain_model``, as stored in the recipe.
+
+    ``default``, ``read_only`` and ``end_flags`` are always written: a recipe without them is an older
+    one, and nothing is known about them there.
+    """
     from besser.BUML.metamodel.structural.structural import UNLIMITED_MAX_MULTIPLICITY
 
     classes = {}
@@ -87,7 +98,8 @@ def model_summary(domain_model) -> dict:
         attributes = {}
         for attr in sorted(cls.attributes, key=lambda a: a.name):
             entry = {"type": getattr(attr.type, "name", str(attr.type)),
-                     "optional": bool(attr.is_optional)}
+                     "optional": bool(attr.is_optional),
+                     "default": _default_text(attr), "read_only": bool(attr.is_read_only)}
             if getattr(attr, "is_derived", False):
                 entry["derived"] = True
             value_range = _value_range(attr)
@@ -108,13 +120,14 @@ def model_summary(domain_model) -> dict:
     associations = {}
     for assoc in sorted(domain_model.associations, key=lambda a: a.name):
         ends = list(assoc.ends)
-        rendered = []
+        rendered, flags = [], {}
         for end in ends:
             # An end is typed by the class it points AT; it belongs to the other end's class.
             owner = next((o for o in ends if o is not end), end).type.name
             upper = "*" if end.multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else end.multiplicity.max
             rendered.append(f"{owner}.{end.name}[{end.multiplicity.min}..{upper}]")
-        associations[assoc.name] = _with_id(assoc, {"ends": " - ".join(sorted(rendered))})
+            flags[f"{owner}.{end.name}"] = {"composite": bool(end.is_composite), "navigable": bool(end.is_navigable)}
+        associations[assoc.name] = _with_id(assoc, {"ends": " - ".join(sorted(rendered)), "end_flags": flags})
     return {"classes": classes, "enumerations": enumerations, "associations": associations}
 
 
@@ -225,6 +238,23 @@ def _attribute_changes(old_cls: str, before: dict, new_cls: str, after: dict,
         if b.get("max_length") != a.get("max_length"):
             lines.append(
                 f"{new_cls}.{new} max length {b.get('max_length') or 'none'} -> {a.get('max_length') or 'none'}")
+        if "default" in b and "default" in a and b["default"] != a["default"]:
+            was, now = ("none" if entry["default"] is None else repr(entry["default"]) for entry in (b, a))
+            lines.append(f"{new_cls}.{new} default {was} -> {now}")
+        if "read_only" in b and "read_only" in a and b["read_only"] != a["read_only"]:
+            lines.append(f"{new_cls}.{new} is {'now' if a['read_only'] else 'no longer'} read-only")
+    return lines
+
+
+def _end_flag_changes(association: str, before: dict, after: dict, new_name_of: dict) -> list[str]:
+    """The composite and navigable changes of the ends both models have; a renamed end shows in ``ends``."""
+    lines = []
+    for end, was in sorted((before.get("end_flags") or {}).items()):
+        owner, _, name = end.partition(".")
+        end = f"{new_name_of.get(owner, owner)}.{name}"
+        now = (after.get("end_flags") or {}).get(end)
+        lines.extend(f"association {association}: {end} is {'now' if now[flag] else 'no longer'} {flag}"
+                     for flag in was if now is not None and flag in now and now[flag] != was[flag])
     return lines
 
 
@@ -247,7 +277,7 @@ def describe_model_change(old: dict, new: dict) -> list[str]:
     """One line per change between two ``model_summary`` dicts.
 
     Association ends read ``Owner.end[min..max]``, the owner being the class
-    the end belongs to. Sections the old summary lacks are not compared.
+    the end belongs to. What the old summary lacks (an older recipe) is not compared.
     """
     lines = []
     old_c, new_c = old.get("classes") or {}, new.get("classes") or {}
@@ -288,6 +318,7 @@ def describe_model_change(old: dict, new: dict) -> list[str]:
                 lines.append(f"association {o} renamed to {n}")
             if old_a[o].get("ends") != new_a[n].get("ends"):
                 lines.append(f"association {n}: {old_a[o].get('ends')} -> {new_a[n].get('ends')}")
+            lines.extend(_end_flag_changes(n, old_a[o], new_a[n], new_name_of))
     return lines
 
 

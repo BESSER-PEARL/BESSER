@@ -163,6 +163,59 @@ def test_a_bound_written_as_int_or_as_float_is_the_same_range():
     assert describe_model_change(rating(0.0, None), rating(None, 0)) == ["Room.rating value range 0.0.. -> ..0"]
 
 
+def _shelf(default=None, read_only=False, composite=False, navigable=True, enum_default=False) -> DomainModel:
+    genre = Enumeration("Genre", literals={EnumerationLiteral("NOVEL"), EnumerationLiteral("ESSAY")})
+    if enum_default:
+        default = next(lit for lit in genre.literals if lit.name == "NOVEL")
+    book = Class("Book", attributes={Property(
+        "pages", genre if enum_default else PrimitiveDataType("int"), default_value=default, is_read_only=read_only)})
+    shelf = Class("Shelf", attributes={Property("name", PrimitiveDataType("str"))})
+    holds = BinaryAssociation("holds", ends={
+        Property("books", book, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY), is_navigable=navigable),
+        Property("shelf", shelf, multiplicity=Multiplicity(0, 1), is_composite=composite)})
+    return DomainModel("Shelves", types={book, shelf, genre}, associations={holds})
+
+
+@pytest.mark.parametrize("before, after, line", [
+    ({}, {"default": 10}, "Book.pages default none -> '10'"),
+    ({"default": 10}, {"default": 12}, "Book.pages default '10' -> '12'"),
+    ({"default": 10}, {}, "Book.pages default '10' -> none"),
+    ({}, {"read_only": True}, "Book.pages is now read-only"),
+    ({}, {"composite": True}, "association holds: Book.shelf is now composite"),
+    ({"composite": True}, {}, "association holds: Book.shelf is no longer composite"),
+    ({}, {"navigable": False}, "association holds: Shelf.books is no longer navigable"),
+])
+def test_default_read_only_and_end_flag_changes_are_listed(before, after, line):
+    """These change the generated code, but the comparison did not record them: the edit run saw no
+    model change, regenerated nothing and said nothing (a composite end kept its books after the delete)."""
+    old, new = json.loads(json.dumps(model_summary(_shelf(**before)))), model_summary(_shelf(**after))
+    assert describe_model_change(old, new) == [line]
+    assert compare_models(old, new).verdict == SMALL
+    assert describe_model_change(new, new) == []
+
+
+def test_an_enumeration_default_is_stored_by_its_literal_name():
+    summary = model_summary(_shelf(enum_default=True))
+    assert json.loads(json.dumps(summary)) == summary
+    assert summary["classes"]["Book"]["attributes"]["pages"]["default"] == "NOVEL"
+
+
+def test_a_recipe_from_before_these_were_recorded_gives_no_change():
+    """An absent key says nothing about the old model, so it is no change."""
+    old = json.loads(json.dumps(model_summary(_shelf())))
+    pages = old["classes"]["Book"]["attributes"]["pages"]
+    del pages["default"], pages["read_only"], old["associations"]["holds"]["end_flags"]
+    for changed in ({"default": 10, "read_only": True, "composite": True}, {"navigable": False}):
+        assert describe_model_change(old, model_summary(_shelf(**changed))) == []
+
+
+def test_a_renamed_class_is_no_change_of_its_ends():
+    old, renamed = model_summary(_shelf(composite=True)), _shelf(composite=True)
+    renamed.get_class_by_name("Shelf").name = "Rack"
+    lines = describe_model_change(old, model_summary(renamed))
+    assert "class Shelf renamed to Rack" in lines and not [line for line in lines if "composite" in line], lines
+
+
 @pytest.mark.parametrize("stored, shown", [("abc", "abc"), ("nan..5", "nan..5"), (5, "5"), ("1..2..3", "1..2..3")])
 def test_a_recipe_range_that_is_not_two_numbers_is_compared_as_written(stored, shown):
     model = _domain({"Room": {"rating": "float"}})
@@ -417,7 +470,8 @@ def test_recipe_records_the_users_full_model(tmp_path):
     _orch(tmp_path, _domain(HOTEL, optional={"Person.phone"}))._save_recipe("build it", elapsed=1.0)
     recipe = json.loads((tmp_path / ".besser_recipe.json").read_text(encoding="utf-8"))
     user_model = recipe["model"]["user_model"]
-    assert user_model["classes"]["Person"]["attributes"]["phone"] == {"type": "str", "optional": True}
+    assert user_model["classes"]["Person"]["attributes"]["phone"] == {
+        "type": "str", "optional": True, "default": None, "read_only": False}
     assert user_model["associations"]["handledBy"]["ends"] == (
         "Booking.handledBy[1..1] - Employee.bookingsHandled[0..*]")
     assert compare_with_base(str(tmp_path), _domain(HOTEL, optional={"Person.phone"})).changes == ()

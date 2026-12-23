@@ -8,6 +8,7 @@ paging) and assert on the files GitHub would hold afterwards.
 import asyncio
 import json
 import os
+import threading
 import time
 import uuid
 
@@ -20,7 +21,8 @@ from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
-from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
+from besser.utilities.web_modeling_editor.backend.models.spec_driven import PushSmartToGitHubRequest
+from besser.utilities.web_modeling_editor.backend.services.deployment import github_service, repo_model
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
@@ -1778,3 +1780,172 @@ def test_a_push_whose_model_check_github_does_not_answer_still_commits(github, m
 
     assert repo_model.MODEL_FILE in result["uploaded_files"]
     assert github.ref(repo, "main") != base
+
+
+# ---------------------------------------------------------------------
+# A repository renamed on GitHub, and names a URL has to escape
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["sync-status", "project/load", "repo-summary", "model-history", "branches"])
+def test_a_renamed_repo_is_still_read_under_its_old_name(github, path):
+    """GitHub redirects the old name; the backend did not follow and answered 502 "Moved Permanently"."""
+    repo, _base = _model_repo(github)
+    github.rename_repo(repo, "city-library", owner="acme")
+
+    r = _call("GET", f"/besser_api/github/{path}", headers=SESSION,
+              params={"owner": "ana", "repo": "library", "branch": "main"})
+
+    assert r.status_code == 200, r.text
+
+
+def test_a_save_under_the_old_name_of_a_repo_reaches_it(github):
+    repo, base = _model_repo(github)
+    github.rename_repo(repo, "city-library")
+    _teammate_saves(github, repo, _with_class(CLASS_DIAGRAM_MODEL, "Member"))
+
+    r = _save(_with_class(CLASS_DIAGRAM_MODEL, "Loan"), base)
+
+    assert r.status_code == 200, r.text
+    assert _saved_classes(github, repo) == {"Author", "Book", "Member", "Loan"}
+
+
+def test_a_branch_moving_during_a_save_under_the_old_name_is_still_retried(github):
+    """The refused ref update comes from the redirect's URL, not from the one the backend asked."""
+    repo, base = _model_repo(github)
+    github.rename_repo(repo, "city-library")
+    raced = []
+
+    def someone_pushes(_repo, branch):
+        if not raced:
+            raced.append(github.commit_files(repo, {"notes.md": "hi"}, "notes", branch=branch, author="ben"))
+
+    github.before_ref_update = someone_pushes
+    r = _save(_with_class(CLASS_DIAGRAM_MODEL, "Loan"), base)
+
+    assert r.status_code == 200 and raced, r.text
+    assert "notes.md" in github.files(repo) and "Loan" in _saved_classes(github, repo)
+
+
+@pytest.mark.parametrize("branch", ["fix/#12-loans", "50%off", "a%2Fb"])
+def test_a_branch_name_a_url_must_escape_loads_syncs_and_saves(github, branch):
+    """Everything after a ``#`` was dropped as a URL fragment: 404 "No BESSER model" on load,
+    409 "Reference does not exist" on save."""
+    repo, base = _model_repo(github)
+    github.set_ref(repo, branch, base)
+    where = {"owner": "ana", "repo": "library", "branch": branch}
+
+    loaded = _call("GET", "/besser_api/github/project/load", headers=SESSION, params=where)
+    synced = _call("GET", "/besser_api/github/sync-status", headers=SESSION, params=where)
+    envelope = _envelope(_with_class(CLASS_DIAGRAM_MODEL, "Loan"))
+    saved = _call("POST", "/besser_api/github/project/save", headers=SESSION, json={
+        **where, "commit_message": "Add Loan", "project_data": envelope["project"],
+        "project_export": envelope, "base_commit_sha": base})
+
+    assert loaded.status_code == 200, loaded.text
+    assert synced.status_code == 200, synced.text
+    assert saved.status_code == 200, saved.text
+    assert github.ref(repo, branch) == saved.json()["commit_sha"] != base
+    assert github.ref(repo, "main") == base
+
+
+def test_a_folder_name_with_a_hash_is_listed(github):
+    """The contents URLs had the same fault: the folder ``C#`` listed what is in ``C``."""
+    github.create_repo("code", files={"C#/app.cs": "class App {}", "C/app.c": "int main;"})
+    service = github_deploy_api.create_github_service(github.token)
+
+    listed = asyncio.run(service.get_repository_contents("ana", "code", "C#"))
+    content = asyncio.run(service.get_file_content("ana", "code", "C#/app.cs"))
+
+    assert [item["path"] for item in listed] == ["C#/app.cs"]
+    assert content["content"] == "class App {}"
+
+
+def test_a_run_is_pushed_to_an_existing_repo_under_its_exact_name(github):
+    """``shop.app`` was sanitized to ``shopapp``: 404 "repo_missing" for a repository that is there."""
+    repo = github.create_repo("shop.app", files={"src/app.py": "print('v1')\n"})
+    imported = _import("ana", "shop.app")
+    run_id = _modify_run(imported["run_id"], lambda workdir: _write(workdir, "src/app.py", "print('v2')\n"))
+
+    r = _push(run_id, "shop.app", base_commit_sha=imported["commit_sha"])
+
+    assert r.status_code == 200, r.text
+    assert github.files(repo)["src/app.py"][1] == b"print('v2')\n"
+
+
+# ---------------------------------------------------------------------
+# A push does its file work off the event loop
+# ---------------------------------------------------------------------
+
+
+def test_a_push_reads_and_writes_the_tree_off_the_event_loop(github, monkeypatch):
+    """Copying, scanning, hashing and converting ran on the event loop: every other request, live run
+    streams included, waited while one user saved a large app."""
+    repo = github.create_repo("shop", files={"src/app.py": "print('v1')\n", ".gitignore": "*.log\n"})
+    imported = _import("ana", "shop")
+
+    def edit(workdir):
+        _write(workdir, "src/app.py", "print('v2')\n")
+        _write(workdir, "debug.log", "x\n")
+
+    run_id = _modify_run(imported["run_id"], edit)
+    # Someone added a class since, so the model is merged as data and the merged repo imported.
+    _teammate_saves(github, repo, _with_class(CLASS_DIAGRAM_MODEL, "Member"))
+    on_loop = {}
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+
+        def watched(*args, **kwargs):
+            on_loop[name] = on_loop.get(name, False) or threading.current_thread() is threading.main_thread()
+            return real(*args, **kwargs)
+        monkeypatch.setattr(owner, name, staticmethod(watched) if isinstance(owner, type) else watched)
+
+    steps = ("copytree_plain", "_gitignored_files", "copy_results", "_remove_too_large", "_scrub_secret_env_files",
+             "_set_aside", "_push_writes", "add_readme_block", "_plain_file_hashes")
+    for name in steps:
+        watch(github_sync, name)
+    model_steps = ("write_model_files", "run_model_record", "write_run_model_record", "model_files")
+    for name in model_steps:
+        watch(repo_model, name)
+    watch(GitHubService, "_collect_push_files")
+    watch(github_service, "content_hash")
+
+    r = _push(run_id, "shop", base_commit_sha=imported["commit_sha"])
+
+    assert r.status_code == 200, r.text
+    assert set(on_loop) == {*steps, *model_steps, "_collect_push_files", "content_hash"}
+    assert [name for name, was_on_loop in on_loop.items() if was_on_loop] == []
+
+
+def test_a_cancelled_push_waits_for_its_thread_then_removes_its_directory(github, monkeypatch):
+    """Guards ``_in_thread``; no earlier version failed here. A thread cannot be stopped: with a plain
+    ``asyncio.to_thread`` a directory removed under it would be written again and stay."""
+    github.create_repo("shop", files={"src/app.py": "print('v1')\n"})
+    imported = _import("ana", "shop")
+    entry = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    request = PushSmartToGitHubRequest(run_id=imported["run_id"], projectExport=_envelope(),
+                                       deploy_config={"repo_name": "shop", "use_existing": True})
+    started, release, used = threading.Event(), threading.Event(), []
+
+    def slow_copy(_source, workdir, *_args, **_kwargs):
+        started.set()
+        release.wait(5)
+        _write(workdir, "late/file.txt", "x")
+        used.append(workdir)
+
+    monkeypatch.setattr(github_sync, "copytree_plain", slow_copy)
+
+    async def scenario():
+        task = asyncio.create_task(github_sync.push_run_to_github(
+            entry, request, github.token, "shop", current_runtime().registry))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # still waiting for the thread
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert used and not os.path.exists(used[0])

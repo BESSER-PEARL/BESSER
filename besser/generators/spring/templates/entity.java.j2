@@ -8,7 +8,9 @@ import {{ import }};
 @MappedSuperclass
 {% else %}
 @Entity
+{% if table_name %}
 @Table(name = "{{ table_name }}")
+{% endif %}
 {% endif %}
 public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if parent %} extends {{ parent }}{% endif %} {
 

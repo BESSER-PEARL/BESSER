@@ -16,6 +16,12 @@ from typing import Iterator
 from besser.utilities.workspace_fs import write_atomic_plain_bytes
 
 
+def _reader_seconds() -> int:
+    """How long to wait for a process that has a file open: Windows does not replace the file until it is closed
+    (by another command, an editor, a virus scanner)."""
+    return 5 if os.name == "nt" else 0
+
+
 def write_file(path: str | Path, content: str | bytes) -> None:
     """Write ``content`` (a text as UTF-8, its line endings as they are) to ``path`` in one step: when it cannot be
     written whole, as on a full disk, a file that is there stays as it was. A link is followed, and the
@@ -33,7 +39,16 @@ def write_file(path: str | Path, content: str | bytes) -> None:
         umask = os.umask(0o077)
         os.umask(umask)
         mode = 0o666 & ~umask
-    write_atomic_plain_bytes(target, content.encode("utf-8") if isinstance(content, str) else content, mode=mode)
+    data = content.encode("utf-8") if isinstance(content, str) else content
+    deadline = time.monotonic() + _reader_seconds()
+    while True:
+        try:
+            write_atomic_plain_bytes(target, data, mode=mode)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 # How long a command waits for another one that works on the same file or folder.

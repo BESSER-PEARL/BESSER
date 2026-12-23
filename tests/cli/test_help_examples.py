@@ -19,6 +19,7 @@ def test_every_example_is_in_a_block():
         "\n  besser model ")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="'bash' may be the one of a Linux that is not installed")
 @pytest.mark.parametrize("kind", BLOCKS)
 def test_the_examples_of_the_help_run_on_their_starter(kind, besser, tmp_path):
     assert besser("new", "model.py", "--kind", kind).returncode == 0

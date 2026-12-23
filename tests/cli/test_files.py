@@ -165,3 +165,19 @@ def test_a_file_saved_by_an_editor_meanwhile_is_not_overwritten(model, tmp_path,
     assert "changed by another program" in result.errors[0]
     assert path.read_text(encoding="utf-8").endswith("# mine\n")
     assert "Shelf" not in path.read_text(encoding="utf-8")
+
+
+def test_a_file_another_process_reads_is_replaced_once_it_is_closed(tmp_path, monkeypatch):
+    """Windows refuses until then; edits made at the same time failed with "Access is denied"."""
+    refusals = [PermissionError(13, "Access is denied")] * 2
+    write = files.write_atomic_plain_bytes
+
+    def refusing(*args, **options):
+        if refusals:
+            raise refusals.pop()
+        write(*args, **options)
+
+    monkeypatch.setattr(files, "write_atomic_plain_bytes", refusing)
+    monkeypatch.setattr(files, "_reader_seconds", lambda: 5)
+    files.write_file(tmp_path / "model.py", "x = 1\n")
+    assert (tmp_path / "model.py").read_text() == "x = 1\n"

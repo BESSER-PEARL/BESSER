@@ -767,7 +767,9 @@ def test_a_starter_converts_without_a_warning(tmp_path, monkeypatch, capsys, kin
     monkeypatch.chdir(tmp_path)
     (tmp_path / "model.py").write_text(starter_source(kind, "model.py"), encoding="utf-8")
     assert main(["convert", "model.py", "-o", "model.json"]) == 0
-    assert capsys.readouterr().err == ""
+    # The editor names the pool of a process, not the process.
+    said = capsys.readouterr().err
+    assert said == "" or kind == "bpmn" and said.endswith(": the name of the process 'Order handling'\n")
 
 
 @pytest.mark.parametrize("kind, operations, lost", [

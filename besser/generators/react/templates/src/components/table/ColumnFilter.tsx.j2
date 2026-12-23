@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { humanize } from "../runtime/humanize";
 
@@ -10,7 +10,7 @@ interface ColumnFilterProps {
     columnType?: string;
     options?: string[];
   };
-  onFilterChange: (field: string, value: string) => void;
+  onFilterChange: (value: string) => void;
   currentValue: string;
 }
 
@@ -21,6 +21,9 @@ type FilterOperator =
 
 export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChange, currentValue }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // Where the box opens: under its button, inside the window
+  const [place, setPlace] = useState({ top: 0, left: 0 });
   
   // Determine column data type
   const getColumnDataType = (): "string" | "number" | "date" | "datetime" | "time" | "boolean" | "enum" => {
@@ -74,12 +77,21 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
   const getOperators = (): { value: FilterOperator; label: string }[] => {
     if (dataType === "number" || dataType === "date" || dataType === "datetime" || dataType === "time") {
       return [
-        { value: "eq", label: "= (equals)" },
-        { value: "ne", label: "≠ (not equals)" },
-        { value: "gt", label: "> (greater than)" },
-        { value: "gte", label: "≥ (greater or equal)" },
-        { value: "lt", label: "< (less than)" },
-        { value: "lte", label: "≤ (less or equal)" },
+        { value: "eq", label: "is" },
+        { value: "ne", label: "is not" },
+        ...(dataType === "number"
+          ? [
+              { value: "gt", label: "is more than" },
+              { value: "gte", label: "is at least" },
+              { value: "lt", label: "is less than" },
+              { value: "lte", label: "is at most" },
+            ] as const
+          : [
+              { value: "gt", label: "is after" },
+              { value: "gte", label: "is on or after" },
+              { value: "lt", label: "is before" },
+              { value: "lte", label: "is on or before" },
+            ] as const),
         { value: "empty", label: "is empty" },
         { value: "not_empty", label: "is not empty" },
       ];
@@ -87,7 +99,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
     
     if (dataType === "enum") {
       return [
-        { value: "equals", label: "equals" },
+        { value: "equals", label: "is" },
         { value: "empty", label: "is empty" },
         { value: "not_empty", label: "is not empty" },
       ];
@@ -95,15 +107,15 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
 
     if (dataType === "boolean") {
       return [
-        { value: "eq", label: "= (equals)" },
-        { value: "ne", label: "≠ (not equals)" },
+        { value: "eq", label: "is" },
+        { value: "ne", label: "is not" },
       ];
     }
 
     // String operators
     return [
       { value: "contains", label: "contains" },
-      { value: "equals", label: "equals" },
+      { value: "equals", label: "is" },
       { value: "starts_with", label: "starts with" },
       { value: "ends_with", label: "ends with" },
       { value: "empty", label: "is empty" },
@@ -115,10 +127,10 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
 
   const handleApply = () => {
     if (operator === "empty" || operator === "not_empty") {
-      onFilterChange(column.field, operator);
+      onFilterChange(operator);
     } else {
       const filterString = filterValue ? `${operator}:${filterValue}` : "";
-      onFilterChange(column.field, filterString);
+      onFilterChange(filterString);
     }
     setIsOpen(false);
   };
@@ -126,7 +138,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
   const handleClear = () => {
     setOperator(defaultOperator);
     setFilterValue("");
-    onFilterChange(column.field, "");
+    onFilterChange("");
     setIsOpen(false);
   };
 
@@ -140,24 +152,28 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
     return "text";
   };
 
+  const toggle = () => {
+    const box = buttonRef.current?.getBoundingClientRect();
+    if (box) {
+      setPlace({
+        top: Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 240)),
+        left: Math.max(8, Math.min(box.left, window.innerWidth - 296)),
+      });
+    }
+    setIsOpen(!isOpen);
+  };
+
   return (
     <div style={{ position: "relative", display: "inline-block" }}>
       <button
+        ref={buttonRef}
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        style={{
-          background: filterValue ? "#2563eb" : "transparent",
-          border: "none",
-          color: filterValue ? "#fff" : "#94a3b8",
-          cursor: "pointer",
-          padding: "4px",
-          borderRadius: "4px",
-          fontSize: "12px",
-          transition: "all 0.2s",
-          display: "inline-flex",
-          alignItems: "center",
-        }}
-        title="Filter column"
+        className="table-header-button"
+        data-active={Boolean(currentValue)}
+        aria-expanded={isOpen}
+        onClick={toggle}
+        title={`Filter ${column.label}`}
+        aria-label={`Filter ${column.label}`}
       >
         <svg 
           width="14" 
@@ -187,35 +203,34 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
             onClick={() => setIsOpen(false)}
           />
           <div
+            role="dialog"
+            aria-label={`Filter ${column.label}`}
+            className="bsr-runtime"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setIsOpen(false);
+              if (event.key === "Enter" && (event.target as HTMLElement).tagName !== "BUTTON") handleApply();
+            }}
             style={{
               position: "fixed",
-              top: "50%",
-              left: "50%",
-              transform: "translate(-50%, -50%)",
+              ...place,
               backgroundColor: "white",
               border: "1px solid #e2e8f0",
               borderRadius: "8px",
               boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)",
               padding: "16px",
-              minWidth: "280px",
+              width: "280px",
+              boxSizing: "border-box",
               zIndex: 1000,
             }}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
               Filter {column.label}
-              {dataType !== "enum" && (
-                <span style={{ fontSize: "11px", fontWeight: 400, color: "#64748b", marginLeft: "4px" }}>
-                  ({dataType})
-                </span>
-              )}
             </div>
 
             <div style={{ marginBottom: "8px" }}>
-              <label style={{ fontSize: "11px", color: "#64748b", display: "block", marginBottom: "4px" }}>
-                Operator
-              </label>
               <select
+                aria-label="Condition"
                 value={operator}
                 onChange={(e) => setOperator(e.target.value as FilterOperator)}
                 style={{
@@ -238,11 +253,9 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
 
             {needsValueInput && (
               <div style={{ marginBottom: "8px" }}>
-                <label style={{ fontSize: "11px", color: "#64748b", display: "block", marginBottom: "4px" }}>
-                  Value
-                </label>
                 {dataType === "boolean" ? (
                   <select
+                    aria-label="Value"
                     value={filterValue}
                     onChange={(e) => setFilterValue(e.target.value)}
                     style={{
@@ -262,6 +275,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                   </select>
                 ) : dataType === "enum" ? (
                   <select
+                    aria-label="Value"
                     value={filterValue}
                     onChange={(e) => setFilterValue(e.target.value)}
                     style={{
@@ -285,9 +299,9 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                 ) : (
                   <input
                     type={getInputType()}
+                    aria-label="Value"
                     value={filterValue}
                     onChange={(e) => setFilterValue(e.target.value)}
-                    placeholder={`Enter ${dataType} value...`}
                     style={{
                       width: "100%",
                       padding: "6px 8px",

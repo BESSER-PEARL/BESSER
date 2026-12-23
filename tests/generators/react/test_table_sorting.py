@@ -152,5 +152,5 @@ def test_the_cells_the_filter_and_the_sort_read_one_value(build_app):
 
     assert "const cellValue = getCellValue(row, column);" in table
     assert "matchesFilter(getCellValue(row, column), filterValue, column.type)" in table
-    assert "sortRows(filteredRows, column, sortConfig.direction)" in table
+    assert "sortRows(filteredRows, orderedBy, chosenOrder.direction)" in table
     assert "new Date(" not in table

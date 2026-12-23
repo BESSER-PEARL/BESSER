@@ -594,13 +594,16 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
             field_attr = find_attribute(domain_class, class_model, col_data.get('fieldId'), field_name)
             if field_attr:
                 columns_list.append(FieldColumn(label=label, field=field_attr, format=value_format))
+            else:
+                _warn_left_out(label or field_name, domain_class, f"no attribute {field_name!r}")
 
         elif column_type == 'lookup':
             # Parse LookupColumn
             # GrapesJS stores the relationship path in 'field' for lookup columns
-            lookup_path = col_data.get('path') or col_data.get('field', '')
+            lookup_path = col_data.get('path') or col_data.get('field') or col_data.get('lookupEntity')
             lookup_field_name = col_data.get('lookupField', '')
 
+            column = None
             if domain_class and lookup_path:
                 # Find the relationship end (path) - including inherited associations
                 ends = domain_class.all_association_ends()
@@ -645,15 +648,28 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
                             format=value_format,
                         )
                         columns_list.append(column)
+            if column is None:
+                _warn_left_out(label or lookup_path, domain_class, f"no association to {lookup_path!r}")
 
         elif column_type == 'expression':
             # Parse ExpressionColumn
             expression = col_data.get('expression', '')
-            if expression:
+            if not expression:
+                _warn_left_out(label, domain_class, "it has no formula")
+            else:
+                attributes = {attr.name for attr in domain_class.all_attributes()} if domain_class else set()
+                unknown = sorted(set(re.findall(r"[^\W\d]\w*", expression)) - attributes)
+                if unknown:
+                    logger.warning("The formula of the column %r uses %s, which %s does not have: the column stays "
+                                   "empty.", label, ", ".join(map(repr, unknown)), getattr(domain_class, "name", None))
                 column = ExpressionColumn(label=label, expression=expression, format=value_format)
                 columns_list.append(column)
 
     return columns_list
+
+
+def _warn_left_out(label: str, domain_class, reason: str) -> None:
+    logger.warning("The column %r of a table of %s is left out: %s.", label, getattr(domain_class, "name", None), reason)
 
 
 def _names_end(label: str, end_name: str) -> bool:

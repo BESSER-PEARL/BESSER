@@ -90,7 +90,9 @@ Dynamic data tables with:
 - A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
   record page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
-  open one. A record added there starts related to it, and a row of a many-to-many
+  open one. A record added there is related to it, also when only the open record knows the
+  relation (a one-way association: the app links the two after saving the new one). When it could
+  not be linked, the table has no Add button and the generator logs a warning. A row of a many-to-many
   relation is taken off the list, not deleted. A table of an association class shows the
   links of the open record with their own fields (the grade of an enrollment). A relation to
   one record (the library of a book) has an Add button only while it is empty, and the tables

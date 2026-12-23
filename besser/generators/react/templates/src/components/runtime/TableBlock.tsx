@@ -1,7 +1,9 @@
 import React, { CSSProperties, useMemo } from "react";
 import { isNestedField, parseFilterExpression } from "./bindingData";
 import { DataMessage, FAILED_TEXT, LOADING_TEXT } from "./DataMessage";
-import { contextPath, useRecords } from "./useRecords";
+import { useRecord } from "./recordContext";
+import { savedRecord } from "./recordPath";
+import { contextPath, linkAdded, useRecords } from "./useRecords";
 import { TableComponent } from "../table/TableComponent";
 import { extensions, stableExtraColumns, TableLinks } from "../../extensions.runtime";
 
@@ -39,16 +41,23 @@ export const TableBlock: React.FC<TableBlockProps> = ({
   const { rows, failed, gone, retry, recordKey } = useRecords(
     dataBinding, hasLookupColumns || hasLookupFormColumns || hasNestedFields);
 
+  const entity: string | undefined = dataBinding?.entity;
+  const open = useRecord();
   // On a record page: a new record starts related to the open one, and a many-to-many row is taken off the list.
   const relation = useMemo(() => {
     const context = dataBinding?.context;
     return context && recordKey !== undefined
-      ? { end: context.end, recordKey, single: context.single, removePath: context.remove && contextPath(context.remove, recordKey) }
+      ? {
+          end: context.end, recordKey, single: context.single,
+          removePath: context.remove && contextPath(context.remove, recordKey),
+          linkAdded: (answer: any) => linkAdded(savedRecord(answer, entity), context, recordKey, open),
+          // The open record is updated to link a new one, so its values have to be known
+          loading: Boolean(context.owner) && open.status !== "ready",
+        }
       : undefined;
-  }, [dataBinding?.context, recordKey]);
+  }, [dataBinding?.context, recordKey, entity, open]);
 
   // What src/extensions.tsx adds to the tables of this class: columns, row buttons, links above it.
-  const entity: string | undefined = dataBinding?.entity;
   const extraColumns = stableExtraColumns(entity);
   const extraActions = (entity && extensions.rowActions?.[entity]) || undefined;
   const tableOptions = useMemo(

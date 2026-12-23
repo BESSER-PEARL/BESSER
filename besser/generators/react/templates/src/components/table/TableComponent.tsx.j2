@@ -108,7 +108,10 @@ interface Props {
   liveData?: boolean;
   // On a record page, how the rows relate to the open record: the end that leads back to it, its key, and for a
   // many-to-many relation the path that takes a row off the list. `single`: the open record has at most one row.
-  relation?: { end?: string; recordKey: string; removePath?: string; single?: boolean };
+  relation?: {
+    end?: string; recordKey: string; removePath?: string; single?: boolean; loading?: boolean;
+    linkAdded: (answer: any) => Promise<void>;
+  };
   // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
   extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
@@ -299,7 +302,8 @@ export const TableComponent: React.FC<Props> = ({
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
 
-  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate && !(relation?.single && tableData.length > 0);
+  const canCreate = resolvedOptions.canCreate && !(relation?.single && tableData.length > 0) && !relation?.loading;
+  const canAdd = resolvedOptions.actionButtons && canCreate;
 
   const normalizeOptionColumns = (rawColumns: any[]): TableColumn[] => {
     if (!Array.isArray(rawColumns) || rawColumns.length === 0) {
@@ -829,6 +833,10 @@ export const TableComponent: React.FC<Props> = ({
   // dialog and endpoint (re-registered each render so they see current state).
   useEffect(() => registerTableActions(id, {
     create: () => {
+      if (!canCreate) {
+        setRowActionError("Nothing can be added to this list.");
+        return;
+      }
       setModalMode('add');
       setEditRowData(null);
       setShowModal(true);
@@ -1156,7 +1164,12 @@ export const TableComponent: React.FC<Props> = ({
                   if (modalMode === 'add') {
                     const url = endpoint.startsWith("/") ? backendBase + endpoint : endpoint;
                     try {
-                      await axios.post(url, processedValues);
+                      const saved = await axios.post(url, processedValues);
+                      await relation?.linkAdded(saved.data).catch((err) => {
+                        console.error("Error linking data:", err);
+                        // Saving again would add it twice
+                        setRowActionError(`It was saved, but not added to this list. ${errorText(err)}`);
+                      });
                       notifyDataChanged();
                       setShowModal(false);
                     } catch (err) {

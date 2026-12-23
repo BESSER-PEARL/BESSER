@@ -4,7 +4,8 @@ import { useParams } from "react-router-dom";
 import { apiRequest } from "../../api/generated/client";
 import { extractRows } from "./bindingData";
 import { useDataVersion } from "./dataVersion";
-import { useRecord } from "./recordContext";
+import { KeptValue, keptPayload } from "./formData";
+import { OpenRecord, useRecord } from "./recordContext";
 
 /** How the records relate to the open record (`data_binding.context`). */
 export interface RecordContext {
@@ -17,6 +18,11 @@ export interface RecordContext {
   key?: string;
   // The open record has at most one of them
   single?: boolean;
+  // A new record that cannot name the open one is linked to it afterwards, by its key `added_key`:
+  // POST to this path plus the key, or an update of the `field` of the open record
+  add?: string;
+  owner?: { endpoint: string; field: string; many?: boolean; kept: KeptValue[] };
+  added_key?: string;
 }
 
 /** The key of the record a record page shows: the one of its address or, for a link of an association class, which
@@ -31,6 +37,22 @@ const useOpenRecordKey = (keyField = "id"): string | undefined => {
 /** A path of `RecordContext` for one open record: "/author/{author_id}/books/" -> "/author/7/books/". */
 export const contextPath = (template: string, recordKey: string): string =>
   template.replace(/\{[^}]+\}/, () => encodeURIComponent(recordKey));
+
+/** Links a record that was just added to the open one. */
+export const linkAdded = async (added: any, context: RecordContext, recordKey: string, open: OpenRecord): Promise<void> => {
+  const { add, owner, added_key: keyField = "id" } = context;
+  const key = added[keyField];
+  if (add) {
+    await apiRequest("POST", `${contextPath(add, recordKey)}${encodeURIComponent(key)}/`, { body: {} });
+  } else if (owner) {
+    const others = owner.many
+      ? extractRows(await apiRequest<unknown>("GET", contextPath(context.list!, recordKey))).map((row) => row[keyField])
+      : [];
+    await apiRequest("PUT", `${owner.endpoint}${open.id}/${open.query}`, {
+      body: { ...keptPayload(owner.kept, open.record), [owner.field]: owner.many ? [...others, key] : key },
+    });
+  }
+};
 
 /** Whether a record leads to the open one: through its foreign key, or through the related record(s) it carries. */
 export const isRelatedTo = (record: any, context: RecordContext, recordKey: string): boolean => {

@@ -934,6 +934,12 @@ class GuiSerializationMixin:
         )
         if binding_data:
             node["data_binding"] = binding_data
+            if isinstance(element, Table) and "context" in binding_data and "chart" in node \
+                    and not self._can_add_related(element.data_binding, binding_data["context"]):
+                node["chart"]["canCreate"] = False
+                logger.warning("The table %r adds no records of %s: a new one could not be linked to the open %s "
+                               "of its page.", element.name, binding_data["entity"],
+                               element.data_binding.context_end.opposite_end().type.name)
 
         return self._remember_element(self._clean_dict(node), element)
 
@@ -1177,7 +1183,9 @@ class GuiSerializationMixin:
         node["submit_class"] = (attributes or {}).get("data-submit-class")
         if form.mode != "create":
             node["mode"] = form.mode
-            node["kept"] = self._kept_values(form, node["inputs"])
+            if form.data_binding is not None and form.data_binding.domain_concept is not None:
+                node["kept"] = self._kept_values(form.data_binding.domain_concept,
+                                                 {field.get("field") for field in node["inputs"]})
         if form.success_screen is not None:
             node["success_path"] = form.success_screen.route_path
         node["success_message"] = form.success_message
@@ -1247,7 +1255,8 @@ class GuiSerializationMixin:
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
         if attribute is None or is_server_owned_attribute(attribute):
             return {}
-        fixed = form.mode == "edit" and attribute.name in self._kept_by_updates(form.data_binding.domain_concept) or None
+        fixed = (form.mode == "edit"
+                 and attribute.name in self._kept_by_updates(form.data_binding.domain_concept)) or None
         if fixed:
             logger.warning("Field %r of the form %r shows %s without letting it be changed: a saved record keeps it.",
                            input_field.name, form.name, attribute.name)
@@ -1321,22 +1330,18 @@ class GuiSerializationMixin:
             })
         return selects
 
-    def _kept_values(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """What the backend needs of a record besides the ``inputs`` of a form that changes it: an update
-        replaces the attributes and the to-one relations, so those the form does not show are sent back."""
-        domain_class = getattr(form.data_binding, "domain_concept", None)
-        if domain_class is None:
-            return []
-        shown = {field.get("field") for field in inputs}
+    def _kept_values(self, domain_class: Class, changed: Set[str]) -> List[Dict[str, Any]]:
+        """What the backend needs of a record besides the ``changed`` fields: an update replaces the
+        attributes and the to-one relations, so the others are sent back."""
         kept = [
             {"field": attribute.name}
             for attribute in sort_by_timestamp(list(domain_class.all_attributes()))
-            if attribute.name not in shown and not is_server_owned_attribute(attribute)
+            if attribute.name not in changed and not is_server_owned_attribute(attribute)
         ]
         for end in self._settable_ends(domain_class):
             column = self._lookup_form_column(end, is_association_row=isinstance(domain_class, AssociationClass))
             many = column["type"] == "list"
-            if end.name in shown or (many and not column["required"]):
+            if end.name in changed or (many and not column["required"]):
                 continue  # A list left out stays as it is
             kept.append(self._clean_dict({
                 "field": end.name,
@@ -1585,6 +1590,7 @@ class GuiSerializationMixin:
                            end.type.name, back.type.name, getattr(end.owner, "name", None))
         return self._clean_dict(
             {
+                **({} if back in self._settable_ends(shown) else self._link_after_adding(end, shown, routes)),
                 "list": routes.get("list", {}).get("path"),
                 # The path up to the related record's own key
                 "remove": routes["list"]["path"] if "remove" in routes else None,
@@ -1594,6 +1600,30 @@ class GuiSerializationMixin:
                 "key": key,
             }
         )
+
+    def _link_after_adding(self, end: Property, shown: Class, routes: Dict[str, Any]) -> Dict[str, Any]:
+        """How a new record of ``shown`` gets to the ``end`` of the open record when it cannot name that record
+        itself (a one-way association): by the route that adds a link (``add``), else by an update of the open
+        record (``owner``). Empty when neither can, and when the table could not show the new record."""
+        added_key = self._target_key(shown, sort_by_timestamp(list(shown.all_attributes())))[0]
+        if "add" in routes:
+            link = self._association_class_metadata(end)
+            if link and any(field["required"] for field in link["fields"]):
+                return {}  # The dialog does not ask for them
+            return {"add": routes["list"]["path"], "added_key": added_key}
+        owner = end.opposite_end().type
+        shows_it = routes or end.opposite_end().is_navigable
+        if not shows_it or end not in self._settable_ends(owner) \
+                or "update" not in self._class_routes(owner.name).get("crud", {}):
+            return {}
+        return {"added_key": added_key, "owner": {
+            "endpoint": f"/{owner.name.lower()}/", "field": end.name, "many": end.multiplicity.max > 1,
+            "kept": self._kept_values(owner, {end.name})}}
+
+    def _can_add_related(self, binding: DataBinding, context: Dict[str, Any]) -> bool:
+        """Whether a new record in a table of a record page can be linked to the open record."""
+        return "add" in context or "owner" in context \
+            or binding.context_end.opposite_end() in self._settable_ends(binding.domain_concept)
 
     def _type_field(self, domain) -> Optional[str]:
         """The field that names the subclass of each record of an abstract class whose subclasses number their

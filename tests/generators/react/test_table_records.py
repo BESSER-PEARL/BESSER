@@ -244,7 +244,9 @@ def test_a_record_page_knows_how_to_find_the_related_records(build_app):
     assert _record_page(build_app, "Product", "Tag", "tags") == {
         "list": "/product/{product_id}/tags/", "remove": "/product/{product_id}/tags/", "end": "items", "key": "id"}
     # The one shop of a product: the backend has no list route for it
-    assert _record_page(build_app, "Product", "Shop", "shop") == {"end": "products", "single": True, "key": "id"}
+    context = _record_page(build_app, "Product", "Shop", "shop")
+    assert {key: context.get(key) for key in ("list", "end", "single", "key")} == {
+        "list": None, "end": "products", "single": True, "key": "id"}
 
 
 def test_a_record_page_shows_the_links_of_an_association_class(build_app, caplog):
@@ -361,3 +363,78 @@ console.log(JSON.stringify(found));""")
 def _id(answer):
     """The id of the record in the answer to a POST, which some classes wrap."""
     return answer["id"] if "id" in answer else next(value for value in answer.values() if isinstance(value, dict))["id"]
+
+
+LIBRARY = {"Library": [("name", "str"), ("code", "str")], "Book": [("title", "str")],
+           "Tag": [("word", "str", {"isId": True})], "City": [("name", "str")], "Store": [("room", "str")], "Loan": [("days", "int")]}
+OWNS = [("owns", ("Library", "library", "0..1"), ("Book", "books", "0..*")),
+        ("uses", ("Library", "libraries", "0..*"), ("Tag", "tags", "0..*")),
+        ("stands", ("Library", "branches", "0..*"), ("City", "city", "0..1")),
+        ("stores", ("Library", "library", "0..1"), ("Store", "store", "0..1"))]
+
+
+@pytest.fixture
+def library_page(build_app):
+    def build(cls, end, **options):
+        table = {"type": "table", "attributes": {"id": "t", "data-source": f"cls-{cls}", "context-end": end,
+                                                 "action-buttons": True}}
+        return build_app(LIBRARY, {"Home": [], "Lib": {"record_class": "cls-Library", "components": [table]}}, OWNS,
+                         **options)
+    return build
+
+
+@pytest.mark.parametrize("cls, end, record", [
+    ("Book", "books", {"title": "Dune"}), ("Tag", "tags", {"word": "C#"}), ("Store", "store", {"room": "A"})])
+def test_a_record_added_on_a_record_page_is_linked_when_it_cannot_name_the_open_one(library_page, run_ts, cls, end, record):
+    """A book has no field for its library when only the library knows its books: "Add" on the page of a library
+    saved books of no library, which never came up in the list."""
+    app = library_page(cls, end, one_way=("owns", "uses"))
+    context = _context(app, "Lib")
+    assert '"canCreate": false' not in app.page("Lib")
+
+    block = app.file("components", "runtime", "TableBlock.tsx")
+    assert "linkAdded: (answer: any) => linkAdded(savedRecord(answer, entity), context, recordKey, open)," in block
+    script = _library_script(app, context, cls)
+    with app.backend() as client:
+        library = _id(client.post("/library/", json={"name": "Main", "code": "M"}).json())
+        for value in ("1", "2"):  # The second one must not take the place of the first
+            added = client.post(f"/{cls.lower()}/", json={key: text + value for key, text in record.items()}).json()
+            (open_record,) = client.get("/library/?detailed=true").json()
+            listed = client.get(f"/library/{library}/{end}/").json() if "list" in context else []
+            for method, path, body in run_ts(script.replace("ADDED", json.dumps(added)).replace(
+                    "OPEN", json.dumps(open_record)).replace("LISTED", json.dumps(listed))):
+                assert client.request(method, path, json=body).status_code == 200, (method, path, body)
+        (open_record,) = client.get("/library/?detailed=true").json()
+    assert (open_record["name"], open_record["code"]) == ("Main", "M")
+    related = open_record[end]
+    assert len(related) == 2 if isinstance(related, list) else related["room"] == "A2"
+
+
+def _library_script(app, context, cls):
+    """Prints the writes the app sends after ADDED was saved on the page of OPEN, whose list route answers LISTED."""
+    records = app.file("components", "runtime", "useRecords.ts")
+    functions = "\n".join([
+        _function(app.file("components", "runtime", "recordPath.ts"), "export const savedRecord = "),
+        *(_function(records, f"export const {name} = ") for name in ("contextPath", "linkAdded")),
+        re.sub(r"^export ", "", app.file("components", "runtime", "formData.ts"), flags=re.M),
+        re.sub(r"^(import|export) .*from.*$|^export ", "", app.file("components", "runtime", "bindingData.ts"), flags=re.M)])
+    return f"""type RecordContext = any; type OpenRecord = any;
+const sent: any[] = [];
+const apiRequest = async <T,>(method: string, path: string, options: any = {{}}): Promise<any> => {{
+  if (method === "GET") return LISTED;
+  sent.push([method, path, options.body]);
+}};
+{functions}
+const record: any = OPEN;
+await linkAdded(savedRecord(ADDED, "{cls}"), {json.dumps(context)}, String(record.id), {{ id: String(record.id), query: "", record }});
+console.log(JSON.stringify(sent));"""
+
+
+def test_a_table_adds_nothing_when_a_new_record_cannot_be_linked(library_page, caplog):
+    """The dialog of a tag does not ask for the days of the loan that joins it to the library."""
+    page = library_page("Tag", "tags", one_way=("uses",), link_classes={"uses": "Loan"}).page("Lib")
+
+    assert '"canCreate": false' in page
+    assert "adds no records of Tag: a new one could not be linked to the open Library" in caplog.text
+    # A one-way relation to a single record has no list the table could show the new one in
+    assert '"canCreate": false' in library_page("City", "city", one_way=("stands",)).page("Lib")

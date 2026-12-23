@@ -461,7 +461,7 @@ def redact_literal(text: str, secret: str) -> str:
 # A field or YAML key that holds a credential: ``openai_api_key``, ``personal_token``,
 # ``password``. Anchored at the end so ``max_tokens`` is not one.
 _CREDENTIAL_KEY_RE = re.compile(
-    r"(?i)(?:^|[_-])(?:api[_-]?key|token|secret|password|passwd|private[_-]?key|access[_-]?key)$"
+    r"(?i)(?:^|[_-])(?:api[_-]?key|token|secret(?:[_-]?key)?|password|passwd|private[_-]?key|access[_-]?key)$"
 )
 # Linear like the .env rule: the indent stays on its line and the key and the blank after it
 # are possessive, so a run of blank lines is not tried from every line start.
@@ -554,22 +554,43 @@ def redact_credentials(value: Any, yaml_fields: Iterable[str] = ()) -> tuple[Any
     return output, findings
 
 
+# What ``credential_keys`` takes for no credential, besides a placeholder: a reference ($NAME, ${NAME},
+# {{ .Values.x }}), a package's version (registry-auth-token in a package-lock.json), an amount (cost_per_token),
+# a GitHub workflow's permission (id-token: write), and what BESSER's generators set for a database on the user's
+# own computer.
+_NO_CREDENTIAL_RE = re.compile(
+    r"(?is)\$\w+|.*(?:\$[{(]|\{\{).*|[\^~]?\d+\.\d+\.\d+[\w.+-]*|\d{1,3}(?:\.\d+)?(?:e-?\d+)?"
+    r"|read|write|postgres|admin|password")
+_ASSIGNED_ITEM_RE = re.compile(r"([A-Za-z_][\w.-]*)=(.*)", re.DOTALL)
+_CAMEL_CASE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _named_values(value: Any) -> list[tuple[str, Any]]:
+    """The items of a parsed list or mapping, by key; also ``NAME=value`` in a list (docker compose) and a mapping
+    of a ``name`` or ``key`` and its ``value`` alone (Kubernetes, Render)."""
+    if isinstance(value, list):
+        assigned = [_ASSIGNED_ITEM_RE.fullmatch(item) if isinstance(item, str) else None for item in value]
+        return [match.groups() if match else (str(index), item)
+                for index, (item, match) in enumerate(zip(value, assigned))]
+    if not isinstance(value, dict):
+        return []
+    name = value.get("name", value.get("key"))
+    if isinstance(name, str) and "value" in value and len(value) == 2:
+        return [(name, value["value"])]
+    return [(str(key), item) for key, item in value.items()]
+
+
 def credential_keys(value: Any, yaml_fields: Iterable[str] = ()) -> list[str]:
-    """The dotted keys of ``value`` (parsed YAML, INI or JSON) that hold a credential, never a value.
+    """The dotted keys of ``value`` (parsed YAML, INI, TOML or JSON) that hold a credential, never a value.
 
     A placeholder is not one. The string fields named in ``yaml_fields`` are read as YAML documents.
     """
     yaml_fields = frozenset(yaml_fields)
-    if isinstance(value, list):
-        items = [(str(index), item) for index, item in enumerate(value)]
-    elif isinstance(value, dict):
-        items = [(str(key), item) for key, item in value.items()]
-    else:
-        return []
     found = []
-    for key, item in items:
-        # "nlp.openai.api_key" is one key of an INI file.
-        if isinstance(value, dict) and _is_credential_value(key.rsplit(".", 1)[-1], item):
+    for key, item in _named_values(value):
+        # "nlp.openai.api_key" is one key of an INI file; "dbPassword" is "db_Password".
+        if (_is_credential_value(_CAMEL_CASE_RE.sub("_", key.rsplit(".", 1)[-1]), item)
+                and not _NO_CREDENTIAL_RE.fullmatch(str(item).strip())):
             found.append(key)
             continue
         if key in yaml_fields and isinstance(item, str):
@@ -677,6 +698,16 @@ def is_env_file(name: str) -> bool:
     values, and not a template of one (``.env.example``)."""
     lowered = name.lower()
     return (lowered.startswith(".env") or lowered.endswith(".env")) and not lowered.endswith(_ENV_SAFE_SUFFIXES)
+
+
+# Files and folders that tools keep credentials in.
+_CREDENTIAL_FILES = (".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".aws", ".kube",
+                     "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "secrets.toml")
+
+
+def is_credential_file(name: str) -> bool:
+    """Whether ``name`` is a file or folder a tool keeps credentials in (``.npmrc``, ``terraform.tfvars``)."""
+    return any(fnmatch.fnmatchcase(name.lower(), pattern) for pattern in _CREDENTIAL_FILES)
 
 
 def looks_like_secret_env(content: str) -> bool:

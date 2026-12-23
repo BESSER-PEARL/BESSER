@@ -24,15 +24,17 @@ def test_a_project_without_a_backend_gets_the_guide_of_its_kind(kind, output, be
     assert not [word for word in OF_A_BACKEND if word in guide]
 
 
-@pytest.mark.parametrize("kind", ["feature", "component", "kg", "state_machine"])
-def test_a_model_no_generator_reads_gets_the_guide_of_its_kind(kind, besser):
+@pytest.mark.parametrize("kind", [kind for kind in _KINDS if kind not in ("domain", "object")])
+def test_without_a_project_the_guide_is_that_of_the_model(kind, besser):
+    """An object starter holds its class diagram too, of which a backend can be generated."""
     besser("new", "model.py", "--kind", kind)
-    assert besser("guide").stdout == kind_guide([kind])
+    # The deployment starter also holds the components it deploys.
+    assert besser("guide").stdout == kind_guide([kind, "component"] if kind == "uml_deployment" else [kind])
     assert besser("view", "model.py", "-o", "model.html").returncode == 0
 
 
 def test_the_guide_does_not_execute_the_model(besser, write, tmp_path):
-    write("model.py", "open('executed', 'w')\nnetwork = NN(name='n')\n")
+    write("model.py", "from besser.BUML.metamodel.nn import NN\nopen('executed', 'w')\nnetwork = NN(name='n')\n")
     assert "a neural network" in besser("guide").stdout
     assert not (tmp_path / "executed").exists()
 

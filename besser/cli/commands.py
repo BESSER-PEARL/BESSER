@@ -912,7 +912,9 @@ def guide() -> Result:
     besser.toml, the kind is read off model.py, which is not executed."""
     model = Path("model.py")
     source = model.read_text(encoding="utf-8", errors="replace") if model.is_file() else ""
-    kinds = [kind for kind, root in loading.MODEL_KINDS if re.search(rf"\b{root.__name__}\(", source)]
+    # The package too: the root classes of deployment and uml_deployment have the same name.
+    kinds = [kind for kind, root in loading.MODEL_KINDS if re.search(rf"\b{root.__name__}\(", source)
+             and re.search(rf"\b{re.escape(schema_module.KIND_PACKAGES[kind])}\b", source)]
     text = guide_for(_generated_dirs(Path(CONFIG_FILENAME)), [] if "domain" in kinds else kinds)
     return Result(command="guide", data={"guide": text}, text=text.rstrip("\n"), text_is_result=True)
 

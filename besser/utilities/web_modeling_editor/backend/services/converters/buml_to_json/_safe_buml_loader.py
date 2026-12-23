@@ -49,12 +49,13 @@ logger = logging.getLogger(__name__)
 # the object an upload actually sees is never shared with another upload.
 SAFE_DATETIME_MODULE = types.SimpleNamespace(
     datetime=_datetime.datetime, date=_datetime.date, time=_datetime.time,
+    timedelta=_datetime.timedelta,
 )
 
 
 def make_safe_datetime_module() -> types.SimpleNamespace:
     """Return a new, per-load stand-in for the ``datetime`` module."""
-    return types.SimpleNamespace(datetime=_datetime.datetime, date=_datetime.date, time=_datetime.time)
+    return types.SimpleNamespace(**vars(SAFE_DATETIME_MODULE))
 
 
 class SafeBumlLoaderError(ValueError):

@@ -4,6 +4,7 @@ Domain Model Builder
 This module generates Python code for BUML domain models and object models.
 """
 
+import ast
 import datetime
 import keyword
 import logging
@@ -14,6 +15,7 @@ from besser.BUML.metamodel.structural.structural import (
     DomainModel,
     AssociationClass,
     Enumeration,
+    EnumerationLiteral,
     MethodImplementationType,
     UNLIMITED_MAX_MULTIPLICITY,
 )
@@ -60,6 +62,27 @@ def _id_line(element, emit_ids) -> str:
     return f",\n    {kwarg[2:]}" if kwarg else ""
 
 
+def _value_expr(value) -> str:
+    """Python source of a slot value or an attribute's default value; ``ValueError`` if it has none."""
+    if isinstance(value, str):
+        return f'"{_escape_python_string(value)}"'
+    if isinstance(value, datetime.timedelta):
+        return f"datetime.timedelta(days={value.days}, seconds={value.seconds}, microseconds={value.microseconds})"
+    if isinstance(value, (datetime.date, datetime.time)):
+        # datetime is a subclass of date: test it first.
+        kind = ("datetime" if isinstance(value, datetime.datetime)
+                else "date" if isinstance(value, datetime.date) else "time")
+        return f'datetime.{kind}.fromisoformat("{_escape_python_string(value.isoformat())}")'
+    if isinstance(value, EnumerationLiteral):
+        literal_name = _require_identifier(value.name, "Enumeration literal")
+        return f"{safe_class_name(value.owner.name)}.{literal_name}"
+    try:
+        ast.literal_eval(repr(value))
+    except (ValueError, SyntaxError):
+        raise ValueError(f"The value {value!r} ({type(value).__name__}) cannot be written to B-UML code.") from None
+    return repr(value)
+
+
 def _attribute_kwargs(attr) -> str:
     """The keyword arguments of an attribute's ``Property(...)`` after ``type=``."""
     kwargs = ""
@@ -80,10 +103,7 @@ def _attribute_kwargs(attr) -> str:
     if attr.is_derived:
         kwargs += ", is_derived=True"
     if attr.default_value is not None:
-        if isinstance(attr.default_value, str):
-            kwargs += f', default_value="{_escape_python_string(attr.default_value)}"'
-        else:
-            kwargs += f', default_value={attr.default_value}'
+        kwargs += f", default_value={_value_expr(attr.default_value)}"
     if attr.min_value is not None:
         kwargs += f", min_value={attr.min_value!r}"
     if attr.max_value is not None:
@@ -132,17 +152,6 @@ def _in_dependency_order(association_classes: list) -> list:
     for ac in association_classes:
         visit(ac)
     return ordered
-
-
-def _object_var_name(obj) -> str:
-    """Python variable for an object instance: ``<safe name>_obj``.
-
-    Object names are user-controlled and may hold spaces, colons or other
-    characters that are not valid in an identifier, so they go through
-    ``safe_var_name``. Every reference to the object's variable must use
-    this helper so definitions and references stay in sync.
-    """
-    return f"{safe_var_name(obj.name_)}_obj"
 
 
 def _require_identifier(name: str, what: str) -> str:
@@ -681,8 +690,18 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
         f.write("# OBJECT MODEL #\n")
         f.write("################\n")
 
+    objects = sorted(objectmodel.objects, key=lambda x: x.name_)
+    variables = NameDispenser(reserved={safe_class_name(obj.classifier.name) for obj in objects})
+    object_vars = {}
+
+    def _object_var_name(obj) -> str:
+        """The variable of ``obj``: ``<safe name>_obj``, with a suffix when another object has it."""
+        if id(obj) not in object_vars:
+            object_vars[id(obj)] = variables.unique(f"{safe_var_name(obj.name_)}_obj")
+        return object_vars[id(obj)]
+
     # Write object instances using fluent API
-    for obj in sorted(objectmodel.objects, key=lambda x: x.name_):
+    for obj in objects:
         obj_var_name = _object_var_name(obj)
         classifier_var_name = safe_class_name(obj.classifier.name)
 
@@ -695,20 +714,7 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
             for slot in obj.slots:
                 attr_name = _require_identifier(slot.attribute.name, "Attribute")
 
-                # Format the value based on type
-                if isinstance(slot.value.value, str):
-                    value_str = f'"{_escape_python_string(slot.value.value)}"'
-                elif isinstance(slot.value.value, (datetime.date, datetime.time)):
-                    value_str = _temporal_value_expr(slot.value.value)
-                elif hasattr(slot.value.value, 'owner') and hasattr(slot.value.value.owner, 'name'):
-                    # This is an enumeration literal - generate the proper reference
-                    enum_var = safe_class_name(slot.value.value.owner.name)
-                    literal_name = _require_identifier(slot.value.value.name, "Enumeration literal")
-                    value_str = f"{enum_var}.{literal_name}"
-                else:
-                    value_str = str(slot.value.value)
-
-                attributes_dict[attr_name] = value_str
+                attributes_dict[attr_name] = _value_expr(slot.value.value)
 
             # Add attributes to the fluent API call
             if attributes_dict:
@@ -749,7 +755,7 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
 
     # Create the object model instance
     f.write("# Object Model instance\n")
-    objects_str = ", ".join([_object_var_name(obj) for obj in sorted(objectmodel.objects, key=lambda x: x.name_)])
+    objects_str = ", ".join([_object_var_name(obj) for obj in objects])
     f.write(f"{object_model_var_name}: ObjectModel = ObjectModel(\n")
     f.write(f"    name=\"{_escape_python_string(objectmodel.name)}\",\n")
     f.write(f"    objects={_set_literal(objects_str)}")
@@ -764,13 +770,6 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
     else:
         f.write("\n")
     f.write(")\n")
-
-
-def _temporal_value_expr(value) -> str:
-    """Python source rebuilding a date, time or datetime slot value with its own type."""
-    # datetime is a subclass of date: test it first.
-    kind = "datetime" if isinstance(value, datetime.datetime) else "date" if isinstance(value, datetime.date) else "time"
-    return f'datetime.{kind}.fromisoformat("{_escape_python_string(value.isoformat())}")'
 
 
 def object_model_to_code(

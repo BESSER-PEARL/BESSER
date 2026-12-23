@@ -57,7 +57,7 @@ This method will generate a modular project (rather than one large file) so each
    + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
-   + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers, the association-class link helpers and what runs the routes, shared by the routers.
+   + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
    + ``requirements.txt``: The dependencies of the generated application.
@@ -80,16 +80,6 @@ Install the dependencies in the application's own environment, then start it fro
 
 It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
-
-The routes are plain ``def`` functions, which FastAPI runs in worker threads: a request that waits for the database
-does not hold up the others. Requests that change records of the same class (``POST``, ``PUT`` and ``DELETE``, by the
-names in the route's ``@takes_turns(...)``) run one after another within one process, so that two methods never
-overwrite each other's change. A method also takes the turn of the classes its code names, and gives it back while it
-awaits something, such as another service. SQLite itself has one writer at a time: a request that finds the file
-locked waits up to 30 seconds for it.
-
-A method's Python code and ``extensions.py`` can call a generated route as ``await get_book(book_id, database)``. It
-runs on the session it is given, where it is awaited.
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
 folder, for the elements that have an ``id`` (as every element drawn in the web editor does): the lines of each
@@ -775,8 +765,6 @@ The generator creates:
 
    The ``database`` parameter is automatically injected by the API framework and should not be passed in the request body.
    Any ``print()`` statements executed during method execution are captured and returned in the ``output`` field of the response.
-   An instance method whose Python code uses ``await`` becomes an ``async def`` route: it runs on the event loop, so
-   a slow query or other blocking call written in it holds up the other requests. Leave ``await`` out to avoid that.
 
 .. _backend-nn-methods:
 

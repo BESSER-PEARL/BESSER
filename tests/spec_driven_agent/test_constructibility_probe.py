@@ -153,7 +153,7 @@ def _first_literal(tmp_path) -> str:
 def _guard_create_room(tmp_path, condition: str) -> None:
     router = tmp_path / "web_app" / "backend" / "routers" / "room.py"
     text = router.read_text(encoding="utf-8")
-    head = re.search(r"def create_room\(.*\n", text).group(0)
+    head = re.search(r"async def create_room\(.*\n", text).group(0)
     guarded = head + f'    if {condition}:\n        raise HTTPException(status_code=400, detail="refused")\n'
     router.write_text(text.replace(head, guarded, 1), encoding="utf-8")
 
@@ -506,7 +506,7 @@ def test_the_guard_fails_open_when_it_cannot_patch(monkeypatch):
 def _add_outbound_call_to_create_room(tmp_path) -> None:
     router = tmp_path / "web_app" / "backend" / "routers" / "room.py"
     text = router.read_text(encoding="utf-8")
-    head = re.search(r"def create_room\(.*\n", text).group(0)
+    head = re.search(r"async def create_room\(.*\n", text).group(0)
     called = head + (
         "    import socket as _socket\n"
         '    _socket.create_connection(("203.0.113.1", 80), timeout=1)\n'  # RFC 5737 TEST-NET-3
@@ -550,7 +550,7 @@ def _abstract_scaffold(tmp_path):
     BackendGenerator(model=model, output_dir=str(tmp_path / "web_app" / "backend")).generate()
     router = tmp_path / "web_app" / "backend" / "routers" / "person.py"
     text = router.read_text(encoding="utf-8")
-    assert "def create_person(" not in text
+    assert "async def create_person(" not in text
     guarded = (
         '\n\n@router.post("/person/", response_model=None, tags=["Person"])\n'
         'async def create_person(person_data: PersonCreate, database: Session = Depends(get_db)):\n'

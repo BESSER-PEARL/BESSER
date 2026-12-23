@@ -34,7 +34,7 @@ def _loan_methods_router(tmp_path) -> str:
 
 
 def _docstring_of(content: str, function: str) -> str:
-    body = content.split(f"def {function}(", 1)[1]
+    body = content.split(f"async def {function}(", 1)[1]
     return body.split('"""')[1]
 
 

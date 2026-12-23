@@ -13,6 +13,7 @@ method.
 """
 
 import ast
+import asyncio
 import os
 from types import SimpleNamespace
 
@@ -51,8 +52,8 @@ def test_a_body_less_method_is_routed_with_the_instance_id(tmp_path):
     assert content.count("status_code=501") == 2
     tree = ast.parse(content)
     assert not any(isinstance(node, ast.Try) for node in ast.walk(tree))
-    assert "printed_output(" not in content
-    assert "import io" not in content
+    assert "sys.stdout" not in content
+    assert "StringIO" not in content
     assert "params: dict = Body(default=None, embed=True)" in content
 
     # Execute only generated handlers, without importing an app or creating a
@@ -61,14 +62,14 @@ def test_a_body_less_method_is_routed_with_the_instance_id(tmp_path):
     namespace = {"Body": Body, "Depends": Depends, "HTTPException": HTTPException,
                  "Session": object, "get_db": lambda: None,
                  "Booking": SimpleNamespace(id=1)}
-    for handler in (node for node in tree.body if isinstance(node, ast.FunctionDef)):
+    for handler in (node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)):
         handler.decorator_list = []
         exec(compile(ast.Module(body=[handler], type_ignores=[]), "<stub>", "exec"), namespace)
         for instance, expected in ((None, 404), (SimpleNamespace(id=1), 501)):
             database = SimpleNamespace(query=lambda _: SimpleNamespace(
                 filter=lambda _: SimpleNamespace(first=lambda: instance)))
             with pytest.raises(HTTPException) as error:
-                namespace[handler.name](1, None, database)
+                asyncio.run(namespace[handler.name](1, None, database))
             assert error.value.status_code == expected
 
 
@@ -78,8 +79,8 @@ def test_a_body_that_takes_self_is_unchanged(tmp_path):
     )
     assert '@router.post("/booking/{booking_id}/methods/cancel/"' in content
     assert "status_code=501" not in content
-    assert "        def _cancel_impl(" in content
-    assert "printed_output(" in content
+    assert "async def wrapper(" in content
+    assert "sys.stdout" in content
     assert any(isinstance(node, ast.Try) for node in ast.walk(ast.parse(content)))
 
 
@@ -92,5 +93,5 @@ def test_a_body_without_self_keeps_its_class_level_route(tmp_path):
     assert '@router.post("/booking/methods/total/"' in content
     assert "{booking_id}" not in content
     assert "def _total_impl(" in content
-    assert "printed_output(" in content
+    assert "sys.stdout" in content
     compile(content, "<class-method>", "exec")

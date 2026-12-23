@@ -137,10 +137,10 @@ def test_a_record_the_list_shows_is_read_back_when_its_item_route_takes_another_
     """``GET /order/{reference}/`` cannot be read by the id; the collection already lists the record."""
     workspace = _scaffold(tmp_path)
     _rewrite(tmp_path, '@router.get("/order/{order_id}/", response_model=None, tags=["Order"])\n'
-                       "def get_order(order_id: int, database: Session = Depends(get_db)) -> Order:\n"
+                       "async def get_order(order_id: int, database: Session = Depends(get_db)) -> Order:\n"
                        "    db_order = database.query(Order).filter(Order.id == order_id).first()",
              '@router.get("/order/{reference}/", response_model=None, tags=["Order"])\n'
-             "def get_order(reference: str, database: Session = Depends(get_db)) -> Order:\n"
+             "async def get_order(reference: str, database: Session = Depends(get_db)) -> Order:\n"
              "    db_order = database.query(Order).filter(Order.reference == reference).first()")
 
     assert collect_constructibility_report(workspace)["issues"] == []
@@ -181,7 +181,7 @@ def test_a_read_that_needs_a_login_is_retried_after_logging_in(tmp_path):
     workspace = _scaffold(tmp_path)
     backend = tmp_path / "app" / "backend"
     (backend / "auth.py").write_text(_READ_WALL, encoding="utf-8")
-    for head in ("def get_all_order(detailed: bool = False, ", "def get_order(order_id: int, "):
+    for head in ("def get_all_order(detailed: bool = False, ", "async def get_order(order_id: int, "):
         _rewrite(tmp_path, head, head + "_user: str = Depends(get_current_user), ")
     _rewrite(tmp_path, "\n@router.get(", "\nfrom auth import get_current_user\n\n@router.get(")
     main = backend / "main_api.py"

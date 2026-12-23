@@ -250,7 +250,7 @@ def test_a_business_rule_that_refuses_the_guessed_create_is_not_an_action_findin
     backend = Path(workspace) / "web_app" / "backend"
     room_router = backend / "routers" / "room.py"
     lines = room_router.read_text(encoding="utf-8").splitlines(keepends=True)
-    at = next(i for i, line in enumerate(lines) if line.startswith("def create_room("))
+    at = next(i for i, line in enumerate(lines) if line.startswith("async def create_room("))
     lines.insert(at + 1, '    raise HTTPException(status_code=400, detail='
                          '"noOverlappingBookings: the room is already booked")\n')
     room_router.write_text("".join(lines), encoding="utf-8")

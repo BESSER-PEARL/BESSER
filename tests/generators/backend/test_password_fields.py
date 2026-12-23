@@ -170,7 +170,7 @@ def test_the_contract_names_the_body_each_put_route_takes(tmp_path, marketplace_
                 continue
             entity = route["entity"]
             source = (folder / "routers" / f"{entity.lower()}.py").read_text(encoding="utf-8")
-            taken = re.search(rf"def update_{entity.lower()}\(.*?_data: (\w+)", source).group(1)
+            taken = re.search(rf"async def update_{entity.lower()}\(.*?_data: (\w+)", source).group(1)
             named = entity + ("Update" if route["body"]["kind"] == "update" else "Create")
             checked[entity] = (taken, named)
     assert set(checked) == {"User", "Admin", "Listing", "Member", "WifiNetwork"}

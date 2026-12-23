@@ -106,7 +106,7 @@ def edit(workspace: str, name: str, change) -> None:
 def guard(workspace: str, entity: str, who: str, handlers: str = "create|bulk_create|bulk_delete") -> None:
     """Make the ``handlers`` of one generated router depend on ``auth.<who>``."""
     def change(text: str) -> str:
-        text, count = re.subn(rf"(def (?:{handlers})_{entity}\([^)]*Depends\(get_db\))\)",
+        text, count = re.subn(rf"(async def (?:{handlers})_{entity}\([^)]*Depends\(get_db\))\)",
                               rf"\1, user=Depends({who}))", text)
         assert count == len(handlers.split("|")), (entity, count)
         return f"from auth import {who}\n" + text
@@ -317,7 +317,7 @@ def _forgets_the_login_and_words_malformed_tokens_apart(workspace: str) -> None:
 def _crashes_behind_the_login(workspace: str) -> None:
     guard(workspace, "order", "signed_in", "create")
     edit(workspace, "routers/order.py", lambda text: re.sub(
-        r"(def create_order\(.*\n)", r'\1    raise RuntimeError("no stock table")\n', text))
+        r"(async def create_order\(.*\n)", r'\1    raise RuntimeError("no stock table")\n', text))
 
 
 @pytest.mark.parametrize("change, why", [
@@ -338,7 +338,7 @@ def test_a_repair_that_breaks_the_app_for_signed_in_callers_is_rolled_back(tmp_p
 
 def _orders_crash(workspace: str) -> None:
     edit(workspace, "routers/order.py", lambda text: re.sub(
-        r"(def create_order\(.*\n)", r'\1    raise RuntimeError("no stock table")\n', text))
+        r"(async def create_order\(.*\n)", r'\1    raise RuntimeError("no stock table")\n', text))
 
 
 def test_a_crash_put_behind_a_refusal_is_not_fixed(tmp_path):
@@ -358,7 +358,7 @@ def test_a_crash_fixed_for_staff_only_gets_a_second_attempt_to_prove_it(tmp_path
     router = tmp_path / "backend" / "routers" / "book.py"
     sound = router.read_text(encoding="utf-8")
     edit(workspace, "routers/book.py", lambda text: re.sub(
-        r"(def create_book\(.*\n)", r'\1    raise RuntimeError("no shelf table")\n', text))
+        r"(async def create_book\(.*\n)", r'\1    raise RuntimeError("no shelf table")\n', text))
 
     def repairs(orchestrator):
         router.write_text(sound, encoding="utf-8")

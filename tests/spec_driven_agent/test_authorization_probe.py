@@ -576,11 +576,11 @@ def _login_scaffold(tmp_path, *, member_accounts: bool = False, own_tasks: bool 
 
     if own_tasks:
         router = backend / "routers" / "task.py"
-        text, heads = re.subn(r"(def (?:create|update|delete|bulk_delete)_task\([^)]*Depends\(get_db\))\)",
+        text, heads = re.subn(r"(async def (?:create|update|delete|bulk_delete)_task\([^)]*Depends\(get_db\))\)",
                               r"\1, user=Depends(get_current_user))", router.read_text(encoding="utf-8"))
-        text, checks = re.subn(r"(def (?:update|delete)_task\(.*\n)", r"\1    require_owner(task_id, user)\n", text)
+        text, checks = re.subn(r"(async def (?:update|delete)_task\(.*\n)", r"\1    require_owner(task_id, user)\n", text)
         if own_bulk_delete:
-            text = re.sub(r"(def bulk_delete_task\(.*\n)",
+            text = re.sub(r"(async def bulk_delete_task\(.*\n)",
                           r"\1    for task_id in ids:\n        require_owner(task_id, user)\n", text)
         text, records = re.subn(r"( +)database\.add\(db_task\)\n",
                                 r"\1database.add(db_task)\n\1database.flush()\n\1OWNERS[db_task.id] = user\n",
@@ -609,13 +609,13 @@ def _as_generated_before_passwords_were_kept(backend) -> None:
 def _guard_members(backend) -> None:
     """A member may change and delete only its own row."""
     router = backend / "routers" / "member.py"
-    text, heads = re.subn(r"(def (?:update|delete|bulk_delete)_member\([^)]*Depends\(get_db\))\)",
+    text, heads = re.subn(r"(async def (?:update|delete|bulk_delete)_member\([^)]*Depends\(get_db\))\)",
                           r"\1, user=Depends(get_current_user))", router.read_text(encoding="utf-8"))
     text, checks = re.subn(
-        r"(def (?:update|delete)_member\(.*\n)",
+        r"(async def (?:update|delete)_member\(.*\n)",
         r'\1    if user != member_id:\n        raise HTTPException(status_code=403, detail="Not your account")\n', text)
     text, bulk = re.subn(
-        r"(def bulk_delete_member\(.*\n)",
+        r"(async def bulk_delete_member\(.*\n)",
         r'\1    if ids != [user]:\n        raise HTTPException(status_code=403, detail="Not your account")\n', text)
     assert (heads, checks, bulk) == (3, 2, 1)
     router.write_text("from auth import get_current_user\n" + text, encoding="utf-8")
@@ -687,7 +687,7 @@ def test_delete_only_ownership_names_the_bulk_delete(tmp_path):
     """Any account edits any task; only its creator may delete it, but the generated bulk delete lets anyone."""
     workspace = _login_scaffold(tmp_path, own_bulk_delete=False)
     _edit(workspace, "routers/task.py", lambda text: re.sub(
-        r"(def update_task\(.*\n)    require_owner\(task_id, user\)\n", r"\1", text))
+        r"(async def update_task\(.*\n)    require_owner\(task_id, user\)\n", r"\1", text))
     assert _said_of(_check(workspace, "A shared board. Any member can edit any task; only the member who "
                                       "created a task can delete it.")) == [
         "another account could delete a Task through DELETE /task/bulk/; DELETE /task/{task_id}/ refused that "
@@ -709,7 +709,7 @@ def test_a_route_that_refuses_every_caller_is_no_rule(tmp_path):
     """Tasks are locked once created; moving one through its project is the designed feature."""
     workspace = _login_scaffold(tmp_path, own_tasks=False)
     _edit(workspace, "routers/task.py", lambda text: re.sub(
-        r"(def update_task\(.*\n)",
+        r"(async def update_task\(.*\n)",
         r'\1    raise HTTPException(status_code=403, detail="Tasks are locked once created")\n', text))
     assert _check(workspace, "A shared board with login. Tasks cannot be edited once created; any member can "
                              "move a task to another project.") == []
@@ -811,7 +811,7 @@ def _impersonation_guard_scaffold(tmp_path) -> str:
     _guard_members(backend)
     router = backend / "routers" / "task.py"
     text, guarded = re.subn(
-        r"(def (?:create|update)_task\([^)]*Depends\(get_db\))\)\s*(->\s*\w+)?:\n",
+        r"(async def (?:create|update)_task\([^)]*Depends\(get_db\))\)\s*(->\s*\w+)?:\n",
         r"\1, user=Depends(get_current_user)) \2:\n"
         r'    if task_data.owner != user:\n        raise HTTPException(status_code=403, detail="Act as yourself")\n',
         router.read_text(encoding="utf-8"))
@@ -851,7 +851,7 @@ def test_a_nested_create_route_does_not_hide_the_entity(tmp_path):
 def test_a_record_account_a_cannot_create_is_named_as_not_covered(tmp_path):
     workspace = _login_scaffold(tmp_path)
     _edit(workspace, "routers/task.py", lambda text: re.sub(
-        r"(def create_task\(.*\n)",
+        r"(async def create_task\(.*\n)",
         r'\1    raise HTTPException(status_code=409, detail="The board is full")\n', text))
     assert _check(workspace) == [
         f"{COVERAGE_PREFIX} web_app/backend: records of Task (POST /task/ answered 409) could not be set up for "

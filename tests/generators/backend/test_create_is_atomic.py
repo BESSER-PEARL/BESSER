@@ -27,7 +27,7 @@ def booking_router(tmp_path, library_book_author_model):
 
 def _create_bodies(src):
     """Every create_<entity> function body in a router module."""
-    for m in re.finditer(r"\ndef create_\w+\(.*?(?=\n@router\.|\Z)", src, re.S):
+    for m in re.finditer(r"\nasync def create_\w+\(.*?(?=\n@router\.|\Z)", src, re.S):
         yield m.group(0)
 
 

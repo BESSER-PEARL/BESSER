@@ -18,7 +18,7 @@ its string literals) with its severity: a literal prefix added to ``besser/spec_
 validation/`` fails here until it is listed.
 
 The calibration found one false positive, fixed in ``validation/contract_checks.py``: an instance
-method with a body, which the generator runs through ``wrapper(...)``, was a "fake success"
+method with a body, which the generator runs through ``await wrapper(...)``, was a "fake success"
 blocker (``test_an_instance_method_that_runs_its_body_is_not_a_fake_success``).
 
 Private names (test tax): ``_verify_workspace``; ``_generator_used``, set as Phase 1 sets it;
@@ -202,17 +202,15 @@ def test_untouched_web_app_with_an_agent_gets_no_blocker(tmp_path):
         "it is used - this app cannot start"]
 
 
-@pytest.mark.parametrize("is_async, awaits", [("", ""), ("async ", "await ")], ids=["plain", "awaited"])
-def test_an_instance_method_that_runs_its_body_is_not_a_fake_success(is_async, awaits):
-    """The generator runs an instance method's body through ``wrapper(...)``, awaited in the apps generated
-    when every route was a coroutine and in methods whose own code awaits, then answers
+def test_an_instance_method_that_runs_its_body_is_not_a_fake_success():
+    """The generator runs an instance method's body through ``await wrapper(...)``, then answers
     "executed". Calibration found every such method a "fake success" blocker, while the runtime
     probe called it and saw the record change (shelf_with_method above)."""
     content = (
-        f"{is_async}def execute_library_open(library_id: int, database=None):\n"
-        f"    {is_async}def wrapper(_library_object):\n"
+        "async def execute_library_open(library_id: int, database=None):\n"
+        "    async def wrapper(_library_object):\n"
         "        _library_object.name = _library_object.name\n"
-        f"    result = {awaits}wrapper(_library_object)\n"
+        "    result = await wrapper(_library_object)\n"
         '    return {"library_id": library_id, "method": "open", "status": "executed"}\n'
     )
     findings = lint_file("backend/routers/library_methods.py", content, build_data_contract(shelf_model()))
@@ -221,8 +219,7 @@ def test_an_instance_method_that_runs_its_body_is_not_a_fake_success(is_async, a
 
 def test_an_executed_answer_with_no_body_run_is_still_a_fake_success():
     """The other side of the same rule: nothing ran, yet the route says it did."""
-    content = ('def execute_library_open(library_id: int):\n    def wrapper(_library_object):\n        pass\n'
-               '    return {"status": "executed"}\n')
+    content = 'async def execute_library_open(library_id: int):\n    return {"status": "executed"}\n'
     [finding] = lint_file("backend/routers/library_methods.py", content, build_data_contract(shelf_model()))
     assert finding.blocker and "fake success" in finding.message
 

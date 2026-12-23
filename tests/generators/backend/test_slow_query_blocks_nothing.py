@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import re
 import sys
 import threading
 import time
@@ -9,8 +10,8 @@ import time
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Method, MethodImplementationType,
-    Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Method,
+    MethodImplementationType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from tests.generators.backend.bal_app import add_bal_method, call, create
@@ -197,6 +198,36 @@ def test_methods_of_two_classes_that_change_the_same_record_both_count(tmp_path)
         for thread in calls:
             thread.join()
         assert client.get(f"/product/{stock}/").json()["product"]["stock"] == 70
+
+
+def test_a_method_takes_the_turn_of_every_class_it_may_change(tmp_path):
+    """Those its code names, those named by a method it calls, and their subclasses; no other one."""
+    order, line, product, book, customer = (
+        Class(name=name, attributes={Property(name="day", type=IntegerType)})
+        for name in ("Order", "Line", "Product", "Book", "Customer"))
+    book.attributes = {Property(name="pages", type=IntegerType)}
+    _python_method(order, "close", "def close(self):\n    for line in self.lines:\n        line.take_out()")
+    _python_method(line, "take_out", "def take_out(self):\n    self.goods.day = 1")
+    one, many = Multiplicity(1, 1), Multiplicity(0, "*")
+    model = DomainModel(name="Shop", types={order, line, product, book, customer}, associations={
+        BinaryAssociation(name="Order_lines", ends={
+            Property(name="of_order", type=order, multiplicity=one),
+            Property(name="lines", type=line, multiplicity=many)}),
+        BinaryAssociation(name="Line_goods", ends={
+            Property(name="sold_in", type=line, multiplicity=many),
+            Property(name="goods", type=product, multiplicity=one)}),
+    }, generalizations={Generalization(general=product, specific=book)})
+    BackendGenerator(model, output_dir=str(tmp_path)).generate()
+
+    def turns(router, route):
+        source = (tmp_path / "routers" / router).read_text(encoding="utf-8")
+        [classes] = re.findall(rf"^@takes_turns\((.*)\)\n(?:async )?def {route}\(", source, re.MULTILINE)
+        return re.findall(r'"(\w+)"', classes)
+
+    assert turns("order_methods.py", "execute_order_close") == ["Book", "Line", "Order", "Product"]
+    assert turns("line_methods.py", "execute_line_take_out") == ["Book", "Line", "Product"]
+    assert turns("product.py", "create_product") == ["Product", "Book"]
+    assert turns("customer.py", "create_customer") == ["Customer"]
 
 
 def test_requests_that_wait_for_their_turn_leave_the_reads_alone(tmp_path):

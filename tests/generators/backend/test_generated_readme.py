@@ -152,14 +152,96 @@ def test_generating_again_updates_its_own_readme(tmp_path):
     assert "http://localhost:9100" in _generate(tmp_path, _library(), port=9100)
 
 
-def test_the_web_app_and_its_backend_say_the_same(tmp_path):
+OURS = "# Ours\n\nPrint labels with F8.\n"
+
+
+def _shelf(*names):
+    """The library with one class per name: another README for another first class."""
+    return DomainModel(name="Library", types={_class(name, title=StringType) for name in names})
+
+
+def _regenerate(folder, model, **options):
+    return BackendGenerator(model, output_dir=str(folder)).regenerate(**options)
+
+
+def _recorded_before_there_was_a_readme(folder):
+    """A project whose record has no README, as a BESSER without one left it."""
+    _regenerate(folder, _shelf("Book"))
+    (folder / "README.md").unlink()
+    record = folder / ".besser_generated.json"
+    content = json.loads(record.read_text(encoding="utf-8"))
+    del content["files"]["README.md"]
+    record.write_text(json.dumps(content), encoding="utf-8")
+
+
+def _recorded_with_its_readme(folder):
+    _regenerate(folder, _shelf("Book"))
+    assert "curl" in (folder / "README.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("project", [_recorded_before_there_was_a_readme, _recorded_with_its_readme, None],
+                         ids=["recorded without a README", "README replaced", "folder with only a README"])
+def test_regenerating_keeps_your_own_readme(tmp_path, caplog, project):
+    pytest.importorskip("pygit2")
+    if project:
+        project(tmp_path)
+    readme = tmp_path / "README.md"
+    readme.write_text(OURS, encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING):
+        for names in (("Atlas", "Book"), ("Book",), ("Atlas", "Book", "Chart")):  # a pending conflict would refuse
+            report = _regenerate(tmp_path, _shelf(*names))
+            assert not report.conflicted
+            assert readme.read_text(encoding="utf-8") == OURS
+    assert "README.md was not written by BESSER and is kept as it is" in caplog.text
+    assert "Chart" in (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")
+
+    assert _generate(tmp_path, _shelf("Atlas")) == OURS
+
+
+def test_regenerating_merges_into_the_readme_besser_wrote(tmp_path):
+    pytest.importorskip("pygit2")
+    _regenerate(tmp_path, _shelf("Book"))
+    readme = tmp_path / "README.md"
+    title, rest = readme.read_text(encoding="utf-8").split("\n", 1)
+    readme.write_text(f"{title} of the reading room\n{rest}", encoding="utf-8")
+
+    assert not _regenerate(tmp_path, _shelf("Atlas", "Book")).conflicted
+    text = readme.read_text(encoding="utf-8")
+    assert text.startswith(f"{title} of the reading room\n") and f"{URL}/atlas/" in text
+
+
+@pytest.mark.parametrize("below", ["\nPrint labels with F8.\n", "\n>>>>>>> generated\n"])
+def test_text_below_the_last_line_makes_the_readme_yours(tmp_path, below):
+    """A README in which BESSER's line is not the last one holds text of yours, a merge conflict's included."""
+    yours = _generate(tmp_path, _library()) + below
+    (tmp_path / "README.md").write_text(yours, encoding="utf-8")
+    assert _generate(tmp_path, _shelf("Atlas")) == yours
+
+
+def test_regenerating_a_web_app_keeps_your_own_backend_readme(tmp_path):
+    pytest.importorskip("pygit2")
+    readme = tmp_path / "backend" / "README.md"
+    for names in (("Book",), ("Atlas", "Book"), ("Book",)):
+        report = _web_app(_shelf(*names), tmp_path).regenerate()
+        assert not report.conflicted
+        if names == ("Book",):
+            readme.write_text(OURS, encoding="utf-8")
+        assert readme.read_text(encoding="utf-8") == OURS
+
+
+def _web_app(model, folder, **options):
     from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
     from besser.generators.web_app import WebAppGenerator
 
     screen = Screen(name="Home", description="", view_elements={Text(name="hello", content="Hello")})
     gui = GUIModel(name="LibraryGUI", package="", versionCode="1", versionName="1.0", description="",
                    modules={Module(name="M", screens={screen})})
-    WebAppGenerator(model=_library(), gui_model=gui, output_dir=str(tmp_path), app_name="Reading").generate()
+    return WebAppGenerator(model=model, gui_model=gui, output_dir=str(folder), **options)
+
+
+def test_the_web_app_and_its_backend_say_the_same(tmp_path):
+    _web_app(_library(), tmp_path, app_name="Reading").generate()
     whole = (tmp_path / "README.md").read_text(encoding="utf-8")
     backend = (tmp_path / "backend" / "README.md").read_text(encoding="utf-8")
 

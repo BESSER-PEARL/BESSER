@@ -57,7 +57,7 @@ This method will generate a modular project (rather than one large file) so each
    + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
-   + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers, the association-class link helpers and the queue of the requests that change data, shared by the routers.
+   + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers, the association-class link helpers and what runs the routes, shared by the routers.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
    + ``requirements.txt``: The dependencies of the generated application.
@@ -66,8 +66,9 @@ This method will generate a modular project (rather than one large file) so each
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
-   + ``README.md``: How to run the backend and create a first record, as commands to copy. ``generate()`` updates it
-     as long as its last line, a BESSER comment, is there; a ``README.md`` without that line is yours and is kept.
+   + ``README.md``: How to run the backend and create a first record, as commands to copy. BESSER updates it as long
+     as its last line is the BESSER comment; any other ``README.md`` is yours, and neither ``generate()`` nor
+     ``regenerate()`` changes it.
 
 Install the dependencies in the application's own environment, then start it from the output folder:
 
@@ -81,9 +82,14 @@ It serves the API on ``http://localhost:8000``, with interactive documentation u
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
 
 The routes are plain ``def`` functions, which FastAPI runs in worker threads: a request that waits for the database
-does not hold up the others. Only the requests that can change data (``POST``, ``PUT`` and ``DELETE``) take turns
-within one process, so that two methods never overwrite each other's change: a slow one delays the writes after it,
-not the reads. To let a router's writes overlap, remove ``one_write_at_a_time`` from its ``APIRouter``.
+does not hold up the others. Requests that change records of the same class (``POST``, ``PUT`` and ``DELETE``, by the
+names in the route's ``@takes_turns(...)``) run one after another within one process, so that two methods never
+overwrite each other's change. A method also takes the turn of the classes its code names, and gives it back while it
+awaits something, such as another service. SQLite itself has one writer at a time: a request that finds the file
+locked waits up to 30 seconds for it.
+
+A method's Python code and ``extensions.py`` can call a generated route as ``await get_book(book_id, database)``. It
+runs on the session it is given, where it is awaited.
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
 folder, for the elements that have an ``id`` (as every element drawn in the web editor does): the lines of each

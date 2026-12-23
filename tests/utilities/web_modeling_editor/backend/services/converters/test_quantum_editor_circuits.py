@@ -1,10 +1,12 @@
-"""Every gate of the quantum editor, from its circuit file to B-UML and back, and to B-UML code.
+"""Every gate of the quantum editor, from its circuit file to B-UML and back, and to B-UML code and Qiskit.
 
 ``fixtures/quantum_editor_circuits.json`` is written by the editor's own serializer (its
 ``circuitFormat.test.ts`` keeps it current): per gate type, a circuit with the gate under a control at its palette
 height, and once more, a wire taller if the editor can resize it; and the editor's example circuits.
 """
 
+import ast
+import builtins
 import inspect
 import json
 from pathlib import Path
@@ -13,8 +15,11 @@ import pytest
 
 import besser.BUML.metamodel.quantum.quantum as quantum
 from besser.BUML.metamodel.quantum.quantum import (
-    ControlState, CustomGate, CXGate, FunctionGate, GateDefinition, HadamardGate, Measurement, PauliXGate, QFTGate, QuantumCircuit, ScalarGate, SwapGate,
+    ArithmeticGate, ControlState, CustomGate, CXGate, FunctionGate, GateDefinition, HadamardGate, InputGate,
+    Measurement, ModularArithmeticGate, OrderGate, PauliXGate, QFTGate, QuantumCircuit, ScalarGate, SwapGate,
+    TimeDependentGate,
 )
+from besser.generators.qiskit import QiskitGenerator
 from besser.utilities.buml_code_builder.quantum_model_builder import quantum_model_to_code
 from besser.utilities.web_modeling_editor.backend.services.converters import process_quantum_diagram
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json import (
@@ -231,3 +236,132 @@ def test_an_anti_controlled_cnot_keeps_its_one_control(tmp_path):
     circuit.add_operation(gate)
     [back] = _from_code(circuit, tmp_path / "qc.py").operations
     assert (back.control_qubits, back.control_states) == ([0], [ControlState.ANTI_CONTROL])
+
+
+# --- Qiskit ---
+
+
+def _generate(circuit, tmp_path) -> str:
+    QiskitGenerator(circuit, output_dir=str(tmp_path)).generate()
+    return (tmp_path / "qiskit_circuit.py").read_text(encoding="utf-8")
+
+
+def _run(code: str):
+    """The Qiskit circuit of a generated script; needs qiskit and qiskit-aer, which BESSER does not."""
+    pytest.importorskip("qiskit_aer")
+    namespace = {}
+    exec(code, namespace)  # the generator's own output
+    return namespace
+
+
+def _undefined_names(code: str) -> set:
+    tree = ast.parse(code)
+    names = [node for node in ast.walk(tree) if isinstance(node, ast.Name)]
+    defined = {node.id for node in names if isinstance(node.ctx, ast.Store)} | set(dir(builtins))
+    defined |= {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    defined |= {arg.arg for node in ast.walk(tree) if isinstance(node, ast.arguments) for arg in node.args}
+    defined |= {alias.asname or alias.name for node in ast.walk(tree)
+                if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    return {node.id for node in names if node.id not in defined and not node.id.endswith("Gate")
+            and node.id not in ("QFT", "DraperQFTAdder", "RGQFTMultiplier")}
+
+
+@pytest.mark.parametrize("name", ALL_CIRCUITS)
+def test_the_generated_script_defines_what_it_uses(name, tmp_path):
+    """X^t was generated as RXGate(np.pi*t) with no t, and a controlled helper as Instruction.control()."""
+    code = _generate(_circuit(ALL_CIRCUITS[name]), tmp_path)
+    assert _undefined_names(code) == set()
+    assert ".to_instruction().control(" not in code
+    assert "append(#" not in code
+
+
+@pytest.mark.parametrize("name", ALL_CIRCUITS)
+def test_the_generated_script_runs(name, tmp_path):
+    """Adders without their second register, placeholders under controls and the like stopped the script."""
+    code = _generate(_circuit(ALL_CIRCUITS[name]), tmp_path)
+    if ALL_CIRCUITS[name]["cols"] and "measure" not in code:
+        code = code.replace("# Draw\n", "qc.measure_all()\n# Draw\n")
+    if ALL_CIRCUITS[name]["cols"]:
+        assert sum(_run(code)["counts"].values()) == 1024
+
+
+@pytest.mark.parametrize("operation", _example_operations(), ids=lambda op: type(op).__name__)
+def test_every_operation_runs_in_qiskit(operation, tmp_path):
+    """CNOT, RXX, iSwap and others were generated as ``qc.append(# Unsupported Gate Type``, a syntax error."""
+    circuit = QuantumCircuit("Circuit", qubits=5)
+    circuit.add_operation(operation)
+    code = _generate(circuit, tmp_path)
+    assert _undefined_names(code) == set()
+    if "measure(" not in code:
+        code = code.replace("# Draw\n", "qc.measure_all()\n# Draw\n")
+    assert sum(_run(code)["counts"].values()) == 1024
+
+
+def _operations(circuit, tmp_path):
+    code = _generate(circuit, tmp_path)
+    return [line for line in code.split("# Operations\n")[1].split("\n# Draw")[0].split("\n") if line]
+
+
+def test_the_operations_of_multi_wire_and_time_gates(tmp_path):
+    """The heights and the controls of a drawn circuit reach the Qiskit code."""
+    circuit = QuantumCircuit("Circuit", qubits=4)
+    for operation in (
+        SwapGate(1, 3, [0]), QFTGate([1, 2, 3], control_qubits=[0]), TimeDependentGate("X^t", [0], "t"),
+        TimeDependentGate("EXP_Y", [0], "t"), ModularArithmeticGate("Add", [0, 1], 3), ArithmeticGate("Add", [0, 1]),
+        ArithmeticGate("Add", [2, 3], [0, 1]), ScalarGate("√-i"), ScalarGate("-1", [0]),
+        CustomGate("it's", [1], control_qubits=[0]), InputGate("InputA", [0, 1], 2),
+    ):
+        circuit.add_operation(operation)
+    assert _operations(circuit, tmp_path) == [
+        "qc.append(SwapGate().control(1, ctrl_state='1'), [q[0], q[1], q[3]])",
+        "qc.append(QFT(3).to_gate().control(1, ctrl_state='1'), [q[0], q[1], q[2], q[3]])",
+        "qc.append(RXGate(np.pi*t), [q[0]])",
+        "qc.append(RYGate(2*t), [q[0]])",
+        "qc.append(create_placeholder('Add_mod_3', 2), [q[0], q[1]])",
+        "qc.append(create_placeholder('Add', 2), [q[0], q[1]])",
+        "qc.append(DraperQFTAdder(2, kind='fixed').to_instruction(), [q[0], q[1], q[2], q[3]])",
+        "qc.append(GlobalPhaseGate(-np.pi/4), [])",
+        "qc.append(PhaseGate(np.pi), [q[0]])",
+        "qc.append(create_placeholder(\"it's\", 2), [q[0], q[1]])",
+        "qc.x(q[1])",
+    ]
+
+
+def test_t_is_only_defined_when_a_gate_uses_it(tmp_path):
+    """A script without time-dependent gates is as before."""
+    assert "\nt = " not in _generate(_circuit({"cols": [["H", "QFT", 1]]}), tmp_path)
+    assert "\nt = 0.5\n" in _generate(_circuit({"cols": [["Exp(-iXt)"]]}), tmp_path)
+
+
+def test_function_gates_with_any_name_and_nested_controls(tmp_path):
+    """A name like f(x) or it's gave a script that does not compile, and a nested gate other than the common ones
+    was left out, as were the controls of a nested H."""
+    circuit = QuantumCircuit("Circuit", qubits=4)
+    inner = FunctionGate("inner", [0, 1], gates=[QFTGate([0, 1]), CustomGate("box", [0])])
+    gates = [HadamardGate(1, [0]), OrderGate("Reverse", [0, 1, 2]), inner, Measurement(0)]
+    circuit.add_operation(FunctionGate("f(x)_it's_\"\"\"", [1, 2, 3], gates=gates, control_qubits=[0]))
+    code = _generate(circuit, tmp_path)
+
+    assert _undefined_names(code) == set()
+    assert not any(isinstance(node, ast.Import) and node.names[0].name == "os" for node in ast.parse(code).body[2:])
+    assert "qc_func.append(HGate().control(1, ctrl_state='1'), [0, 1])" in code
+    assert "qc_func.append(ReverseBits(3).to_gate(), [0, 1, 2])" in code
+    assert "# No operation: box" in code
+    assert sum(_run(code.replace("# Draw\n", "qc.measure_all()\n# Draw\n"))["counts"].values()) == 1024
+
+
+@pytest.mark.parametrize("gate, wires, permute", [
+    ("Increment", 3, lambda x: (x + 1) % 8),
+    ("Decrement", 3, lambda x: (x - 1) % 8),
+    ("Interleave", 6, lambda x: sum(((x >> i) & 1) << (2 * i) | ((x >> (3 + i)) & 1) << (2 * i + 1) for i in range(3))),
+    ("Deinterleave", 6, lambda x: sum(((x >> 2 * i) & 1) << i | ((x >> (2 * i + 1)) & 1) << (3 + i) for i in range(3))),
+])
+def test_the_helper_gates_compute_what_they_say(gate, wires, permute, tmp_path):
+    """Decrement was wrong for more than one wire, and Interleave and Deinterleave for more than four."""
+    circuit = QuantumCircuit("Circuit", qubits=wires)
+    operation = ArithmeticGate if gate in ("Increment", "Decrement") else OrderGate
+    circuit.add_operation(operation(gate, list(range(wires))))
+    namespace = _run(_generate(circuit, tmp_path).replace("# Draw\n", "qc.measure_all()\n# Draw\n"))
+    from qiskit.quantum_info import Operator
+    matrix = Operator(namespace[gate](wires)).data
+    assert [int(abs(matrix[:, x]).argmax()) for x in range(2 ** wires)] == [permute(x) for x in range(2 ** wires)]

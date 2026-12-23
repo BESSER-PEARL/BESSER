@@ -44,8 +44,8 @@ This document provides a comprehensive overview of all gates available in the BE
 |-------------|--------|---------------|----------------|
 | T Gate | T | ✅ | `TGate()` |
 | T Dagger | T† | ✅ | `TdgGate()` |
-| X^(1/4) | ⁴√X | ✅ | `PhaseGate(π/4)` |
-| X^(-1/4) | ⁴√X† | ✅ | `PhaseGate(-π/4)` |
+| X^(1/4) | ⁴√X | ✅ | `RXGate(π/4)` |
+| X^(-1/4) | ⁴√X† | ✅ | `RXGate(-π/4)` |
 | Y^(1/4) | ⁴√Y | ✅ | `RYGate(π/4)` |
 | Y^(-1/4) | ⁴√Y† | ✅ | `RYGate(-π/4)` |
 
@@ -55,12 +55,9 @@ This document provides a comprehensive overview of all gates available in the BE
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
-| X Power | X^t | ✅ | `RXGate(θ)` |
-| Y Power | Y^t | ✅ | `RYGate(θ)` |
-| Z Power | Z^t | ✅ | `RZGate(θ)` / `PhaseGate(θ)` |
-| Exp X | e^(iXt) | ✅ | `RXGate(2t)` |
-| Exp Y | e^(iYt) | ✅ | `RYGate(2t)` |
-| Exp Z | e^(iZt) | ✅ | `RZGate(2t)` |
+| Exp X | e^(-iXt) | ✅ | `RXGate(2*t)` |
+| Exp Y | e^(-iYt) | ✅ | `RYGate(2*t)` |
+| Exp Z | e^(-iZt) | ✅ | `RZGate(2*t)` |
 
 ---
 
@@ -118,9 +115,9 @@ This document provides a comprehensive overview of all gates available in the BE
 |-------------|--------|---------------|----------------|
 | Increment | +1 | 🔧 | `Increment(n)` helper class |
 | Decrement | -1 | 🔧 | `Decrement(n)` helper class |
-| Add | +A | ✅ | `DraperQFTAdder(n)` |
-| Subtract | -A | ✅ | `DraperQFTAdder(n).inverse()` |
-| Multiply | ×A | ✅ | `HRSCumulativeMultiplier(n)` |
+| Add | +A | ⚠️ | Placeholder; `DraperQFTAdder(n)` when the gate has `n` `input_qubits` for the second number |
+| Subtract | -A | ⚠️ | Placeholder; `DraperQFTAdder(n).inverse()` when the gate has `n` `input_qubits` |
+| Multiply | ×A | ⚠️ | Placeholder; `RGQFTMultiplier(n/2)` when the gate has `n` `input_qubits` for the two factors |
 | Add AB | +AB | ⚠️ | Placeholder |
 | Subtract AB | -AB | ⚠️ | Placeholder |
 | Multiply Inverse | ×A⁻¹ | ⚠️ | Placeholder |
@@ -167,7 +164,7 @@ This document provides a comprehensive overview of all gates available in the BE
 | Phase i | i | ✅ | `GlobalPhaseGate(π/2)` |
 | Phase -i | -i | ✅ | `GlobalPhaseGate(-π/2)` |
 | Phase √i | √i | ✅ | `GlobalPhaseGate(π/4)` |
-| Phase -√i | -√i | ✅ | `GlobalPhaseGate(-π/4)` |
+| Phase √-i | √-i | ✅ | `GlobalPhaseGate(-π/4)` |
 | One | 1 | ✅ | `GlobalPhaseGate(0)` |
 | Minus One | -1 | ✅ | `GlobalPhaseGate(π)` |
 
@@ -183,6 +180,8 @@ This document provides a comprehensive overview of all gates available in the BE
 | Y^(-t) | Y^-t | ✅ | `RYGate(-π*t)` |
 | X^t | X^t | ✅ | `RXGate(π*t)` |
 | X^(-t) | X^-t | ✅ | `RXGate(-π*t)` |
+
+The generated script defines the time `t` (0.5) once, above the circuit; change it there to simulate another time.
 
 ---
 
@@ -246,8 +245,13 @@ This document provides a comprehensive overview of all gates available in the BE
 
 ## Notes
 
+### Heights and Controls
+A gate acts on all the wires it covers in the editor: a QFT resized to four wires is `QFT(4)`. Controls in the same
+column apply to it through `.control()`. A gate that needs more wires than are free, or a swap without a second wire,
+is refused with a message naming its column and wire.
+
 ### Placeholders
-Placeholder gates generate valid, runnable Qiskit code but do not perform actual quantum operations. They appear as labeled barriers in the circuit visualization. This is intentional for:
+Placeholder gates generate valid, runnable Qiskit code but do not perform actual quantum operations. They appear as labeled boxes in the circuit visualization; under a control the box covers the control wires too. This is intentional for:
 - **Modeling purposes** - Users can design complete algorithms even if some gates aren't implemented
 - **Future extensibility** - Implementations can be added later
 - **Documentation** - The circuit clearly shows what operations are intended

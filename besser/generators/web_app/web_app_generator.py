@@ -183,6 +183,7 @@ class WebAppGenerator(GeneratorInterface):
         with self._placeholders_pruned():
             self._generate_backend(self.env)
             self._generate_backend_dockerfile(self.env)
+            self._generate_dockerignore(self.env, "backend")
             frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
             client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
             client.generate_api_client()
@@ -318,7 +319,9 @@ class WebAppGenerator(GeneratorInterface):
         """Keep what a local run leaves behind (database, virtualenv, node_modules) out of git and of the images."""
         with open(os.path.join(self.output_dir, '.gitignore'), 'w') as f:
             f.write(env.get_template('gitignore.j2').render())
-        folders = ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]
-        for folder in folders:
-            with open(os.path.join(self.output_dir, folder, '.dockerignore'), 'w') as f:
-                f.write(env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))
+        for folder in ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]:
+            self._generate_dockerignore(env, folder)
+
+    def _generate_dockerignore(self, env, folder):
+        with open(os.path.join(self.output_dir, folder, '.dockerignore'), 'w') as f:
+            f.write(env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))

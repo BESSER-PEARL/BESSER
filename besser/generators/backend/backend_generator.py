@@ -8,6 +8,7 @@ from urllib.parse import quote
 from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.utilities.app_name import resolve_app_name
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import README_MARKER, is_users_readme
 from besser.generators.generator_interface import require_valid_identifiers
@@ -23,7 +24,6 @@ from besser.generators.backend.api_tests import (
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
 from besser.generators.python_names import require_usable_model, without_repetitions
-from besser.utilities.app_name import resolve_app_name
 
 logger = logging.getLogger(__name__)
 

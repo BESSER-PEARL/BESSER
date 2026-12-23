@@ -611,6 +611,9 @@ _GROWING = [
         f"b{i} = []\nb{i}.append(a)\nb{i}.append(a)\na = b{i}\n" for i in range(22))),
     ("list in a class attribute", "a = [1]\n" + "a = a + a\n" * 16 + "c = Class(name='A')\n"
      + "c.synonyms = a\n" * 60),
+    # 4096 * 8192 characters, in one call.
+    ("replace every character", 'a = "x"\n' + "a = a + a\n" * 12 + 'b = a.replace("x", a + a)\n'),
+    ("replace between the characters", 'a = "x"\n' + "a = a + a\n" * 12 + 'b = a.replace("", a + a)\n'),
 ]
 
 
@@ -636,13 +639,20 @@ def test_a_small_file_cannot_keep_the_server_busy(allowed_names, monkeypatch, li
 
 
 @pytest.mark.parametrize("call", [
-    "a.ljust(100)", "a.center(100)", "a.zfill(100)", 'a.replace("x", "yy")', "a.join([a, a])",
+    "a.ljust(100)", "a.center(100)", "a.zfill(100)", "a.join([a, a])",
     "a.expandtabs(100)", "a.translate({120: a})", "m(100)",
 ])
 def test_string_methods_that_can_return_any_size_are_refused(allowed_names, call):
     """``b = a.ljust(400000000)`` allocated 400 MB in one line, so a check of the result comes too late."""
     with pytest.raises(SafeBumlLoaderError, match="is not allowed"):
         safe_load_buml(f'a = "x"\nm = a.ljust\nb = {call}\n', allowed_names)
+
+
+def test_a_name_can_be_cleaned_with_replace(allowed_names):
+    """``replace`` was refused with every method that can grow a text, and with it the whole file."""
+    source = 'n = "my class"\nx = Class(name=n.replace(" ", "_"))\ny = Class(name=n.replace(" ", "", 1))\n'
+    loaded = safe_load_buml(source, allowed_names)
+    assert (loaded["x"].name, loaded["y"].name) == ("my_class", "myclass")
 
 
 def test_the_ordinary_use_of_built_in_values_still_loads(allowed_names):

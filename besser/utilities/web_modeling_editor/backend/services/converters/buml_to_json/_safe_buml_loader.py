@@ -160,11 +160,11 @@ _CONTAINER_TYPES = (list, tuple, set, frozenset, dict)
 # A large file as the exporters write it runs in under a second.
 _MAX_RUN_SECONDS = 10
 
-# The methods a file may call on a built-in value. Others, such as ``str.ljust`` or
-# ``str.replace``, can return a value of any size in one call.
+# The methods a file may call on a built-in value. Others, such as ``str.ljust``, can return a
+# value of any size in one call. The size of a ``str.replace`` is counted before it runs.
 _BUILTIN_METHODS: Dict[type, Set[str]] = {
     str: {"capitalize", "casefold", "count", "endswith", "find", "index", "lower", "lstrip",
-          "rstrip", "startswith", "strip", "swapcase", "title", "upper"},
+          "replace", "rstrip", "startswith", "strip", "swapcase", "title", "upper"},
     bytes: set(),
     list: {"append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse"},
     tuple: {"count", "index"},
@@ -531,6 +531,13 @@ def _charged(node: ast.expr) -> ast.expr:
         ast.Call(func=ast.Name(id=_CHARGE_NAME, ctx=ast.Load()), args=[node], keywords=[]), node)
 
 
+def _replaced_size(text: str, old: Any = None, new: Any = None, *_count: Any) -> int:
+    """At most how many characters ``text.replace(old, new)`` returns; 0 when the call is a TypeError."""
+    if not isinstance(old, str) or not isinstance(new, str):
+        return 0
+    return len(text) + text.count(old) * len(new)
+
+
 def _make_growth_guards():
     """The run-time side of ``_GuardGrowth``, with one size and time budget per load: ``(charge, guarded call)``."""
     built = 0
@@ -576,6 +583,8 @@ def _make_growth_guards():
                         f"Calling {func.__name__!r} on a {base.__name__} is not allowed in BUML"
                     )
             iterates = func.__name__ in _ITERATING_METHODS
+            if func.__name__ == "replace" and isinstance(func.__self__, str):
+                _spend(_replaced_size(func.__self__, *args))
         for value in (*args, *kwargs.values()):
             if isinstance(value, _CONTAINER_TYPES):
                 _charge(value)

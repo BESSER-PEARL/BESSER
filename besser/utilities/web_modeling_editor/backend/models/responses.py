@@ -57,6 +57,9 @@ class DeployToGitHubResponse(BaseModel):
     # ``deploy_config.deploy_commit_shas``. Differs from ``commit_sha`` after a merge.
     own_commit_sha: str
     warnings: List[str]
+    # On a ``conflict``: what the repository's model has and the deployed one does not,
+    # when nothing says the user removed it. Merging the deploy's branch removes it.
+    missing_elements: List[str]
 
 
 class DiagramExportResponse(ResponseModel):

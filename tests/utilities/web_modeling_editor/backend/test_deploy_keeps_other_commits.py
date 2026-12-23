@@ -434,6 +434,108 @@ def test_a_teammates_file_the_generator_starts_to_write(  # noqa: F811
         assert github.files(_repo(github), again["conflict_branch"])["report.py"][1] == b"generated = 1\n"
 
 
+# A model this browser has not loaded: seen from a deploy that holds it, the editor's model reads as a decision to
+# remove what it lacks. Another browser of the same account counts, whoever made the commits.
+
+
+def _deploy_member_from_another_browser(deploy, first) -> str:
+    """The code of a deploy that adds class Member, made from another browser of the same account."""
+    code = CODE.replace("'Library'\n", "'Library'\nclass Member: ...\n")
+    model = _with_class(CLASS_DIAGRAM_MODEL, "Member")
+    assert deploy("webapp", code, model=model, base=first["commit_sha"], deploys=[first["own_commit_sha"]])["success"]
+    return code
+
+
+def _merge_pull_request(fake, branch) -> None:
+    """Merge ``branch`` into main as GitHub does, where main has no other change."""
+    repo = _repo(fake)
+    tree = fake.out(repo, "rev-parse", f"{branch}^{{tree}}").strip()
+    fake.set_ref(repo, "main", fake.out(repo, "commit-tree", tree, "-p", "main", "-p", branch, "-m", "Merge").strip())
+
+
+def test_a_class_deployed_from_another_browser_after_the_last_sync_is_kept(github, deploy):  # noqa: F811
+    first = deploy("webapp", use_existing=False)
+    code = _deploy_member_from_another_browser(deploy, first)
+
+    again = deploy("webapp", CODE.replace("8000", "9000"), base=first["commit_sha"])
+
+    assert _saved_classes(github, _repo(github)) == {"Author", "Book", "Member"}
+    assert _app(github) == code.replace("8000", "9000")
+    assert (again["success"], again["status"]) == (True, "merged")
+
+
+def test_with_nothing_remembered_a_class_only_the_repository_has_waits_for_a_pull_request(github, deploy):  # noqa: F811
+    first = deploy("webapp", use_existing=False)
+    code = _deploy_member_from_another_browser(deploy, first)
+
+    again = deploy("webapp", CODE.replace("8000", "9000"))
+
+    assert _saved_classes(github, _repo(github)) == {"Author", "Book", "Member"}
+    assert _app(github) == code
+    assert (again["success"], again["status"]) == (False, "conflict")
+    assert again["missing_elements"] == ["Member"] and "Member" in again["message"]
+
+    # Someone who did remove the class merges the pull request; the next deploy is a plain one.
+    _merge_pull_request(github, again["conflict_branch"])
+    after = deploy("webapp", CODE.replace("8000", "9100"), deploys=[again["own_commit_sha"]])
+    assert (after["success"], after["missing_elements"]) == (True, [])
+    assert _saved_classes(github, _repo(github)) == {"Author", "Book"}
+    assert _app(github) == CODE.replace("8000", "9100")
+
+
+@pytest.mark.parametrize("code", [CODE, CODE.replace("8000", "9000")])
+@pytest.mark.parametrize("records_readable", [True, False])
+def test_a_class_removed_after_it_was_synced_is_removed(github, deploy, monkeypatch, code, records_readable):  # noqa: F811
+    """The synced commit also holds an edit of a generated file, so the deploy starts from the last deploy, whose
+    model equals the editor's: only the synced commit shows that the class was removed."""
+    first = deploy("webapp", use_existing=False)
+    repo = _repo(github)
+    edited = CODE.replace("'Library'", "'City library'")
+    github.commit_files(repo, {"app.py": edited}, "Better title", author="ben")
+    saved = json.loads(github.files(repo)["buml/diagrams.json"][1])
+    diagram = saved["project"]["diagrams"]["ClassDiagram"][0]
+    diagram["model"] = _with_class(diagram["model"], "Loan")
+    synced = github.commit_files(repo, repo_model.model_files(saved),
+                                 repo_model.with_origin("Add Loan", repo_model.ORIGIN_EDITOR), author="ben")
+    if not records_readable:
+        async def unreadable(*_args):
+            return False
+        monkeypatch.setattr(repo_model, "fetch_attribution_records", unreadable)
+
+    again = deploy("webapp", code, base=synced, deploys=[first["own_commit_sha"]])
+
+    assert again["success"], again
+    assert _saved_classes(github, repo) == {"Author", "Book"}
+    assert _app(github) == edited.replace("port = 8000", code.splitlines()[-1])
+
+
+@pytest.mark.parametrize("message", [None, "App update (#1)"])
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_squash_merged_deploy_is_the_base_of_the_next_one(github, deploy, message, linked):  # noqa: F811
+    """A squash merge leaves the deploy's commit off the branch: every later deploy started from the one before
+    and conflicted again. ``message``: what the person merging wrote over the deploy's own."""
+    first = deploy("webapp", use_existing=False)
+    repo = _repo(github)
+    github.commit_files(repo, {"app.py": CODE.replace("8000", "7000")}, "Port", author="ben")
+    known = {"base": first["commit_sha"]} if linked else {}
+    loan = _with_class(CLASS_DIAGRAM_MODEL, "Loan")
+    stuck = deploy("webapp", CODE.replace("8000", "9000"), model=loan, deploys=[first["own_commit_sha"]], **known)
+    assert stuck["status"] == "conflict"
+    # Ben's Member reaches main before the merge, so the squash commit holds both classes.
+    both = repo_model.model_files(_envelope(_with_class(loan, "Member")))
+    files = {path: content for path, (_, content) in github.files(repo, stuck["conflict_branch"]).items()}
+    github.commit_files(repo, {**files, **both},
+                        message or github.out(repo, "log", "-1", "--format=%B", stuck["conflict_branch"]), author="ben")
+    remembered = [stuck["own_commit_sha"], first["own_commit_sha"]]
+
+    # Loan is removed since; this browser never loaded Member.
+    again = deploy("webapp", CODE.replace("8000", "9100"), deploys=remembered, **known)
+
+    assert _app(github) == CODE.replace("8000", "9100")
+    assert _saved_classes(github, repo) == {"Author", "Book", "Member"}
+    assert again["success"], again
+
+
 DEEP_JSON = "[" * 200_000
 
 
@@ -460,3 +562,48 @@ def test_a_record_that_cannot_be_read_is_no_record(github, deploy, path, content
         assert again["status"] == "conflict" and _head(github) == head
     else:
         assert again["success"] and _app(github) == CODE.replace("8000", "9000")
+
+
+def _model_with(elements, diagram_type="ClassDiagram", diagram_id="d1"):
+    return {"project": {"diagrams": {diagram_type: [{"id": diagram_id, "title": "Shop", "model": elements}]}}}
+
+
+def _nodes(*names):
+    return [{"id": name, "type": "class", "data": {"name": name.title(), "attributes": [
+        {"id": f"{name}-id", "name": "id"}]}} for name in names]
+
+
+def _edge(name=""):
+    return {"id": "edge", "source": "book", "target": "author", "data": {"name": name}}
+
+
+def _page(*components):
+    return {"id": "model-1", "pages": [{"id": "home", "name": "Home", "frames": [{"component": {"components": [
+        {"attributes": {"id": component}} for component in components]}}]}]}
+
+
+@pytest.mark.parametrize("theirs, ours, names", [
+    ({"nodes": _nodes("book", "author")}, {"nodes": _nodes("book")}, ["Author"]),
+    ({"nodes": _nodes("book")}, {"nodes": _nodes("book", "author")}, []),
+    ({"nodes": _nodes("book")}, {"nodes": [{**_nodes("book")[0], "data": {"name": "Novel"}}]}, ["Book.id"]),
+    ({"nodes": _nodes("book", "author"), "edges": [_edge()]}, {"nodes": _nodes("book", "author")}, ["Book - Author"]),
+    ({"nodes": _nodes("book", "author"), "edges": [_edge("wrote")]}, {"nodes": _nodes("book", "author")}, ["wrote"]),
+    (_page("title", "button"), {**_page("title"), "id": "model-2"}, ["Home"]),
+    ({"nodes": [{"id": "x", "source": ["a"], "data": 5}]}, {"nodes": []}, ["Shop"]),
+])
+def test_the_elements_a_model_lacks_are_named(theirs, ours, names):
+    assert repo_model.missing_elements(_model_with(theirs), _model_with(ours)) == names
+
+
+def test_a_diagram_a_model_lacks_is_named_unless_it_is_empty():
+    ours = _model_with({"nodes": _nodes("book")})
+    assert repo_model.missing_elements(_model_with({"nodes": _nodes("cart")}, diagram_id="d2"), ours) == ["Shop"]
+    assert repo_model.missing_elements(_model_with({"nodes": _nodes("cart")}, diagram_id=["d1"]), ours) == ["Shop"]
+    assert repo_model.missing_elements(_model_with({"id": "m", "nodes": []}, diagram_id="d2"), ours) == []
+
+
+def test_a_model_nested_deeper_than_python_calls_is_compared():
+    deep = _nodes("cart")[0]
+    for _ in range(50_000):
+        deep = {"children": [deep]}
+    assert repo_model.missing_elements(_model_with({"nodes": [deep]}), _model_with({"nodes": []})) == ["Cart"]

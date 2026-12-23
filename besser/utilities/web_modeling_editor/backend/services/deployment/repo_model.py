@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import uuid
-from typing import Iterable, Mapping, NamedTuple, Optional
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Optional
 
 import httpx
 
@@ -254,14 +254,73 @@ def link_record(export: dict, sources: Optional[Mapping[str, str]] = None) -> di
 
 def project_diagrams(export: dict) -> list[dict]:
     """Each diagram of ``export`` as ``{type, id, title, sha256}``; the hash is the one a run records."""
+    entries = [{"type": diagram_type, "id": diagram.get("id"), "title": diagram.get("title"),
+                "sha256": diagram_sha256(diagram.get("model"))} for diagram_type, diagram in _each_diagram(export)]
+    return entries[:_MAX_LINKED_DIAGRAMS]
+
+
+def _each_diagram(export: dict) -> Iterator[tuple[str, dict]]:
     diagrams = project_of(export).get("diagrams")
-    entries = []
     for diagram_type, value in (diagrams.items() if isinstance(diagrams, dict) else ()):
         for diagram in (value if isinstance(value, list) else [value]):
             if isinstance(diagram, dict):
-                entries.append({"type": diagram_type, "id": diagram.get("id"), "title": diagram.get("title"),
-                                "sha256": diagram_sha256(diagram.get("model"))})
-    return entries[:_MAX_LINKED_DIAGRAMS]
+                yield diagram_type, diagram
+
+
+def missing_elements(theirs: dict, ours: dict) -> list[str]:
+    """The names of what the diagrams of ``theirs`` hold and those of ``ours`` do not, compared by id.
+
+    A member goes by ``Class.member``, a nameless association by its two ends, any other nameless
+    element by what holds it. Only the outermost of nested missing elements is named.
+    """
+    known = {diagram["id"] for _, diagram in _each_diagram(ours) if isinstance(diagram.get("id"), str)}
+    for _, diagram in _each_diagram(ours):
+        known.update(item["id"] for item, _ in _elements(diagram.get("model")))
+    missing = {}
+    for diagram_type, diagram in _each_diagram(theirs):
+        title = _one_line(diagram.get("title")) or diagram_type
+        elements = _elements(diagram.get("model"), known)
+        if not elements:
+            continue
+        if not isinstance(diagram.get("id"), str) or diagram["id"] not in known:
+            missing[title] = None
+            continue
+        names = {item["id"]: _own_name(item) for item, _ in elements}
+        for item, holder in elements:
+            if item["id"] in known:
+                continue
+            ends = [names.get(end) for end in (item.get("source"), item.get("target")) if isinstance(end, str)]
+            name = names[item["id"]] or (" - ".join(ends) if len(ends) == 2 and all(ends) else "")
+            missing[".".join(filter(None, (holder, name))) or title] = None
+    return list(missing)
+
+
+def _elements(model: Any, known: Optional[set] = None) -> list[tuple[dict, str]]:
+    """Each object with an id inside a diagram's ``model``, with the names of what holds it; nothing inside
+    one whose id is not in ``known``. Not recursive: a repository's file may nest deeper than Python calls."""
+    found = []
+    stack = [(value, "") for value in reversed(list(model.values()))] if isinstance(model, dict) else []
+    while stack:
+        value, holder = stack.pop()
+        if isinstance(value, dict):
+            if isinstance(value.get("id"), str):
+                found.append((value, holder))
+                if known is not None and value["id"] not in known:
+                    continue
+                holder = ".".join(filter(None, (holder, _own_name(value))))
+            value = list(value.values())
+        if isinstance(value, list):
+            stack.extend((inner, holder) for inner in reversed(value))
+    return found
+
+
+def _own_name(element: dict) -> str:
+    data = element.get("data")
+    return _one_line(element.get("name")) or (_one_line(data.get("name")) if isinstance(data, dict) else "")
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(text.split())[:60] if isinstance(text, str) else ""
 
 
 def run_model_record(export: Optional[dict], run: Optional[dict], source: str,

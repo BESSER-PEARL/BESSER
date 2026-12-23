@@ -483,6 +483,8 @@ class FakeGitHub:
         async def commits(owner: str, name: str, request: Request):
             repo = find(owner, name)
             ref = request.query_params.get("sha") or repo.default_branch
+            if fake.git(repo, "cat-file", "-e", f"{ref}^{{commit}}", check=False).returncode:
+                return JSONResponse({"message": "Not Found"}, status_code=404)
             args = ["rev-list", f"--max-count={request.query_params.get('per_page', 30)}", ref]
             if request.query_params.get("path"):
                 args += ["--", request.query_params["path"]]

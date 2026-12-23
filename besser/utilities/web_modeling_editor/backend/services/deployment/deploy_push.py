@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import uuid
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence
 
 import httpx
 
@@ -41,15 +41,19 @@ _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class DeployBase(NamedTuple):
-    """What a deploy to an existing repository starts from; every commit is on the branch."""
+    """What a deploy to an existing repository starts from."""
 
     head: Optional[str]
-    #: The commit whose model the editor's comes from, or None when unknown.
-    model: Optional[str]
-    #: The last deploy's own commit: the code as BESSER generated it, or None when unknown.
-    code: Optional[str]
+    #: The commit on the branch the deploy continues from, or None when unknown.
+    start: Optional[str] = None
+    #: The commit whose model the editor's comes from, or None when unknown. Off the branch after a squash merge.
+    model: Optional[str] = None
+    #: The commit on the branch with the last deploy's code as BESSER generated it, or None when unknown.
+    code: Optional[str] = None
     #: The files that deploy wrote, each with the line hashes of its record.
-    written: Mapping[str, List[dict]]
+    written: Mapping[str, List[dict]] = {}
+    #: Names of model elements in the last deploy that the editor lacks, when nothing says it ever had them.
+    missing: Sequence[str] = ()
 
 
 async def find_deploy_base(
@@ -59,46 +63,55 @@ async def find_deploy_base(
     """The base of a deploy: from the commits the editor remembers, else from the repository's history.
 
     ``deploy_shas`` are tried in order. A commit that is not on ``branch`` (another
-    branch, a rewritten history, an unmerged pull request) says nothing about it.
+    branch, a rewritten history, an unmerged pull request) says nothing about it,
+    unless a squash or rebase merge brought it there as another commit.
     """
     head = await github.get_branch_head(owner, repo, branch)
     if not head:
-        return DeployBase(None, None, None, {})
+        return DeployBase(None)
 
-    async def on_branch(sha: Optional[str]) -> bool:
-        if not sha:
-            return False
-        if sha == head:
-            return True
+    async def contains(later: str, earlier: Optional[str]) -> bool:
+        if not earlier or earlier == later:
+            return bool(earlier)
         try:
-            comparison = await github.compare_commits(owner, repo, sha, head)
+            comparison = await github.compare_commits(owner, repo, earlier, later)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return False
             raise
         return comparison["status"] == "ahead"
 
-    synced = synced_sha if await on_branch(synced_sha) else None
+    synced = synced_sha if await contains(head, synced_sha) else None
     for sha in deploy_shas:
-        if await on_branch(sha):
-            commit = (await github.get_commits(owner, repo, ref=sha, per_page=1))[0]
-            written = await _files_written(github, owner, repo, commit, generator)
-            if written is not None:
-                return DeployBase(head, synced or sha, sha, written)
+        run_id = await _run_id_at(github, owner, repo, sha)
+        if not run_id:
+            continue
+        landed = sha if await contains(head, sha) else await _record_commit(github, owner, repo, run_id, head)
+        written = await _files_written(github, owner, repo, landed, run_id, generator) if landed else None
+        if written is not None:
+            if synced and not await contains(sha, synced):  # Synced since that deploy.
+                return DeployBase(head, synced, synced, landed, written)
+            return DeployBase(head, landed, sha, landed, written)
 
-    # A model change of someone else that this editor never loaded: seen from a deploy that holds
-    # it, the editor's model would remove it. An older deploy leaves it to the merge.
+    # Seen from a deploy with a model change this editor never loaded, the editor's model would remove
+    # that change. An older deploy leaves it to the merge.
     loaded = await _model_commits(github, owner, repo, synced) if synced else {}
     commits = await github.get_commits(owner, repo, path=TRACE_DIRNAME, ref=head, per_page=_HISTORY_COMMITS)
     for commit in [c for c in commits if _deploy_run_id(c["message"])][:_MAX_DEPLOYS_READ]:
         sha = commit["sha"]
-        written = await _files_written(github, owner, repo, commit, generator)
+        written = await _files_written(github, owner, repo, sha, _deploy_run_id(commit["message"]), generator)
         if written is None or not await _is_same_project(github, owner, repo, sha, export):
             continue
         in_deploy = await _model_commits(github, owner, repo, sha)
-        if all((login or "").lower() == owner.lower() for c, login in in_deploy.items() if c not in loaded):
-            return DeployBase(head, synced or sha, sha, written)
-    return DeployBase(head, synced, None, {})
+        if synced:
+            if in_deploy.keys() <= loaded.keys():
+                return DeployBase(head, synced, synced, sha, written)
+        elif all((login or "").lower() == owner.lower() for login in in_deploy.values()):
+            # Nothing says what this editor loaded: what it lacks may come from another browser of this account.
+            deployed = await repo_model.read_project_file(github, owner, repo, repo_model.MODEL_FILE, sha)
+            if deployed is not None:
+                return DeployBase(head, sha, sha, sha, written, repo_model.missing_elements(deployed, export))
+    return DeployBase(head, synced, synced)
 
 
 async def _model_commits(github: GitHubService, owner: str, repo: str, sha: str) -> Dict[str, Optional[str]]:
@@ -114,12 +127,32 @@ def _deploy_run_id(message: str) -> Optional[str]:
     return run_id if is_deploy else None
 
 
+async def _run_id_at(github: GitHubService, owner: str, repo: str, sha: str) -> Optional[str]:
+    """The id of the record the deploy commit ``sha`` names; None when it is none, or not in the repository."""
+    try:
+        commits = await github.get_commits(owner, repo, ref=sha, per_page=1)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return None
+        raise
+    return _deploy_run_id(commits[0]["message"]) if commits else None
+
+
+async def _record_commit(github: GitHubService, owner: str, repo: str, run_id: str, head: str) -> Optional[str]:
+    """The commit that added a deploy's record to the branch: its merge, whatever message that was given."""
+    commits = await github.get_commits(owner, repo, path=_record_path(run_id), ref=head, per_page=1)
+    return commits[0]["sha"] if commits else None
+
+
+def _record_path(run_id: str) -> str:
+    return f"{TRACE_DIRNAME}/{run_id}.json"
+
+
 async def _files_written(
-    github: GitHubService, owner: str, repo: str, commit: Mapping[str, Any], generator: str,
+    github: GitHubService, owner: str, repo: str, sha: str, run_id: str, generator: str,
 ) -> Optional[Dict[str, List[dict]]]:
-    """The files the deploy ``commit`` wrote, from its record; None unless it is a deploy by ``generator``."""
-    run_id = _deploy_run_id(commit["message"])
-    record = await _read_json(github, owner, repo, f"{TRACE_DIRNAME}/{run_id}.json", commit["sha"]) if run_id else None
+    """The files deploy ``run_id`` wrote, from its record at ``sha``; None unless it is a deploy by ``generator``."""
+    record = await _read_json(github, owner, repo, _record_path(run_id), sha)
     try:
         run = record["metadata"][METADATA_KEY]["run"]
         if (run["kind"], run["generator"]) != ("generate", generator):
@@ -176,17 +209,18 @@ async def push_redeploy(
     Files the repository lacks are added and its other files stay. Newer commits
     are merged as ``GitHubService.commit_tree`` does. A generated file may replace
     someone's work when no earlier deploy is known, or when that deploy did not
-    write the file it would replace: the deploy then goes on a branch of its own,
-    for a pull request that shows those lines, and the status is ``conflict``.
+    write the file it would replace; so may a model that lacks ``base.missing``.
+    The deploy then goes on a branch of its own, for a pull request that shows
+    those lines, and the status is ``conflict``.
 
-    Returns the ``push_directory_to_repo`` outcome.
+    Returns the ``push_directory_to_repo`` outcome, with ``base.missing`` as ``missing_elements``.
     """
     files = await asyncio.to_thread(github._collect_push_files, workdir)
     code = {path: git_blob_sha(content) for path, (content, _) in files.items()
             if not repo_model.is_model_path(path) and not _is_record(path)}
-    parent = base.model or base.head
+    parent = base.start or base.head
     trees: Dict[Optional[str], Dict[str, Dict[str, str]]] = {None: {}}
-    for sha in {base.head, base.model, base.code} - {None}:
+    for sha in {base.head, base.start, base.model, base.code} - {None}:
         trees[sha] = await github.get_tree_entries(owner, repo, sha)
 
     def code_at(sha: Optional[str]) -> Dict[str, Optional[str]]:
@@ -201,6 +235,8 @@ async def push_redeploy(
         replaced = await _not_from_deploy(github, owner, repo, base, [
             path for path, sha in code_at(base.code).items()
             if sha not in (None, code[path], _EMPTY_FILE) and trees[base.head].get(path, {}).get("sha") != code[path]])
+        if base.missing:
+            replaced.append(repo_model.MODEL_FILE)
     else:
         replaced = [path for path, sha in code_at(parent).items() if sha not in (None, code[path])]
         if not base.model and repo_model.MODEL_FILE in trees[parent]:
@@ -217,6 +253,8 @@ async def push_redeploy(
         os.remove(os.path.join(workdir, PROVENANCE_FILENAME))
         message = repo_model.with_origin(message, repo_model.ORIGIN_EDITOR)
 
+    # Only when it differs from the parent's: the model then merges from it, whatever git would do.
+    same_model = trees[base.model].get(repo_model.MODEL_FILE) == trees[parent].get(repo_model.MODEL_FILE)
     target = branch
     if replaced:
         target = f"besser/update-{uuid.uuid4().hex[:8]}"
@@ -230,8 +268,9 @@ async def push_redeploy(
         branch=target,
         preserve_existing_files=True,
         base_commit_sha=parent,
-        model_merge=repo_model.ModelMerge(export, base_sha=base.model),
+        model_merge=repo_model.ModelMerge(export, base_sha=None if same_model else base.model),
     )
+    outcome["missing_elements"] = list(base.missing)
     return {**outcome, "status": "conflict", "conflict_branch": target} if replaced else outcome
 
 

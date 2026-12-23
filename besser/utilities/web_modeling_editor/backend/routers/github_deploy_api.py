@@ -594,7 +594,12 @@ def _push_report(push_results: dict, branch: str, reused_repo: bool) -> dict:
     """The fields of ``DeployToGitHubResponse`` that say how the push went."""
     conflict_branch = push_results["conflict_branch"]
     total = push_results["total_files"]
-    if conflict_branch:
+    missing = push_results.get("missing_elements", [])
+    if missing:
+        more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
+        message = (f"The repository has elements this project does not: {', '.join(missing[:10])}{more}. "
+                   f"The deploy is on {conflict_branch}; merging that branch removes them")
+    elif conflict_branch:
         message = f"The repository has changes this deploy could undo; the deploy is on {conflict_branch}"
     else:
         message = f"Successfully {'updated' if reused_repo else 'created'} repository and pushed {total} files"
@@ -608,6 +613,7 @@ def _push_report(push_results: dict, branch: str, reused_repo: bool) -> dict:
         "commit_sha": push_results["commit_sha"],
         "own_commit_sha": push_results["own_commit_sha"],
         "warnings": push_results["warnings"],
+        "missing_elements": missing,
     }
 
 

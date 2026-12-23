@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from besser.cli.element_edit import ELEMENT_KINDS
+from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import load_python_text
 from besser.cli.main import main
 from besser.cli.starters import starter_source
@@ -662,3 +662,55 @@ def test_the_pools_of_a_process_are_added_below_it(edit, tmp_path):
                               'add-element Participant Seller "process=Order handling"')
     assert code == 0, err
     assert [pool.process.name for pool in model_of(text, "bpmn", tmp_path).collaboration.participants] == ["Order handling"]
+
+
+# ── info gives the names ─────────────────────────────────────────────────────
+
+
+@EVERY
+def test_info_lists_each_element_under_a_name_the_operations_take(folder, tmp_path, capsys, kind, style):
+    path = tmp_path / "model.py"
+    path.write_text(source_of(kind, style, folder), encoding="utf-8")
+    inventory = Inventory(model_of(path.read_text(encoding="utf-8"), kind, tmp_path), kind)
+    capsys.readouterr()
+    assert main(["info", str(path), "--json"]) == 0
+    entry = next(model for model in json.loads(capsys.readouterr().out)["models"] if model["kind"] == kind)
+    listed = [element for elements in entry["elements"].values() for element in elements]
+
+    for element in listed:
+        found = inventory.find(element["path"])
+        assert class_name_of(found) == element["class"]
+        assert element["in"] is None or any(owner is inventory.find(element["in"]) for owner, _, held in
+                                            inventory.holdings() if any(item is found for item in held))
+    # All but the nameless parts of an element (its resources), which are options of it.
+    assert {id(inventory.find(element["path"])) for element in listed} >= {
+        id(element) for element in inventory.counted() if element is not inventory.model}
+
+
+@pytest.mark.parametrize("kind, lines", [
+    ("quantum", ["operations: HadamardGate, PauliXGate, Measurement.1, Measurement.2"]),
+    ("feature", ["alternative of Screen (Feature): EInk, LCD", "or of Connectivity (Feature): WiFi, Cellular"]),
+    ("uml_deployment", ["nested artifacts of AppServer (Artifact): web_ui"]),
+    ("kg", ["nodes: Person (KGClass), "]),
+    ("bpmn", ["In stock? (Gateway)", "Order received:Check stock, Check stock:In stock?, "]),
+])
+def test_info_says_what_holds_an_element(tmp_path, capsys, kind, lines):
+    path = tmp_path / "model.py"
+    path.write_text(starter_source(kind, "model.py"), encoding="utf-8")
+    assert main(["info", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert [line for line in lines if line not in out] == []
+
+
+def test_info_counts_a_long_collection_and_lists_it_when_asked(tmp_path, capsys):
+    path = tmp_path / "model.py"
+    path.write_text("from besser.BUML.metamodel.kg import KGIndividual, KnowledgeGraph\n"
+                    "graph = KnowledgeGraph(name='G', nodes={KGIndividual(id=f'n{n}', label='x') for n in range(51)})\n",
+                    encoding="utf-8")
+    assert main(["info", str(path)]) == 0
+    assert "    nodes: 51, not listed (--all lists them)\n" in capsys.readouterr().out
+    assert main(["info", str(path), "--json"]) == 0
+    entry = json.loads(capsys.readouterr().out)["models"][0]
+    assert (entry["counts"]["nodes"], "nodes" in entry["elements"]) == (51, False)
+    assert main(["info", str(path), "--all"]) == 0
+    assert "nodes (KGIndividual): n0, n1, " in capsys.readouterr().out

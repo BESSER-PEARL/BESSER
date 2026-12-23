@@ -209,7 +209,11 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
     "info": {
         "model": {"type": "string"},
         "models": {"type": "array", "description": "per model: name, kind, type, model_name, current, counts, "
-                                                   "elements; a domain model's classes (attributes with name, "
+                                                   "elements (names per collection; for the kinds 'besser model "
+                                                   "add-element' edits, objects with path, class and in, the element "
+                                                   "that holds it, null for the model; a collection of over 50 is "
+                                                   "in counts only, without --all); "
+                                                   "a domain model's classes (attributes with name, "
                                                    "type, optional, default, derived, read_only), enumerations, associations, "
                                                    "constraints and backend_endpoints (per class, 'METHOD /path/'); a GUI "
                                                    "model's screens (name, route, main, tables with name, class "

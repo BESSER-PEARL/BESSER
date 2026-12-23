@@ -171,6 +171,11 @@ def _name(element: Any) -> str | None:
     return (getattr(element, identity, None) or None) if identity else None
 
 
+def class_name_of(element: Any) -> str:
+    """The class ``add-element`` makes the element with: for an object, a class of the domain model."""
+    return element.classifier.name if isinstance(element, Object) else type(element).__name__
+
+
 def _ends(element: Any) -> tuple[Any, Any] | None:
     """The two elements an edge connects."""
     if isinstance(element, Link):
@@ -259,6 +264,20 @@ class Inventory:
             return sorted(self.model.links, key=lambda link: link.name)
         return [element for element in self.elements if _ends(element)]
 
+    def holdings(self) -> Iterator[tuple[Any, _Slot, list[Any]]]:
+        """Each place of the model that holds elements: its owner, the place (``add-element --in OWNER --as
+        ATTRIBUTE``) and what is there."""
+        for owner in self.elements:
+            for slot in {slot.attribute: slot for slot in self.slots(owner)}.values():
+                if slot.attribute != "children_groups":
+                    yield owner, slot, self.held(owner, slot)
+                    continue
+                for kind in _FEATURE_CHILDREN:
+                    yield owner, _Slot(kind, Feature, True), [
+                        child for group in owner.children_groups if group.kind == kind for child in group.features]
+        if self.kind == "object":
+            yield self.model, _Slot("links", Link, True), self.edges()
+
     def everything(self) -> list[Any]:
         """The elements and, in an object model, the links between them."""
         return [*self.elements, *(self.edges() if self.kind == "object" else ())]
@@ -300,25 +319,39 @@ class Inventory:
         raise EditError(f"{self.model.name} has no {what} '{path}' (it has: {listed}{more})")
 
     def matches(self, path: str, cls: type = object) -> list[Any]:
-        pool = [element for element in self.everything() if isinstance(element, cls)]
         for names in (self._named, self._between, self._qualified, self._labelled):
-            found = names(path, pool)
+            found = [element for element in names(path, cls) if isinstance(element, cls)]
             if len(found) > 1:  # the model is asked for only when nothing in it has the name
                 found = [element for element in found if element is not self.model]
             if found:
                 return found
         return []
 
-    @staticmethod
-    def _named(path: str, pool: list[Any]) -> list[Any]:
-        return [element for element in pool if _name(element) == path]
+    @functools.cached_property
+    def _by_name(self) -> dict[str, list[Any]]:
+        """The elements by name, looked up for each element of a model that is listed."""
+        found: dict[str, list[Any]] = {}
+        for element in self.everything():
+            if _name(element) is not None:
+                found.setdefault(_name(element), []).append(element)
+        return found
 
-    @staticmethod
-    def _between(path: str, pool: list[Any]) -> list[Any]:
-        return [element for element in pool if ":" in path and (ends := _ends(element))
-                and f"{_name(ends[0])}:{_name(ends[1])}" == path]
+    @functools.cached_property
+    def _by_ends(self) -> dict[str, list[Any]]:
+        """The edges by ``FROM:TO``."""
+        found: dict[str, list[Any]] = {}
+        for edge in self.edges():
+            found.setdefault(":".join(str(_name(end)) for end in _ends(edge)), []).append(edge)
+        return found
 
-    def _qualified(self, path: str, pool: list[Any]) -> list[Any]:
+    def _named(self, path: str, cls: type) -> list[Any]:
+        return self._by_name.get(path, [])
+
+    def _between(self, path: str, cls: type) -> list[Any]:
+        return self._by_ends.get(path, [])
+
+    def _qualified(self, path: str, cls: type) -> list[Any]:
+        pool = [element for element in self.everything() if isinstance(element, cls)]
         nameless = [element for element in pool if type(element).__name__ == path and _name(element) is None]
         if nameless:
             return nameless
@@ -336,9 +369,9 @@ class Inventory:
                 return found
         return []
 
-    @staticmethod
-    def _labelled(path: str, pool: list[Any]) -> list[Any]:
-        return [element for element in pool if "label" in _parameters(type(element)) and element.label == path]
+    def _labelled(self, path: str, cls: type) -> list[Any]:
+        return [element for element in self.everything()
+                if "label" in _parameters(type(element)) and element.label == path]
 
     def path_of(self, element: Any) -> str:
         """The shortest path that names ``element``."""
@@ -351,15 +384,25 @@ class Inventory:
         paths += [f"{_name(owner)}.{name if slot.many else slot.attribute}"
                   for owner, slot in self.holders.get(id(element), ()) if name or not slot.many]
         for path in paths:
-            if len(self.matches(path)) == 1:
+            if self._is_only(path, element):
                 return path
         same_class = [other for other in self.elements if type(other) is type(element)]
         return f"{cls}.{next((n for n, other in enumerate(same_class, 1) if other is element), 1)}"
 
+    def listed_path(self, element: Any) -> str:
+        """The path a list of the model shows: an edge by its two ends, which say more than its name."""
+        ends = _ends(element)
+        path = ":".join(str(_name(end)) for end in ends) if ends else ""
+        return path if ends and self._is_only(path, element) else self.path_of(element)
+
+    def _is_only(self, path: str, element: Any) -> bool:
+        found = self.matches(path)
+        return len(found) == 1 and found[0] is element
+
     def text(self, element: Any) -> str:
         """The element as messages say it: ``Task 'Ship order'``, ``HadamardGate``, ``SequenceFlow a:b``."""
         path = self.path_of(element)
-        cls = element.classifier.name if isinstance(element, Object) else type(element).__name__
+        cls = class_name_of(element)
         if element is self.model:
             return f"the model '{self.model.name}'"
         return path if path.startswith(cls) else f"{cls} {path}" if _name(element) is None else f"{cls} '{path}'"

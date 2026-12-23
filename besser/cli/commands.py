@@ -446,7 +446,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     for model in loaded.models:
         is_current = id(model) in current
         try:
-            entry = describe_model(model, current=is_current)
+            entry = describe_model(model, current=is_current, everything=everything)
             if not backend and "backend_endpoints" in entry:
                 entry["backend_endpoints"] = {}  # not this project's routes: --class X has its generator's
         except Exception as exc:  # a model too broken to walk: say so and keep its name and kind

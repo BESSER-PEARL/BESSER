@@ -743,7 +743,9 @@ buttons open) and, for a domain model, ``classes``
 for create, read, update, delete, bulk, count, paginated, search and each
 method, as the class has them; empty when the project's own generators
 describe every output); for the other kinds ``elements``, the
-names of what the model holds per collection, as in ``states: created, paid``);
+names of what the model holds per collection, as in ``states: created, paid``;
+for the kinds of :doc:`cli/model_elements` each element with its ``path``, its
+``class`` and the element it is ``in``);
 for a conversational agent also ``agent``: its ``intents``, ``llms``, ``tools``,
 ``skills``, ``workspaces``, ``rags`` and ``states``, each state with its ``replies``,
 ``fallback`` and ``transitions`` (``to``, ``trigger``)

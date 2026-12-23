@@ -671,7 +671,8 @@ def build_parser() -> argparse.ArgumentParser:
                            "constraints, the backend's routes and code names for it, and its page")
     info.add_argument("--all", dest="everything", action="store_true",
                       help="print a large model in full (by default one with more than 20 classes is "
-                           "summarised by its names, and the long texts of an agent are cut)")
+                           "summarised by its names, a collection of over 50 elements of another kind of "
+                           "model is counted, and the long texts of an agent are cut)")
 
     add_command(
         "generators", "list the generators and their options",

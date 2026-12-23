@@ -42,6 +42,27 @@ Naming an element
 - ``CLASS`` for an element without a name, ``CLASS.2`` for the second one: ``Configuration``, ``Measurement.1``;
 - ``CLASS.NAME`` or ``OWNER.NAME`` when several elements have the name. The error lists what to write.
 
+``besser info`` lists the elements under these names, with their class and what holds them:
+
+.. code-block:: console
+
+    $ besser info circuit.py
+    circuit.py: 1 model
+      bell_state (QuantumCircuit 'BellState'): 1 creg, 4 operations, 1 qreg
+        cregs (ClassicalRegister): c
+        operations: HadamardGate, PauliXGate, Measurement.1, Measurement.2
+        qregs (QuantumRegister): q
+    $ besser info features.py
+    features.py: 1 model
+      e_reader_features (FeatureModel 'EReaderFeatures'): 3 mandatory, 2 optional, 2 or, 2 alternative
+        root feature (Feature): EReader
+        mandatory of EReader (Feature): Screen, Storage, UserProfile
+        optional of EReader (Feature): Connectivity, FrontLight
+        alternative of Screen (Feature): EInk, LCD
+        or of Connectivity (Feature): WiFi, Cellular
+
+Of a collection of more than 50 elements it gives the number; ``--all`` lists them (with ``--json`` too).
+
 Values
 ------
 

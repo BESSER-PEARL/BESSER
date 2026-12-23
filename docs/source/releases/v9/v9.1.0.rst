@@ -1,7 +1,8 @@
 Version 9.1.0
 =============
 
-Minor release: **an optional maximum length on ``str`` attributes, and association classes in every class generator.**
+Minor release: **an optional maximum length on ``str`` attributes, and association classes in every class generator**,
+and fixes for the backends of models with inheritance.
 
 Maximum length on str attributes
 --------------------------------
@@ -40,6 +41,75 @@ length. See :doc:`../../buml_language/model_types/structural`.
    * The Spec-Driven Agent sees the length in the model and in an edit run's
      list of model changes.
 
+Backends of models with inheritance
+-----------------------------------
+
+.. warning::
+
+   **Supabase:** in a model with inheritance, the table of a subclass had no row
+   level security, nor had the tables reached only through it, their junction
+   tables and the parent of the user class. Every signed-in user could read and
+   delete their rows and, with Supabase's older default privileges, so could
+   anyone with the app's public key, without signing in. Regenerating does not
+   change a table that exists: close
+   them now with step 1 of :ref:`supabase-upgrade-inheritance`, then follow the
+   other steps.
+
+* **Supabase.** The table of a subclass has the inherited columns, key and
+  foreign keys, a ``user_id`` and the four policies. What the user class is linked
+  to through its own parent belongs to the user too. The same model always gives
+  the same file.
+* **An abstract class whose subclasses have the same id.** ``/payment/1/`` read,
+  changed or deleted the first of card 1 and cash 1. It now answers 409 until
+  ``?type=card`` names one, and its records carry their ``type``. An identifier
+  the abstract class declares cannot be used in two subclasses.
+* **An abstract class with a subclass that is itself specialized** was listed
+  with HTTP 500 or with a record twice, and so was one with a subclass that also
+  extends a class with a table.
+* **A mandatory association end that is not navigable** left its class impossible
+  to create (HTTP 409). The end is now in the request body and in the answers.
+  ``PUT`` on a subclass also saves the references it inherits, and clears an
+  optional one that is left out, like a reference of its own.
+* **A class with its own identifier below a class with a table** was keyed by two
+  columns: PostgreSQL refused the foreign keys to it, and SQLite answered HTTP 500.
+  The identifier is a unique column now.
+* **The links a class inherits from one with its own identifier** were read and
+  written with the wrong key: ``/manager/2/tasks/`` answered the tasks of the
+  employee with badge 2, and ``DELETE`` and ``PUT`` changed them.
+* **A class with two parents that have a table**, two abstract parents that have
+  none, or one of each where the abstract one declares an identifier of its own,
+  is refused with a message. The SQLAlchemy generator wrote a module that failed
+  when it was imported or first used. The SQL generator still writes the table of
+  a class with two abstract parents.
+
+.. admonition:: Upgrading a generated app
+   :collapsible:
+
+   * Only a class with its own identifier below a class with a table changes its
+     database: the primary key ``(id, <identifier>)`` becomes ``id``, and
+     ``<identifier>`` gets a unique constraint. ``create_all`` does not change a
+     table that exists, so recreate it or migrate it. On PostgreSQL:
+     ``ALTER TABLE employee DROP CONSTRAINT employee_pkey, ADD PRIMARY KEY (id),
+     ADD UNIQUE (badge);`` SQLite cannot change a primary key: create the table
+     anew and copy its rows. Until then the app works as before, and linking a
+     record to that class still answers HTTP 500.
+   * A client that opens records of an abstract class by id should send the
+     ``type`` it got with the record. Without it, an id that one subclass alone
+     has works as before.
+   * A client that creates a record with a mandatory end that is not navigable
+     has to send that end, else HTTP 422 (it was 409).
+   * ``PUT`` on a subclass clears an optional reference it inherits when the
+     client leaves it out. It used to keep it: send the reference with every
+     ``PUT``, as for a reference of the class itself.
+   * A class below one with its own identifier (``Manager`` below ``Employee`` with
+     ``badge``) is still addressed by ``id``, and its inherited links are now the
+     ones stored for its ``badge``. Links made through ``/manager/`` before may be
+     stored for the employee whose badge is that ``id``: check them. ``PUT`` no
+     longer changes the ``badge`` of a manager, like that of an employee.
+
+See :doc:`../../generators/backend`, :doc:`../../generators/alchemy` and
+:doc:`../../generators/supabase`.
+
 Association classes
 -------------------
 
@@ -60,7 +130,7 @@ each linked class lists its links
 * **Pydantic, the standalone REST API and JSON Schema**: data of the association class without its two objects is
   refused.
 
-The code of the FastAPI backend, SQLAlchemy and SQL generators does not change.
+This does not change the code of the FastAPI backend, SQLAlchemy and SQL generators.
 
 Object models
 -------------

@@ -15,7 +15,7 @@ from besser.generators.backend.api_generator import generate_modular_api
 from besser.generators.backend.api_tests import generate_api_tests
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
-from besser.generators.python_names import require_usable_model, without_repetitions
+from besser.generators.python_names import require_usable_model, with_required_ends_navigable, without_repetitions
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +124,9 @@ class BackendGenerator(GeneratorInterface):
         """
         require_valid_identifiers(self.model)
         require_usable_model(self.model)
+        model = with_required_ends_navigable(self.model)
         # Refused before any file is written: a folder with half an app looks generated.
-        sql_alchemy = SQLAlchemyGenerator(model=self.model, output_dir=self.output_dir, api_names=True)
+        sql_alchemy = SQLAlchemyGenerator(model=model, output_dir=self.output_dir, api_names=True)
         sql_alchemy.validate_model()
         sql_alchemy.validate_attribute_types()
         if self.output_dir is not None:
@@ -147,7 +148,7 @@ class BackendGenerator(GeneratorInterface):
         # main_api.py (slim app + router includes) + database.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
         generate_modular_api(
-            model=self.model,
+            model=model,
             http_methods=self.http_methods,
             nested_creations=self.nested_creations,
             port=docker_port,
@@ -160,7 +161,7 @@ class BackendGenerator(GeneratorInterface):
         )
 
         # The routes above as data, and as a reference for people and coding agents.
-        served_model = without_repetitions(self.model)
+        served_model = without_repetitions(model)
         contract = build_api_contract(served_model, self.http_methods)
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
         self._write_file(API_DOC_FILE, render_api_markdown(contract), output_dir=backend_folder_path)
@@ -168,7 +169,7 @@ class BackendGenerator(GeneratorInterface):
         sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
 
-        pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations,
+        pydantic_model = PydanticGenerator(model=model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations,
                                            rules_checked_at_commit=True)
         pydantic_model.generate()
 

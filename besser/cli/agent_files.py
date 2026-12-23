@@ -51,10 +51,10 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
 - `besser model add-association invoice_contact "invoices:Invoice[*]" "contact:Contact[1]"`, `add-association-class`
 - `besser model set-enum Stage LEAD WON LOST` (sets all its literals)
 - `besser model rename Customer Account`, `rename Contact.mail email`, `rename Stage.WON CLOSED`, an
-  association end as `Book.authors` or `book_authors.authors`, the model itself (`rename Library Shop`).
+  association end as `Book.authors`, the model itself (`rename Library Shop`).
   Run a rename once: again, it fails (the old name is gone).
 - `besser model remove Contact.phone` (a class goes with its associations). `rename` and `remove` print
-  each line of your own code that still uses the name: change those, no need to search first.
+  each line of your own code that still uses the name: change those.
 - `besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."`
   (run on the object and saved; without `--code` its route answers 501), `add-constraint Deal "self.amount >= 0"`
 - In place: `set-attribute Book.pages ":int?=0"` (`=` drops the default; a date's is `=2024-01-31`, never `now`),
@@ -74,7 +74,7 @@ tests. Never `--force` or `overwrite = true`: they discard edits.
 
 Hand-written code never goes in a generated file; a build never overwrites it:
 - Backend routes, middleware and startup hooks: `extensions.py` beside `main_api.py`, with
-  `setup(app)` (added after the generated routes) or `before_routers(app)` (routes that win over them):
+  `setup(app)` (after the generated routes) or `before_routers(app)` (routes that win over them):
   ```
   from fastapi import Depends, HTTPException
   from database import get_db
@@ -98,7 +98,7 @@ Hand-written code never goes in a generated file; a build never overwrites it:
   goes in the same file as its domain model.
 - Check behaviour with tests, not by reading the output: `besser apply` runs the generated tests of every
   class's routes and yours; write tests only for your own code, in `tests/`, with the `client` fixture (a
-  TestClient on an empty database, no import needed): `def test_x(client): assert
+  TestClient, empty database, no import): `def test_x(client): assert
   client.post("/x/", json={...}).status_code == 200`.
 
 The `backend` API per class `X` (`x`: its name in lower case): `POST /x/`, `GET /x/`, `GET|PUT|DELETE /x/{x_id}/`,
@@ -153,7 +153,7 @@ Pages come from the GUI model in `model.py` (`web_app`: React in `<dir>/frontend
 # one of them off reads these lines in place of GUIDE's.
 _TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: `besser apply` runs the generated tests of every
   class's routes and yours; write tests only for your own code, in `tests/`, with the `client` fixture (a
-  TestClient on an empty database, no import needed): `def test_x(client): assert
+  TestClient, empty database, no import): `def test_x(client): assert
   client.post("/x/", json={...}).status_code == 200`.
 '''
 _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: set `test = "python -m pytest -q"` in `besser.toml`

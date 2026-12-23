@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.BUML.metamodel.state_machine.agent import Agent, LLMOpenAI
 from besser.BUML.metamodel.state_machine.state_machine import Condition
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 from besser.generators.agents.module_names import takes_params
@@ -161,3 +161,12 @@ def test_condition_with_another_signature_is_refused():
 def test_condition_can_be_an_assignment(source, expected):
     """A name bound to a lambda is as good as a function definition."""
     assert takes_params(Condition("ready", source=source)) is expected
+
+
+def test_the_names_of_the_generator_module_can_be_imported_from_it():
+    from besser.generators.agents import baf_generator
+
+    agent = Agent("helper")
+    LLMOpenAI(agent=agent, name="gpt-4o", parameters={})
+    assert baf_generator.takes_params is takes_params
+    assert baf_generator.llm_variables(agent) == {"gpt-4o": "gpt_4o"}

@@ -167,8 +167,11 @@ def _get_impl_type_name(impl_type) -> str | None:
 
 def _format_method_code_literal(code: str) -> str:
     """Return a multiline-safe Python string literal for method code."""
-    escaped_code = code.replace('\\', '\\\\').replace('"""', '\\"\\"\\"')
-    return f'"""{escaped_code}"""'
+    # Quotes at the end would merge with the closing delimiter.
+    body = code.rstrip('"')
+    closing_quotes = '\\"' * (len(code) - len(body))
+    escaped_body = body.replace('\\', '\\\\').replace('"""', '\\"\\"\\"')
+    return f'"""{escaped_body}{closing_quotes}"""'
 
 
 def contains_user_class(model) -> bool:

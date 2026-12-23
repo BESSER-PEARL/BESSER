@@ -30,13 +30,13 @@ def drawn(build_app, run_ts, ts_modules):
     source = ts_modules(build_app(CLASSES, PAGES), *(
         f"components/runtime/{name}.ts" for name in ("aggregate", "humanize", "chartData")))
 
-    def run(records, *series, **options):
+    def run(records, *series, language="en-GB", **options):
         """[[label, value of each series], ...] of the rows a chart draws."""
         series = [{"name": f"s{index}", **one} for index, one in enumerate(series)]
         rows = run_ts(
             # The same text on every machine, whatever its language.
-            'const Format = Intl.DateTimeFormat;\n(Intl as any).DateTimeFormat = function (_: any, options: any) '
-            '{ return new Format("en-GB", options); };\n'
+            f'for (const format of ["DateTimeFormat", "DisplayNames"]) {{\n  const Format = (Intl as any)[format];\n'
+            f'  (Intl as any)[format] = function (_: any, options: any) {{ return new Format("{language}", options); }};\n}}\n'
             f"{source}\nconst records: any = {{}};\nconst series = {json.dumps(series)};\n"
             f"series.forEach((one: any) => {{ records[one.name] = {json.dumps(records)}; }});\n"
             f"console.log(JSON.stringify(chartRows(series, records, {json.dumps(options)})));\n")
@@ -105,3 +105,9 @@ def test_a_line_shows_the_periods_in_which_nothing_happened(drawn):
     by_month = {"labelField": "at", "labelType": "datetime", "dataField": "cost", "groupBy": "month"}
     assert drawn(VISITS, by_month, {**by_month, "aggregation": "avg"}, fillPeriods=True) == [
         ["Dec 2025", 5, 5], ["Jan 2026", 0, None], ["Feb 2026", 0, None], ["Mar 2026", 40, 20], ["No value", 1, 1]]
+
+
+def test_a_week_is_named_in_the_language_of_the_browser_like_the_dates(drawn):
+    by_week = {"labelField": "day", "labelType": "date", "groupBy": "week"}
+    assert [name for name, _ in drawn(VISITS, by_week)][:2] == ["Week 1, 2026", "Week 10, 2026"]
+    assert [name for name, _ in drawn(VISITS, by_week, language="fr")][:2] == ["Semaine 1, 2026", "Semaine 10, 2026"]

@@ -65,6 +65,12 @@ const nextPeriod = (start: string, period: Period): string => {
   return isoDay(period === "month" ? Date.UTC(year, month, 1) : Date.UTC(year + 1, 0, 1));
 };
 
+/** "Week" in the language of the browser, like the dates. */
+const weekName = (): string => {
+  const name = new Intl.DisplayNames(undefined, { type: "dateTimeField" }).of("weekOfYear") ?? "week";
+  return name.charAt(0).toUpperCase() + name.slice(1);
+};
+
 const periodLabel = (start: string, period: Period): string => {
   if (Number.isNaN(Date.parse(start))) return start;
   if (period === "year") return start.slice(0, 4);
@@ -75,7 +81,7 @@ const periodLabel = (start: string, period: Period): string => {
   // ISO 8601: a week belongs to the year of its Thursday.
   const thursday = isoDay(Date.parse(start) + 3 * DAY);
   const week = 1 + Math.floor((Date.parse(thursday) - Date.parse(`${thursday.slice(0, 4)}-01-01`)) / (7 * DAY));
-  return `Week ${week}, ${thursday.slice(0, 4)}`;
+  return `${weekName()} ${week}, ${thursday.slice(0, 4)}`;
 };
 
 /** How a series is reduced: a field is summed unless it says otherwise, no field counts the records. */

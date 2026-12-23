@@ -372,6 +372,17 @@ def test_the_compose_file_gives_the_frontend_image_no_api_address(app):
     assert _image_api_url(str(app), str(app / "frontend")) == ""
 
 
+def test_the_scaffold_repair_of_the_spec_driven_agent_changes_nothing(tmp_path):
+    """It rewrites localhost addresses and adds missing files: a generated app has neither."""
+    from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
+
+    app = _generate(tmp_path, "Alpha", "Beta")
+    before = {path: path.read_bytes() for path in app.rglob("*") if path.is_file()}
+
+    assert ensure_frontend_scaffold(str(app)) == []
+    assert {path: path.read_bytes() for path in app.rglob("*") if path.is_file()} == before
+
+
 def test_the_spec_driven_agent_finds_nothing_wrong_with_the_frontends_imports(app):
     """It took 'node:fs' of vite.config.ts for a missing package and advised to declare it: npm refuses that."""
     from besser.spec_driven_agent.validation.frontend_resolution import collect_frontend_resolution_issues

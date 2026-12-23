@@ -18,7 +18,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
+from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
+from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.cli import loading
 from besser.cli import schema as schema_module
@@ -85,6 +87,7 @@ from besser.cli.summary import (
     describe_class,
     describe_model,
     summary_lines,
+    view_elements,
 )
 from besser.generators import regeneration
 from besser.generators.generator_interface import GeneratorInterface
@@ -1866,10 +1869,34 @@ def write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     return warnings + _lost_parts(loaded, output_path, text)
 
 
+def _lost_of_process(model: BPMNModel, written: BPMNModel) -> list[str]:
+    """``lost_elements``, and the name of a process: the editor's diagram names a pool, not the process in it."""
+    names = {process.name for process in written.processes}
+    return lost_elements(model, written) + [f"the name of the process {process.name!r}" for process
+                                            in sort_by_timestamp(model.processes) if process.name not in names]
+
+
+def _lost_of_gui(model: GUIModel, written: GUIModel) -> list[str]:
+    """What a GUI model says of itself that no page of the editor shows."""
+    def names_and_descriptions(gui: GUIModel) -> tuple[set[str], set[tuple[str, str]]]:
+        return ({module.name for module in gui.modules},
+                {(element.name, element.description) for module in gui.modules for screen in module.screens
+                 for element in view_elements(screen) if element.description})
+
+    # The editor's version of every model is 1.0.
+    lost = [f"{name} {value!r}" for name in ("package", "versionCode", "versionName")
+            for value in [getattr(model, name)] if str(value).removesuffix(".0") not in ("", "1")
+            and value != getattr(written, name)]
+    (modules, described), (kept, still_described) = names_and_descriptions(model), names_and_descriptions(written)
+    lost += [f"the name of the module {name!r}" for name in sorted(modules - kept)]
+    return lost + [f"the description of {name}" for name, _ in sorted(described - still_described)]
+
+
 def _lost_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
     """A warning per model that holds what the editor's diagram does not, read back from it: what the states of an
-    agent or a state machine do, and the elements ``besser model add-element`` adds."""
-    lost_of = {"agent": lost_in, "state_machine": lost_in, **dict.fromkeys(ELEMENT_KINDS, lost_elements)}
+    agent or a state machine do, the elements ``besser model add-element`` adds, and names no diagram shows."""
+    lost_of = {"agent": lost_in, "state_machine": lost_in, **dict.fromkeys(ELEMENT_KINDS, lost_elements),
+               "bpmn": _lost_of_process, "gui": _lost_of_gui}
     models = [model for kind in lost_of for model in loaded.of_kind(kind)]
     if not models:
         return []

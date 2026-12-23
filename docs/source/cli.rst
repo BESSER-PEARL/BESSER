@@ -1964,7 +1964,8 @@ Both directions reuse the editor's converters, so they share their limits:
 * What a diagram cannot draw is not in the JSON: a state machine transition's
   condition (``with_condition``), the names of a quantum circuit's registers
   (the editor has one of qubits, ``q``, and one of classical bits, ``c``), a
-  BPMN lane whose process is in no pool, an agent's configuration properties.
+  BPMN lane whose process is in no pool, the name of a BPMN process, an agent's
+  configuration properties, a GUI model's package, version and module names.
   A warning names the elements that are lost. Keep the ``.py`` file as the
   source when a model uses them.
 

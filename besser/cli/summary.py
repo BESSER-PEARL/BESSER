@@ -171,12 +171,12 @@ def _domain_details(model: DomainModel) -> dict[str, Any]:
     }
 
 
-def _view_elements(container: Any) -> list[Any]:
+def view_elements(container: Any) -> list[Any]:
     """The view elements of a screen or container, at any depth, in name order."""
     found = []
     for element in sorted(getattr(container, "view_elements", None) or (), key=lambda e: e.name):
         found.append(element)
-        found.extend(_view_elements(element))
+        found.extend(view_elements(element))
     return found
 
 
@@ -214,7 +214,7 @@ def _gui_screens(model: Any) -> list[dict[str, Any]]:
     screens = []
     for module in sorted(model.modules, key=lambda m: m.name):
         for screen in sorted(module.screens, key=lambda s: s.name):
-            elements = _view_elements(screen)
+            elements = view_elements(screen)
             screens.append({
                 "name": screen.name,
                 "route": screen.route_path,

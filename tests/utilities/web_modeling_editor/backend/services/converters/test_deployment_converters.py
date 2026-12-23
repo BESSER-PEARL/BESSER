@@ -273,6 +273,15 @@ class TestDeploymentObjectToJson:
         assert len(entries) == 1
         assert entries[0]["data"]["stereotype"] == "device"
 
+    @pytest.mark.parametrize("name, counts", [("worker", []), ("worker [3]", [3])])
+    def test_a_nested_artifact_has_a_relation_only_for_its_multiplicity(self, name, counts):
+        node = Node(name="VM", nested_artifacts={Artifact(name="worker")})
+        diagram = deployment_object_to_json(DeploymentModel(name="m", nodes={node}))
+        next(n for n in diagram["nodes"] if n["type"] == "deploymentArtifact")["data"]["name"] = name
+        model = process_deployment_diagram({"title": "m", "model": diagram})
+        assert [r.multiplicity.max for r in model.relationships] == counts
+        assert [a.name for n in model.nodes for a in n.nested_artifacts] == ["worker"]
+
     def test_artifact_emits_multiplicity_in_name(self):
         node = Node(name="VM")
         artifact = Artifact(name="worker")

@@ -219,7 +219,8 @@ def load_models(path: str | Path) -> LoadedModels:
             imported = f": import it first (besser convert {shlex.quote(str(path))} -o model.py)" if format_of(path) else ""
             raise ModelLoadError(f"{path}: expected a B-UML .py file or an editor .json export{imported}")
     if not loaded.models:
-        raise NoModelError(f"{path}: no B-UML model found")
+        raise NoModelError(f"{path}: no B-UML model found ('besser new FILE' writes one to start from, 'besser "
+                           "convert' imports a diagram)")
     return loaded
 
 

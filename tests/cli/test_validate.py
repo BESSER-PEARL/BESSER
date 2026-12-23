@@ -113,7 +113,7 @@ def test_a_file_without_a_model_is_a_load_error(besser, write):
     run = besser("validate", write("empty.py", "x = 1\n"))
 
     assert run.returncode == 2
-    assert "empty.py: no B-UML model found" in run.stderr
+    assert "empty.py: no B-UML model found ('besser new FILE' writes one to start from" in run.stderr
 
 
 def test_what_the_model_file_prints_goes_to_standard_error(besser, write):
@@ -270,7 +270,7 @@ def test_empty_standard_input_is_a_load_error(besser):
     run = besser("validate", "-")
 
     assert run.returncode == 2
-    assert run.stderr == "error: <stdin>: no B-UML model found\n"
+    assert run.stderr.startswith("error: <stdin>: no B-UML model found (")
 
 
 def test_the_main_block_of_a_model_on_standard_input_does_not_run(besser):

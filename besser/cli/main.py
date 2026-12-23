@@ -518,7 +518,11 @@ class _Parser(argparse.ArgumentParser):
     """An ``ArgumentParser`` that raises instead of exiting, so ``--json`` can report a usage error.
 
     A command's parser is named ``besser <command>``: its error names the command and points to its help.
+    An option is written in full: a shortened one (``--forc``) would do what its author may not have meant.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
 
     def error(self, message: str):
         raise _UsageError(f"{message} (see '{self.prog} --help')", self.prog.partition(" ")[2])
@@ -892,8 +896,11 @@ def _parse(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespa
     """``argv`` parsed; an unknown option is reported by the parser of the command it was given to."""
     args, unknown = parser.parse_known_args(argv)
     if unknown := _take_options(getattr(args, "operation", None), args, unknown):
+        operation = getattr(args, "operation", None)
         command_parser = _subparsers(parser).choices.get(args.command, parser)
-        command_parser.error(_unrecognized(getattr(args, "operation", None), args, unknown, argv))
+        if operation:
+            command_parser = _subparsers(command_parser).choices[operation]
+        command_parser.error(_unrecognized(operation, args, unknown, argv))
     return args
 
 

@@ -285,7 +285,7 @@ def test_a_screen_asked_for_as_a_class_is_called_a_screen(besser):
     assert besser("init", "--kind", "gui").returncode == 0
     run = besser("info", "model.py", "--class", "Books")
     # Before: "model.py has no class named 'Books' (it has: Author, Book)", and the next call searched for it.
-    assert run.returncode == 1
+    assert run.returncode == 2
     assert "'Books' is a screen (/Books), not a class: 'besser info model.py' lists what each screen shows" in run.stderr
 
 

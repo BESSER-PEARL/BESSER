@@ -85,8 +85,10 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
         return kinds[0]
     held = [kind for kind in kinds if loaded.of_kind(kind)]
     if not held:
-        raise EditError(f"{loaded.path} has no model '{operation.name}' can change ({', '.join(kinds)}); start one "
-                        "in a file of its own: besser new FILE --kind KIND")
+        adds = [f"add-{kind.replace('_', '-')}" for kind in kinds]
+        start = (f"add one to it ({' or '.join(f'besser model {name} NAME' for name in adds)})"
+                 if set(adds) <= set(ADDS_MODEL) else "start one in a file of its own: besser new FILE --kind KIND")
+        raise EditError(f"{loaded.path} has no model '{operation.name}' can change ({', '.join(kinds)}); {start}")
     named = [kind for kind in held if any(model.names & set(use) for model in loaded.of_kind(kind))]
     if len(held) == 1 or len(named) == 1:
         return named[0] if len(named) == 1 else held[0]

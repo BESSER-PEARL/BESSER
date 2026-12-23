@@ -1163,7 +1163,7 @@ def test_a_title_written_without_quotes_is_shown_quoted(starter, besser, argumen
     before = starter.read_text(encoding="utf-8")
     refused = besser("model", *arguments)
     assert refused.returncode == 2, refused.stderr
-    assert refused.stderr.startswith(f"error: {said} 'besser model --help')"), refused.stderr
+    assert refused.stderr.startswith(f"error: {said} 'besser model {arguments[0]} --help')"), refused.stderr
     # A line of a batch is answered the same way.
     line = " ".join(f"'{word}'" if " " in word else word for word in arguments)
     refused = besser("model", "batch", "-", stdin=f"add-menu\n{line}\n")

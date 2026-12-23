@@ -141,6 +141,9 @@ def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
     report["errors"].extend(str(error) for error in outcome.get("errors", []))
     report["warnings"].extend(str(warning) for warning in outcome.get("warnings", []))
     if loaded.kind == "domain":
+        if not loaded.model.get_classes():
+            report["warnings"].append("it has no class: what is generated from it has nothing in it (add one with "
+                                      "'besser model add-class NAME name:type')")
         # Generators read the constraints, so one that names nothing of the model breaks the output.
         ocl_errors, ocl_warnings = parse_problems(loaded.model)
         report["errors"].extend(ocl_errors)
@@ -497,9 +500,9 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
                    if class_name in (screen.name, screen.description, getattr(screen, "route_path", None))]
         if screens:
             return failure("info", f"'{class_name}' is a screen ({screens[0].route_path or screens[0].name}), not a "
-                                   f"class: 'besser info {loaded.path}' lists what each screen shows", EXIT_FAILED, data)
+                                   f"class: 'besser info {loaded.path}' lists what each screen shows", data=data)
         return failure("info", f"{loaded.path} has no class named '{class_name}' (it has: {', '.join(known) or 'none'})",
-                       EXIT_FAILED, data)
+                       data=data)
     warnings: list[str] = []
     entries = []
     for model, cls in found:
@@ -800,6 +803,9 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
     data: dict[str, Any] = {"folder": folder, "kind": kind or DEFAULT_KIND}
     if kind is not None and kind not in STARTERS:
         return failure("init", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
+    if root.exists() and not root.is_dir():
+        return failure("init", f"{root.as_posix()} is a file: init takes the project's folder (default: the current "
+                               f"one), and keeps a {_INIT_MODEL} that is there", data=data)
     files: list[str] = []
     notes: list[str] = []
     warnings: list[str] = []

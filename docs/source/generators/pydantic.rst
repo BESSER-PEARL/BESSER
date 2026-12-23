@@ -53,6 +53,18 @@ With ``backend=True``, ``nested_creations=True`` (off by default) lets the many-
 ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one. The generated backend does not store
 such an object in every request: see the known limits in :doc:`backend`.
 
+Association Classes
+-------------------
+
+Without ``backend``, an association class such as ``Enrollment`` on the association between ``Student`` and ``Course``
+has a required field for each of the two objects it links, named after the ends (``student: "Student"``), and each
+linked class an optional list of its links (``enrollments``). The names follow the rules of the
+:ref:`Python classes <python_association_classes>`. That two objects are linked once is not checked: a schema sees one
+object at a time. With ``backend=True`` the links are ids and ``<AssociationClass>LinkCreate`` payloads, as before.
+
+.. versionchanged:: 9.1.0
+   The two required fields and the list of links are new.
+
 OCL Constraint Validation
 -------------------------
 

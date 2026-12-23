@@ -116,6 +116,52 @@ rows that exist: ``makemigrations`` asks for one, and fails in the container, wh
 
     docker-compose run --rm --entrypoint python web manage.py makemigrations
 
+.. _django_association_class_migration:
+
+**Models with an association class** need more than that: version 9.0.3 and earlier stored the links without the
+association class, and its records without the two objects they belong to. For ``OrderLine`` (with a ``quantity``) between
+``Order`` (end ``orders``) and ``Product`` (end ``products``):
+
+- the two foreign keys of ``OrderLine`` are required, so ``makemigrations`` asks for a value for the rows that exist;
+- Django cannot turn ``Order.products`` into a field through ``OrderLine``: the migration that ``makemigrations`` writes
+  stops with *"you cannot ... add or remove through= on M2M fields"*;
+- when an end holds one object, the foreign key that stored the link (``Person.employer``) is **removed with its values**.
+
+Back up the database. With no data to keep, delete it and the migrations and start again. To keep the links, write the
+first migration by hand, then run ``makemigrations`` for the rest and ``migrate``. The old records of the association
+class cannot be matched to a link, so this one deletes them and gives each link the attribute values you choose:
+
+.. code-block:: python
+
+    # <app>/migrations/0002_links_in_orderline.py (0001_initial: your last migration)
+    import django.db.models.deletion
+    from django.db import migrations, models
+
+    def move_links(apps, schema_editor):
+        Order, OrderLine = apps.get_model("shop", "Order"), apps.get_model("shop", "OrderLine")
+        OrderLine.objects.all().delete()  # these belong to no order and no product
+        for order in Order.objects.all():
+            for product in order.products.all():
+                OrderLine.objects.create(orders=order, products=product, quantity=1)
+
+    def link(to, **options):
+        return models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name="orderlines", to=to, **options)
+
+    class Migration(migrations.Migration):
+        atomic = False  # PostgreSQL does not change a table in the transaction that filled it
+        dependencies = [("shop", "0001_initial")]
+        operations = [
+            migrations.AddField("orderline", "orders", link("shop.order", null=True)),
+            migrations.AddField("orderline", "products", link("shop.product", null=True)),
+            migrations.RunPython(move_links),
+            migrations.RemoveField("order", "products"),
+            migrations.AlterField("orderline", "orders", link("shop.order")),
+            migrations.AlterField("orderline", "products", link("shop.product")),
+        ]
+
+For an end that holds one object the loop is ``for person in Person.objects.exclude(employer=None)``, with
+``employer=person.employer``, and ``RemoveField`` takes ``person.employer`` away.
+
 Access the Web Application
 --------------------------
 
@@ -149,6 +195,24 @@ Each attribute becomes a model field:
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
   ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
   field holds one value.
+
+Association Classes
+-------------------
+
+An association class, such as ``Enrollment`` on the association between ``Student`` and ``Course``, has a required
+``ForeignKey`` to each of the two classes, named after the ends (``student``, ``course``), and a ``UniqueConstraint`` on
+the pair. When the opposite end holds one object, that foreign key is unique by itself. Deleting a student deletes the
+enrollments with it.
+
+``ana.enrollments`` lists the links of a student. A many-to-many association keeps its ``ManyToManyField``, now
+``through="Enrollment"``: ``ana.course.all()`` reads it, and the forms and the admin edit the ``Enrollment`` instead. An
+end that holds one object has no field of its own: read ``person.jobs.first().employer``. The names follow the rules of
+the :ref:`Python classes <python_association_classes>`. When the association class has an attribute ``student_id``, which
+is also what Django calls the value of a foreign key ``student``, the foreign key is ``linked_student`` and the attribute
+keeps its column. An end called ``objects`` is ``linked_objects`` here, because Django keeps that name for the manager.
+
+.. versionchanged:: 9.1.0
+   The foreign keys are new. A project with a database needs :ref:`a migration <django_association_class_migration>`.
 
 Value Ranges
 ------------

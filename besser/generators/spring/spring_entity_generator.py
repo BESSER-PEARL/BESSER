@@ -13,6 +13,7 @@ from besser.BUML.metamodel.structural import (
     MethodImplementationType,
     Property,
 )
+from besser.generators.association_classes import LinkAssociation, class_links, linked_rows
 from besser.generators.attribute_defaults import has_default
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
@@ -56,6 +57,9 @@ class SpringEntityGenerator(SpringSubGenerator):
         # Class name -> the entities whose tables store its fields, and each of these -> the columns of its table.
         self._tables: defaultdict[str, set[str]] = defaultdict(set)
         self._columns: defaultdict[str, set[str]] = defaultdict(set)
+        # The end of an association class -> its column; a table -> the columns of its unique keys.
+        self._link_columns: dict[Property, str] = {}
+        self._link_keys: defaultdict[str, List[List[str]]] = defaultdict(list)
 
     def generate(self):
         self._map_tables()
@@ -135,6 +139,21 @@ class SpringEntityGenerator(SpringSubGenerator):
             for member in line:
                 self._tables[member.name].add(table)
                 self._columns[table].update(to_snake_case(attr.name) for attr in member.attributes)
+        self._map_links()
+
+    def _map_links(self):
+        """Name the foreign keys of the association classes and find the table with the unique key of each: the
+        same two objects are linked once, and an object whose opposite end holds one object is linked once."""
+        self._link_columns.clear()
+        self._link_keys.clear()
+        for cls in self.classes:
+            links = class_links(cls)
+            for link in links:
+                self._link_columns[link.role] = self._foreign_key_column(cls, link.role)
+            for table in self._tables[cls.name] if links else ():
+                self._link_keys[table].extend(
+                    [[self._link_columns[link.role]] for link in links if link.is_unique]
+                    or [[self._link_columns[link.role] for link in links]])
 
     def _has_table(self, cls: Class) -> bool:
         """Whether the entity ``cls`` names its table: Hibernate 6.6 refuses ``@Table`` on the subclass of an entity."""
@@ -190,7 +209,14 @@ class SpringEntityGenerator(SpringSubGenerator):
             annotations: List[str] = [
                 f"@{relation}" + (f'(mappedBy = "{mapped_by}")' if mapped_by else "")
             ]
-            if owning and relation != "ManyToMany":
+            if isinstance(assoc, LinkAssociation):
+                if target is assoc.role:
+                    annotations = ["@ManyToOne(optional = false)",
+                                   f'@JoinColumn(name = "{self._link_columns[target]}", nullable = false)']
+                else:
+                    # A link goes with the objects it links. It shows them in JSON; they do not show it.
+                    annotations = [f'@OneToMany(mappedBy = "{mapped_by}", cascade = CascadeType.REMOVE)', "@JsonIgnore"]
+            elif owning and relation != "ManyToMany":
                 # A unidirectional @OneToMany puts the foreign key in the target
                 # table, pointing back at the source.
                 join_column = (self._foreign_key_column(target.type, source) if relation == "OneToMany"
@@ -219,6 +245,19 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         return relations
 
+    @staticmethod
+    def _prepare_linked(cls: Class) -> List[dict]:
+        """The objects at the other ends of the association classes that link ``cls``, read from the links."""
+        return [{
+            "element": link.other.end,
+            "accessor": to_java_accessor_suffix(link.other.end.name),
+            "type": to_java_class_name(link.other.end.type.name),
+            "is_list": is_many(link.other.end.multiplicity),
+            "rows": to_java_field_name(link.rows.name),
+            "link_type": to_java_class_name(link.link_class.name),
+            "link_accessor": to_java_accessor_suffix(link.other.role.name),
+        } for link in linked_rows(cls) if link.other.end.is_navigable]
+
     # ------------------------------------------------------------------
     # Classes
     # ------------------------------------------------------------------
@@ -229,6 +268,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         entity_template = env.get_template("entity.java.j2")
 
         relations: List[dict] = self._prepare_relations(views)
+        linked: List[dict] = self._prepare_linked(cls)
         attributes: List[dict] = sorted(
             self._prepare_attributes(cls),
             key=lambda a: (not a["is_id"], not a["is_enum"], not a["is_list"], a["name"]),
@@ -246,6 +286,12 @@ class SpringEntityGenerator(SpringSubGenerator):
         if any(method["unsupported"] or method["machine"] for method in methods):
             imports.add("com.fasterxml.jackson.annotation.JsonIgnore")
 
+        if linked_rows(cls):
+            imports |= {"com.fasterxml.jackson.annotation.JsonIgnore", "jakarta.persistence.CascadeType"}
+        unique_keys = self._link_keys.get(cls.name, [])
+        if unique_keys:
+            imports.add("jakarta.persistence.UniqueConstraint")
+
         context = {
             "class_name": class_name,
             "package_name": self.package_name,
@@ -257,6 +303,8 @@ class SpringEntityGenerator(SpringSubGenerator):
             "methods": methods,
             "machines": machines,
             "relations": relations,
+            "linked": linked,
+            "unique_keys": unique_keys,
         }
 
         self.write(f"{class_name}.java", entity_template.render(**context),

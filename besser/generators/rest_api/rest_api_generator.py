@@ -7,6 +7,7 @@ from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators import GeneratorInterface
+from besser.generators.association_classes import with_association_class_links
 from besser.generators.python_names import python_safe_model
 from besser.generators.structural_utils import get_pk_py_types, normalize_method_code
 from besser.generators.action_language.RESTGenerator import bal_to_rest
@@ -167,6 +168,7 @@ class RESTAPIGenerator(GeneratorInterface):
                                normalize_code=normalize_method_code)
             # The names pydantic_classes.py uses.
             model, model_names = python_safe_model(self.model)
+            model = with_association_class_links(model, keep_direct=True)
             env.filters["model_name"] = lambda name: model_names.get(name, name)
             classes = model.classes_sorted_by_inheritance()
             key_types = get_pk_py_types(model)

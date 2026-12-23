@@ -8,7 +8,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.minted_val
 import ast
 import logging
 from datetime import timedelta
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Tuple
 
 from besser.utilities.buml_code_builder.common import safe_class_name
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
@@ -111,6 +111,26 @@ def _resolve_association_index(domain_json: Dict[str, Any]) -> list:
             edge.get("target"), d.get("targetRole", "") or "",
         ))
     return out
+
+
+def link_statements(node: ast.AST) -> List[Tuple[str, str, List[str]]]:
+    """``(object, end, linked objects)``, as variables, for each end the statement ``node`` sets or adds to.
+
+    ``object_model_to_code`` writes ``x.end = y``, ``x.end = {y, z}`` and ``x.add_link(y, "end")``. Any other value
+    links no object.
+    """
+    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+        call = node.value
+        if (isinstance(call.func, ast.Attribute) and call.func.attr == "add_link"
+                and isinstance(call.func.value, ast.Name) and len(call.args) == 2
+                and isinstance(call.args[0], ast.Name) and isinstance(call.args[1], ast.Constant)):
+            return [(call.func.value.id, call.args[1].value, [call.args[0].id])]
+    if not isinstance(node, ast.Assign):
+        return []
+    values = node.value.elts if isinstance(node.value, (ast.Set, ast.List, ast.Tuple)) else [node.value]
+    linked = [value.id for value in values if isinstance(value, ast.Name)]
+    return [(target.value.id, target.attr, linked) for target in node.targets
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)]
 
 
 def object_buml_to_json(
@@ -336,24 +356,10 @@ def object_buml_to_json(
             return fallback
 
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Assign):
-                continue
-            # obj1.end = obj2, or {obj2, obj3} for a to-many end (as
-            # object_model_to_code writes them).
-            if isinstance(node.value, ast.Name):
-                target_vars = [node.value.id]
-            elif isinstance(node.value, (ast.Set, ast.List, ast.Tuple)):
-                target_vars = [elt.id for elt in node.value.elts if isinstance(elt, ast.Name)]
-            else:
-                continue
-            for target in node.targets:
-                if not isinstance(target, ast.Attribute):
-                    continue
-                obj_name = target.value.id if isinstance(target.value, ast.Name) else None
+            for obj_name, relationship_name, target_vars in link_statements(node):
                 source_id = object_var_to_node_id.get(obj_name)
                 if not source_id:
                     continue
-                relationship_name = target.attr
                 assoc_id = find_association(objects_by_name[obj_name]["class_id"], relationship_name)
                 for target_obj in target_vars:
                     target_id = object_var_to_node_id.get(target_obj)

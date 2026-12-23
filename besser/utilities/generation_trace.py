@@ -109,7 +109,10 @@ _TRACED_AS = (Constraint,)
 
 
 def element_ref(element) -> Optional[ElementRef]:
-    """The reference of a B-UML element, or None when it has no ``id`` (it cannot be traced)."""
+    """The reference of a B-UML element, or None when it has no ``id`` (it cannot be traced).
+
+    An element that a generator adds to its copy of the model names the user's own one in ``traced_as``."""
+    element = getattr(element, "traced_as", element)
     element_id = getattr(element, "id", None)
     if not element_id:
         return None

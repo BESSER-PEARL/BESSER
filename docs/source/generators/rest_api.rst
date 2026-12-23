@@ -112,6 +112,10 @@ When you run the code generated, the OpenAPI specifications will be generated:
 Association classes
 -------------------
 
+In the standalone ``rest_api.py`` an association class is posted with the two objects it links
+(``{"id": 1, "grade": 5, "student": {...}, "course": {...}}``), as the :doc:`Pydantic classes <pydantic>` require; a
+linked object that does not exist is answered ``400``. The rest of this section is about ``backend=True``.
+
 When a binary association carries an **association class** (e.g. ``Booking`` — ``Room``
 through ``ReservedRoom`` with attributes ``agreed_price`` and ``additional_charges``),
 the generated API manages the link through the association class instead of a plain

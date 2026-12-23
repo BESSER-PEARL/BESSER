@@ -895,10 +895,10 @@ class PublicCluster(Cluster):
     """
 
     def __init__(self, name: str, services: set[Service], deployments: set[Deployment],
-                 regions: Region, num_nodes: int, provider: Provider, config_file: str,
+                 regions: set[Region], num_nodes: int, provider: Provider, config_file: str,
                  networks: set[Network] = None, subnets: set[Subnetwork] = None,
                  net_config: bool = True):
-        super().__init__(name, services, deployments, regions, net_config, networks, subnets)
+        super().__init__(name, services, deployments, regions, net_config, networks=networks, subnets=subnets)
         self.config_file: str = config_file
         self.num_nodes: int = num_nodes
         self.provider: Provider = provider
@@ -958,9 +958,9 @@ class OnPremises(Cluster):
     """
 
     def __init__(self, name: str, services: set[Service], deployments: set[Deployment],
-                 regions: Region, nodes: set[Node], hypervisor: Hypervisor,
+                 regions: set[Region], nodes: set[Node], hypervisor: Hypervisor,
                  networks: set[Network], subnets: set[Subnetwork]):
-        super().__init__(name, services, deployments, regions, nodes, networks, subnets)
+        super().__init__(name, services, deployments, regions, nodes=nodes, networks=networks, subnets=subnets)
         self.hypervisor: str = hypervisor
 
     @property

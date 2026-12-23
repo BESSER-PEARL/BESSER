@@ -168,12 +168,22 @@ class Event(NamedElement):
 
     Args:
        name (str): The name of the event.
+       callable (Callable, optional): The function containing the event's code.
+       source (str, optional): Raw Python source code for the event. If both *callable* and
+           *source* are given, *callable* takes precedence.
 
     Attributes:
        name (str): Inherited from NamedElement, represents the name of the event.
+       code (str): The Python source code of the event (None if it has none).
     """
-    def __init__(self, name: str):
+    def __init__(self, name: str, callable: Callable = None, source: str = None):
         super().__init__(name)
+        if callable is not None:
+            self.code: Optional[str] = inspect.getsource(callable)
+        elif source is not None:
+            self.code = textwrap.dedent(source)
+        else:
+            self.code = None
 
 
 class Condition(Method):
@@ -397,6 +407,14 @@ class State(NamedElement):
 
     def when_condition(self, condition: Condition) -> TransitionBuilder:
         return TransitionBuilder(source=self, conditions=[condition])
+
+    def go_to(self, dest: 'State') -> None:
+        """Create a transition with no event and no condition (see :meth:`Transition.is_auto`).
+
+        Args:
+            dest (State): the destination state
+        """
+        TransitionBuilder(source=self).go_to(dest)
 
     def __repr__(self):
         return f"State(name='{self.name}', initial={self.initial}, final={self.final})"

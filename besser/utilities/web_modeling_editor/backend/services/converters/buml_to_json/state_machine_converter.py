@@ -23,11 +23,43 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 
 
 
-def _call_arg_name(call: ast.Call):
-    """Name passed as the first argument: ``f(x)`` -> ``x``, ``f(g())`` -> ``g``."""
+def _literal_kwarg(call: ast.Call, name: str):
+    """The literal given to ``call`` as ``name=``, or ``None``."""
+    value = next((kw.value for kw in call.keywords if kw.arg == name), None)
+    return value.value if isinstance(value, ast.Constant) else None
+
+
+def _read_element(call: ast.expr, functions: dict):
+    """The body, event or condition that ``call`` builds, else ``None``.
+
+    ``{"kind", "name", "source", "function"}``: the code is either the ``source``
+    text or the ``function`` (a ``FunctionDef`` of ``functions``) given as ``callable=``.
+    """
+    source = None
+    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "add_custom_code":
+        source = _literal_kwarg(call, "source")
+        call = call.func.value
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id in ("Body", "Event", "Condition")):
+        return None
+    name = _literal_kwarg(call, "name")
+    if name is None and call.args and isinstance(call.args[0], ast.Constant):
+        name = call.args[0].value
+    given = [kw.value for kw in call.keywords if kw.arg == "callable"] + call.args[1:2]
+    function = functions.get(given[0].id) if given and isinstance(given[0], ast.Name) else None
+    return {"kind": call.func.id, "name": name, "source": source or _literal_kwarg(call, "source"),
+            "function": function}
+
+
+def _call_arg_name(call: ast.Call, elements: dict):
+    """Name of the event passed as the first argument: the one its variable was built with,
+    else the variable itself (``f(x)`` -> ``x``, ``f(g())`` -> ``g``)."""
     if not call.args:
         return None
     arg = call.args[0]
+    element = elements.get(arg.id) if isinstance(arg, ast.Name) else _read_element(arg, {})
+    if element and element["name"]:
+        return element["name"]
     if isinstance(arg, ast.Name):
         return arg.id
     if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name):
@@ -35,8 +67,24 @@ def _call_arg_name(call: ast.Call):
     return None
 
 
-def _parse_transition_chain(go_to: ast.Call):
-    """``(source, event, guards, target)`` variable names of a transition
+def _is_guard_expression(element: dict) -> bool:
+    """Whether a condition was typed on the transition (its name is then its sanitised
+    expression) rather than written in a code block of its own name."""
+    return (element["kind"] == "Condition" and bool(element["source"])
+            and _sanitize_identifier(element["source"]) == element["name"])
+
+
+def _guard_text(call: ast.Call, elements: dict):
+    """The guard passed as the first argument: its expression, else its name."""
+    arg = call.args[0] if call.args else None
+    element = elements.get(arg.id) if isinstance(arg, ast.Name) else _read_element(arg, {})
+    if element and _is_guard_expression(element):
+        return element["source"]
+    return _call_arg_name(call, elements)
+
+
+def _parse_transition_chain(go_to: ast.Call, elements: dict):
+    """``(source variable, event name, guards, target variable)`` of a transition
     statement as the B-UML builder writes it -- ``s.when_event(e).go_to(t)``,
     ``s.when_event(e).with_condition(c)...go_to(t)`` or
     ``s.when_condition(c)...go_to(t)`` -- else ``None``."""
@@ -48,7 +96,7 @@ def _parse_transition_chain(go_to: ast.Call):
         and isinstance(link.func, ast.Attribute)
         and link.func.attr == "with_condition"
     ):
-        guards.insert(0, _call_arg_name(link))
+        guards.insert(0, _guard_text(link, elements))
         link = link.func.value
     if not (
         isinstance(link, ast.Call)
@@ -59,9 +107,9 @@ def _parse_transition_chain(go_to: ast.Call):
         return None
     event = None
     if link.func.attr == "when_event":
-        event = _call_arg_name(link)
+        event = _call_arg_name(link, elements)
     else:
-        guards.insert(0, _call_arg_name(link))
+        guards.insert(0, _guard_text(link, elements))
     return link.func.value.id, event, [g for g in guards if g], target
 
 def state_machine_object_to_json(sm: StateMachine) -> dict:
@@ -136,7 +184,7 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     for name, event in all_events.items():
         if name in created_code_blocks:
             continue
-        source_code = getattr(event, '_source_code', "") or ""
+        source_code = event.code or ""
         if source_code:
             _emit_code_block(name, source_code)
 
@@ -284,14 +332,15 @@ def state_machine_to_json(content: str):
     state_comments: dict = {}
     sm_comment = None
 
+    elements: dict = {}  # variable -> the body, event or condition bound to it (_read_element)
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef):
-            functions[node.name] = {
-                "node": node,
-                "source": ast.get_source_segment(content, node),
-            }
+            functions[node.name] = node
         elif isinstance(node, ast.Assign):
             if isinstance(node.value, ast.Call):
+                element = _read_element(node.value, functions)
+                if element and isinstance(node.targets[0], ast.Name):
+                    elements[node.targets[0].id] = element
                 if (
                     isinstance(node.value.func, ast.Name)
                     and node.value.func.id == "StateMachine"
@@ -401,29 +450,39 @@ def state_machine_to_json(content: str):
                 data={"name": "", "points": []},
             ))
 
+    # (name, code) of every code block: a function takes the name of the element it belongs to.
+    block_names = {id(element["function"]): element["name"] for element in elements.values() if element["function"]}
+    code_blocks = [
+        (block_names.get(id(node)) or node.name, ast.get_source_segment(content, node) or "")
+        for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+    ]
+    code_blocks += [(element["name"], element["source"]) for element in elements.values()
+                    if element["source"] and not _is_guard_expression(element)]
+
     created_code_blocks: dict = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            function_name = node.name
-            if function_name in created_code_blocks:
-                continue
-            code_block_id = new_id()
-            function_source = ast.get_source_segment(content, node) or ""
-            cleaned_source = "\n".join(
-                line.rstrip()
-                for line in function_source.splitlines()
-                if line.strip()
-            )
-            nodes.append(make_node(
-                node_id=code_block_id,
-                type_="StateCodeBlock",
-                data={"name": function_name, "code": cleaned_source, "language": "python"},
-                position={"x": code_blocks_x, "y": code_blocks_y},
-                width=580,
-                height=200,
-            ))
-            created_code_blocks[function_name] = code_block_id
-            code_blocks_x += 610
+    for block_name, block_source in code_blocks:
+        if block_name in created_code_blocks:
+            continue
+        code_block_id = new_id()
+        cleaned_source = "\n".join(
+            line.rstrip()
+            for line in block_source.splitlines()
+            if line.strip()
+        )
+        nodes.append(make_node(
+            node_id=code_block_id,
+            type_="StateCodeBlock",
+            data={"name": block_name, "code": cleaned_source, "language": "python"},
+            position={"x": code_blocks_x, "y": code_blocks_y},
+            width=580,
+            height=200,
+        ))
+        created_code_blocks[block_name] = code_block_id
+        code_blocks_x += 610
+
+    def _body_name(variable: str) -> str:
+        element = elements.get(variable)
+        return (element and element["name"]) or variable
 
     # Process state bodies + transitions.
     for node in ast.walk(tree):
@@ -432,7 +491,7 @@ def state_machine_to_json(content: str):
                 if isinstance(node.value.func, ast.Attribute):
                     if node.value.func.attr == "set_body":
                         state_var = node.value.func.value.id
-                        body_func = node.value.keywords[0].value.id
+                        body_func = _body_name(node.value.keywords[0].value.id)
                         if state_var in states and body_func in created_code_blocks:
                             state = states[state_var]
                             state_node = nodes_by_id.get(state["id"])
@@ -443,7 +502,7 @@ def state_machine_to_json(content: str):
                                 })
 
                     elif node.value.func.attr == "go_to":
-                        transition = _parse_transition_chain(node.value)
+                        transition = _parse_transition_chain(node.value, elements)
                         if transition:
                             source_state, event_name, guards, target_state = transition
                             if source_state in states and target_state in states:
@@ -461,8 +520,8 @@ def state_machine_to_json(content: str):
 
                     elif node.value.func.attr == "set_fallback_body":
                         state_var = node.value.func.value.id
-                        fallback_func = node.value.args[0].id
-                        if state_var in states and fallback_func in functions:
+                        fallback_func = _body_name(node.value.args[0].id)
+                        if state_var in states and fallback_func in created_code_blocks:
                             state = states[state_var]
                             state_node = nodes_by_id.get(state["id"])
                             if state_node:

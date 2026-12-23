@@ -47,6 +47,9 @@ to ``True``. Conditions can be created from a Python callable or from a raw sour
     # From a source string (deserialized from JSON)
     cond = Condition(name="is_adult", source='lambda session: session.get("age") >= 18')
 
+An ``Event`` can carry code in the same way, through the optional ``callable`` and ``source``
+arguments; it is available as ``Event.code``.
+
 
 Validation
 ^^^^^^^^^^

@@ -130,9 +130,7 @@ def process_state_machine(json_data):
             editor_ids.assign(body, node.get("id"))
             body_objects[name] = body
         if name in event_names:
-            event = Event(name=name)
-            event._source_code = cleaned_code
-            event_objects[name] = event
+            event_objects[name] = Event(name=name, source=cleaned_code)
         if name in guard_names:
             condition = Condition(name=name, source=cleaned_code)
             condition_objects[name] = condition

@@ -149,3 +149,6 @@ file exported by an earlier version, with links of one association drawn from bo
 import it in the editor, which keeps them all, and export it again. The links of a file written by hand are imported as
 running the file leaves them, or with those an old export would lose; a warning lists links the file sets that the
 diagram does not have (the first five).
+
+The JSON generator writes the links of an object model in the same order every time, so generating the same model again
+gives the same file.

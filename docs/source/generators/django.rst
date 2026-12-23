@@ -209,7 +209,7 @@ enrollments with it.
 end that holds one object has no field of its own: read ``person.jobs.first().employer``. The names follow the rules of
 the :ref:`Python classes <python_association_classes>`. When the association class has an attribute ``student_id``, which
 is also what Django calls the value of a foreign key ``student``, the foreign key is ``linked_student`` and the attribute
-keeps its column.
+keeps its column. An end called ``objects`` is ``linked_objects`` here, because Django keeps that name for the manager.
 
 .. versionchanged:: 9.1.0
    The foreign keys are new. A project with a database needs :ref:`a migration <django_association_class_migration>`.

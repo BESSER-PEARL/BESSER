@@ -101,8 +101,8 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         {%- if class_obj.name == (through or {}).get(link.link_class.association.name)
                and (other.end.type is not sameas class_obj or link.role.name < other.role.name) %}
     {% trace link.link_class.association, "many_to_many" %}
-    {{ other.end.name }} = models.ManyToManyField(
-        '{{ other.end.type.name }}', related_name='{{ link.end.name }}', through='{{ link.link_class.name }}',
+    {{ unused_name(other.end.name, ['objects']) }} = models.ManyToManyField(
+        '{{ other.end.type.name }}', related_name='{{ unused_name(link.end.name, ['objects']) }}', through='{{ link.link_class.name }}',
         through_fields=('{{ link.role.name }}', '{{ other.role.name }}'), blank=True)
     {% endtrace %}
     {% endif -%}

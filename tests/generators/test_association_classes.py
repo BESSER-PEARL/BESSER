@@ -160,11 +160,18 @@ def links_of_links_between_persons() -> DomainModel:
         Generalization(loan, checked), Generalization(checked, final), Generalization(final, archived)])
 
 
+def end_named_objects(owners: str = "owners") -> DomainModel:
+    owner, thing = Class("Owner", {Property("name", StringType)}), Class("Thing", {Property("title", StringType)})
+    return _model(owner, thing, _linked(Property(owners, owner, multiplicity=MANY),
+                                        Property("objects", thing, multiplicity=MANY), "Holding",
+                                        Property("share", IntegerType)))
+
+
 SHAPES = [enrollment, self_association, in_a_hierarchy, related_ends, own_identifier, used_by_a_third_class,
           defaults_and_enumerations, to_one, attribute_named_like_an_end,
           end_named_like_the_list_of_links, names_the_generated_code_uses, attribute_named_link,
           attribute_named_like_a_key, list_named_like_a_keyword, link_of_a_link,
-          links_of_links_between_persons]
+          links_of_links_between_persons, end_named_objects]
 every_shape = pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.__name__)
 
 
@@ -341,7 +348,7 @@ def test_pydantic_link_of_every_shape_needs_both_objects(tmp_path, shape, nested
     PydanticGenerator(model, output_dir=str(tmp_path), nested_creations=nested).generate()
     code = _load(tmp_path / "pydantic_classes.py", f"generated_pydantic_{shape.__name__}")
     link_class = _link_class(model)
-    taken = {attribute.name for attribute in link_class.all_attributes()}
+    taken = {"objects", *(attribute.name for attribute in link_class.all_attributes())}
     ends = [f"linked_{end.name}" if end.name in taken else end.name for end in link_class.association.ends]
     fields = getattr(code, link_class.name).model_fields
     assert [fields[end].is_required() for end in ends] == [True, True]
@@ -470,6 +477,16 @@ second = lambda: Job.objects.create(salary=1, employees=ana, employer=b)
 Job.objects.create(salary=1, employees=Person.objects.create(name="Ben"), employer=a)
 print(json.dumps([refused(second), a.jobs.count()]))
 """) == [True, 2]
+
+
+@pytest.mark.parametrize("owners", ["owners", "keepers"], ids=["as a related name", "as a field"])
+def test_django_end_named_objects_keeps_the_manager(tmp_path, owners):
+    """Django refused the models: "must specify a custom Manager", for ``Holding`` and then for ``Owner``."""
+    assert _django(tmp_path, end_named_objects(owners), f"""
+ana, house = Owner.objects.create(name="Ana"), Thing.objects.create(title="House")
+Holding.objects.create(share=1, {owners}=ana, linked_objects=house)
+print(json.dumps([ana.linked_objects.get().title, house.{owners}.get().name, Holding.objects.count()]))
+""") == ["House", "Ana", 1]
 
 
 @every_shape

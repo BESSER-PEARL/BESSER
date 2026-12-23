@@ -76,7 +76,7 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False,
             rows_name = f"{link_class.name.lower()}s" + (f"_as_{end.name}" if shared else "")
             name = unused_name(f"{link_class.association.name}_{end.name}", association_names)
             association_names.add(name)
-            taken = _member_names(link_class)
+            taken = _member_names(link_class) | {"objects"}  # the manager of a Django model
             if key_fields:
                 taken |= {name.removesuffix("_id") for name in taken | {other.name for other in ends}
                           if name.endswith("_id")}

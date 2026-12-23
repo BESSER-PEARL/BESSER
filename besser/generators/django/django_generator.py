@@ -10,7 +10,9 @@ import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel, PrimitiveDataType, Enumeration, Property
-from besser.generators.association_classes import class_links, linked_rows, with_association_class_links
+from besser.generators.association_classes import (
+    class_links, linked_rows, unused_name, with_association_class_links,
+)
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
@@ -118,7 +120,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
-                                linked_rows=linked_rows)
+                                linked_rows=linked_rows, unused_name=unused_name)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
                                 signature_types=_signature_types)

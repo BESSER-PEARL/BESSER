@@ -174,7 +174,8 @@ order, related records and the click that opens a record work as in a table.
 MethodButton
 ^^^^^^^^^^^^
 
-Executes class and instance methods with:
+Executes class and instance methods. The button shows the label set on it, or the
+method's name made readable: ``decrease_stock`` shows as "Decrease stock". It has:
 
 - Parameter input modal for methods with parameters, each labelled by its
   name made readable (``min_pages`` shows as "Min pages"), as in the table dialog
@@ -249,9 +250,10 @@ or select named after an association end (its ``name`` or ``data-field-name``) i
 the same way. They read their options the way the table's Add/Edit dialog does
 (``runtime/lookup.ts``). The links of an association class are left to that dialog.
 
-The default look of labels, controls and the submit button is in the ``base`` layer of
+The default look of labels, controls and the submit button is in the ``components`` layer of
 ``src/index.css`` (``.bsr-field``, ``.bsr-label``, ``.bsr-control``, ``.bsr-submit``) and
 follows the colours of the design; any class or style of the design takes precedence.
+An input block of the web editor that stands outside a form looks the same, with its label.
 
 Navigation
 ^^^^^^^^^^
@@ -277,6 +279,12 @@ positioned ``fixed`` or ``absolute``, and one of height 0. On a screen
 more lines (``src/index.css``), so its links stay on the screen and the bar grows
 to fit them. The rule is in the ``base`` layer: any rule of the design, such as
 a tab strip that scrolls sideways on a phone, takes precedence.
+
+On such a screen a menu of three or more links is folded behind a button with the name
+"Menu" (``runtime/MenuButton.tsx``). It opens with a click, Enter or Space and closes with
+Escape or when a page is chosen. ``menu_button.py`` says which elements are menus.
+
+Embedded content without an address is left out of the page, with a warning in the log.
 
 A page's route is the route set on the page in the web editor when it is URL-safe
 (letters of any script, digits, ``_``, ``-`` and ``/``). Otherwise it is ``/`` and the page name

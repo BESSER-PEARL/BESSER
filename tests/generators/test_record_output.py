@@ -3,6 +3,7 @@
 Recording needs no pygit2, so only the tests that merge skip without it.
 """
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,6 @@ from besser.generators.regeneration import (
     preview_regeneration,
     record_output,
 )
-from besser.utilities import three_way_merge
 
 needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None, reason="the merge needs pygit2")
 
@@ -58,7 +58,7 @@ def _tree(folder: Path) -> dict[str, bytes]:
 
 @pytest.fixture
 def without_pygit2(monkeypatch):
-    monkeypatch.setattr(three_way_merge, "pygit2", None)
+    monkeypatch.setitem(sys.modules, "pygit2", None)
 
 
 def test_it_writes_the_output_and_its_record_without_pygit2(tmp_path, without_pygit2):

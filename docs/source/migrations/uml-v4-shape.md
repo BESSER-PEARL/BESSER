@@ -1369,9 +1369,9 @@ Model `type` on the wire and project bucket key: **`"DeploymentDiagram"`**
 - An artifact's `name` carries its replica count as a suffix: `"Coder [3]"`
   is three replicas (the multiplicity of its `DeploymentRelation`).
 - Containment is `parentId`: nested `deploymentNode`s and artifacts on a
-  node. An artifact parented by a node is deployed on it (a
-  `DeploymentRelation`), with or without an explicit `DeploymentAssociation`
-  edge between them.
+  node. An artifact parented by a node is deployed on it, with or without an
+  explicit `DeploymentAssociation` edge between them; without one it gets a
+  `DeploymentRelation` only for a replica count in its name.
 - `agentModelRef` on an artifact selects the AgentDiagram whose BAF agent is
   baked into that artifact's Docker build context.
 

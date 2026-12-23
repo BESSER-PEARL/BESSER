@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import keyword
 from collections.abc import Iterable
+from datetime import date, datetime, time
 from typing import Any
 
 from jinja2 import Environment
@@ -82,6 +83,23 @@ def python_default(raw: Any, type_name: str, *, owner: str = "") -> str:
     return repr(text)
 
 
+_TEMPORAL = {"date": date, "datetime": datetime, "time": time}
+
+
+def temporal_default(raw: Any, type_name: str) -> date | datetime | time | None:
+    """The moment an ISO text (``2024-01-31``, ``10:30``) names, for a ``date``, ``datetime`` or ``time``
+    attribute; ``None`` for another type or text.
+
+    A database column takes the object, not its text.
+    """
+    if type_name not in _TEMPORAL:
+        return None
+    try:
+        return _TEMPORAL[type_name].fromisoformat(str(raw).strip())
+    except ValueError:
+        return None
+
+
 def enum_default(raw: Any, enum_name: str, *, members: Any = None,
                  owner: str = "") -> str:
     """Return ``EnumName.MEMBER`` after checking MEMBER is a bare identifier.
@@ -141,7 +159,7 @@ def docstring_default(raw: Any, type_name: str, *, owner: str = "") -> str:
 
 
 def register_default_literals(env: Environment) -> None:
-    """Expose ``python_default`` / ``enum_default`` to a Jinja environment.
+    """Expose ``python_default``, ``temporal_default`` and ``enum_default`` to a Jinja environment.
 
     Every template that renders a modelled default must go through these.
     Registering from one place keeps a new generator from quietly reopening
@@ -152,4 +170,4 @@ def register_default_literals(env: Environment) -> None:
     env.filters["locals_last"] = locals_last
     env.tests["python_keyword"] = keyword.iskeyword
     env.globals.update(python_default=python_default, enum_default=enum_default,
-                       docstring_default=docstring_default)
+                       docstring_default=docstring_default, temporal_default=temporal_default)

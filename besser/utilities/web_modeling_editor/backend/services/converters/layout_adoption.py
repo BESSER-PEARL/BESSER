@@ -27,12 +27,17 @@ Content always comes from the import. Nothing here reads B-UML.
 
 import copy
 import json
+import re
 from collections import defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 # Diagram types whose B-UML import rebuilds the layout and that adopt_layout handles.
 # BPMN, Component and Deployment diagrams keep their layout through B-UML already.
 LAYOUT_ADOPTION_DIAGRAM_TYPES = frozenset({"ClassDiagram", "AgentDiagram", "StateMachineDiagram"})
+
+# The types ``adopt_project`` lays out: also those whose .py file may hold a layout, as one written by hand has none.
+_PROJECT_LAYOUT_TYPES = LAYOUT_ADOPTION_DIAGRAM_TYPES | {
+    "ObjectDiagram", "BPMNDiagram", "ComponentDiagram", "DeploymentDiagram", "NNDiagram"}
 
 # Space left between a placed node and its neighbours, in canvas pixels (the grid gap of the converters).
 PLACEMENT_GAP = 60
@@ -48,6 +53,8 @@ _ROW_FIELDS = {
     "bodies": ("replyType", "name"),
     "fallbackBodies": ("replyType", "name"),
 }
+# An editor id: a uuid, or what the GUI converter mints ("page-0123456789").
+EDITOR_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[a-z-]+-[0-9a-f]{10}\b")
 # Edge data fields that are layout, not content.
 _EDGE_LAYOUT_FIELDS = ("points", "isManuallyLayouted")
 
@@ -59,8 +66,9 @@ def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Di
     is modified. The report holds ``matched`` (nodes that kept their id and
     place), ``renamed``, ``added`` (new top-level nodes and the neighbour they
     were placed next to), ``notInImport`` (existing nodes the import no longer
-    has), and the edge counts ``edgesKept``, ``edgesRerouted`` (kept, bend
-    points dropped because an end changed size) and ``edgesAdded``.
+    has), the edge counts ``edgesKept``, ``edgesRerouted`` (kept, bend
+    points dropped because an end changed size) and ``edgesAdded``, and ``ids``
+    (each id of ``imported`` that was replaced -> the existing one).
     """
     result = copy.deepcopy(imported)
     old_nodes = {n["id"]: n for n in _nodes(existing)}
@@ -103,6 +111,7 @@ def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Di
             _describe(n) for n in old_nodes.values()
             if n["id"] not in matched_old and (n.get("parentId") is None or n.get("parentId") in matched_old)
         ],
+        "ids": {**id_map, **edge_map},
         **edge_report,
     }
     return result, report
@@ -440,6 +449,60 @@ def _replace_ids(value: Any, mapping: Dict[str, str]) -> Any:
     if isinstance(value, dict):
         return {mapping.get(k, k): _replace_ids(v, mapping) for k, v in value.items()}
     return value
+
+
+def adopt_project(existing: Dict[str, Any], imported: Dict[str, Any]) -> Dict[str, Any]:
+    """``imported``, an editor project written from B-UML, with the ids and the layout of ``existing``, the same
+    project as it was saved before; neither is modified.
+
+    A diagram is matched by type and title. The references between diagrams (a page to its class) follow the ids.
+    A diagram of another type, and a page of a GUI, keeps its ids when only its ids differ; the frame of a page
+    always keeps its own.
+    """
+    pairs = [(old, new) for diagram_type, diagrams in imported["diagrams"].items()
+             for new in _entries(diagrams)
+             for old in [next((entry for entry in _entries(existing["diagrams"].get(diagram_type))
+                               if entry.get("title") == new.get("title")), None)] if old]
+    ids = {imported.get("id"): existing.get("id"), **{new.get("id"): old.get("id") for old, new in pairs}}
+    models = {}
+    for old, new in pairs:
+        if new["model"].get("type") in _PROJECT_LAYOUT_TYPES and isinstance(old["model"].get("nodes"), list):
+            models[id(new)], report = adopt_layout(old["model"], new["model"])
+            ids.update(report["ids"])
+    parts = [part for old, new in pairs if id(new) not in models for part in _parts(old["model"], new["model"])]
+    for before, after in parts:
+        ids.update(zip(_frame_ids(after), _frame_ids(before)))
+    ids = {new: old for new, old in ids.items() if new and old}
+    result = {**imported, "diagrams": {
+        diagram_type: [{**entry, "model": models.get(id(entry), entry["model"])} if id(entry) in models else entry
+                       for entry in diagrams] if isinstance(diagrams, list) else diagrams
+        for diagram_type, diagrams in imported["diagrams"].items()}}
+    result = _replace_ids(result, ids)
+    same = {}
+    for old, new in parts:
+        before, after = json.dumps(old), json.dumps(_replace_ids(new, ids))
+        if EDITOR_ID.sub("", before) == EDITOR_ID.sub("", after):
+            same.update(zip(EDITOR_ID.findall(after), EDITOR_ID.findall(before)))
+    return _replace_ids(result, same)
+
+
+def _parts(old: Dict[str, Any], new: Dict[str, Any]) -> List[Tuple[dict, dict]]:
+    """What of two models is compared on its own: the pages of a GUI, matched by id, else the whole model."""
+    if not isinstance(old.get("pages"), list) or not isinstance(new.get("pages"), list):
+        return [(old, new)]
+    pages = {page["id"]: page for page in old["pages"] if isinstance(page, dict) and page.get("id")}
+    return [(pages[page["id"]], page) for page in new["pages"] if isinstance(page, dict) and page.get("id") in pages]
+
+
+def _frame_ids(page: Dict[str, Any]) -> List[Any]:
+    frames = page.get("frames")
+    return [frame.get("id") for frame in frames if isinstance(frame, dict)] if isinstance(frames, list) else []
+
+
+def _entries(diagrams: Any) -> List[dict]:
+    """The diagram entries of one type that hold a model."""
+    return [entry for entry in diagrams if isinstance(entry, dict) and isinstance(entry.get("model"), dict)] \
+        if isinstance(diagrams, list) else []
 
 
 # ---------------------------------------------------------------------------

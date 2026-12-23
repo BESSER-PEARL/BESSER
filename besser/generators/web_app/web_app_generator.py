@@ -42,9 +42,8 @@ def agent_slug(name) -> str:
 def resolve_intent_recognition_technology(agent_config) -> str:
     """Read the intent-recognition technology from flat or structured agent config.
 
-    Mirrors ``_resolve_intent_recognition_technology`` in the GitHub/Render deploy
-    pipeline (``github_deploy_api.py``) so local Docker builds agree with Render
-    builds on when the classical (PyTorch-based) intent classifier is in play.
+    The chatbot's Render blueprint reads it too, so local Docker builds agree with
+    Render builds on when the classical (PyTorch-based) intent classifier is in play.
     """
     if not isinstance(agent_config, dict):
         return ""
@@ -281,7 +280,7 @@ class WebAppGenerator(GeneratorInterface):
         # Generate docker-compose.yml
         docker_compose_template = env.get_template('docker-compose.yml.j2')
         docker_compose_path = os.path.join(self.output_dir, 'docker-compose.yml')
-        with open(docker_compose_path, 'w') as f:
+        with open(docker_compose_path, 'w', encoding='utf-8') as f:
             f.write(docker_compose_template.render(
                 agent_models=self.agent_models,
                 # Back-compat: keep the scalar variable populated so any out-of-tree

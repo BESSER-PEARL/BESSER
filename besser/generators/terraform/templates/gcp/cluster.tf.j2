@@ -23,13 +23,11 @@ provider "google" {
 }
 
 {%if public_cluster.net_config == False %}
-{% set default_net = 1 %}
 {%for x in public_cluster.networks%}
 {% trace x, "network" %}
 
-{{ ns.netname | set_dict_item(x.name, default_net) }}
-resource "google_compute_network" "default-{{default_net}}" {
-    {% set default_net = default_net + 1 %}
+{{ ns.netname | set_dict_item(x.name, loop.index) }}
+resource "google_compute_network" "default-{{loop.index}}" {
   name = "{{ x.name }}"
     
   auto_create_subnetworks  = false
@@ -43,12 +41,10 @@ resource "google_compute_network" "default-{{default_net}}" {
   {{ key }} = {{ value }}
 {% endfor %}#}
 
-{% set default_subnet = 1 %}
 {%for x in public_cluster.subnets%}
 {% trace x, "subnetwork" %}
-resource "google_compute_subnetwork" "default-{{default_subnet}}" {
+resource "google_compute_subnetwork" "default-{{loop.index}}" {
   name = "{{ x.name }}"
-    {% set default_subnet = default_subnet + 1 %}
   ip_cidr_range = "{% for tp in x.ip_ranges %}{% if tp.type | to_str == 'Subnetwork' %}{{ tp.cidr_range }}{% endif %}{% endfor %}"
 
   stack_type       = "IPV4_IPV6"

@@ -2,7 +2,8 @@
 
 BESSER is a low-code, model-driven platform: the B-UML metamodel (Python), code generators from B-UML models,
 the Spec-Driven Agent (deterministic scaffold, then an LLM customization loop, then validation with a bounded
-auto-fix loop), and the FastAPI backend of the web modeling editor at https://editor.besser-pearl.org. The editor
+auto-fix loop), the FastAPI backend of the web modeling editor at https://editor.besser-pearl.org, and the `besser`
+command (`besser/cli/`). The editor
 frontend is the git submodule `besser/utilities/web_modeling_editor/frontend` (its own repo and `CLAUDE.md`).
 Long-form contributor docs: `docs/source/` (start at `contributor_guide.rst`).
 
@@ -29,14 +30,15 @@ ruff check besser/                                        # CI lint, rules in py
 lint-imports                                              # CI import layers, contracts in pyproject.toml
 python docs/check_docs.py --offline                       # CI docs gate: fails on any Sphinx warning
 python -m besser.utilities.web_modeling_editor.backend.backend   # backend alone on :9000
+python -m besser --help                                   # the `besser` command, from a checkout
 docker compose up --build                                 # backend :9000 + frontend :8080
 ```
 CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.11
-and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; CI has them all,
-so a local skip is not a pass for those paths.
+and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; the `agent-*` and
+`other` groups of CI have them all, so a local skip is not a pass for those paths.
 
 ## Linting
-`lint-imports` enforces the layers: editor backend -> Spec-Driven Agent -> generators -> notations ->
+`lint-imports` enforces the layers: CLI -> editor backend -> Spec-Driven Agent -> generators -> notations ->
 metamodel, each importing only the layers below it; `besser.utilities` (outside the backend) never imports the
 generators, the agent or the backend; `besser.llm` imports none of its callers, so every layer can use it; in
 the backend, `services/` never imports `routers/`. The known exceptions in `ignore_imports` each name the change
@@ -64,8 +66,14 @@ What is merged ships to https://editor.besser-pearl.org as is, so every change i
 - Generator output is deterministic (identical input, identical bytes; no timestamps or random names): the
   registry snapshots, the traceability tests and users' diffs all depend on it.
 - `besser/generators/registry.py` is the one list of generators. The editor's `SUPPORTED_GENERATORS` and the
-  agent's generator tools are derived from it; never rename an existing `download_filename`, users script
-  against it.
+  agent's generator tools are derived from it, and so are the CLI's; never rename an existing `download_filename`,
+  users script against it. The backend and the CLI build a generator only through `generators/runner.py`.
+- The `besser` command executes the `.py` model it is given. It never executes a file it found by itself without
+  `--exec-py`, and nothing but `besser spec-driven run` and `besser convert --from image` calls a language model.
+- The CLI's output is an interface: every `--json` answer matches `besser schema result`, and the guide that
+  `besser init` writes to a project's `AGENTS.md` is read in every agent session, so both stay short and stable.
+- An `AGENTS.md` can hold two BESSER blocks, each between its own markers: `besser:begin` (the pointer to the run
+  records in `.besser/`, `run_recap.py`) and `besser-guide:begin` (the CLI's guide, `cli/agent_files.py`).
 - Converters stay symmetric: a feature `json_to_buml` reads, `buml_to_json` writes, or the editor loses it on
   the next save. Round-trip tests prove it. The per-type wire contract is `docs/source/migrations/uml-v4-shape.md`.
 - UML diagrams travel in the v4 shape (`{version: "4.x", nodes, edges}`). A v3 payload with content is refused with 400
@@ -103,11 +111,13 @@ Tests mirror the source tree under `tests/`. Reuse the fixtures of `tests/confte
 (`library_book_author_model`, `simple_library_book_model`, `player_team_domain_model`, ...) and
 `tests/generators/conftest.py` instead of rebuilding models. Generator tests assert both structure (file names,
 endpoints) and content. `--import-mode=importlib` (pyproject) is why test files may share source file names.
+`tests/cli/` runs the command as a process (`sys.executable -m besser`), never a `besser` found on `PATH`, or in the
+test's own process where a file overrides the `besser` fixture (`tests/cli/conftest.py`).
 `tests/live/` runs only against a live backend when explicitly enabled; `TEST.md` maps the suite.
 
 ## Documentation Sync
 Public-surface changes update `docs/source/`: `buml_language/` (metamodel), `generators.rst` and
-`generators/<name>.rst` (toctree and the "Choosing a Generator" table), `spec_driven_agent/` (pipeline, tools,
+`generators/<name>.rst` (toctree and the "Choosing a Generator" table), `cli.rst` and `cli/` (the `besser` command), `spec_driven_agent/` (pipeline, tools,
 severities, config; `api.rst` for its API), `web_editor.rst` (editor workflows), `web_editor_backend.rst`
 (endpoint and environment-variable tables), `utilities.rst` and `utilities/`, `contributor_guide.rst` and
 `ai_assistant_guide.rst` (workflow changes).

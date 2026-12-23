@@ -233,6 +233,7 @@ def assert_scales_linearly():
     work (timed); ``n`` is doubled until that work takes ``SCALING_MIN_SECONDS``. Each size keeps its best of ``repeats`` runs, so a slow run does not count;
     the garbage collector is off while timing (as in ``timeit``), since a collection costs what
     the whole process holds, not what the work does.
+    CPU time is measured, as the tests that run at the same time take turns on the processors.
     """
     import gc
     import time
@@ -242,9 +243,9 @@ def assert_scales_linearly():
         gc.collect()
         gc.disable()
         try:
-            started = time.perf_counter()
+            started = time.thread_time()
             work()
-            return time.perf_counter() - started
+            return time.thread_time() - started
         finally:
             gc.enable()
 

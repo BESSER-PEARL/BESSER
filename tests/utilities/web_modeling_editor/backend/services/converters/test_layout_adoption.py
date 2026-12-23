@@ -6,6 +6,7 @@ import actually produces.
 """
 
 import copy
+import uuid
 
 from besser.BUML.metamodel.state_machine.agent import Agent, AgentReply
 from besser.BUML.metamodel.state_machine.state_machine import Body
@@ -28,6 +29,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import (
     adopt_existing_layout,
     adopt_layout,
+    adopt_project,
 )
 
 
@@ -269,3 +271,22 @@ def test_empty_existing_diagram_keeps_the_imported_layout(tmp_path):
                                             imported, "AgentDiagram")
     assert [n["position"] for n in model["nodes"]] == [n["position"] for n in imported["nodes"]]
     assert [w["code"] for w in warnings] == ["layout-adopted"] + ["element-added"] * 3
+
+
+def test_a_project_keeps_the_ids_of_every_diagram_and_the_references_between_them():
+    def project(prefix, model):
+        """A class diagram, a diagram ``adopt_layout`` does not handle that names one of its classes, and a new one."""
+        book = next(node["id"] for node in model["nodes"] if node["data"]["name"] == "Book")
+        return {"id": f"{prefix}-project", "diagrams": {
+            "ClassDiagram": [{"id": f"{prefix}-classes", "title": "Library", "model": model}],
+            "KnowledgeGraphDiagram": [{"id": f"{prefix}-graph", "title": "Example",
+                               "model": {"type": "KnowledgeGraphDiagram", "nodes": [{"id": str(uuid.uuid4()), "classId": book}]}}],
+            "NNDiagram": []}}
+
+    existing = project("old", laid_out(library_model()))
+
+    assert adopt_project(existing, project("new", library_model())) == existing
+
+    changed = adopt_project(existing, project("new", library_model(extra_class="Rack")))
+    assert changed["diagrams"]["KnowledgeGraphDiagram"] == existing["diagrams"]["KnowledgeGraphDiagram"]
+    assert _ids(existing["diagrams"]["ClassDiagram"][0]["model"])[0] < _ids(changed["diagrams"]["ClassDiagram"][0]["model"])[0]

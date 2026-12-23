@@ -11,6 +11,8 @@ grammar.
 Relates to BESSER-PEARL/BESSER#202.
 """
 
+import re
+
 from antlr4.error.ErrorListener import ErrorListener
 
 
@@ -33,12 +35,17 @@ def _label(token_text: str) -> str:
     return _TOKEN_LABELS.get(token_text, token_text)
 
 
-def _friendly(offending: str, antlr_msg: str) -> str | None:
-    """Translate a raw ANTLR diagnostic into an OCL-level hint.
+def _friendly(offending: str, antlr_msg: str, before: str = "") -> str | None:
+    """Translate a raw ANTLR diagnostic into an OCL-level hint (``before``: the text up to the offending token).
 
     Returns None when no targeted hint applies, so the caller can fall back to
     the raw ANTLR message.
     """
+    # 0. isUnique(a | a.email), as the OCL standard writes it.
+    if offending in ("|", ":") and re.search(r"isUnique\s*\(\s*\w+\s*$", before):
+        return ("isUnique takes the attribute alone, without an iterator: "
+                "write isUnique(email), not isUnique(a | a.email).")
+
     # 1. Dangling if/then/else keyword pieces.
     if offending == "then" and "expecting <EOF>" in antlr_msg:
         return ("Unexpected 'then'. The 'then' keyword must follow "
@@ -96,7 +103,10 @@ class BOCLErrorListener(ErrorListener):
         if offendingSymbol is not None and hasattr(offendingSymbol, "text"):
             offending_text = offendingSymbol.text or ""
 
-        hint = _friendly(offending_text, msg)
+        before = ""
+        if offendingSymbol is not None and offendingSymbol.start:
+            before = offendingSymbol.getInputStream().getText(0, offendingSymbol.start - 1)
+        hint = _friendly(offending_text, msg, before)
         location = f"line {line}, column {column}"
 
         if hint is not None:

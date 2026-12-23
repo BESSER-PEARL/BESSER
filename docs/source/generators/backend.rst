@@ -169,7 +169,8 @@ the tests of the API it generates, regenerated with the model like every other f
      also sends a value: on the update, and on a second create with the first payload once the object is
      deleted. The value is chosen when the test runs, other than the one the server holds, and the test
      expects that it is not the value stored. It expects nothing of what is stored instead, so a status your
-     code sets or a total it computes passes.
+     code sets or a total it computes passes. A password is posted, but neither expected
+     back nor updated: no answer carries one, and ``PUT`` ignores it.
    + ``tests/samples.py``: valid sample objects for your own tests, and a script that fills a running backend
      (see :ref:`backend-sample-objects`).
 
@@ -250,7 +251,7 @@ Extending the Generated Backend
 Regenerating rewrites every generated file; one written by ``regenerate()`` starts with a line that says it
 is generated. Hand-written code goes
 in ``extensions.py`` beside ``main_api.py`` (or in a module of that name anywhere on ``PYTHONPATH``). No
-generation writes that file, ``regenerate()`` leaves it alone, and ``main_api.py``
+generation writes that file, ``besser build`` and ``besser regenerate`` leave it alone, and ``main_api.py``
 loads it when it is there and calls two optional functions:
 
 - ``before_routers(app)``, before the generated routers are added: a route added here wins over a generated
@@ -304,6 +305,9 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
 - **Rules on a record**: listen to SQLAlchemy's ``before_insert`` and ``before_update`` events of a class of
   ``sql_alchemy.py`` and raise ``HTTPException`` to refuse the change. The listener reads the foreign key of a
   to-one end (``booking.room_id``) and the record it names (``booking.room``), on a create as on an update.
+  It runs whichever side changes the link: ``POST /room/`` and ``PUT /room/{room_id}/`` with a list of
+  ``bookings`` run ``before_update`` for each booking added or removed, and deleting a room for each booking it
+  leaves without one. Add ``propagate=True`` for the records of the subclasses too.
 
   .. code-block:: python
 
@@ -319,6 +323,24 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
       def no_booking_in_a_closed_room(mapper, connection, booking):
           if booking.room is not None and booking.room.closed:
               raise HTTPException(status_code=422, detail="The room is closed")
+
+  A rule the model can state is better an OCL constraint (``self.title.matches('ISBN.*')``,
+  ``self.nights > 0``): the API enforces it, and the generated tests and ``samples.py`` send values that satisfy
+  it. They know nothing of a listener: one that refuses their values makes them fail. Add the constraint beside
+  the listener when it can describe values the listener accepts; for a rule no constraint can state, skip the
+  generated test of that class in the project's own root ``conftest.py``, which no build changes, and write yours:
+
+  .. code-block:: python
+
+      def pytest_collection_modifyitems(items):
+          for item in items:
+              if item.name == "test_booking":
+                  item.add_marker(pytest.mark.skip(reason="has its own test"))
+
+  A link of a **many-to-many** association belongs to no class: adding or removing one runs no listener of the
+  two records (only a ``PUT`` runs ``before_update`` of the record it is sent to). Write a rule on such links as an
+  OCL constraint (``self.items->size() <= 3``), which is checked whenever a change is committed, from both
+  sides. The links of an association class are records of that class, with its listeners.
 
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at
@@ -340,13 +362,13 @@ fail in the database:
 .. code-block:: text
 
     The database ./data/Library.db was created from an earlier version of the model: table book
-    lacks column pages. Existing tables are never altered: delete the file ./data/Library.db to start with an
-    empty database (its data is lost), or alter them to match sql_alchemy.py, or set DATABASE_URL to another
-    database, then start the app again.
+    lacks column pages. Existing tables are never altered: run 'besser migrate' to keep the rows, or delete the
+    file ./data/Library.db to start with an empty database (its data is lost), or alter them to match
+    sql_alchemy.py, or set DATABASE_URL to another database, then start the app again.
 
 The line names the SQLite file, or for another database its name, never the host or the credentials of
-``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; for data to keep,
-alter the tables (``ALTER TABLE``, or a migration tool such as Alembic). Only missing and left-over required
+``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; to keep the data,
+:doc:`besser migrate <../cli/migrate>` changes the tables of an SQLite file and prints the SQL for another database. Only missing and left-over required
 columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
 shows as one column missing and, if it was required, one left over).
 
@@ -537,6 +559,11 @@ How the model shapes these endpoints:
   field filled. An optional one accepts any value. A ``str`` attribute is stored as
   long text: unbounded on PostgreSQL and SQLite, up to 64 KB on MySQL, 4000
   characters on Oracle (see :doc:`alchemy`).
+* An association end with a **lower bound of 1** is required by ``POST``: a to-one end on the side that holds
+  the foreign key, and a many-to-many end (a missing one is refused with ``422``, an empty list with ``400``).
+  The many end of a one-to-many is not, whatever its lower bound, since each of its records names this one: an
+  order is created without lines, then its lines are added, and deleting the last line is refused unless the
+  whole order goes. Of a one-to-one required on both ends, only the side that holds the key requires the other.
 * A ``DELETE`` that would leave another record without a link it requires is
   refused with ``409`` and a message naming that record, including when the
   record is required by a part that would be deleted with its whole.
@@ -613,7 +640,8 @@ Without the option, adding a to-many end to a class moves the object its ``POST`
 and ``PUT`` answer from the top level to ``"x"``, so a client of the API breaks on
 an unrelated model edit; with it, the object is always at ``"x"`` and a new end only
 adds a key. The default is off because deployed apps and their clients read the
-historical shapes, and the
+historical shapes; ``besser init`` turns it on for a new project
+(``options = { uniform_responses = true }`` in its ``besser.toml``), and the
 :doc:`full_web_app` (``web_app``) takes the same option and passes it to the backend it
 writes (its React frontend reads only the status of a create or update, then the list).
 

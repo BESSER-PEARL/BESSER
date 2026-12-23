@@ -63,7 +63,8 @@ Optional dependencies
 .. code-block:: console
 
    # OpenAI and Anthropic clients, tiktoken, Pygments and pygit2 (the merge of a
-   # model change into edited generated files), for the Spec-Driven Agent
+   # model change into edited generated files), for the Spec-Driven Agent;
+   # deep-translator, for an agent whose configuration names a language
    python -m pip install "besser[agents]"
 
    # Neural-network dependencies
@@ -77,6 +78,12 @@ Optional dependencies
 
    # pygit2, for generator.regenerate() (a model change that keeps your edits)
    python -m pip install "besser[regen]"
+
+   # Alembic, for `besser migrate` (a model change that keeps the rows of a database)
+   python -m pip install "besser[migrate]"
+
+   # The MCP SDK, for `besser mcp` (the command-line tools served to an AI agent)
+   python -m pip install "besser[mcp]"
 
    # Django, for the Django generator
    python -m pip install "besser[django]"

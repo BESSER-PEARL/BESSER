@@ -51,6 +51,17 @@ An ``Event`` can carry code in the same way, through the optional ``callable`` a
 arguments; it is available as ``Event.code``.
 
 
+Automatic transitions
+^^^^^^^^^^^^^^^^^^^^^
+
+``go_to`` alone makes a transition that waits for neither an event nor a condition.
+It is the only transition of its state:
+
+.. code-block:: python
+
+    checked.go_to(shipped)
+
+
 Validation
 ^^^^^^^^^^
 

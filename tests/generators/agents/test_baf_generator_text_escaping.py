@@ -187,7 +187,7 @@ LLM_ACTIONS = {
 @pytest.mark.parametrize("action", LLM_ACTIONS)
 @pytest.mark.parametrize("name, variable", [
     ("llama3.2:3b", "llama3_2_3b"), ("openai/gpt-4o", "openai_gpt_4o"), ("Qwen-Max", "qwen_max"),
-    ("gpt.4o.mini", "gpt_4o_mini_2"),
+    ("gpt.4o.mini", "gpt_4o_mini_llm"),
 ])
 def test_actions_use_the_variable_their_llm_is_defined_as(tmp_path, action, name, variable):
     """The action spelled the variable in its own way: ``llama3.2:3b`` gave a SyntaxError,

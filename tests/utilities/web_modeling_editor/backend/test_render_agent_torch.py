@@ -13,13 +13,13 @@ import pytest
 from besser.BUML.metamodel.state_machine.agent import LLMOpenAI
 from besser.generators.agents.baf_generator import BAFGenerator
 from besser.generators.web_app.web_app_generator import agent_slug
-from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import (
-    _add_chatbot_deployment_configs,
-    _add_deployment_configs,
-    _agent_needs_torch,
-)
+from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import _add_deployment_configs
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
     process_agent_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_blueprint import (
+    add_chatbot_deployment_configs,
+    agent_needs_torch,
 )
 
 FIXTURE = (pathlib.Path(__file__).parents[3] / "generators" / "fixtures"
@@ -37,8 +37,8 @@ def _library_agent(with_llm=False):
 
 def _chatbot_blueprint(tmp_path, agent):
     BAFGenerator(agent, output_dir=str(tmp_path), config={}).generate()
-    _add_chatbot_deployment_configs(str(tmp_path), "library_agent", agent_model=agent,
-                                    agent_config={}, service_suffix="a1b2c3")
+    add_chatbot_deployment_configs(str(tmp_path), "library_agent", agent_model=agent,
+                                   agent_config={}, service_suffix="a1b2c3")
     return (tmp_path / "render.yaml").read_text(encoding="utf-8")
 
 
@@ -76,8 +76,8 @@ def test_agent_file_outside_generation_dir_is_not_opened(tmp_path, monkeypatch, 
     real_open = builtins.open
     monkeypatch.setattr(builtins, "open", lambda path, *a, **kw: opened.append(path) or real_open(path, *a, **kw))
 
-    assert _agent_needs_torch(str(base_dir), agent_file, "llm-based") is False
-    assert _agent_needs_torch(str(base_dir), agent_file, "classical") is True
+    assert agent_needs_torch(str(base_dir), agent_file, "llm-based") is False
+    assert agent_needs_torch(str(base_dir), agent_file, "classical") is True
     assert opened == []
 
 
@@ -85,4 +85,4 @@ def test_agent_file_inside_generation_dir_is_read(tmp_path):
     (tmp_path / "agents" / "a").mkdir(parents=True)
     (tmp_path / "agents" / "a" / "a.py").write_text(TORCH_AGENT, encoding="utf-8")
 
-    assert _agent_needs_torch(str(tmp_path), "agents/a/a.py", "llm-based") is True
+    assert agent_needs_torch(str(tmp_path), "agents/a/a.py", "llm-based") is True

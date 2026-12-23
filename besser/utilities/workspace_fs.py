@@ -11,6 +11,7 @@ replaces a link rather than following it.
 
 import os
 import posixpath
+import re
 import secrets
 import shutil
 import stat
@@ -19,6 +20,7 @@ from typing import Iterable, Iterator
 # Temp files of an atomic write: the run-record prefix, so every walk skips them.
 _TEMP_PREFIX = ".besser_tmp_"
 _TEMP_NAME_BYTES = 8
+_TEMP_RE = re.compile(rf"{re.escape(_TEMP_PREFIX)}[0-9a-f]{{{2 * _TEMP_NAME_BYTES}}}")
 
 # An NTFS junction: a directory to os.lstat and os.path.islink, though it leads elsewhere like a link.
 _IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
@@ -256,6 +258,21 @@ def write_atomic_plain_bytes(path: "str | os.PathLike[str]", content: bytes, *, 
             raise
     finally:
         _close(parent)
+
+
+def remove_leftover_temps(folder: str, *, root: str) -> None:
+    """Remove the temp files that atomic writes killed before their rename left in ``folder``, not below it.
+
+    For the only writer of the folder: the temp file of a write under way looks the same.
+    """
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in filter(_TEMP_RE.fullmatch, names):
+        path = os.path.join(folder, name)
+        if is_plain_file(path, root=root):
+            remove_plain(path, root=root)
 
 
 def is_plain_relpath(rel: str) -> bool:

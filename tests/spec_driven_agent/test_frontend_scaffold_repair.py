@@ -135,6 +135,56 @@ def test_api_base_rewrite_handles_axios_and_skips_interpolations(tmp_path):
     assert "fetch(`http://localhost:8000/order/${id}/`)" in api
 
 
+def test_a_path_in_the_api_address_survives_the_rewrite(tmp_path):
+    """The whole URL became the fallback, so with VITE_API_URL set (the compose file sets it)
+    every resource constant was the bare API root and an ``/api/v1`` prefix was lost."""
+    frontend = _flat_app(tmp_path, api_js=(
+        "import axios from 'axios';\n"
+        "const DOCTORS = 'http://localhost:8000/doctor/';\n"
+        "export const API = \"http://localhost:8000/api/v1\";\n"
+        "let root = 'http://localhost:8000/';\n"
+        "export const api = axios.create({baseURL: 'http://127.0.0.1:8000/api'});\n"
+    ))
+    ensure_frontend_scaffold(str(tmp_path))
+    api = (frontend / "src" / "api.js").read_text(encoding="utf-8")
+    assert api.splitlines()[1:] == [
+        "const DOCTORS = ((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/doctor/');",
+        'export const API = ((import.meta.env.VITE_API_URL || "http://localhost:8000") + "/api/v1");',
+        "let root = ((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/');",
+        "export const api = axios.create({baseURL: "
+        "((import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000') + '/api')});",
+    ]
+    assert ensure_frontend_scaffold(str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("has_src", [True, False])
+def test_files_that_run_in_node_keep_their_api_address(tmp_path, has_src):
+    """``import.meta.env`` went into vite.config.js, where it is undefined: neither
+    ``npm run dev`` nor ``npm run build`` could load the config any more."""
+    frontend = _flat_app(tmp_path)
+    if not has_src:
+        for name in ("main.jsx", "App.jsx", "api.js"):
+            (frontend / "src" / name).rename(frontend / name)
+        (frontend / "src").rmdir()
+    declaration = "const backend = 'http://localhost:8000';\n"
+    vite = declaration + ("import react from '@vitejs/plugin-react';\n"
+                          "export default {plugins: [react()], server: {proxy: {'/api': backend}}};\n")
+    (frontend / "vite.config.js").write_text(vite, encoding="utf-8")
+    (frontend / "playwright.config.ts").write_text(declaration, encoding="utf-8")
+    if has_src:
+        (frontend / "e2e").mkdir()
+        (frontend / "e2e" / "app.spec.ts").write_text(declaration, encoding="utf-8")
+
+    ensure_frontend_scaffold(str(tmp_path))
+
+    assert (frontend / "vite.config.js").read_text(encoding="utf-8") == vite
+    assert (frontend / "playwright.config.ts").read_text(encoding="utf-8") == declaration
+    if has_src:
+        assert (frontend / "e2e" / "app.spec.ts").read_text(encoding="utf-8") == declaration
+    api = frontend / "src" / "api.js" if has_src else frontend / "api.js"
+    assert "import.meta.env.VITE_API_URL" in api.read_text(encoding="utf-8")
+
+
 def test_declares_an_imported_but_missing_package(tmp_path):
     """Live: run mz30st3s was blank because axios was imported, not declared."""
     frontend = _flat_app(tmp_path, api_js="import axios from 'axios';\nexport default axios;\n")

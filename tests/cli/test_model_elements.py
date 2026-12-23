@@ -616,3 +616,49 @@ def test_the_listing_says_which_kinds_the_operations_are_for(capsys):
     assert all(kind in row for kind in ELEMENT_KINDS)
     assert [line.split()[0] for line in text.split(title)[1].splitlines() if line.strip()] == [
         "add-element", "set-element", "connect"]
+
+
+# ── what is added can be connected ───────────────────────────────────────────
+
+# Kind -> the classes its starter has no element of, and an element to connect one to.
+NEW_CLASSES = [(kind, cls, options, other) for kind, other, classes in (
+    ("bpmn", "Ship order", ("IntermediateEvent", "SubProcess", "CallActivity", "Transaction", "DataObject", "DataStore",
+                            "TextAnnotation")),
+    ("kg", "Book", ("KGBlank",)),
+    ("component", "WebUI", ("Interface", "Tool")),
+    ("uml_deployment", "AppServer", ("DeploymentComponent",)),
+) for cls in classes for options in [" --as InterfaceProvided" if cls == "Interface" else ""]]
+
+
+@pytest.mark.parametrize("style", ["starter", "converted"])
+@pytest.mark.parametrize("kind, cls, options, other", NEW_CLASSES)
+def test_the_first_element_of_a_class_can_be_connected(edit, folder, kind, cls, options, other, style):
+    """It was defined below the set of edges of a starter: connect answered "move that definition up"."""
+    add, connect = f"add-element {cls} fresh", f'connect "{other}" fresh{options}'
+    code, _, err, text = edit(source_of(kind, style, folder), add)
+    assert code == 0, err
+    code, _, err, one_by_one = edit(text, connect)
+    assert code == 0, err
+    code, _, err, together = edit(source_of(kind, style, folder), add, connect)
+    assert (code, together) == (0, one_by_one), err
+
+
+def test_an_element_is_defined_above_the_edges_whatever_the_file_has_below_them(edit):
+    source = starter_source("bpmn", "model.py").replace(
+        "# Process: the flow", 'wait = IntermediateEvent(name="Wait")\n\n# Process: the flow').replace(
+        "    Gateway,\n", "    Gateway,\n    IntermediateEvent,\n").replace("order_rejected},", "order_rejected, wait},")
+    code, _, err, _ = edit(source, "add-element IntermediateEvent Remind", 'connect "Ship order" Remind')
+    assert code == 0, err
+
+
+def test_the_only_literal_of_a_graph_is_replaced(edit):
+    code, _, err, _ = edit(starter_source("kg", "model.py"), "remove emma_pages",
+                           "add-element KGLiteral pages value=480", "connect emma pages label=pages")
+    assert code == 0, err
+
+
+def test_the_pools_of_a_process_are_added_below_it(edit, tmp_path):
+    code, _, err, text = edit(starter_source("bpmn", "model.py"), "add-element Collaboration Shop",
+                              'add-element Participant Seller "process=Order handling"')
+    assert code == 0, err
+    assert [pool.process.name for pool in model_of(text, "bpmn", tmp_path).collaboration.participants] == ["Order handling"]

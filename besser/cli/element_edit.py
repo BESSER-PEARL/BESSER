@@ -62,6 +62,8 @@ _HIDDEN = frozenset({"layout", "metadata", "timestamp"})
 _ATTRIBUTE_FORMS = ("{}", "{}s", "{}es", "nested_{}s", "{}ren")
 # Classes that group elements the element around them holds too: a lane's nodes are its process's.
 _GROUPS = ("Lane", "Subsystem", "SecurityGroup")
+# Classes that hold the edges, and are at the end of none: they are defined below them.
+_FRAMES = ("Process", "Collaboration")
 # The collections of a neural network that share one order: that of the calls that fill them.
 _SHARED_ORDER = ("layers", "tensor_ops", "sub_nns")
 # Arguments that name another element by its name, not by reference.
@@ -799,11 +801,16 @@ class ElementEditor(ModelEditor):
 
     def _define(self, new: _New, line: str, refs: Sequence[ast.stmt], holder: ast.stmt | None) -> ast.stmt | None:
         """Insert the definition ``line`` after the last element of its class, or before ``holder`` (or the model),
-        and after what it refers to. Returns the statement it follows."""
+        and after what it refers to; above the first edge, unless it is none of an edge's ends, so that ``connect``
+        can add one there. Returns the statement it follows."""
         end = holder or self.src.assignment(self.model_var)
+        if not _is_edge(new.cls) and new.cls.__name__ not in _FRAMES:
+            edges = [self.src.top_statement(self.built[id(edge)]) for edge in self.inventory.edges()
+                     if id(edge) in self.built]
+            end = min([end, *edges], key=lambda statement: statement.lineno)
         siblings = [self.src.assignment(var) for element in self.inventory.elements
                     if type(element) is new.cls and (var := self.var_of(element))]
-        siblings = [statement for statement in siblings if holder is None or statement.lineno < holder.lineno]
+        siblings = [statement for statement in siblings if holder is None or statement.lineno < end.lineno]
         after = max([*siblings, *refs], key=lambda statement: statement.lineno, default=None)
         if after is not None:
             self.src.insert_after(after, line)

@@ -13,11 +13,21 @@ from besser.BUML.metamodel.quantum.quantum import (
     SwapGate, SGate, TGate, RXGate, RYGate, RZGate, PhaseGate,
     ControlState, RXXGate, RZZGate, RZXGate, RYYGate, BellGate, iSwapGate, SqrtSwapGate,
     CXGate, CYGate, CZGate, CHGate, CRXGate, CRYGate, CRZGate, CPhaseGate,
-    FunctionGate, CNOT,
+    FunctionGate, CNOT, IdentityGate,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.quantum_symbols import (
+    EDITOR_GATES, editor_gate_type, editor_symbol,
+)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+
+# Gates written as one cell on each of their wires.
+_ONE_CELL_PER_WIRE = (RXXGate, RYYGate, RZZGate, RZXGate, BellGate, iSwapGate, SqrtSwapGate)
+
+# Operations that are the same whatever the order of their wires.
+_ANY_WIRE_ORDER = (SwapGate, RXXGate, RYYGate, RZZGate, iSwapGate, SqrtSwapGate, SpacerGate, DisplayOperation)
 
 
 def quantum_circuit_to_json(circuit: QuantumCircuit) -> dict:
@@ -53,6 +63,7 @@ def quantum_circuit_to_json(circuit: QuantumCircuit) -> dict:
         "model": {
             "cols": cols,
             "gateMetadata": gate_metadata,
+            "qubitCount": num_qubits,
             "classicalBitCount": num_clbits
         }
     }
@@ -65,15 +76,21 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
     Args:
         op: The quantum operation to convert.
         num_qubits: Total number of qubits in the circuit.
+        gate_metadata: The circuit's gate metadata, which gets the gate's height and nested circuit.
+        col_index: The number of the column.
 
     Returns:
         A list representing a column in the circuit.
+
+    Raises:
+        ConversionError: When a column cannot hold the operation.
     """
     # Initialize column with identity (1) for all qubits
     col = [1] * num_qubits
 
     # Get the gate symbol
-    symbol = _get_gate_symbol(op)
+    symbol = editor_symbol(_get_gate_symbol(op))
+    gate_type = editor_gate_type(symbol)
 
     # Place controls
     for i, ctrl_qubit in enumerate(op.control_qubits):
@@ -84,50 +101,58 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
             else:
                 col[ctrl_qubit] = "◦"  # Empty circle for anti-control
 
-    # Place the gate on target qubits
-    metadata_added = False  # Track if we've already added metadata for this CustomGate
-    for target in op.target_qubits:
-        if target < num_qubits:
+    targets = sorted(op.target_qubits)
+    if isinstance(op, ScalarGate):
+        # A global phase is on no wire: the editor draws it on any free one
+        targets = [col.index(1)] if 1 in col else []
+    if not targets or targets[-1] >= num_qubits:
+        raise ConversionError(f"The quantum editor has no wire for the gate {op.name}.")
+    if not isinstance(op, (ScalarGate, *_ANY_WIRE_ORDER)) and targets != op.target_qubits:
+        raise ConversionError(
+            f"The quantum editor draws a gate from its first wire down; {op.name} is on {op.target_qubits}.")
+
+    if isinstance(op, _ONE_CELL_PER_WIRE):
+        for target in targets:
             col[target] = symbol
+        return col
 
-            # Handle CustomGate or FunctionGate with definition (Nested Circuit)
-            # Only add metadata once (for the first target) to avoid duplicates
-            if isinstance(op, (CustomGate, FunctionGate)) and not metadata_added:
-                metadata_key = f"{col_index}_{target}"
-                metadata = {
-                    "label": op.name,
-                    "type": "FUNCTION", # Or derive from op
-                    "isFunctionGate": True
-                }
+    # Any other gate is one cell at its first wire, with its height in the metadata
+    first = targets[0]
+    height = targets[-1] - first + 1
+    if not isinstance(op, SwapGate) and len(targets) != height:
+        raise ConversionError(
+            f"The quantum editor draws a gate on adjacent wires; {op.name} is on {op.target_qubits}.")
+    metadata = {"type": gate_type, "height": height}
 
-                if hasattr(op, 'definition') and op.definition and op.definition.circuit:
-                    # Recursively convert the nested circuit
-                    nested_json = quantum_circuit_to_json(op.definition.circuit)
-                    metadata["nestedCircuit"] = nested_json['model']
-                elif hasattr(op, 'gates') and op.gates:
-                    # Serialize list of gates into new columns format
-                    metadata["nestedCircuit"] = _serialize_gates_to_columns(op.gates)
+    if isinstance(op, (CustomGate, FunctionGate)):
+        symbol = f"__FUNC__{op.name}"
+        metadata = {"label": op.name, "type": "FUNCTION", "isFunctionGate": True, "height": height}
+        circuit = op.definition.circuit if op.definition else None
+        if circuit is None and op.gates:
+            nested_qubits = [qubit for gate in op.gates for qubit in gate.target_qubits + gate.control_qubits]
+            circuit = QuantumCircuit(op.name, qubits=max([height, *(qubit + 1 for qubit in nested_qubits)]))
+            circuit.operations.extend(op.gates)
+        if circuit:
+            metadata["nestedCircuit"] = quantum_circuit_to_json(circuit)["model"]
 
-                gate_metadata[metadata_key] = metadata
-                metadata_added = True
-
-    # Handle special cases
-    if isinstance(op, SwapGate) and len(op.target_qubits) >= 2:
-        col[op.target_qubits[0]] = "Swap"
-        col[op.target_qubits[1]] = "Swap"
+    col[first] = symbol
+    # Without a stored height a gate gets the one of the palette
+    palette_height = EDITOR_GATES[gate_type][1] if gate_type in EDITOR_GATES else 1
+    if height > 1 or height != palette_height or "isFunctionGate" in metadata:
+        gate_metadata[f"{col_index}_{first}"] = metadata
 
     return col
 
 
 def _get_gate_symbol(op: QuantumOperation) -> str:
     """
-    Get the frontend symbol for a quantum operation.
+    Get the editor's gate type for a quantum operation, or the symbol of one that the editor has no gate for.
 
     Args:
         op: The quantum operation.
 
     Returns:
-        The symbol string used by the frontend.
+        The gate type or symbol string.
     """
     # === Primitive Gates ===
     if isinstance(op, HadamardGate):
@@ -223,23 +248,7 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
         return "QFT_DAG" if op.inverse else "QFT"
 
     if isinstance(op, PhaseGradientGate):
-        return "PHASE_GRADIENT_DAG" if op.inverse else "PhaseGradient"
-
-    # === Arithmetic Gates ===
-    if isinstance(op, ArithmeticGate):
-        op_map = {
-            'Increment': '+1',
-            'Decrement': '-1',
-            'Add': '+A',
-            'Subtract': '-A',
-            'Multiply': '×A',
-            'AddAB': '+AB',
-            'SubtractAB': '-AB',
-            'MultiplyInverse': '×A⁻¹',
-            'CountOnes': 'COUNT_1S',
-            'XOR': 'XOR',
-        }
-        return op_map.get(op.operation_type, op.operation_type)
+        return "PHASE_GRADIENT_DAG" if op.inverse else "PHASE_GRADIENT"
 
     # === Modular Arithmetic Gates ===
     if isinstance(op, ModularArithmeticGate):
@@ -255,18 +264,34 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
         }
         return op_map.get(op.operation_type, f"MOD_{op.operation_type}")
 
+    # === Arithmetic Gates ===
+    if isinstance(op, ArithmeticGate):
+        op_map = {
+            'Increment': 'INC',
+            'Decrement': 'DEC',
+            'Add': 'ADD',
+            'Subtract': 'SUB',
+            'Multiply': 'MUL',
+            'AddAB': 'ADD_AB',
+            'SubtractAB': 'SUB_AB',
+            'MultiplyInverse': 'MUL_INV',
+            'CountOnes': 'COUNT_1S',
+            'XOR': 'XOR',
+        }
+        return op_map.get(op.operation_type, op.operation_type)
+
     # === Comparison Gates ===
     if isinstance(op, ComparisonGate):
         op_map = {
-            'LessThan': '<',
-            'GreaterThan': '>',
-            'LessEqual': '≤',
-            'GreaterEqual': '≥',
-            'Equal': '=',
-            'NotEqual': '≠',
-            'ALessThan': 'A<',
-            'AGreaterThan': 'A>',
-            'AEqual': 'A=',
+            'LessThan': 'COMPARE',
+            'GreaterThan': 'GREATER_THAN',
+            'LessEqual': 'LESS_EQUAL',
+            'GreaterEqual': 'GREATER_EQUAL',
+            'Equal': 'EQUAL',
+            'NotEqual': 'NOT_EQUAL',
+            'ALessThan': 'COMPARE_A_LT',
+            'AGreaterThan': 'COMPARE_A_GT',
+            'AEqual': 'COMPARE_A_EQ',
         }
         return op_map.get(op.operation, op.operation)
 
@@ -276,8 +301,8 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
             'Interleave': 'INTERLEAVE',
             'Deinterleave': 'DEINTERLEAVE',
             'Reverse': 'REVERSE_BITS',
-            'RotateLeft': '<<',
-            'RotateRight': '>>',
+            'RotateLeft': 'ROTATE_BITS_LEFT',
+            'RotateRight': 'ROTATE_BITS_RIGHT',
             'CycleBits': 'CYCLE_BITS',
             'TimeShift': 'TIME_SHIFT',
             'TimeShiftInv': 'TIME_SHIFT_INV',
@@ -293,6 +318,7 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
             '-i': 'PHASE_MINUS_I',
             '√i': 'PHASE_SQRT_I',
             '√-i': 'PHASE_SQRT_MINUS_I',
+            '-√i': 'PHASE_SQRT_MINUS_I',
         }
         return op_map.get(op.scalar_type, op.scalar_type)
 
@@ -351,8 +377,8 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
         return op.input_type
 
     # === Spacer ===
-    if isinstance(op, SpacerGate):
-        return '…'
+    if isinstance(op, (SpacerGate, IdentityGate)):
+        return 'SPACER'
 
     # === Custom Gate ===
     if isinstance(op, CustomGate):
@@ -384,80 +410,9 @@ def quantum_circuit_to_editor_json(circuit: QuantumCircuit) -> dict:
         "title": circuit.name,
         "cols": quirk_data["model"]["cols"],
         "gateMetadata": quirk_data["model"].get("gateMetadata", {}),
+        "qubitCount": quirk_data["model"]["qubitCount"],
+        "classicalBitCount": quirk_data["model"]["classicalBitCount"],
         "gates": []  # Custom gates would go here
-    }
-
-
-def _serialize_gates_to_columns(gates):
-    """
-    Serialize a list of gates into the columns/gates JSON format.
-
-    Args:
-        gates: List of Gate objects
-
-    Returns:
-        Dict with 'columns', 'qubitCount', and 'initialStates'
-    """
-    if not gates:
-        return {"columns": [], "qubitCount": 0, "initialStates": []}
-
-    # Determine number of qubits
-    max_qubit = 0
-    for gate in gates:
-        for q in gate.target_qubits:
-            max_qubit = max(max_qubit, q)
-        if hasattr(gate, 'control_qubits') and gate.control_qubits:
-            for q in gate.control_qubits:
-                max_qubit = max(max_qubit, q)
-
-    num_qubits = max_qubit + 1
-
-    # Organize gates into columns
-    # This is a simplified placement: one column per gate
-    columns = []
-
-    for gate in gates:
-        col_gates = [None] * num_qubits
-
-        # Get gate symbol and type
-        symbol = _get_gate_symbol(gate)
-
-        # Create gate object for JSON
-        gate_obj = {
-            "type": symbol,
-            "label": symbol,
-            "id": f"{symbol}-{id(gate)}",
-            "height": 1,
-            "canResize": False
-        }
-
-        # Place control qubits first
-        if hasattr(gate, 'control_qubits') and gate.control_qubits:
-            for i, ctrl_qubit in enumerate(gate.control_qubits):
-                if ctrl_qubit < num_qubits:
-                    ctrl_state = gate.control_states[i] if i < len(gate.control_states) else ControlState.CONTROL
-                    ctrl_type = "CONTROL" if ctrl_state == ControlState.CONTROL else "ANTI_CONTROL"
-                    ctrl_obj = {
-                        "type": ctrl_type,
-                        "label": "•" if ctrl_state == ControlState.CONTROL else "◦",
-                        "id": f"{ctrl_type}-{id(gate)}-{i}",
-                        "height": 1,
-                        "isControl": True
-                    }
-                    col_gates[ctrl_qubit] = ctrl_obj
-
-        # Place the gate on target qubit
-        if gate.target_qubits:
-            target = gate.target_qubits[0]
-            if target < num_qubits:
-                col_gates[target] = gate_obj
-
-        columns.append({"gates": col_gates})
-
-    return {
-        "columns": columns,
-        "qubitCount": num_qubits,
-        "initialStates": ["|0⟩"] * num_qubits
     }
 
 
@@ -473,6 +428,10 @@ def quantum_buml_to_json(content: str) -> Dict[str, Any]:
 
     Returns:
         Dictionary representing the quantum circuit diagram in JSON format
+
+    Raises:
+        ConversionError: When the editor cannot draw one of the circuit's gates.
+        ValueError: When the code cannot be read.
     """
     import besser.BUML.metamodel.quantum.quantum as quantum_module
 
@@ -488,6 +447,10 @@ def quantum_buml_to_json(content: str) -> Dict[str, Any]:
     for name in dir(quantum_module):
         if not name.startswith("_"):
             allowed_names[name] = getattr(quantum_module, name)
+
+    # Files exported before the argument was corrected name it ``operation``
+    allowed_names["ArithmeticGate"] = lambda *args, **kwargs: ArithmeticGate(
+        *args, **{"operation_type" if name == "operation" else name: value for name, value in kwargs.items()})
 
     try:
         # Imports are stripped: all required types are in allowed_names already.

@@ -99,7 +99,7 @@ def generated_backend(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def app(generated_backend):
+def booted_app(generated_backend):
     saved_modules = {name: sys.modules.pop(name) for name in GENERATED_MODULES if name in sys.modules}
     saved_cwd = os.getcwd()
     saved_database_url = os.environ.get("DATABASE_URL")
@@ -125,6 +125,16 @@ def app(generated_backend):
             os.environ["DATABASE_URL"] = saved_database_url
 
 
+@pytest.fixture
+def app(booted_app):
+    """The generated app on empty tables, so that no test depends on the records of another."""
+    database = sys.modules["database"]
+    engine = database.SessionLocal.kw["bind"]
+    database.Base.metadata.drop_all(engine)
+    database.Base.metadata.create_all(engine)
+    return booted_app
+
+
 def request(app, method, url, **kwargs):
     async def _send():
         async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
@@ -140,6 +150,14 @@ def ok(response):
 
 def ids(app, resource):
     return sorted(row["id"] for row in ok(request(app, "GET", f"/{resource}/")).json())
+
+
+def create_orders_11_and_20(app):
+    """Order 11 of customer 1 and order 20 of customer 2."""
+    ok(request(app, "POST", "/customer/", json={"id": 1, "label": "Ada", "orders": []}))
+    ok(request(app, "POST", "/order/", json={"id": 11, "label": "second", "customer": 1}))
+    ok(request(app, "POST", "/customer/", json={"id": 2, "label": "Bob", "orders": []}))
+    ok(request(app, "POST", "/order/", json={"id": 20, "label": "kept", "customer": 2}))
 
 
 def test_deleting_a_whole_deletes_its_parts_and_their_parts(app):
@@ -160,8 +178,7 @@ def test_deleting_a_whole_deletes_its_parts_and_their_parts(app):
 
 
 def test_a_plain_mandatory_association_still_refuses_the_delete(app):
-    ok(request(app, "POST", "/customer/", json={"id": 2, "label": "Bob", "orders": []}))
-    ok(request(app, "POST", "/order/", json={"id": 20, "label": "kept", "customer": 2}))
+    create_orders_11_and_20(app)
 
     response = request(app, "DELETE", "/customer/2/")
 
@@ -170,6 +187,7 @@ def test_a_plain_mandatory_association_still_refuses_the_delete(app):
 
 
 def test_a_part_can_still_be_deleted_on_its_own(app):
+    create_orders_11_and_20(app)
     ok(request(app, "POST", "/orderline/", json={"id": 200, "label": "extra", "order": 20}))
 
     ok(request(app, "DELETE", "/orderline/200/"))
@@ -190,6 +208,7 @@ def test_one_to_one_whole_holding_the_key_deletes_its_part(app):
 
 def test_a_whole_is_not_deleted_while_a_part_is_required_elsewhere(app):
     """The cascade reached a part another record requires and the database error went to the client."""
+    ok(request(app, "POST", "/customer/", json={"id": 1, "label": "Ada", "orders": []}))
     ok(request(app, "POST", "/order/", json={"id": 30, "label": "shipped", "customer": 1}))
     ok(request(app, "POST", "/orderline/", json={"id": 300, "label": "line", "order": 30}))
     ok(request(app, "POST", "/delivery/", json={"id": 3000, "label": "van", "line": 300}))
@@ -213,6 +232,7 @@ def test_a_whole_is_not_deleted_while_a_part_is_required_elsewhere(app):
 
 
 def test_the_check_follows_nested_parts(app):
+    ok(request(app, "POST", "/customer/", json={"id": 1, "label": "Ada", "orders": []}))
     ok(request(app, "POST", "/order/", json={"id": 31, "label": "annotated", "customer": 1}))
     ok(request(app, "POST", "/orderline/", json={"id": 310, "label": "line", "order": 31}))
     ok(request(app, "POST", "/linenote/", json={"id": 3100, "label": "fragile", "line": 310}))
@@ -229,6 +249,7 @@ def test_the_check_follows_nested_parts(app):
 
 
 def test_parts_of_one_whole_that_require_each_other_are_deleted_together(app):
+    ok(request(app, "POST", "/customer/", json={"id": 1, "label": "Ada", "orders": []}))
     ok(request(app, "POST", "/order/", json={"id": 32, "label": "labelled", "customer": 1}))
     ok(request(app, "POST", "/orderline/", json={"id": 320, "label": "line", "order": 32}))
     ok(request(app, "POST", "/label/", json={"id": 5, "label": "gift", "labelled_order": 32, "labelled_line": 320}))

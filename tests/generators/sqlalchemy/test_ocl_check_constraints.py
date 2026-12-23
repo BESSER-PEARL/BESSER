@@ -52,6 +52,7 @@ def _translate(*invariants, **kwargs):
     ("0 < self.pages", "_sa_column('pages', Integer_) > 0"),
     ("self.price > 1.5", "_sa_column('price', Float_) > 1.5"),
     ("self.price <> 2", "_sa_column('price', Float_) != 2"),
+    ("self.pages > -1", "_sa_column('pages', Integer_) > -1"),
     ("self.title <> ''", f"_sa_column('title', {STR}) != ''"),
     ("self.title = 'a\"b'", f"_sa_column('title', {STR}) == 'a\"b'"),
     ("self.inPrint = true", "_sa_column('inPrint', Boolean_) == True"),
@@ -69,7 +70,6 @@ def test_simple_invariants_are_translated(body, expected):
     "self.pages > 'x'",                             # type mismatch
     "self.inPrint > true",                          # ordering on booleans
     "self.total > 0",                               # derived attribute
-    "self.pages > -1",                              # not parseable by the OCL parser today
     "self.pages > 0 and self.title.size() > 0",     # partially translatable -> skipped whole
     "this is not OCL",                              # syntax error
 ])

@@ -208,3 +208,93 @@ console.log(JSON.stringify([
 """)
     assert shown == ["", "", "", "Age must be between 0 and 130", "Age must be between 0 and 130",
                      "Score must be at least -1.5", "Level must be at most 9", "", 0, None, None]
+
+
+def test_a_double_click_on_save_sends_one_request(build_app, run_ts, ts_function):
+    """Two clicks on "Add Order" posted the order twice: nothing stopped a submit while one was running."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = run_ts(
+        "const log: string[] = []; const savingRef = { current: false };\n"
+        "const setSaving = (saving: boolean) => log.push(`saving ${saving}`);\n"
+        "const event: any = { preventDefault: () => log.push('prevented') };\n"
+        + ts_function(table, "  const submitOnce = ").replace("React.FormEvent", "any")
+        + "\nconst post = async () => { log.push('post'); await new Promise((done) => setTimeout(done, 5)); };\n"
+        "await Promise.all([submitOnce(post)(event), submitOnce(post)(event)]);\n"
+        "await submitOnce(async () => { throw new Error('refused'); })(event).catch(() => log.push('failed'));\n"
+        "await submitOnce(post)(event);\n"
+        "console.log(JSON.stringify(log));\n", name="snippet.mts")
+
+    assert log == [
+        "prevented", "saving true", "post", "prevented", "saving false",
+        "prevented", "saving true", "saving false", "failed",
+        "prevented", "saving true", "post", "saving false",
+    ]
+    flat = _flat(table)
+    form = flat[flat.index("<form onSubmit={submitOnce("):flat.index("</form>")]
+    # Adding and editing share the guarded handler, and the button shows the save is running.
+    assert "await axios.post(url, processedValues);" in form and "await axios.put(fullUrl, processedValues);" in form
+    assert 'type="submit" disabled={saving}' in form and "{saving ? 'Saving...' :" in form
+
+
+DIALOG_STUBS = """
+const log: string[] = []; let answer = true;
+const setShowModal = (shown: boolean) => log.push(shown ? "open" : "closed");
+const linkAttrValues = {}; let formValues: any = { name: "" };
+const openedValuesRef = { current: JSON.stringify([formValues, linkAttrValues]) };
+const stops = ["first", "middle", "close"].map((name) => ({ name, focus: () => log.push(`focus ${name}`) }));
+const dialogRef: any = { current: { querySelectorAll: () => stops, contains: (node: any) => stops.includes(node) } };
+const window = { confirm: (text: string) => { log.push(text); return answer; } };
+const document: any = { activeElement: null };
+const key = (name: string, shiftKey = false): any => ({ key: name, shiftKey, preventDefault: () => {} });
+"""
+
+
+def _dialog_log(run_ts, ts_function, table, script):
+    functions = "\n".join(ts_function(table, start) for start in (
+        "  const closeAfterAsking = ", "  const handleDialogKey = "))
+    unsaved = next(line for line in table.splitlines() if "const hasUnsavedChanges = " in line)
+    return run_ts(f"{DIALOG_STUBS}\n{unsaved}\n{functions}\n{script}\nconsole.log(JSON.stringify(log));\n")
+
+
+def test_closing_the_dialog_does_not_lose_what_was_entered(build_app, run_ts, ts_function):
+    """Escape, or one click beside the dialog, closed it and dropped everything typed."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = _dialog_log(run_ts, ts_function, table, """
+handleDialogKey(key("Escape"));
+formValues = { name: "typed" };
+answer = false; handleDialogKey(key("Escape"));
+answer = true; handleDialogKey(key("Escape"));
+""")
+
+    assert log == ["closed", "Discard what you entered?", "Discard what you entered?", "closed"]
+    flat = _flat(table)
+    assert "onClick={() => { if (!hasUnsavedChanges()) { setShowModal(false); } }} style={{ position: \"fixed\"" in flat
+    # A reopened dialog is reset before it is painted: until then it held the last record's values as unsaved.
+    assert "useLayoutEffect(() => { if (showModal) { setValidationError(" in flat
+
+
+def test_the_tab_key_stays_in_the_dialog(build_app, run_ts, ts_function):
+    """Tab walked through the page the dialog covers before it reached the first field."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = _dialog_log(run_ts, ts_function, table, """
+for (const [active, shift] of [[stops[2], false], [stops[0], true], [stops[1], false], [{}, false]] as any[]) {
+  document.activeElement = active;
+  handleDialogKey(key("Tab", shift));
+}
+""")
+
+    assert log == ["focus first", "focus close", "focus first"]
+
+
+def test_the_dialog_and_its_errors_are_announced(build_app, run_ts, ts_function):
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    flat = _flat(table)
+
+    assert 'role="dialog" aria-modal="true" aria-labelledby={`${id}-dialog-title`}' in flat
+    assert "<h4 id={`${id}-dialog-title`}" in flat and '{validationError && ( <div role="alert"' in flat
+    # Every control of a field that can be required or refused, the association class's included.
+    assert flat.count("{...controlState(`modal-input-${col.field}`, col.required)}") == 3
+    assert flat.count("{...controlState(linkInputId, linkField.required)}") == 2
+    states = run_ts('const invalidFields = ["a"];\n' + ts_function(table, "  const controlState = ")
+                    + '\nconsole.log(JSON.stringify([controlState("a", true), controlState("b", false)]));\n')
+    assert states == [{"aria-required": True, "aria-invalid": True}, {}]

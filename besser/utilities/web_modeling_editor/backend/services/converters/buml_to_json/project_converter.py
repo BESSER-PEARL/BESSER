@@ -33,6 +33,7 @@ from .nn_diagram_converter import nn_buml_to_json
 from .kg_diagram_converter import kg_buml_to_json
 from .component_diagram_converter import component_buml_to_json
 from .deployment_diagram_converter import deployment_buml_to_json
+from .single_diagram_converter import SINGLE_DIAGRAM_TYPES, detect_diagram_type, single_diagram_to_json
 from .trace_converter import parse_trace_code, trace_buml_to_json
 from .trace_matching import match_trace_to_project
 
@@ -392,7 +393,8 @@ def _convert_section(
     Returns:
         Dictionary with 'id', 'title', 'model', and 'lastUpdate' keys, or
         ``None`` for a section that is skipped (a Component section that does
-        not load is reported in ``warnings``)
+        not load, or a quantum circuit the editor cannot draw, is reported in
+        ``warnings``)
     """
     next_id_scope()
     diagram_id = diagram_id or new_id()
@@ -431,7 +433,7 @@ def _convert_section(
             )
 
         elif model_name == "agent":
-            model = agent_buml_to_json(section_code)
+            model = agent_buml_to_json(section_code, warnings)
 
         elif model_name == "gui_model":
             # A GUI section names the domain elements it binds to, so the
@@ -441,10 +443,26 @@ def _convert_section(
             # exports spell after the binding class rather than the declaring
             # one (a Guest table showing Person.id wrote Guest_id).
             domain_code = "\n".join(code for _, code in domain_sections)
-            model = gui_buml_to_json(section_code, context_code=domain_code or None)
+            try:
+                model = gui_buml_to_json(section_code, context_code=domain_code or None)
+            except ValueError as exc:
+                # As for a Component diagram below: the project's other diagrams are kept.
+                message = f"Skipped the GUI diagram {title!r}, which could not be loaded: {exc}"
+                logger.warning("Project import: %s", message)
+                if warnings is not None:
+                    warnings.append(message)
+                return None
 
         elif model_name == "quantum_model":
-            model = quantum_buml_to_json(section_code)
+            try:
+                model = quantum_buml_to_json(section_code)
+            except ConversionError as exc:
+                # One circuit the editor cannot draw must not lose the project's other diagrams.
+                message = f"Skipped the quantum circuit {title!r}, which could not be loaded: {exc}"
+                logger.warning("Project import: %s", message)
+                if warnings is not None:
+                    warnings.append(message)
+                return None
 
         elif model_name == "nn_model":
             model = nn_buml_to_json(section_code)
@@ -503,45 +521,6 @@ def _convert_section(
     return entry
 
 
-# Detection heuristics for single-diagram BUML files that omit the Project(...)
-# wrapper. Keep these in sync with the per-type checks in
-# routers.conversion_router.get_single_json_model.
-SINGLE_DIAGRAM_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
-    # Order matters: 'agent' is checked before 'state_machine' because agent
-    # files also contain StateMachine-style constructs.
-    ('AgentDiagram', (
-        'agent(', '.new_intent(', '.new_state(',
-        'when_intent_matched', 'session.reply',
-    )),
-    ('StateMachineDiagram', (
-        'statemachine(', 'when_event_go_to', '.add_transition', '.new_body',
-    )),
-    ('ClassDiagram', (
-        'domainmodel(', '.create_class(', '.add_attribute(',
-        '.create_association',
-    )),
-    ('GUINoCodeDiagram', (
-        'guimodel(', '.new_screen(', '.new_module(',
-        'viewcomponent', 'viewcontainer',
-    )),
-    ('NNDiagram', (
-        '.add_layer(', '.add_tensor_op(', '.add_sub_nn(',
-        '.add_configuration(', '.add_train_data(', '.add_test_data(',
-    )),
-    ('BPMNDiagram', (
-        'bpmnmodel(', '.add_process(', '.add_flow_node(',
-        '.add_sequence_flow(',
-    )),
-    ('ComponentDiagram', (
-        'componentmodel(', '.add_component(', '.add_relationship(',
-        'agentcategory.', 'agenticedge(',
-    )),
-    ('DeploymentDiagram', (
-        'deploymentmodel(', '.add_artifact(', 'deploymentrelation(',
-        'communicationpath(',
-    )),
-]
-
 # Single source of truth for the diagram types every imported project carries
 # (one slot per type, with an empty placeholder when the source file has none)
 # and their default titles. Insertion order is the order of the ``diagrams`` /
@@ -599,71 +578,46 @@ def _fill_diagram_defaults(
     return filled, current_diagram_indices
 
 
-def _detect_single_diagram_type(content: str) -> str:
-    """Return the diagram type for a single-diagram BUML file, or '' if unknown."""
-    content_lower = content.lower()
-    # AgentDiagram wins over StateMachineDiagram because agent files share
-    # state-machine vocabulary; this matches the precedence used in
-    # get_single_json_model.
-    agent_match = any(kw in content_lower for kw in SINGLE_DIAGRAM_KEYWORDS[0][1])
-    if agent_match:
-        return 'AgentDiagram'
-    for diagram_type, keywords in SINGLE_DIAGRAM_KEYWORDS[1:]:
-        if any(kw in content_lower for kw in keywords):
-            return diagram_type
-    return ''
-
-
 def _build_project_from_single_diagram(
     content: str, warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Wrap a single-diagram BUML file (no Project(...)) into a project structure."""
-    diagram_type = _detect_single_diagram_type(content)
+    diagram_type = detect_diagram_type(content)
     if not diagram_type:
         raise ValueError(
             "No models defined in 'models=[...]' and the file was not recognized "
             "as a single-diagram BUML file. Supported single-diagram types: "
-            "ClassDiagram, AgentDiagram, StateMachineDiagram, GUINoCodeDiagram, "
-            "NNDiagram, BPMNDiagram, ComponentDiagram, DeploymentDiagram."
+            f"{', '.join(SINGLE_DIAGRAM_TYPES)}."
         )
 
-    title = DIAGRAM_DEFAULT_TITLES[diagram_type]
     next_id_scope()
     try:
-        if diagram_type == 'ClassDiagram':
-            parsed = parse_buml_content(content, warnings)
-            model = class_buml_to_json(parsed)
-        elif diagram_type == 'AgentDiagram':
-            model = agent_buml_to_json(content)
-        elif diagram_type == 'StateMachineDiagram':
-            model = state_machine_to_json(content)
-        elif diagram_type == 'GUINoCodeDiagram':
-            model = gui_buml_to_json(content)
-        elif diagram_type == 'NNDiagram':
-            model = nn_buml_to_json(content)
-        elif diagram_type == 'BPMNDiagram':
-            model = bpmn_buml_to_json(content)
-        elif diagram_type == 'ComponentDiagram':
-            model = component_buml_to_json(content, warnings)
-        elif diagram_type == 'DeploymentDiagram':
-            model = deployment_buml_to_json(content)
-        else:
-            raise ValueError(f"Unsupported single-diagram type: {diagram_type}")
+        diagram_type, model = single_diagram_to_json(content, diagram_type, warnings, warnings)
     except (SyntaxError, ValueError, TypeError) as e:
         raise ValueError(
             f"Failed to parse single-diagram BUML file (detected as {diagram_type}): {e}"
         ) from e
 
-    filled_entry = {
-        "id": new_id(),
-        "title": title,
-        "model": model,
-        "lastUpdate": now_iso(),
-    }
+    def entry_of(entry_type: str, entry_model: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": new_id(),
+            "title": DIAGRAM_DEFAULT_TITLES[entry_type],
+            "model": entry_model,
+            "lastUpdate": now_iso(),
+        }
 
-    diagram_jsons, current_diagram_indices = _fill_diagram_defaults(
-        {diagram_type: [filled_entry]}
-    )
+    entry = entry_of(diagram_type, model)
+    diagram_jsons = {diagram_type: [entry]}
+    if diagram_type == "ObjectDiagram":
+        # The file holds the classes of the objects too: they become the class diagram.
+        class_entry = entry_of("ClassDiagram", model["referenceDiagramData"])
+        diagram_jsons["ClassDiagram"] = [class_entry]
+        entry["references"] = {"ClassDiagram": class_entry["id"]}
+    elif diagram_type == "AgentDiagram" and isinstance(model.get("config"), dict):
+        # The editor keeps an agent's default LLM on the diagram config envelope.
+        entry["config"] = model.pop("config")
+
+    diagram_jsons, current_diagram_indices = _fill_diagram_defaults(diagram_jsons)
     current_diagram_type = "BPMN" if diagram_type == "BPMNDiagram" else diagram_type
 
     next_id_scope()
@@ -909,7 +863,7 @@ def _project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict
     # restore the project name/description/owner from the Project(...) wrapper.
     # A detected model that fails to parse raises: swallowing it here imported
     # the file as a blank canvas with no error.
-    if not diagram_jsons and _detect_single_diagram_type(content):
+    if not diagram_jsons and detect_diagram_type(content):
         logger.info(
             "Project declares models=%s but no section headers were found; "
             "falling back to single-diagram detection.", model_names,

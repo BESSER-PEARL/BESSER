@@ -31,6 +31,7 @@ from besser.BUML.metamodel.ocl.ocl import (
     PropertyCallExpression, RealLiteralExpression, StringLiteralExpression, VariableExp,
 )
 from besser.BUML.metamodel.structural import Class, DomainModel, Property
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener
@@ -54,7 +55,7 @@ _HOLD_ON_EMPTY = {"isempty", "isunique", "excludes", "and", "or"}
 #: AST nodes a translated check may contain; everything else means a translation bug.
 _ALLOWED_NODES = (
     ast.Expression, ast.BoolOp, ast.UnaryOp, ast.Compare, ast.Call, ast.Name, ast.Constant, ast.Load,
-    ast.And, ast.Or, ast.Not, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
+    ast.And, ast.Or, ast.Not, ast.USub, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
 )
 _ALLOWED_NAMES = {"obj", "len", "_nav", "_coll", "_is_unique", "_cmp"}
 
@@ -74,7 +75,7 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
     for constraint in sorted(model.constraints, key=lambda c: c.name or ""):
         if constraint.language != "OCL" or not isinstance(constraint.context, Class):
             continue
-        if not _INVARIANT_HEADER.match(constraint.expression or ""):
+        if not _INVARIANT_HEADER.match(blank_comments(constraint.expression or "")):
             continue
         parsed = parse_ocl_constraint(constraint, model)
         if not (parsed and parsed.get("skipped")):
@@ -110,7 +111,7 @@ def translate_invariant(constraint, model: DomainModel) -> Optional[str]:
 def _parse(constraint, model):
     """The B-OCL parse tree of ``constraint``, or None when it does not parse."""
     listener = BOCLErrorListener()
-    lexer = BOCLLexer(InputStream(constraint.expression))
+    lexer = BOCLLexer(InputStream(blank_comments(constraint.expression)))
     lexer.removeErrorListeners()
     lexer.addErrorListener(listener)
     parser = BOCLParser(CommonTokenStream(lexer))

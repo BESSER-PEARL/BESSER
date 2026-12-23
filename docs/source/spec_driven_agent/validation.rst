@@ -773,18 +773,18 @@ they survive every Phase 3 pass.
   mandatory creation cycles, and class names or attribute names that differ only
   in case.
 - **Warnings** about what one family of BESSER generators emits are promoted once
-  Phase 1 has run and only when the scaffold came from that family: Python keyword
-  names, empty enumerations, foreign key column clashes and subclasses declaring
-  ``id`` (FastAPI and Django scaffolds), join table name clashes and class-typed
-  attributes (FastAPI), and a root ``id`` attribute that is not the identifier
-  (Django). A modify run knows its scaffold from the seed run and checks
-  everything at Phase 0. Each predicts that the scaffold does not load, so at
+  Phase 1 has run and only when the scaffold came from that family: subclasses
+  declaring ``id`` (FastAPI and Django scaffolds), class-typed attributes (FastAPI),
+  and Python keyword names, empty enumerations, foreign key column clashes and a root
+  ``id`` attribute that is not the identifier (Django). A modify run
+  knows its scaffold from the seed run and checks everything at Phase 0. Each predicts that the scaffold does not load, so at
   Phase 3 exit it is read again: it stays a blocker while the files the generator
   wrote are unchanged, is dropped once the delivered app started, and is otherwise
   not confirmed (the code was changed and nothing started it).
-- Other warnings (an attribute and an association end sharing a name, isolated
-  classes, abstract classes without a concrete subclass, parts with several
-  mandatory owners, duplicate associations) describe an app that is generated but
+- Other warnings (inherited members sharing a name, an attribute and an
+  association end sharing a name, isolated classes, abstract classes without a
+  concrete subclass, parts with several mandatory owners, duplicate
+  associations) describe an app that is generated but
   degraded, and stay warnings.
 
 Severities

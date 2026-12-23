@@ -464,6 +464,15 @@ def _is_injecting_annotation(annotation) -> bool:
                for meta in annotation.slice.elts[1:])
 
 
+def _aliases_in(annotation) -> set:
+    """The aliases in ``Annotated[T, Path(alias="loan_id")]``: what FastAPI calls the parameter."""
+    if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.slice, ast.Tuple)):
+        return set()
+    return {keyword.value.value for meta in annotation.slice.elts[1:] if isinstance(meta, ast.Call)
+            for keyword in meta.keywords
+            if keyword.arg == "alias" and isinstance(keyword.value, ast.Constant)}
+
+
 def _injecting_aliases(tree) -> frozenset:
     """Module-level ``SessionDep = Annotated[Session, Depends(get_db)]`` names."""
     names = set()
@@ -641,6 +650,8 @@ def _demanded_values(function, route: str, injecting: frozenset = frozenset()) -
         annotation = getattr(argument.annotation, "id", None) or getattr(
             argument.annotation, "attr", "")
         if argument.arg in path_params or argument.arg in ("self", "database", "db"):
+            continue
+        if _aliases_in(argument.annotation) & path_params:
             continue
         if annotation in _INJECTED_ANNOTATIONS or annotation in injecting \
                 or _is_injecting_annotation(argument.annotation):

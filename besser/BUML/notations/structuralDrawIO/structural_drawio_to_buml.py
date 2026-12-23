@@ -6,6 +6,7 @@ and convert them into B-UML model representations. It handles classes, enumerati
 associations, generalizations, attributes, methods and their relationships.
 """
 
+import html
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -53,7 +54,7 @@ def structural_drawio_to_buml(drawio_file_path: str, buml_file_path: str = None)
 
 def clean_html_tags(text: str) -> str:
     """
-    Remove HTML tags from text.
+    Remove HTML tags from text and decode its character references, such as ``&nbsp;``.
 
     Args:
         text: Input text containing HTML tags
@@ -62,7 +63,49 @@ def clean_html_tags(text: str) -> str:
         Text with HTML tags removed
     """
     clean = re.compile('<.*?>')
-    return re.sub(clean, '', text).strip()
+    return html.unescape(re.sub(clean, '', text)).replace('\xa0', ' ').strip()
+
+def parse_multiplicity(text: str) -> Multiplicity | None:
+    """
+    Read a multiplicity such as ``1``, ``*``, ``0..1``, ``1..*`` or ``0..n``.
+
+    Args:
+        text: The text of a label, without HTML tags
+
+    Returns:
+        The multiplicity, or None when the text is not one
+    """
+    match = re.fullmatch(r'\s*(?:(\d+)\s*\.\.\s*(\d+|[*nN])|(\d+)|\*)\s*', text)
+    if not match:
+        return None
+    lower, upper, exact = match.groups()
+    if exact:
+        return Multiplicity(int(exact), int(exact))
+    if upper is None:
+        return Multiplicity(0, '*')
+    return Multiplicity(int(lower), int(upper) if upper.isdigit() else '*')
+
+def split_role_label(text: str) -> tuple:
+    """
+    Split a role label such as ``lines [0..*]`` into its name and multiplicity.
+
+    Args:
+        text: The text of a label, without HTML tags
+
+    Returns:
+        Tuple of (name, Multiplicity), the multiplicity being 1 when the label has none
+
+    Raises:
+        ValueError: If the label starts like a multiplicity but is not one
+    """
+    if re.match(r'[\d*]', text):
+        raise ValueError(f"The label '{text}' of an association end is neither a multiplicity, "
+                         "such as '0..*', nor a name.")
+    name, _, rest = text.partition('[')
+    multiplicity = parse_multiplicity(rest.partition(']')[0])
+    if multiplicity is None:
+        return text, Multiplicity(1, 1)
+    return name.strip(), multiplicity
 
 def extract_classes_from_drawio(drawio_file: str) -> tuple:
     """
@@ -346,6 +389,12 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
         source = cell.get('source')
         target = cell.get('target')
         style = cell.get('style', '')
+        style_values = dict(part.split('=', 1) for part in style.split(';') if '=' in part)
+        start_arrow, end_arrow = style_values.get('startArrow'), style_values.get('endArrow')
+        # Draw.io fills an arrow head unless the style says otherwise
+        composite_start = start_arrow == 'diamondThin' and style_values.get('startFill') != '0'
+        composite_end = end_arrow == 'diamondThin' and style_values.get('endFill') != '0'
+        two_blocks = start_arrow == end_arrow == 'block'
 
         # Handle generalizations (empty arrow)
         if source and target and "endArrow=block" in style and "endFill=0" in style:
@@ -368,11 +417,11 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                     'general': target_class.strip()
                 })
 
-        # Handle one-way associations (filled arrow)
-        elif source and target and ((("endArrow=block" and "edgeStyle=orthogonalEdgeStyle") or "endArrow=open") in style and "endFill=1" in style or
-              "startArrow=diamondThin" in style and "startFill=0" in style
-              or "endArrow=diamondThin" in style and "endFill=0" in style
-              or "endArrow=open;endFill=1" in style):
+        # Handle one-way associations (filled arrow) and aggregations (empty diamond)
+        elif source and target and not (composite_start or composite_end) and (
+                'diamondThin' in (start_arrow, end_arrow)
+                or style_values.get('endFill') == '1' and end_arrow != 'none' and not two_blocks
+                and (end_arrow == 'open' or style_values.get('edgeStyle') == 'orthogonalEdgeStyle')):
             forced_source_multiplicity = None
             forced_target_multiplicity = None
             if "startArrow=diamondThin" in style:
@@ -416,27 +465,16 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             # Find edge labels
             for label_cell in root.findall(f".//mxCell[@parent='{cell.get('id')}']"):
                 if "edgeLabel" in label_cell.get('style', ''):
-                    label_value = label_cell.get('value', '')
-                    if label_value:
+                    clean_value = clean_html_tags(label_cell.get('value', ''))
+                    if clean_value:
                         geometry = label_cell.find(".//mxGeometry")
                         if geometry is not None:
                             x = float(geometry.get('x', 0))
 
-                            # Handle multiplicity labels
-                            if label_value[0].isdigit() or label_value[0] == '*':
-                                multiplicity_str = clean_html_tags(label_value)
-                                if multiplicity_str == '*':
-                                    multiplicity = Multiplicity(0, '*')
-                                elif '..' in multiplicity_str:
-                                    lower, upper = multiplicity_str.split('..')
-                                    if upper == 'n':
-                                        upper = '*'
-                                    multiplicity = Multiplicity(int(lower), upper \
-                                                                if upper == '*' else int(upper))
-                                else:
-                                    multiplicity = Multiplicity(int(multiplicity_str),\
-                                                                 int(multiplicity_str))
+                            multiplicity = parse_multiplicity(clean_value.strip('[]'))
 
+                            # Handle multiplicity labels
+                            if multiplicity is not None:
                                 if x < 0:
                                     source_multiplicity = multiplicity
                                 else:
@@ -444,25 +482,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
 
                             # Handle role labels
                             else:
-                                clean_value = clean_html_tags(label_value)
-                                # Check for multiplicity in role name [0..*] format
-                                multiplicity_match = re.search\
-                                    (r'\[(\d+\.\.\d+|\d+\.\.\*|\d+|\*)\]', clean_value)
-                                if multiplicity_match:
-                                    mult_str = multiplicity_match.group(1)
-                                    if mult_str == '*':
-                                        multiplicity = Multiplicity(0, '*')
-                                    elif '..' in mult_str:
-                                        lower, upper = mult_str.split('..')
-                                        if upper == 'n':
-                                            upper = '*'
-                                        multiplicity = Multiplicity(int(lower), upper \
-                                                                    if upper == '*' else int(upper))
-                                    else:
-                                        multiplicity = Multiplicity(int(mult_str), int(mult_str))
-                                    clean_value = clean_value.split('[')[0].strip()
-                                else:
-                                    multiplicity = Multiplicity(1, 1)  # Default multiplicity
+                                clean_value, multiplicity = split_role_label(clean_value)
 
                                 if x < 0:
                                     # If it starts with capital, it's an association name
@@ -508,8 +528,8 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                 model_elements['associations'].append(source_assoc)
                 model_elements['associations'].append(target_assoc)
 
-        elif source and target and ("startArrow=diamondThin" in style and "startFill=1"
-              in style or "endArrow=diamondThin" in style and "endFill=1" in style):
+        # Handle compositions (filled diamond)
+        elif source and target and (composite_start or composite_end):
             forced_source_multiplicity = None
             forced_target_multiplicity = None
             association_name_source = None
@@ -519,10 +539,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             elif "endArrow=diamondThin" in style:
                 forced_target_multiplicity = Multiplicity(1, 1)
 
-            if "startArrow=diamondThin" in style and "startFill=1" in style:
-                start = True
-            else:
-                start = False
+            start = composite_start
 
             # Get source and target cells
             source_cell = graph_data['cells'].get(source, {})
@@ -551,27 +568,16 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             # Find edge labels
             for label_cell in root.findall(f".//mxCell[@parent='{cell.get('id')}']"):
                 if "edgeLabel" in label_cell.get('style', ''):
-                    label_value = label_cell.get('value', '')
-                    if label_value:
+                    clean_value = clean_html_tags(label_cell.get('value', ''))
+                    if clean_value:
                         geometry = label_cell.find(".//mxGeometry")
                         if geometry is not None:
                             x = float(geometry.get('x', 0))
 
-                            # Handle multiplicity labels
-                            if label_value[0].isdigit() or label_value[0] == '*':
-                                multiplicity_str = clean_html_tags(label_value)
-                                if multiplicity_str == '*':
-                                    multiplicity = Multiplicity(0, '*')
-                                elif '..' in multiplicity_str:
-                                    lower, upper = multiplicity_str.split('..')
-                                    if upper == 'n':
-                                        upper = '*'
-                                    multiplicity = Multiplicity(int(lower), upper \
-                                                                if upper == '*' else int(upper))
-                                else:
-                                    multiplicity = Multiplicity(int(multiplicity_str),\
-                                                                 int(multiplicity_str))
+                            multiplicity = parse_multiplicity(clean_value.strip('[]'))
 
+                            # Handle multiplicity labels
+                            if multiplicity is not None:
                                 if x < 0:
                                     source_multiplicity = multiplicity
                                 else:
@@ -579,25 +585,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
 
                             # Handle role labels
                             else:
-                                clean_value = clean_html_tags(label_value)
-                                # Check for multiplicity in role name [0..*] format
-                                multiplicity_match = re.search\
-                                    (r'\[(\d+\.\.\d+|\d+\.\.\*|\d+|\*)\]', clean_value)
-                                if multiplicity_match:
-                                    mult_str = multiplicity_match.group(1)
-                                    if mult_str == '*':
-                                        multiplicity = Multiplicity(0, '*')
-                                    elif '..' in mult_str:
-                                        lower, upper = mult_str.split('..')
-                                    if upper == 'n':
-                                        upper = '*'
-                                        multiplicity = Multiplicity(int(lower), upper \
-                                                                    if upper == '*' else int(upper))
-                                    else:
-                                        multiplicity = Multiplicity(int(mult_str), int(mult_str))
-                                    clean_value = clean_value.split('[')[0].strip()
-                                else:
-                                    multiplicity = Multiplicity(1, 1)  # Default multiplicity
+                                clean_value, multiplicity = split_role_label(clean_value)
 
                                 if x < 0:
                                     # If it starts with capital, it's an association name
@@ -644,8 +632,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
                 model_elements['associations'].append(target_assoc)
 
         # Handle binary associations (edges with labels)
-        if source and target and "endArrow=none" in style or \
-            "endArrow=block;startArrow=block" in style :
+        elif source and target and (end_arrow == 'none' or two_blocks):
             # Get source and target classes
             source_cell = root.find(f".//mxCell[@id='{source}']")
             target_cell = root.find(f".//mxCell[@id='{target}']")
@@ -674,27 +661,16 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             # Find edge labels
             for label_cell in root.findall(f".//mxCell[@parent='{cell.get('id')}']"):
                 if "edgeLabel" in label_cell.get('style', ''):
-                    label_value = label_cell.get('value', '')
-                    if label_value:
+                    clean_value = clean_html_tags(label_cell.get('value', ''))
+                    if clean_value:
                         geometry = label_cell.find(".//mxGeometry")
                         if geometry is not None:
                             x = float(geometry.get('x', 0))
 
-                            # Handle multiplicity labels
-                            if label_value[0].isdigit() or label_value[0] == '*':
-                                multiplicity_str = clean_html_tags(label_value)
-                                if multiplicity_str == '*':
-                                    multiplicity = Multiplicity(0, '*')
-                                elif '..' in multiplicity_str:
-                                    lower, upper = multiplicity_str.split('..')
-                                    if upper == 'n':
-                                        upper = '*'
-                                    multiplicity = Multiplicity(int(lower), upper \
-                                                                if upper == '*' else int(upper))
-                                else:
-                                    multiplicity = Multiplicity(int(multiplicity_str), \
-                                                                int(multiplicity_str))
+                            multiplicity = parse_multiplicity(clean_value.strip('[]'))
 
+                            # Handle multiplicity labels
+                            if multiplicity is not None:
                                 if x < 0:
                                     source_multiplicity = multiplicity
                                 else:
@@ -702,25 +678,7 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
 
                             # Handle role labels
                             else:
-                                clean_value = clean_html_tags(label_value)
-                                # Check for multiplicity in role name [0..*] format
-                                multiplicity_match = re.search\
-                                    (r'\[(\d+\.\.\d+|\d+\.\.\*|\d+|\*)\]', clean_value)
-                                if multiplicity_match:
-                                    mult_str = multiplicity_match.group(1)
-                                    if mult_str == '*':
-                                        multiplicity = Multiplicity(0, '*')
-                                    elif '..' in mult_str:
-                                        lower, upper = mult_str.split('..')
-                                        if upper == 'n':
-                                            upper = '*'
-                                        multiplicity = Multiplicity(int(lower), upper \
-                                                                    if upper == '*' else int(upper))
-                                    else:
-                                        multiplicity = Multiplicity(int(mult_str), int(mult_str))
-                                    clean_value = clean_value.split('[')[0].strip()
-                                else:
-                                    multiplicity = Multiplicity(1, 1)  # Default multiplicity
+                                clean_value, multiplicity = split_role_label(clean_value)
 
                                 if x < 0:
                                     # If it starts with capital, it's an association name

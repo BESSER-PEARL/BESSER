@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 from besser.utilities.secret_redaction import redact_credentials
+from besser.utilities.web_modeling_editor.backend.constants.constants import DEPLOYMENT_DIAGRAM_TYPE, KG_DIAGRAM_TYPE
 from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
 from besser.utilities.web_modeling_editor.backend.models.project import ProjectInput
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
@@ -76,6 +77,12 @@ _DIAGRAM_KINDS = {
     "BPMN": "bpmn", "NNDiagram": "nn", "QuantumCircuitDiagram": "quantum", "StateMachineDiagram": "state_machine",
 }
 
+# The editor's diagram types no run reads, as the user is told their names.
+_TYPES_NOT_READ = {
+    "ComponentDiagram": "Component", DEPLOYMENT_DIAGRAM_TYPE: "Deployment", KG_DIAGRAM_TYPE: "Knowledge Graph",
+    "UserDiagram": "User",
+}
+
 
 @dataclass(frozen=True)
 class AssembledDiagram:
@@ -125,6 +132,7 @@ class AssembledModels:
     assembly_issues: List[dict[str, str]] = field(default_factory=list)
     diagrams: List[AssembledDiagram] = field(default_factory=list)  # what each model was converted from
     gui_left_out: Optional[str] = None                  # id of a GUI bound to another class diagram
+    types_not_read: List[str] = field(default_factory=list)  # names of the project's diagram types no run reads
 
     def summary(self) -> dict[str, Any]:
         """Shape suitable for the preview endpoint response.
@@ -225,6 +233,14 @@ def _convert_diagram(diagram, diagram_type, issues, reads, convert):
     return result
 
 
+def _types_not_read(project: ProjectInput) -> List[str]:
+    """The names of the types in ``_TYPES_NOT_READ`` the project holds a drawn diagram of. The
+    Component diagram a run planned (``plannedBy``) is that run's output, not an input it ignored."""
+    return [name for diagram_type, name in _TYPES_NOT_READ.items()
+            if any(diagram.model.get("nodes") and not diagram.plannedBy
+                   for diagram in _collect_diagrams_of_type(project, diagram_type))]
+
+
 def assemble_models_from_project(
     project: ProjectInput,
     primary_kind_override: Optional[str] = None,
@@ -300,6 +316,7 @@ def assemble_models_from_project(
         nn_model=nn_model,
         quantum_circuit=quantum_circuit,
     )
+    types_not_read = _types_not_read(project)
     if primary_kind is None:
         loss_details = "; ".join(
             f"{item['diagram_type']} [{item['diagram_id']}]: {item['diagnostic']}"
@@ -308,7 +325,9 @@ def assemble_models_from_project(
             "Spec-driven generation requires at least one modeling artifact "
             "(ClassDiagram, GUINoCodeDiagram, AgentDiagram, "
             "StateMachineDiagram, ObjectDiagram, BPMN, NNDiagram, "
-            "or QuantumCircuitDiagram)" + (f". Model assembly failed: {loss_details}" if loss_details else "")
+            "or QuantumCircuitDiagram)"
+            + (f". Not read by a run: {', '.join(types_not_read)} diagrams" if types_not_read else "")
+            + (f". Model assembly failed: {loss_details}" if loss_details else "")
         )
 
     # A model converted and then dropped (a GUI's agent replaced by the stand-alone one) was not read.
@@ -327,6 +346,7 @@ def assemble_models_from_project(
         nn_model=nn_model,
         assembly_issues=assembly_issues,
         gui_left_out=gui_left_out,
+        types_not_read=types_not_read,
         diagrams=[read for read in reads if any(read.model is model for model in used)],
     )
 

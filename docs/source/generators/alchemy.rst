@@ -37,6 +37,9 @@ abstract parent that has none. An external id named like a to-one association en
 foreign-key column in the key; when there is no such column, the key gets no constraint rather than a
 stricter one over its other members.
 
+A foreign-key column gets an index (``index=True``) unless it is unique or comes first in the primary key,
+which index it already. ``create_all`` adds no index to a table that exists: create it there yourself.
+
 An attribute that must be unique on its own, besides the key, is written as an OCL invariant of this
 exact form, and becomes a ``unique=True`` column whatever ``ocl_check_constraints`` says:
 

@@ -90,9 +90,9 @@ def gui_buml_to_json(buml_content: str, context_code: Optional[str] = None) -> D
         return _empty_gui_project()
     try:
         return _serialize_gui_model(gui_model)
-    except Exception as exc:  # pragma: no cover - defensive fallback
-        logger.error("Failed to serialize GUI model: %s", exc)
-        return _empty_gui_project()
+    except Exception as exc:
+        # An empty page here would look like an imported GUI.
+        raise ValueError(f"Failed to read the GUI model: {exc}") from exc
 def extract_gui_section(content: str) -> str:
     """
     Extract the GUI MODEL section from BUML project content.

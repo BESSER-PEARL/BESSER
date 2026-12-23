@@ -33,7 +33,9 @@ The generator automatically maps BESSER quantum gates to their Qiskit equivalent
 * **Standard Gates**: ``H``, ``X``, ``Y``, ``Z``, ``S``, ``T``, ``RX``, ``RY``, ``RZ``, ``Phase``, ``Swap`` map directly to Qiskit gates.
 * **Controlled Gates**: Controlled versions (e.g., ``CX``, ``CY``, ``CZ``, ``CRX``) are generated using Qiskit's control mechanism.
 * **Function Gates**: Nested circuits defined in ``FunctionGate`` are generated as separate Python functions that return a Qiskit instruction, which is then appended to the main circuit.
-* **Arithmetic & Custom**: Complex gates like ``ArithmeticGate`` or ``CustomGate`` are currently generated as placeholders or specific library calls (e.g., ``DraperQFTAdder``) if supported.
+* **Time-Dependent Gates**: ``X^t`` becomes ``RXGate(np.pi*t)`` and ``Exp(-iXt)`` becomes ``RXGate(2*t)``. The script defines ``t`` (0.5) once, above the circuit; change it there to simulate another time.
+* **Controlled Roots and Powers**: ``X^t`` and roots such as ``X^(1/4)`` differ from the rotation by a phase, which matters under a control. The controlled gate is therefore followed by a ``PhaseGate`` on a control wire.
+* **Arithmetic & Custom**: Complex gates like ``ArithmeticGate`` or ``CustomGate`` are currently generated as placeholders or specific library calls if supported. An addition or subtraction with as many ``input_qubits`` as target qubits uses ``DraperQFTAdder``; without them (as in the web editor, which draws one register) it is a placeholder.
 
 Web Modeling Editor Support
 ---------------------------
@@ -42,6 +44,10 @@ Quantum circuits can also be designed visually in the :doc:`BESSER Web Modeling 
 using the ``QuantumCircuitDiagram`` type. The backend converts the editor JSON to a
 ``QuantumCircuit`` metamodel instance and passes it to the Qiskit generator. You can generate
 Qiskit code directly from the editor by selecting the **Qiskit** generator.
+
+A gate acts on all the wires it covers in the editor, and the controls of its column apply to it. A column that is no
+circuit, such as a gate drawn over another one, is refused with HTTP 400 and a message naming the column and the wire.
+A gate that reaches below the last wire adds the wires it needs, up to 16 in all.
 
 
 Usage

@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from besser.BUML.metamodel.structural import (
     Class, Constraint, DomainModel, Property,
     BinaryAssociation, Multiplicity,
-    DateType, FloatType, IntegerType,
+    DateType, FloatType, IntegerType, StringType,
 )
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.pydantic_classes.ocl_utils import (
@@ -602,6 +602,38 @@ class TestValueRanges:
         assert module.PersonCreate(age=None).age is None
         with pytest.raises(ValidationError):
             module.PersonCreate(age=17)
+
+    @pytest.mark.parametrize("rule, undefined, holds, broken", [
+        ("self.n > self.m", [{}, {"n": 1}, {"m": 1}], {"n": 2, "m": 1}, {"n": 1, "m": 2}),
+        ("self.n + 1 > self.m", [{}, {"m": 9}], {"n": 2, "m": 1}, {"n": 1, "m": 9}),
+        ("self.n > 0 or self.m > 0", [{"m": 5}], {"n": -1, "m": 5}, {"n": -1, "m": -1}),
+        ("self.code.matches('[A-Z]+') and self.n > self.m", [{}], {"code": "A", "n": 2, "m": 1},
+         {"code": "a", "n": 2, "m": 1}),
+        ("self.n = self.m", [], {"n": 1, "m": 1}, {"n": 1}),
+        ("self.n <> self.m", [], {"n": 1}, {}),
+    ])
+    def test_a_rule_over_two_attributes_is_undefined_when_it_meets_an_empty_one(
+            self, tmpdir, rule, undefined, holds, broken):
+        """With an optional attribute left empty the validator compared None with a number: TypeError, and
+        the API answered 500. Equality still compares an empty value as null."""
+        person = Class(name="Person", attributes={
+            Property(name="n", type=IntegerType, is_optional=True),
+            Property(name="m", type=IntegerType, is_optional=True),
+            Property(name="code", type=StringType, is_optional=True)})
+        model = DomainModel(name="People", types={person})
+        model.constraints = {make_constraint(person, f"context Person inv: {rule}", name="rule")}
+        module = load_generated(generate(model, tmpdir.mkdir("output"))[0])
+        for accepted in (*undefined, holds):
+            module.PersonCreate(**accepted)
+        with pytest.raises(ValidationError):
+            module.PersonCreate(**broken)
+
+    def test_a_validator_over_required_attributes_does_not_hide_an_error(self, booking_class, booking_model, tmpdir):
+        booking_model.constraints = {
+            make_constraint(booking_class, "context Booking inv: self.check_in < self.check_out", name="order")}
+        _, source = generate(booking_model, tmpdir.mkdir("output"))
+        assert "if not (self.check_in < self.check_out):" in source
+        assert "TypeError" not in source
 
     def test_a_multi_valued_or_derived_attribute_gets_no_range_validator(self):
         box = Class(name="Box", attributes={

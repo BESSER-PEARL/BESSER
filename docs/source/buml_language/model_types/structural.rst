@@ -188,6 +188,9 @@ When changing a generalization's parent or child, assign ``general`` or ``specif
 If the proposed change would introduce conflicting association roles, BESSER
 raises ``ValueError`` and keeps the original relationship.
 
+The same holds for the class an association end refers to: ``author_end.type = person`` moves the
+association from the old class to ``person``.
+
 Validation
 ----------
 
@@ -197,7 +200,15 @@ The structural metamodel performs validation at multiple levels:
   whitespace-only names and warn when the name is a Python keyword.
 - **Attribute shadowing**: ``DomainModel.validate()`` checks that subclass attributes do not
   shadow inherited attributes from parent classes. An error is reported if a subclass defines
-  an attribute with the same name as one already present in a superclass.
+  an attribute with the same name as one already present in a superclass. A class that inherits
+  attributes of the same name from two parents gets a warning. An attribute of a common ancestor
+  counts once.
+- **Rules checked at construction**: a duplicate name, a second identifier or a wrong multiplicity is
+  refused when the element is added. ``DomainModel.validate()`` checks them again, for elements renamed
+  or changed later.
+- **Method names**: ``DomainModel.validate()`` reports an error for a class that defines a method with
+  the name of one of its attributes (inherited ones included) or association ends, and a warning when
+  the method or the association end is inherited. Overriding a method is allowed.
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
   `Association Navigability`_).
@@ -261,6 +272,15 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Attribute typed by a type outside the model
      - error
      - Attribute 'color' of class 'Car' has type 'Color', which is not in the domain model.
+   * - Inherited attributes with one name
+     - warning
+     - Inherited attributes share a name: class 'StaffCustomer' inherits more than one attribute
+       named 'email', from 'Customer' and 'Employee'. The generated Python, Java, SQLAlchemy and
+       Django code does not work with both.
+   * - Inherited method and attribute or association end with one name
+     - warning
+     - Inherited member name clash: class 'OnlineOrder' has an attribute or association end
+       'total' with the name of a method it inherits from 'Order'.
    * - Mandatory creation cycle
      - warning
      - Mandatory creation cycle: Brand -> BrandURL -> Brand. … Relax one of the association
@@ -281,7 +301,8 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Join table name clash
      - warning
      - Join table name clash: class 'Enrollment' and many-to-many association 'Enrollment'
-       map to the same table 'enrollment'.
+       map to the same table 'enrollment'. … The generated join table is called
+       ``enrollment_`` instead.
    * - Foreign key column clash
      - warning
      - Foreign key column clash: attribute 'author_id' of class 'Book' has the name of the

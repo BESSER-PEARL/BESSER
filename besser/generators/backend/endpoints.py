@@ -13,17 +13,11 @@ from __future__ import annotations
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel
 from besser.generators.backend.api_contract import relationship_routes
-from besser.generators.backend.api_generator import clean_method_name
-from besser.generators.structural_utils import get_pk_py_types
+from besser.generators.backend.api_generator import clean_method_name, is_class_level
+from besser.generators.structural_utils import get_pk_py_types, path_parameters
 
 # The attribute types ``/search/`` filters on, as ``router.py.j2`` names them.
 SEARCHABLE_TYPES = ("str", "string", "int", "integer", "float", "bool", "boolean")
-
-
-def _is_class_method(code: str) -> bool:
-    """As ``router_methods.py.j2`` decides for a method written in Python: class-level only when its code
-    has no ``self`` parameter. A method without code is an instance method."""
-    return bool(code) and "(self" not in code
 
 
 def _is_searchable(cls: Class) -> bool:
@@ -38,9 +32,10 @@ def _item_path(cls: Class, pk_types: dict[str, str]) -> str:
     end name, with ``:int`` when the end's class has an integer primary key."""
     path = f"/{cls.name.lower()}/"
     if not isinstance(cls, AssociationClass):
-        return f"{path}{{{cls.name.lower()}_id}}/"
-    segments = [f"{{{end.name}_id{':int' if pk_types.get(getattr(end.type, 'name', None), 'int') == 'int' else ''}}}"
-                for end in sorted(cls.association.ends, key=lambda end: end.name)]
+        return f"{path}{{{path_parameters(f'{cls.name.lower()}_id')[0]}}}/"
+    ends = sorted(cls.association.ends, key=lambda end: end.name)
+    segments = [f"{{{name}{':int' if pk_types.get(getattr(end.type, 'name', None), 'int') == 'int' else ''}}}"
+                for end, name in zip(ends, path_parameters(*(f"{end.name}_id" for end in ends)))]
     return f"{path}{'/'.join(segments)}/"
 
 
@@ -59,7 +54,7 @@ def class_endpoints(cls: Class, model: DomainModel) -> list[str]:
         routes.append(f"GET {path}search/")
     routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model)]
     for method in sorted(cls.methods, key=lambda method: method.name):
-        target = path if _is_class_method(getattr(method, "code", "") or "") else item
+        target = path if is_class_level(getattr(method, "code", "") or "") else item
         routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")
     return routes
 

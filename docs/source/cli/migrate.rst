@@ -42,8 +42,8 @@ check them.
    association (``book_authors=book_writers``). A class is named as the model names it now.
 
 ``--drop PATH``
-   Deletes the values of an attribute (``Volume.note``) or the rows of a class (``Loan``) the model does not have
-   any more. A column without a value is removed without asking. The objects of a removed subclass become objects
+   Deletes the values of an attribute or an association end (``Volume.note``) or the rows of a class (``Loan``) the
+   model does not have any more. A column without a value is removed without asking. The objects of a removed subclass become objects
    of its parent.
 
 ``--set PATH=VALUE``
@@ -65,8 +65,13 @@ What it refuses
 - a file another program is writing to.
 
 A table the model does not have, such as one of your own, is left as it is with a warning, unless ``--drop`` names
-it. A table that changes is copied into a new one, without the indexes you added to it: a warning names each. The
-database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
+it.
+
+An index you added to a table of the model does not stay: ``besser migrate`` drops it, also when the model did not
+change, as the table then differs from ``sql_alchemy.py``. A warning names each one, in a ``--dry-run`` too: create
+those you need again afterwards.
+
+The database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
 the old one first.
 
 Another database than SQLite

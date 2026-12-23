@@ -150,11 +150,12 @@ def _described(url: Any) -> str:
 class _Migration:
     """The migration of the database behind ``connection`` to ``model``."""
 
-    def __init__(self, connection: Connection, model: _Model, metadata: Any, answers: _Answers):
+    def __init__(self, connection: Connection, model: _Model, metadata: Any, answers: _Answers, dry_run: bool = False):
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
 
         self.connection, self.model, self.metadata, self.answers = connection, model, metadata, answers
+        self.done = "would be" if dry_run else "was"  # what the warnings say was dropped, or left
         self.context = MigrationContext.configure(connection, opts={"compare_type": True})
         self.op = Operations(self.context)
         self.changes: list[str] = []
@@ -278,7 +279,7 @@ class _Migration:
                 item[0][0], self.columns(item[0][0]).index(item[0][1]))):
             path = f"{self.model.label(table)}.{column.name}"
             filled = 0 if column.name == _CLASS_OF_ROW else self.count(table, column.name)
-            if self.answers.drop(path) or not filled:
+            if self._is_dropped(table, column) or not filled:
                 self.changes.append(f"dropped {path}" + (f" ({plural(filled, 'value')})" if filled else ""))
                 continue
             same = [name for (of, name), candidate in new.items() if of == table
@@ -301,6 +302,14 @@ class _Migration:
                 self._give_value(entry[2], self.model.tables[entry[2]].columns[_key(self.model, entry[2], entry[3])],
                                  is_new=False)
         return likely
+
+    def _is_dropped(self, table: str, column: Column) -> bool:
+        """Whether ``--drop`` names the column, or the association end it stores as ``<end>_id``."""
+        names = [column.name]
+        end = column.name.removesuffix("_id")
+        if column.foreign_keys and end.lower() not in {name.lower() for name in self.columns(table)}:
+            names.append(end)
+        return any([self.answers.drop(f"{self.model.label(table)}.{name}") for name in names])
 
     def _give_value(self, table: str, column: Column, is_new: bool) -> None:
         """Find what the rows without a value for ``column`` get, or ask for it."""
@@ -401,10 +410,12 @@ class _Migration:
                     yield column.name, old, new
 
     def rerun(self, base: Sequence[str]) -> str:
-        """The command line that answers the problems, with what was given already."""
+        """The command line that answers the problems, with what was given already and matched something."""
         given = [word for old, new in self.answers.renames.items() for word in ("--rename", f"{old}={new}")]
-        given += [word for path in self.answers.drops for word in ("--drop", path)]
-        given += [word for path, value in self.answers.values.items() for word in ("--set", f"{path}={value}")]
+        given += [word for path in self.answers.drops for word in ("--drop", path)
+                  if f"--drop {path}" not in self.answers.unused]
+        given += [word for path, value in self.answers.values.items() for word in ("--set", f"{path}={value}")
+                  if f"--set {path}" not in self.answers.unused]
         return _command_line([*base, *given, *(word for answer in self.asked for word in answer)])
 
     def raise_problems(self, base: Sequence[str]) -> None:
@@ -492,6 +503,7 @@ class _Migration:
         import sqlalchemy as sa
 
         violations = self._broken_references()
+        generated = self._generated_indexes()  # by their names of before a rename, which they keep
         self.rename()
         # A likely rename is made, too, so that one run finds every problem; with a problem nothing is kept.
         for old, new in self.ask_for_renamed_tables(self.differences()).items():
@@ -513,7 +525,7 @@ class _Migration:
             column = sa.column(name, self.model.tables[table].columns[_key(self.model, table, name)].type)
             self.connection.execute(sa.table(table, column).update().where(column.is_(None)).values({column: value}))
         self._describe(differences)
-        self._rebuild(self.tables_that_differ(differences))
+        self._rebuild(self.tables_that_differ(differences), generated)
         self.metadata.create_all(self.connection)
         self._verify(violations)
 
@@ -536,8 +548,9 @@ class _Migration:
         for table in sorted(self.tables_that_differ(differences) - said):
             self.changes.append(f"updated the constraints and indexes of {self.model.label(table)}")
 
-    def _rebuild(self, tables: Iterable[str]) -> None:
-        """Copy the rows of each table into one made as the generated code makes it.
+    def _rebuild(self, tables: Iterable[str], generated: set[str]) -> None:
+        """Copy the rows of each table into one made as the generated code makes it; the indexes in ``generated``
+        are not the user's.
 
         ``copy_from`` is that table, so Alembic's batch leaves nothing of the old one, neither its unnamed
         constraints nor a column that is gone; and the values are copied, not CAST, which turns 'abc' into 0.
@@ -551,8 +564,9 @@ class _Migration:
                 raise _Refused(f"the table {name} has a trigger, which 'besser migrate' would lose: drop it first, and "
                                "create it again after")
             for index in self._other_indexes(name):
-                self.warnings.append(f"the index {index} of {self.model.label(name)} is not in the model, and was "
-                                     "dropped: create it again if you need it")
+                if index not in generated:
+                    self.warnings.append(f"the index {index} of {self.model.label(name)} is not in the model, and "
+                                         f"{self.done} dropped: create it again if you need it")
             with self.op.batch_alter_table(name, recreate="always",
                                            copy_from=self.model.tables[name].to_metadata(sa.MetaData())):
                 pass
@@ -562,23 +576,34 @@ class _Migration:
             for index in self.model.tables[name].indexes:
                 index.create(self.connection)
 
-    def _other_indexes(self, table: str) -> list[str]:
-        """The indexes of ``table`` in the database that the model has nothing like. One of a column that is gone is
-        left out: the changes name the column."""
+    def _indexes(self, table: str) -> Iterator[tuple[str, tuple[str | None, ...], bool, bool]]:
+        """The indexes of ``table`` made by a statement: name, columns (None for an expression), unique, partial."""
         import sqlalchemy as sa
 
-        model = self.model.tables[table]
-        kept = {column.name for column in model.columns}
-        same = {(tuple(column.name for column in index.columns), bool(index.unique)) for index in model.indexes}
-        others = []
         for name, unique, partial in self.connection.execute(sa.text(
                 "SELECT name, \"unique\", partial FROM pragma_index_list(:table) WHERE origin = 'c' ORDER BY name"),
                 {"table": table}).all():
-            columns = tuple(self.connection.execute(  # None for an expression
-                sa.text("SELECT name FROM pragma_index_info(:name) ORDER BY seqno"), {"name": name}).scalars())
-            if (partial or (columns, bool(unique)) not in same) and (len(columns) > 1 or columns[0] in {None, *kept}):
-                others.append(name)
-        return others
+            columns = self.connection.execute(
+                sa.text("SELECT name FROM pragma_index_info(:name) ORDER BY seqno"), {"name": name}).scalars()
+            yield name, tuple(columns), bool(unique), bool(partial)
+
+    def _generated_indexes(self) -> set[str]:
+        """The indexes the generated code made: one of each column that refers to another table, by its own name."""
+        from sqlalchemy import inspect
+
+        inspector = inspect(self.connection)
+        return {name for table in inspector.get_table_names() for name, columns, unique, partial in self._indexes(table)
+                if not unique and not partial and len(columns) == 1 and name == f"ix_{table}_{columns[0]}"
+                and any(key["constrained_columns"] == [*columns] for key in inspector.get_foreign_keys(table))}
+
+    def _other_indexes(self, table: str) -> list[str]:
+        """The indexes of ``table`` in the database that the model has nothing like. One of a column that is gone is
+        left out: the changes name the column."""
+        model = self.model.tables[table]
+        kept = {column.name for column in model.columns}
+        same = {(tuple(column.name for column in index.columns), bool(index.unique)) for index in model.indexes}
+        return [name for name, columns, unique, partial in self._indexes(table)
+                if (partial or (columns, unique) not in same) and (len(columns) > 1 or columns[0] in {None, *kept})]
 
     def _drop_tables(self, removed: Sequence[Table]) -> None:
         for table in removed:
@@ -594,7 +619,7 @@ class _Migration:
             else:
                 refers = {key.column.table.name for key in table.foreign_keys} & set(self.model.tables) if rows else ()
                 self.warnings.append(
-                    f"{table.name} ({plural(rows, 'row')}) is not a table of the model, and was left as it is"
+                    f"{table.name} ({plural(rows, 'row')}) is not a table of the model, and {self.done} left as it is"
                     + (f"; the application cannot delete what it refers to ({_names(self.model, refers)})"
                        if refers else "") + f": --drop {label} deletes it")
 
@@ -817,7 +842,7 @@ def _migrate_file(file: Path, module: types.ModuleType, answers: _Answers, base:
                 while (backup := file.with_name(f"{file.stem}{BACKUP}{number}{file.suffix}")).exists():
                     number += 1
                 _copy_database(file, backup)
-            migration = _Migration(connection, _Model(module.Base), module.Base.metadata, answers)
+            migration = _Migration(connection, _Model(module.Base), module.Base.metadata, answers, bool(dry_run_of))
             migration.apply(base)
             connection.commit()
             changed = bool(migration.changes)
@@ -924,7 +949,8 @@ def _report(args: argparse.Namespace, data: dict[str, Any], migration: _Migratio
                                  *data["sql"]])
         result.text_is_result = True
     else:
-        head = (f"Dry run, nothing was changed. Migrating {database} would do:" if args.dry_run else
+        head = (f"Dry run, nothing was changed. Migrating {database} would make "
+                f"{plural(len(changes), 'change')}:" if args.dry_run else
                 f"Migrated {database} ({plural(len(changes), 'change')}); as it was before: {backup.as_posix()}")
         result.text = "\n".join([head, *(f"  {change}" for change in changes)])
         result.brief = "" if args.dry_run else head
@@ -955,8 +981,8 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
                              "(Book.title=name), a literal (Genre.SCIFI=SCIENCE_FICTION), an association "
                              "(book_authors=book_writers); repeat it")
     parser.add_argument("--drop", action="append", default=[], metavar="PATH",
-                        help="delete the values of an attribute (Book.note) or the rows of a class (Book) the model does "
-                             "not have any more; repeat it")
+                        help="delete the values of an attribute or association end (Book.note) or the rows of a class "
+                             "(Book) the model does not have any more; repeat it")
     parser.add_argument("--set", action="append", default=[], metavar="PATH=VALUE",
                         help="the value of a new or newly required attribute in the rows without one (Book.pages=0); "
                              "repeat it")

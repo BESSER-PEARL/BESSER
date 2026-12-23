@@ -3,6 +3,10 @@ import functools
 import json
 import logging
 import os
+from urllib.parse import quote
+
+from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
@@ -12,16 +16,22 @@ from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.backend.api_generator import generate_modular_api
-from besser.generators.backend.api_tests import generate_api_tests
+from besser.generators.backend.api_tests import (
+    _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
+)
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
 from besser.generators.python_names import require_usable_model, without_repetitions
+from besser.utilities.app_name import resolve_app_name
 
 logger = logging.getLogger(__name__)
 
 #: The API's routes and shapes, machine-readable and as a reference, next to ``main_api.py``.
 API_CONTRACT_FILE = "api_contract.json"
 API_DOC_FILE = "API.md"
+#: How to run the backend. Its last line is the marker: a README without it is the user's and is kept.
+README_FILE = "README.md"
+README_MARKER = "<!-- Written by BESSER with the backend. Delete this line to keep your own edits. -->"
 
 
 class BackendGenerator(GeneratorInterface):
@@ -120,7 +130,7 @@ class BackendGenerator(GeneratorInterface):
 
         Returns:
             None, but stores the generated code as files main_api.py, sql_alchemy.py and pydantic_classes.py,
-            and the API's routes as api_contract.json and API.md
+            the API's routes as api_contract.json and API.md, and how to run it as README.md
         """
         require_valid_identifiers(self.model)
         require_usable_model(self.model)
@@ -165,6 +175,8 @@ class BackendGenerator(GeneratorInterface):
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
         self._write_file(API_DOC_FILE, render_api_markdown(contract), output_dir=backend_folder_path)
 
+        self._write_readme(served_model, docker_port, backend_folder_path)
+
         sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
 
@@ -187,6 +199,50 @@ class BackendGenerator(GeneratorInterface):
                 self.build_and_push_docker_image(backend_folder_path)
             else:
                 generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods)
+
+    def _write_readme(self, served_model: DomainModel, port: "int | str", backend_folder_path: str) -> None:
+        """Write the README that tells how to run the backend and create a first record."""
+        path = os.path.join(backend_folder_path, README_FILE)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as file:
+                if README_MARKER not in file.read():
+                    logger.warning("%s was not written by BESSER and is kept as it is.", path)
+                    return
+        env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
+                          trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+        title = self.api_title or f"{resolve_app_name(None, self.model.name)[0]} API"
+        self._write_file(README_FILE, env.get_template("backend_readme.md.j2").render(
+            title=" ".join(title.split()),
+            model_name=self.model.name,
+            url=f"http://localhost:{port}",
+            record=self._first_record(served_model),
+            tests=self.tests,
+            marker=README_MARKER,
+        ), output_dir=backend_folder_path)
+
+    def _first_record(self, model: DomainModel) -> "dict | None":
+        """A record the API accepts in an empty database, by the rules its generated tests follow: the first class,
+        by name, that needs no other record. None when no class can be created that way."""
+        if "POST" not in self.http_methods:
+            return None
+        shape = _ApiShape(model, self.http_methods)
+        for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
+            checked_at_commit = any(owner.name in shape.commit_rules for owner in (cls, *cls.all_parents()))
+            if not shape.is_creatable(cls) or shape.required_ends(cls) or checked_at_commit:
+                continue
+            try:
+                values = _Planner(shape).values(cls, 1)
+            except _Unbuildable:
+                continue
+            route = f"/{cls.name.lower()}/"
+            body = json.dumps({name: _json_value(value) for name, value in values.items()})
+            return {
+                "route": route,
+                "path": quote(route),
+                "body": body.replace("'", "\\u0027"),  # it is quoted with ' in the shell
+                "can_be_read": "GET" in self.http_methods,
+            }
+        return None
 
     def build_and_push_docker_image(self, backend_folder_path):
         """

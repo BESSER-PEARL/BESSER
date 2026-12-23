@@ -189,7 +189,7 @@ def test_untouched_web_app_with_an_agent_gets_no_blocker(tmp_path):
     gui = GUIModel(name="Shelf", package="org.shelf", versionCode="1", versionName="1.0", description="Shelf",
                    modules={Module(name="Main", screens={home})})
     orch = _generated(tmp_path, model, "generate_web_app", gui_model=gui, agent_model=agent)
-    assert (tmp_path / "web_app/agents/Helper/Helper.py").is_file()
+    assert (tmp_path / "web_app/agents/helper/Helper.py").is_file()
     for mode, found in _findings(orch).items():
         assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
     assert orch._runtime_probe_verdict == _RUNTIME_OK

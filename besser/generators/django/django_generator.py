@@ -9,7 +9,8 @@ import shutil
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
-from besser.BUML.metamodel.structural import DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.generators.association_classes import class_links, linked_rows, with_association_class_links
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
@@ -101,7 +102,7 @@ class DjangoGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, project_name: str, app_name: str,
                  gui_model: GUIModel = None, containerization: bool = False,
                  module: Module = None, output_dir: str = None):
-        super().__init__(model, output_dir)
+        super().__init__(with_association_class_links(model, keep_direct=True), output_dir)
         self.project_name: str = project_name
         self.app_name: str = app_name
         self.containerization: bool = containerization
@@ -110,11 +111,14 @@ class DjangoGenerator(GeneratorInterface):
         self.one_to_one = {}
         self.fkeys = {}
         self.many_to_many = {}
+        # Many-to-many association held by an association class -> the class with its field
+        self.through = {}
         # Jinja environment configuration
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
-        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp)
+        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
+                                linked_rows=linked_rows)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
                                 signature_types=_signature_types)
@@ -252,6 +256,20 @@ class DjangoGenerator(GeneratorInterface):
             keys[cls.name] = (fields, name)
         return keys
 
+    @staticmethod
+    def get_link_keys(model: DomainModel, external_id_keys: dict) -> dict:
+        """Class name -> the ``(fields, UniqueConstraint name)`` that allow one link between two objects.
+
+        A foreign key of an object that has one link at most is unique by itself, which covers the pair.
+        """
+        keys, used_names = {}, {name for _, name in external_id_keys.values() if name}
+        for cls in sorted(model.get_classes(), key=lambda c: c.name):
+            links = class_links(cls)
+            fields = [[link.role.name] for link in links if link.is_unique] or [[link.role.name for link in links]]
+            keys[cls.name] = [(key, constraint_name(cls.name, "_".join(key), used_names, prefix="uq"))
+                              for key in fields if links]
+        return keys
+
     def generate_models(self):
 
         """
@@ -264,8 +282,14 @@ class DjangoGenerator(GeneratorInterface):
         Returns:
             None, but stores the generated code as a file named models.py.
         """
+        link_classes = {cls.association: cls for cls in self.model.get_classes() if isinstance(cls, AssociationClass)}
         for association in self.model.associations:
             ends = sorted(association.ends, key=lambda e: e.name)  # stable side choice
+            many_to_many = self.many_to_many
+            if association in link_classes:  # the foreign keys of the association class hold these links
+                if any(end.multiplicity.max == 1 for end in ends):
+                    continue
+                many_to_many = self.through
 
             # One-to-one
             if ends[0].multiplicity.max == 1 and ends[1].multiplicity.max == 1:
@@ -288,13 +312,13 @@ class DjangoGenerator(GeneratorInterface):
             # Many to many
             elif ends[0].multiplicity.max > 1 and ends[1].multiplicity.max > 1:
                 if ends[1].is_navigable and not ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[0].type.name
+                    many_to_many[association.name] = ends[0].type.name
                 elif not ends[1].is_navigable and ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[1].type.name
+                    many_to_many[association.name] = ends[1].type.name
                 elif ends[0].multiplicity.min >= 1:
-                    self.many_to_many[association.name] = ends[1].type.name
+                    many_to_many[association.name] = ends[1].type.name
                 else:
-                    self.many_to_many[association.name] = ends[0].type.name
+                    many_to_many[association.name] = ends[0].type.name
 
         for cls in self.model.classes_sorted_by_inheritance():
             for attribute in sort_by_timestamp(cls.attributes):
@@ -313,15 +337,17 @@ class DjangoGenerator(GeneratorInterface):
         for _, attribute in get_unique_invariants(self.model, list(self.model.get_classes())):
             unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
 
+        external_id_keys = self.get_external_id_keys(self.model, self.fkeys, self.one_to_one)
         generated_code = template.render(model=self.model,
+                                         through=self.through,
+                                         link_keys=self.get_link_keys(self.model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,
                                          one_to_one = self.one_to_one,
                                          many_to_many = self.many_to_many,
                                          fkeys = self.fkeys,
                                          constraints_map = constraints_map,
                                          unique_fields=unique_fields,
-                                         external_id_keys=self.get_external_id_keys(
-                                             self.model, self.fkeys, self.one_to_one))
+                                         external_id_keys=external_id_keys)
         self._write_rendered(file_path, generated_code)
 
     ## DjangoGeneratorURLsFile:

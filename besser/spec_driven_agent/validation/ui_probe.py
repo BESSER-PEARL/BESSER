@@ -639,18 +639,19 @@ def _form_findings(label: str, routes: _Routes, rel: str, forms: list[dict]) -> 
     for form in forms:
         route, path = form["route"], form["path"]
         file = _matching_file(route, routes, rel)
-        if (file or route, path) in told:  # one page serving two routes ("/x" and "/x/new")
+        key = (file or route, path, form.get("form_id"))
+        if key in told:  # one page serving two routes ("/x" and "/x/new")
             continue
         where = f"{label} route {route}" + (f" ({file})" if file else "")
         if form.get("missing") and not form.get("unfilled"):
             fields = _listed([f"'{name}'" for name in form["missing"]], 5)
-            told.add((file or route, path))
+            told.add(key)
             issues.append(
                 f"{WARNING_PREFIX} {where}: the create form may be unable to save: with the fields the check could fill "
                 f"in, POST {path} answered 422 because the request has no {fields}, which the backend requires. If the "
                 "page has no way to enter it, add one")
         elif form.get("shown_after_reload"):
-            told.add((file or route, path))
+            told.add(key)
             issues.append(
                 f"{WARNING_PREFIX} {where}: the create form saved a record (POST {path} answered {form['status']}) but "
                 "the page did not show it until it was loaded again; load the list again after a save")

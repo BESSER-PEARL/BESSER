@@ -236,7 +236,6 @@ async function tryForm(cdp, url, opener, index, marker, collections, deadline) {
 
 // ``screens``: [{route, url}]. Each result goes to ``record`` as it is known; true when some form was left out.
 export async function tryForms({ cdp, screens, collections, deadline, record }) {
-  const judged = new Set();
   let count = 0;
   let left = false;
   for (const { route, url } of screens) {
@@ -244,10 +243,7 @@ export async function tryForms({ cdp, screens, collections, deadline, record }) 
     const attempt = async (opener, index) => {
       count += 1;
       const { forms, result } = await tryForm(cdp, url, opener, index, `formcheck${count}`, collections, deadline);
-      if (result && !judged.has(`${route} ${result.path}`)) {
-        judged.add(`${route} ${result.path}`);
-        record({ route, ...result });
-      }
+      if (result) record({ route, form_id: `${opener ?? "visible"}:${index}`, ...result });
       return forms;
     };
     try {

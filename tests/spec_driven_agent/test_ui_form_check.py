@@ -69,11 +69,14 @@ _ROUTES = ("/", "/stale", "/incomplete", "/in-two-steps", "/behind-a-button", "/
 @pytest.fixture(scope="module")
 def library(tmp_path_factory):
     """The report on a generated backend (a Book needs a title and pages) and one form per screen."""
+    return _library(tmp_path_factory.mktemp("forms") / "workspace", _PAGE, _ROUTES)
+
+
+def _library(root, page, routes):
     from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.backend import BackendGenerator
 
     pytest.importorskip("fastapi")
-    root = tmp_path_factory.mktemp("forms") / "workspace"
     model = DomainModel(name="Library", types={
         Class(name="Book", attributes={Property(name="title", type=StringType),
                                        Property(name="pages", type=IntegerType)})})
@@ -82,9 +85,9 @@ def library(tmp_path_factory):
     (root / "frontend" / "src").mkdir()
     (root / "frontend" / "dist" / "index.html").write_text(
         '<!doctype html><div id="root"></div><script type="module" src="/assets/app.js"></script>')
-    (root / "frontend" / "dist" / "assets" / "app.js").write_text(_PAGE)
+    (root / "frontend" / "dist" / "assets" / "app.js").write_text(page)
     (root / "frontend" / "src" / "App.jsx").write_text(
-        "<Routes>" + "".join(f'<Route path="{route}" element={{<p />}} />' for route in _ROUTES) + "</Routes>\n")
+        "<Routes>" + "".join(f'<Route path="{route}" element={{<p />}} />' for route in routes) + "</Routes>\n")
     with pytest.MonkeyPatch.context() as patch:
         return _run(root, patch)
 
@@ -149,3 +152,13 @@ def test_one_page_behind_two_routes_is_told_once():
     forms = [{"route": route, "path": "/book/", "status": 200, "missing": [], "shown_after_reload": True}
              for route in ("/books", "/books/new")]
     assert len(ui_probe._form_findings("[web]", routes, "web", forms)) == 1
+
+
+@needs_browser
+def test_a_failed_second_form_to_the_same_collection_warns(tmp_path):
+    page = _PAGE + '\nif (route === "/two") { form(["title", "pages"], load); form(["title"], load); }'
+    report = _library(tmp_path / "workspace", page, ["/two"])
+    assert [form["status"] for form in report["forms"] if form["route"] == "/two"] == [200, 422]
+    (issue,) = _about(report, "/two")
+    assert "request has no 'pages'" in issue
+    assert _classify_issue(issue).severity == "warning"

@@ -10,6 +10,7 @@ threads.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import ipaddress
 import logging
@@ -315,7 +316,9 @@ class SpecDrivenRuntime:
     async def run_blocking(self, func, /, *args, **kwargs):
         """``asyncio.to_thread`` on this runtime's own pool."""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self.executor, functools.partial(func, *args, **kwargs))
+        # The context too, as to_thread does: it holds the request's guard on the server's AI key.
+        call = functools.partial(contextvars.copy_context().run, func, *args, **kwargs)
+        return await loop.run_in_executor(self.executor, call)
 
     def spawn(self, coroutine) -> asyncio.Task:
         """Run ``coroutine`` on its own; it handles its own errors."""

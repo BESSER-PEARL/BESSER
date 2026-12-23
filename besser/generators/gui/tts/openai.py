@@ -1,3 +1,5 @@
+from besser.llm.environment_key import check_environment_key
+
 from .base import SpeechAudio, Text2Speech
 
 
@@ -16,6 +18,7 @@ class OpenAIText2Speech(Text2Speech):
         return {"provider": "openai", "model": self.model, "voice": self.voice, "speed": self.speed}
 
     def text2speech(self, text, language=None):
+        check_environment_key(self.api_key, chars=len(text))
         from openai import OpenAI
         options = dict(model=self.model, voice=self.voice, input=text, speed=self.speed, response_format="wav")
         if self.model == "gpt-4o-mini-tts":

@@ -86,6 +86,10 @@ What is merged ships to https://editor.besser-pearl.org as is, so every change i
   `docker-compose.prod.yml` enables it only on the isolated, bubblewrapped `besser-wme-smartgen` worker) and
   `BESSER_LLM_ALLOW_CUSTOM_BASE_URL` (a user-supplied URL is SSRF; only the local `docker-compose.yml` sets it,
   which the Local/Ollama provider needs). Changing either default is a maintainer decision.
+- The server's `OPENAI_API_KEY` serves a request only with a GitHub session, an allowed model, a bounded input and
+  a per-account rate limit (`services/server_ai_key.py`); `BESSER_SERVER_AI_ALLOW_ANONYMOUS` drops only the session.
+  New code that calls OpenAI with the environment's key calls `besser.llm.environment_key.check_environment_key`
+  first, or anyone could spend the server's key.
 - Configuration is `BESSER_LLM_*` env vars declared once: backend caps and flags on `BackendSettings`
   (`backend/settings.py`), engine knobs on `AgentSettings` (`spec_driven_agent/settings.py`); documented in
   `docs/source/spec_driven_agent/configuration.rst`.

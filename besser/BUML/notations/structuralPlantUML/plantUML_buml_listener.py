@@ -11,9 +11,12 @@ class BUMLGenerationListener(PlantUMLListener):
     """
 
     VISIBILITY = {"+": "public", "-": "private", "#": "protected", "~": "package"}
+    TYPE_ALIASES = {"string": "str", "integer": "int", "boolean": "bool"}
 
     def __init__(self):
         self.__buml_model = None
+        #: What was not imported, as ``(line, text)``.
+        self.unread: list[tuple[int, str]] = []
 
     def get_buml_model(self):
         """DomainModel: Retrieves the B-UML model instance."""
@@ -27,23 +30,64 @@ class BUMLGenerationListener(PlantUMLListener):
             abstract = True if cl.abstract() else False
             new_class: Class = Class(name=cl.ID().getText(), is_abstract=abstract)
             self.__buml_model.add_type(new_class)
-            # check extends
-            if cl.extends():
-                general_cl_name = cl.extends().ID().getText()
-                general_class = self.__buml_model.get_class_by_name(class_name=general_cl_name)
-                if general_class is None:
-                    general_class = Class(name=general_cl_name)
-                self.__buml_model.add_type(general_class)
-                # create generalization
-                new_generalization: Generalization = Generalization(general=general_class,
-                                                                    specific=new_class)
-                self.__buml_model.add_generalization(new_generalization)
 
         enums = self.find_descendant_nodes_by_type(node=ctx,
                                                 target_type=PlantUMLParser.EnumerationContext)
         for enum in enums:
             new_enum: Enumeration = Enumeration(name=enum.ID().getText())
             self.__buml_model.add_type(new_enum)
+
+        # Generalizations need every class, and the names of association ends need every generalization.
+        for cl in classes:
+            if cl.extends():
+                self.__add_generalization(general=cl.extends().ID().getText(), specific=cl.ID().getText())
+        for inheritance in self.find_descendant_nodes_by_type(node=ctx,
+                                                target_type=PlantUMLParser.InheritanceContext):
+            left, right = (class_id.getText() for class_id in inheritance.ID())
+            general, specific = (left, right) if inheritance.inh_left else (right, left)
+            self.__add_generalization(general=general, specific=specific)
+
+    def __get_or_add_class(self, name: str) -> Class:
+        """The class called ``name``; like PlantUML, a class that is only mentioned is declared."""
+        cls = self.__buml_model.get_class_by_name(class_name=name)
+        if cls is None:
+            cls = Class(name=name)
+            self.__buml_model.add_type(cls)
+        return cls
+
+    def __add_generalization(self, general: str, specific: str):
+        self.__buml_model.add_generalization(Generalization(
+            general=self.__get_or_add_class(general), specific=self.__get_or_add_class(specific)))
+
+    def __get_type(self, ctx: PlantUMLParser.DTypeContext):
+        """The B-UML type a ``dType`` names, ``None`` when the model has none of that name."""
+        name = ctx.getText()
+        return self.__buml_model.get_type_by_name(self.TYPE_ALIASES.get(name, name))
+
+    @staticmethod
+    def __get_value(ctx: PlantUMLParser.ValueContext):
+        """The default value written in ``ctx``: a number, or a text without its quotes."""
+        if ctx.D_QUOTE(0):
+            text = ctx.start.getInputStream().getText(ctx.start.start, ctx.stop.stop)
+            return text[1:-1]
+        if ctx.INT():
+            return int(ctx.getText())
+        if ctx.FLOAT():
+            return float(ctx.getText())
+        return ctx.getText()
+
+    def __report_unread(self, ctx):
+        text = ctx.start.getInputStream().getText(ctx.start.start, ctx.stop.stop)
+        self.unread.append((ctx.start.line, text.strip()))
+
+    def enterUnreadText(self, ctx: PlantUMLParser.UnreadTextContext):
+        self.__report_unread(ctx)
+
+    def enterUnreadHeader(self, ctx: PlantUMLParser.UnreadHeaderContext):
+        self.__report_unread(ctx)
+
+    def enterUnreadLine(self, ctx: PlantUMLParser.UnreadLineContext):
+        self.__report_unread(ctx)
 
     def find_descendant_nodes_by_type(self, node, target_type):
         """
@@ -70,31 +114,25 @@ class BUMLGenerationListener(PlantUMLListener):
         return matching_nodes
 
     def enterAttribute(self, ctx: PlantUMLParser.AttributeContext):
-        cl_name = ctx.parentCtx.ID().getText()
-        attr_name = ctx.ID().getText()
+        cl_name = ctx.parentCtx.parentCtx.ID().getText()
+        attr_name = ctx.memberName().getText()
 
         visibility = self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() \
             else "public"
 
-        if ctx.dType().primitiveData():
-            primitive_type = {"string": "str", "integer": "int", "boolean": "bool"}.get(
-                ctx.dType().primitiveData().getText(),
-                ctx.dType().primitiveData().getText(),
-            )
-            attr_type = self.__buml_model.get_type_by_name(primitive_type)
-        else:
-            attr_type = self.__buml_model.get_type_by_name(ctx.dType().ID().getText())
+        attr_type = self.__get_type(ctx.dType())
         if attr_type is None:
             raise ValueError("Use a valid type for the \"" + attr_name +  "\" attribute")
 
-        new_attr: Property = Property(name=attr_name, type=attr_type, visibility=visibility)
+        new_attr: Property = Property(name=attr_name, type=attr_type, visibility=visibility,
+                                      default_value=self.__get_value(ctx.value()) if ctx.value() else None)
         cl = self.__buml_model.get_class_by_name(class_name=cl_name)
         cl.add_attribute(attribute=new_attr)
 
 
     def enterMethod(self, ctx: PlantUMLParser.MethodContext):
-        cl_name = ctx.parentCtx.ID().getText()
-        method_name = ctx.ID().getText()
+        cl_name = ctx.parentCtx.parentCtx.ID().getText()
+        method_name = ctx.memberName().getText()
 
         visibility = self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() \
             else "public"
@@ -104,14 +142,9 @@ class BUMLGenerationListener(PlantUMLListener):
 
         method_type = None
         if ctx.dType():
-            if ctx.dType().primitiveData():
-                primitive_type = "str" if ctx.dType().primitiveData().getText() == "string" \
-                    else ctx.dType().primitiveData().getText()
-                method_type = self.__buml_model.get_type_by_name(primitive_type)
-            else:
-                method_type = self.__buml_model.get_type_by_name(ctx.dType().ID().getText())
-                if method_type is None:
-                    raise ValueError("Use a valid type for the \"" + method_name +  "\" method")
+            method_type = self.__get_type(ctx.dType())
+            if method_type is None:
+                raise ValueError("Use a valid type for the \"" + method_name +  "\" method")
 
         new_method: Method = Method(name=method_name,
                                     visibility=visibility,
@@ -122,31 +155,15 @@ class BUMLGenerationListener(PlantUMLListener):
         cl.add_method(method=new_method)
 
     def enterParameter(self, ctx: PlantUMLParser.ParameterContext):
-        cl_name = ctx.parentCtx.parentCtx.ID().getText()
-        method_name = ctx.parentCtx.ID().getText()
-        param_name = ctx.ID().getText()
+        cl_name = ctx.parentCtx.parentCtx.parentCtx.ID().getText()
+        method_name = ctx.parentCtx.memberName().getText()
+        param_name = ctx.memberName().getText()
 
-        if ctx.dType().primitiveData():
-            primitive_type = {"string": "str", "integer": "int", "boolean": "bool"}.get(
-                ctx.dType().primitiveData().getText(),
-                ctx.dType().primitiveData().getText(),
-            )
-            param_type = self.__buml_model.get_type_by_name(primitive_type)
-        else:
-            param_type = self.__buml_model.get_type_by_name(ctx.dType().ID().getText())
+        param_type = self.__get_type(ctx.dType())
         if param_type is None:
             raise ValueError("Use a valid type for the \"" + param_name +  "\" parameter")
 
-        default_value = None
-        if ctx.value():
-            if ctx.value().ID():
-                default_value = ctx.value().ID().getText()
-            elif ctx.value().INT():
-                default_value = int(ctx.value().INT().getText())
-            elif ctx.value().FLOAT():
-                default_value = float(ctx.value().FLOAT().getText())
-            if ctx.value().D_QUOTE(0) and ctx.value().D_QUOTE(1):
-                default_value = str(default_value)
+        default_value = self.__get_value(ctx.value()) if ctx.value() else None
 
         new_param: Parameter = Parameter(name=param_name,
                                         type= param_type,
@@ -156,33 +173,39 @@ class BUMLGenerationListener(PlantUMLListener):
             if method.name == method_name:
                 method.add_parameter(new_param)
 
-    def enterInheritance(self, ctx: PlantUMLParser.InheritanceContext):
-        if ctx.inh_left:
-            general = self.__buml_model.get_class_by_name(ctx.ID(0).getText())
-            specific = self.__buml_model.get_class_by_name(ctx.ID(1).getText())
-        else:
-            general = self.__buml_model.get_class_by_name(ctx.ID(1).getText())
-            specific = self.__buml_model.get_class_by_name(ctx.ID(0).getText())
-        new_generalization: Generalization = Generalization(general=general, specific=specific)
-        self.__buml_model.add_generalization(new_generalization)
+    def __free_end_name(self, name: str, owner: Class, association_name: str) -> str:
+        """``name``, extended with the association's when ``owner`` already reaches an end called ``name``."""
+        taken = {end.name for cls in [owner, *owner.all_specializations()] for end in cls.all_association_ends()}
+        return self.__free_name(name, taken, f"{name}_{association_name}")
+
+    @staticmethod
+    def __free_name(name: str, taken: set[str], alternative: str) -> str:
+        """``name`` if it is free, else ``alternative``, numbered when that is taken too."""
+        candidate, counter = name, 1
+        while candidate in taken:
+            candidate = alternative if counter == 1 else f"{alternative}_{counter}"
+            counter += 1
+        return candidate
 
     def enterAssociation(self, ctx: PlantUMLParser.AssociationContext):
-        cl_left = self.__buml_model.get_class_by_name(ctx.ID(0).getText())
-        cl_right = self.__buml_model.get_class_by_name(ctx.ID(1).getText())
+        cl_left = self.__get_or_add_class(ctx.ID(0).getText())
+        cl_right = self.__get_or_add_class(ctx.ID(1).getText())
         navigation = [True, True]
         mult_left: Multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=1)
         mult_right: Multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=1)
         composition = [False, False]
 
-        if ctx.ID(2) is None:
-            assoc_name = cl_left.name + "_" + cl_right.name
+        if ctx.label() is None:
+            default_name = cl_left.name + "_" + cl_right.name
+            assoc_name = self.__free_name(
+                default_name, {a.name for a in self.__buml_model.associations}, default_name)
             warnings.warn(
                 f"No name was provided for the association between '{cl_left.name}' and "
                 f"'{cl_right.name}'. A default name '{assoc_name}' will be auto-assigned.",
                 UserWarning
             )
         else:
-            assoc_name = ctx.ID(2).getText()
+            assoc_name = "_".join(word.getText() for word in ctx.label().memberName())
             for type_ in self.__buml_model.types:
                 if type_.name.lower() == assoc_name.lower():
                     warnings.warn(
@@ -213,6 +236,8 @@ class BUMLGenerationListener(PlantUMLListener):
             # Avoid duplicate end names in self-associations
             left_name = f"{left_name}_source"
             right_name = f"{right_name}_target"
+        left_name = self.__free_end_name(left_name, cl_right, assoc_name)
+        right_name = self.__free_end_name(right_name, cl_left, assoc_name)
 
         end_left: Property = Property(name=left_name,
                                     type=cl_left,
@@ -257,7 +282,11 @@ class BUMLGenerationListener(PlantUMLListener):
                                                   max_multiplicity=max_cardinality)
         return multiplicity
 
+    def enterCardinalityVal(self, ctx: PlantUMLParser.CardinalityValContext):
+        if ctx.ID() and ctx.getText().lower() not in ("n", "m"):
+            self.__report_unread(ctx)
+
     def enterEnumLiteral(self, ctx: PlantUMLParser.EnumLiteralContext):
-        new_literal: EnumerationLiteral = EnumerationLiteral(name=ctx.ID().getText())
-        enum = self.__buml_model.get_type_by_name(ctx.parentCtx.ID().getText())
+        new_literal: EnumerationLiteral = EnumerationLiteral(name=ctx.memberName().getText())
+        enum = self.__buml_model.get_type_by_name(ctx.parentCtx.parentCtx.ID().getText())
         enum.add_literal(literal=new_literal)

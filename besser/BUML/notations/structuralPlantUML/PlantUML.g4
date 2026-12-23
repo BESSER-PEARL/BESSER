@@ -1,18 +1,19 @@
 grammar PlantUML;
 
 // Parser rules
-domainModel         : Start NL
+domainModel         : NL? Start ~NL* NL
                       element*
                       End
                       ;
 
-element             : (skinParam | class | relationship | enumeration) NL+ ;
+element             : (skinParam | class | relationship | enumeration | unreadLine) NL+ ;
 
-skinParam           : 'skinparam' 'groupInheritance' INT NL ;
+skinParam           : 'skinparam' 'groupInheritance' INT ;
 
-class               : (abstract | 'class') ID extends? '{' NL*
-                      (attribute | method)*
-                      '}' ;
+class               : (abstract | 'class') ID extends? unreadHeader?
+                      ('{' NL* (classMember (NL+ classMember)* NL*)? '}')? ;
+
+classMember         : attribute | method | unreadText ;
 
 abstract            : 'abstract' 'class'? ;
 
@@ -20,8 +21,10 @@ relationship        : association | inheritance ;
 
 association         : ID c_left=cardinality?
                       (bidirectional | unidirectional | aggregation | composition)
-                      c_right=cardinality? ID (':' ID ('<' | '>')?)?
+                      c_right=cardinality? ID (':' label? unreadText?)?
                       ;
+
+label               : ('<' | '>')? (memberName+ | D_QUOTE memberName+ D_QUOTE) ('<' | '>')? ;
 
 bidirectional       : ('--' | '-') ;
 
@@ -31,31 +34,45 @@ aggregation         : (aggr_l='o'? | '<'?) ('--' | '-') ('>'? | aggr_r='o'?) ;
 
 composition         : (comp_l='*'? | '<'?) ('--' | '-') ('>'? | comp_r='*'?) ;
 
-inheritance         : ID (inh_left='<|--' | '--|>') ID ;
+inheritance         : ID (inh_left='<|--' | '--|>') ID unreadText? ;
 
 extends             : 'extends' ID ;
 
 cardinality         : D_QUOTE min=cardinalityVal ('..' max=cardinalityVal)? D_QUOTE ;
 
-cardinalityVal      : INT | ASTK ;
+cardinalityVal      : INT | ASTK | ID ;
 
-attribute           : visibility? ID ':' dType NL ;
+attribute           : (visibility? '{static}'? | '{static}' visibility) memberName ':' dType ('=' value)? unreadText? ;
 
-method              : visibility? modifier? name=ID '('
-                      (parameter (',' parameter)?)?
-                      ')' (':' dType)? NL ;
+method              : (visibility? modifier? | modifier visibility) memberName '('
+                      (parameter (',' parameter)*)?
+                      ')' (':' dType)? unreadText? ;
 
-parameter           : name=ID ':' dType ('=' value)? ;
+parameter           : memberName ':' dType ('=' value)? ;
 
-value               : D_QUOTE? (ID | INT | FLOAT) D_QUOTE? ;
+value               : D_QUOTE ~(D_QUOTE | NL)* D_QUOTE
+                    | '-'? (INT | FLOAT)
+                    | memberName ('.' memberName)? ;
+
+// The keywords of this grammar are ordinary names inside a class, an enumeration or a label.
+memberName          : ID | primitiveData | 'o' | 'class' | 'abstract' | 'extends' | 'enum'
+                    | 'skinparam' | 'groupInheritance' ;
+
+// What the grammar does not know. The listener reports it; it never spans more than one line.
+unreadText          : (~('{' | '}' | NL | End) | '{' ~('{' | '}' | NL | End)* '}')+ ;
+
+unreadHeader        : ~('{' | NL | End)+ ;
+
+unreadLine          : ~(NL | End)+ ;
 
 dType               : primitiveData | ID ;
 
-enumeration         : 'enum' ID '{' NL
-                      enumLiteral*
-                      '}' ;
+enumeration         : 'enum' ID unreadHeader?
+                      '{' NL* (enumMember (NL+ enumMember)* NL*)? '}' ;
 
-enumLiteral         : ID NL ;
+enumMember          : enumLiteral | unreadText ;
+
+enumLiteral         : memberName unreadText? ;
 
 visibility          : '#' | '-' | '~' | '+' ;
 
@@ -68,10 +85,13 @@ Start               : '@startuml' ;
 End                 : '@enduml' ;
 
 // Lexer rules
-ID              : [a-zA-Z_][a-zA-Z0-9_]* ;
+ID              : [\p{L}_][\p{L}\p{Nd}_]* ;
 INT             : [0-9]+ ;
 FLOAT           : [0-9]+ '.' [0-9]+ ;
 ASTK            : '*' ;
 WS              : (' ' | '\t')+ -> skip ;
-NL              :  ('\r'? '\n')+ ;
+// Blank lines, indented or not, and the lines that hold only a comment.
+NL              : ('\r'? '\n' [ \t]* ('\'' ~[\r\n]*)?)+ ;
 D_QUOTE         : '"' ;
+// Any other character is a token too, so that the parser sees and reports it.
+OTHER           : . ;

@@ -58,6 +58,24 @@ You should get output like this:
     Although the PlantUML notation allows the definition of unnamed associations, for the BESSER platform it is necessary that all 
     associations have a unique name.
 
+What is imported
+----------------
+
+* Classes (``class``, ``abstract class``) and enumerations, in any order, with or without a body.
+* Attributes, ``visibility name : type = default``. The type is a B-UML primitive (``string``, ``integer`` and
+  ``boolean`` are accepted too), an enumeration or a class. A ``{static}`` attribute is imported as an ordinary one,
+  because B-UML attributes have no static flag.
+* Methods with any number of parameters, and ``{abstract}``.
+* Generalizations (``extends``, ``<|--``, ``--|>``), associations and compositions, with their multiplicities.
+  An aggregation becomes a plain association. A class that is only mentioned in a relationship is added to the model.
+
+An association end takes the name of its class. When a class already has an end of that name, for example with two
+associations between the same classes, the new end also gets the name of the association
+(``Airport`` and ``Airport_arrivesAt``).
+
+Everything else, such as stereotypes, notes, packages and interfaces, is skipped, and a ``UserWarning`` lists each
+skipped text with its line number. The classes inside a package are still imported.
+
 B-UML model source code
 -----------------------
 

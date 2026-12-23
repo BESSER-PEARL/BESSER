@@ -1,10 +1,11 @@
-"""Every gate of the quantum editor, from its circuit file to B-UML and back.
+"""Every gate of the quantum editor, from its circuit file to B-UML and back, and to B-UML code.
 
 ``fixtures/quantum_editor_circuits.json`` is written by the editor's own serializer (its
 ``circuitFormat.test.ts`` keeps it current): per gate type, a circuit with the gate under a control at its palette
 height, and once more, a wire taller if the editor can resize it; and the editor's example circuits.
 """
 
+import inspect
 import json
 from pathlib import Path
 
@@ -12,8 +13,9 @@ import pytest
 
 import besser.BUML.metamodel.quantum.quantum as quantum
 from besser.BUML.metamodel.quantum.quantum import (
-    CustomGate, FunctionGate, GateDefinition, HadamardGate, Measurement, PauliXGate, QFTGate, QuantumCircuit, ScalarGate, SwapGate,
+    ControlState, CustomGate, CXGate, FunctionGate, GateDefinition, HadamardGate, Measurement, PauliXGate, QFTGate, QuantumCircuit, ScalarGate, SwapGate,
 )
+from besser.utilities.buml_code_builder.quantum_model_builder import quantum_model_to_code
 from besser.utilities.web_modeling_editor.backend.services.converters import process_quantum_diagram
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json import (
     quantum_buml_to_json, quantum_circuit_to_editor_json,
@@ -166,3 +168,66 @@ def test_the_api_answers_400_for_a_cell_that_is_no_gate(client):
     })
     assert response.status_code == 400, response.text
     assert "Column 1, wire 1" in response.text
+
+
+# --- B-UML code ---
+
+
+def _from_code(circuit, path):
+    quantum_model_to_code(circuit, str(path))
+    namespace = {}
+    exec(path.read_text(encoding="utf-8"), namespace)  # the builder's own output
+    return namespace["qc"]
+
+
+@pytest.mark.parametrize("name", ALL_CIRCUITS)
+def test_exported_code_builds_the_same_circuit(name, tmp_path):
+    """The exported file named the argument of ArithmeticGate wrongly and could not be run."""
+    circuit = _circuit(ALL_CIRCUITS[name])
+    assert [_describe(op) for op in _from_code(circuit, tmp_path / "qc.py").operations] == [
+        _describe(op) for op in circuit.operations]
+
+
+def _example_operations():
+    """One operation of every class of the metamodel, with an anti-control where the class takes controls."""
+    values = {
+        "target_qubit": 1, "target_qubits": [1, 2], "control_qubit": 0, "qubit1": 1, "qubit2": 2, "theta": 0.5,
+        "angle": 0.5, "parameter": 0.5, "parameter_expr": "t", "operation": "Add", "operation_type": "Add",
+        "modulo": 5, "type_name": "T1", "order_type": "Reverse", "scalar_type": "-i", "display_type": "Bloch",
+        "input_type": "InputA", "name": "f(x)", "value": 1, "control_qubits": [0],
+        "control_states": [ControlState.ANTI_CONTROL], "input_qubits": [3, 4], "inverse": True, "basis": "X",
+    }
+    for cls in vars(quantum).values():
+        if inspect.isclass(cls) and issubclass(cls, quantum.QuantumOperation) and cls not in (
+                quantum.QuantumOperation, quantum.Gate, quantum.SingleBitGate, quantum.MultiBitGate):
+            parameters = inspect.signature(cls).parameters
+            yield cls(**{name: values[name] for name in parameters if name in values})
+
+
+@pytest.mark.parametrize("operation", _example_operations(), ids=lambda op: type(op).__name__)
+def test_every_operation_has_code(operation, tmp_path):
+    """About twenty classes, CNOT and IdentityGate among them, were written as a comment and lost."""
+    circuit = QuantumCircuit("Circuit", qubits=5)
+    circuit.add_operation(operation)
+    assert [_describe(op) for op in _from_code(circuit, tmp_path / "qc.py").operations] == [_describe(operation)]
+
+
+def test_an_operation_without_code_is_an_error(tmp_path):
+    """A class the builder does not know was left out of the exported file without a word."""
+    class NewGate(quantum.Gate):
+        """A gate added to the metamodel later."""
+
+    circuit = QuantumCircuit("Circuit", qubits=1)
+    circuit.add_operation(NewGate("New", [0]))
+    with pytest.raises(ValueError, match="NewGate"):
+        quantum_model_to_code(circuit, str(tmp_path / "qc.py"))
+
+
+def test_an_anti_controlled_cnot_keeps_its_one_control(tmp_path):
+    """The control of a CX gate is in its constructor and in its list of controls."""
+    circuit = QuantumCircuit("Circuit", qubits=3)
+    gate = CXGate(0, 1)
+    gate.control_states = [ControlState.ANTI_CONTROL]
+    circuit.add_operation(gate)
+    [back] = _from_code(circuit, tmp_path / "qc.py").operations
+    assert (back.control_qubits, back.control_states) == ([0], [ControlState.ANTI_CONTROL])

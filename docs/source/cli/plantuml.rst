@@ -75,7 +75,7 @@ What an import reads
 Besides the spelling above, what people usually write: classes without a body, ``interface`` and
 ``entity``, ``extends`` and ``implements``, quoted names and ``as``, ``String name`` as well as
 ``name : String``, ``List<Book>``, arrows with a direction or a colour, ``Book : title : str``, and
-classes that appear only in a relationship.
+classes that appear only in a relationship. ``"many"`` at an end is ``0..*``, as ``"*"`` is.
 
 What B-UML cannot hold is left out or read as something close, and a warning says which with its line:
 
@@ -87,6 +87,9 @@ What B-UML cannot hold is left out or read as something close, and a warning say
    warning: aggregations were read as plain associations: Order and Customer (line 4)
    warning: declared nowhere, added as classes with no attribute: Customer (line 4)
    Converted shop.puml (1 model) to shop.py
+
+Packages are left out and their classes kept: two classes of one name in two packages are read as one class,
+with a warning. The file is UTF-8 text.
 
 Comments, colours and the direction of an arrow are left out without a warning. An end without a
 multiplicity is read as 1, and an end without a role is named after its class.

@@ -1,5 +1,7 @@
 """What the PlantUML reader takes of a class diagram, and that nothing of one is dropped unsaid."""
 
+import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -202,6 +204,7 @@ def test_the_arrow_of_an_association(read, arrow, composite, navigable):
 @pytest.mark.parametrize("label, role, bounds", [
     ("1..n books", "books", (1, 9999)), ("books 1..n", "books", (1, 9999)), ("-books", "books", (1, 1)),
     ("+books\\n2", "books", (2, 2)), ("*", "B", (0, 9999)),
+    ("many", "B", (0, 9999)), ("1..many books", "books", (1, 9999)), ("1 many", "many", (1, 1)),
 ])
 def test_the_label_of_an_end(read, label, role, bounds):
     model, _ = read(f'class A\nclass B\nA -- "{label}" B : link')
@@ -225,6 +228,56 @@ def test_a_label_that_is_not_a_name(read):
     assert [association.name for association in model.associations] == ["is_part_of"]
     assert messages == ["labels that are not a name were changed: 'Order line' to Order_line (line 2), "
                         "'is part of' to is_part_of (line 4)"]
+
+
+def test_a_class_is_the_same_one_before_and_after_its_alias_is_declared(read):
+    model, _ = read("""\
+        L -- Order : in
+        Special --|> L
+        L : price : float
+        class "Order line" as L {
+          next : L
+        }
+        """)
+    line = model.get_class_by_name("Order_line")
+
+    assert {cls.name for cls in model.get_classes()} == {"Order_line", "Order", "Special"}
+    assert {(attribute.name, attribute.type.name) for attribute in line.attributes} == {
+        ("price", "float"), ("next", "Order_line")}
+    assert {end.type.name for end in _ends(model, "in").values()} == {"Order_line", "Order"}
+    assert [(g.general.name, g.specific.name) for g in model.generalizations] == [("Order_line", "Special")]
+
+
+def test_a_dotted_line_with_a_diamond_is_no_dependency(read):
+    model, messages = read("class A\nclass B\nA *.. B : holds")
+
+    assert _ends(model, "holds")["A"].is_composite
+    assert messages == []
+
+
+def test_what_a_declaration_or_an_inheritance_says_beside_is_reported(read):
+    _, messages = read("""\
+        -class A
+        package p {
+          class B
+        }
+        package q {
+          class B
+        }
+        A "1" <|-- B : kind
+        """)
+
+    assert "the visibility of classes was left out: - of A (line 2)" in messages
+    assert "declared in several packages, read as one class: B (line 7)" in messages
+    assert 'the text at an inheritance was left out: "1" kind (line 9)' in messages
+
+
+def test_a_long_run_of_blanks_takes_no_time():
+    """In a process of its own: without the fix it takes minutes."""
+    script = """if True:
+        from besser.BUML.notations.structuralPlantUML.normalizer import normalize
+        normalize("@startuml\\nA " + " " * 5000 + "-- " + " " * 5000 + "!\\n@enduml\\n")"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
 
 
 def test_an_association_class(read):
@@ -287,6 +340,9 @@ def test_a_file_that_is_included_is_not_read_and_said_so(read):
     ("!define X class\nclass A", "line 2: PlantUML's preprocessor is not supported"),
     ("class A\nenum A {\n}", "line 3: 'A' is declared as a class and as an enumeration"),
     ('class "A b"\nclass "A+b"', 'line 3: the classes "A b" and "A+b" would both be named A_b'),
+    ("class A\nenum int {\n  X\n}", "line 3: 'int' is the name of a primitive type"),
+    ("class A\nclass str", "line 3: 'str' is the name of a primitive type"),
+    ("enum E {\n}\nclass A\nA -- A : x\n(A, A) .. E", "line 6: 'E' is an enumeration"),
     ("class A\nclass B\n(A, B) .. C", "line 4: the association class 'C' needs one association between 'A' and 'B'"),
 ])
 def test_what_is_not_read_is_an_error_with_its_line(read, body, message):
@@ -305,6 +361,14 @@ def test_a_file_without_a_whole_diagram(tmp_path, text, message):
     path.write_text(text, encoding="utf-8")
 
     with pytest.raises(PlantUMLError, match=message):
+        read_plantuml(str(path))
+
+
+def test_a_file_of_another_encoding_is_refused(tmp_path):
+    path = tmp_path / "model.puml"
+    path.write_text("@startuml\nclass A\n@enduml\n", encoding="utf-16")
+
+    with pytest.raises(PlantUMLError, match="the file is not UTF-8 text"):
         read_plantuml(str(path))
 
 

@@ -45,6 +45,15 @@ def test_a_model_becomes_plantuml_and_comes_back(run, tmp_path, suffix):
     assert (tmp_path / "again.puml").read_text(encoding="utf-8") == LIBRARY_PLANTUML
 
 
+@pytest.mark.parametrize("name", ["my-shop.puml", "my shop é.puml"])
+def test_a_file_name_that_is_not_a_model_name(run, tmp_path, name):
+    (tmp_path / name).write_text(LIBRARY_PLANTUML, encoding="utf-8")
+
+    for output in ("shop.py", "shop.json"):
+        status, result = run("convert", name, "-o", output)
+        assert (status, result["errors"]) == (0, [])
+
+
 def test_what_an_import_leaves_out_is_a_warning_of_the_result(run, tmp_path):
     (tmp_path / "shop.puml").write_text("@startuml\nskinparam shadowing false\nclass B\nB o-- C : has\n@enduml\n",
                                         encoding="utf-8")

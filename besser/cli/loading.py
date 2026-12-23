@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import linecache
+import re
 import runpy
 import sys
 import traceback
@@ -152,7 +153,8 @@ class LoadedModels:
         """The file's ``Project``, or its models wrapped in one named after the file."""
         if self.project is not None:
             return self.project
-        return Project(name=_project_name(self.path), models=[loaded.model for loaded in self.models])
+        # The name of a project holds no blank and no hyphen; that of a file often does.
+        return Project(name=re.sub(r"[\s-]+", "_", _project_name(self.path)), models=[loaded.model for loaded in self.models])
 
 
 def _project_name(path: Path) -> str:

@@ -20,14 +20,15 @@ NAME = r"[^\W\d]\w*"
 _REF = rf'(?:"[^"]+"|{NAME})'
 _REFS = rf"{_REF}(?:\s*,\s*{_REF})*"
 _PAIR = rf"\(\s*{_REF}\s*,\s*{_REF}\s*\)"
-_BOUND = r"(?:\d+|\*|[nNmM](?!\w))"
+_MANY = ("*", "n", "N", "m", "M", "many")
+_BOUND = r"(?:\d{1,9}|\*|(?:[nNmM]|many)(?!\w))"
 _MULTIPLICITY = rf"{_BOUND}(?:\s*\.\.\s*{_BOUND})?"
 _TYPE = rf"{NAME}(?:\s*<\s*{NAME}\s*>)?(?:\s*\[[^\]]*\])?\??"
 _DEFAULT = r"(?:\s*=\s*(?P<default>.+?))?"
 _PROPERTIES = r'(?:\s*\{(?P<properties>[^{}"]*)\})?'
 
 _CLASSIFIER = re.compile(
-    rf"[-+#~]?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
+    rf"(?P<visibility>[-+#~])?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
     rf"(?:\s+as\s+(?P<alias>{_REF}))?(?:\s*(?P<stereotypes><<.*>>))?(?:\s+#\S+)*"
     rf"(?:\s+extends\s+(?P<extends>{_REFS}))?(?:\s+implements\s+(?P<implements>{_REFS}))?"
     r"\s*(?P<body>\{\s*\}?)?"
@@ -78,6 +79,8 @@ _RESERVED = frozenset(
 )
 # A name the grammar cannot read is written as this and a number; ``Normalized.names`` holds the name.
 _STAND_IN = "besser_name_"
+# Quoted text, or blanks: a long run of blanks makes the patterns take seconds, so each is read as one.
+_BLANKS = re.compile(r'("[^"]*")|\s+')
 _COLLECTIONS = frozenset(("list", "set", "collection", "sequence", "array"))
 
 
@@ -150,6 +153,8 @@ class Normalized:
     parameters: dict[int, list[ParameterDetails]] = field(default_factory=dict)
     ends: dict[int, tuple[EndDetails, EndDetails]] = field(default_factory=dict)
     association_classes: list[AssociationClassLink] = field(default_factory=list)
+    # Every name and alias a classifier is declared with -> its name in the model.
+    references: dict[str, str] = field(default_factory=dict)
     model_name: str | None = None
     # What is still open where the diagram ends. A line the parser stops at comes first: it may be the cause.
     unclosed: PlantUMLError | None = None
@@ -172,7 +177,7 @@ def multiplicity_of(text: str) -> tuple[int, int | str]:
         ValueError: ``text`` is not a multiplicity.
     """
     low, _, high = (part.strip() for part in text.partition(".."))
-    low, high = ("*" if bound in ("n", "N", "m", "M") else bound for bound in (low, high))
+    low, high = ("*" if bound in _MANY else bound for bound in (low, high))
     if low == "*" and high in ("", "*"):
         return 0, "*"
     if not low.isdecimal() or not (high in ("", "*") or high.isdecimal()):
@@ -199,16 +204,20 @@ class _Normalizer:
         self._body_name = ""
         self._body_line = 0
         self._containers: list[int] = []
+        # The packages that are open ("" for what is not one), and those each class was first declared in.
+        self._packages: list[str] = []
+        self._declared_in: dict[str, list[str]] = {}
         self._kinds: dict[str, str] = {}
-        # The name a class is referred to by -> its name in the model; and the text that name stands for.
-        self._references: dict[str, str] = {}
+        # A name in the model -> the text it stands for.
         self._labels: dict[str, str] = {}
+        # What a statement calls a class -> the line of the first one that does.
         self._mentioned: dict[str, int] = {}
         self._note_aliases: set[str] = set()
         # Statements written after every classifier, so that they can name classes declared below them.
         self._members: list[tuple[int, str, str]] = []
         self._generalizations: list[tuple[int, str, str]] = []
         self._associations: list[tuple[int, str, str, re.Match]] = []
+        self._association_classes: list[tuple[int, str, str, str]] = []
         # What was left out or read as something else -> where.
         self._reports: dict[str, list[str]] = {}
 
@@ -284,17 +293,19 @@ class _Normalizer:
 
     def _read_statement(self, line: str, numbered: Iterable[tuple[int, str]]) -> None:
         # A relationship comes first: a class can be named like a keyword (``page -- book``).
-        if match := _RELATIONSHIP.fullmatch(line):
+        compact = _compact(line)
+        if match := _RELATIONSHIP.fullmatch(compact):
             self._read_relationship(match)
-        elif match := _CLASSIFIER.fullmatch(line):
+        elif match := _CLASSIFIER.fullmatch(compact):
             self._read_classifier(match)
-        elif match := _NOTE.fullmatch(line):
+        elif match := _NOTE.fullmatch(compact):
             self._read_note(match["rest"], numbered)
-        elif match := _CONTAINER.fullmatch(line):
+        elif match := _CONTAINER.fullmatch(compact):
             self._read_container(match)
         elif line == "}" and self._containers:
             self._containers.pop()
-        elif match := _STYLE.fullmatch(line):
+            self._packages.pop()
+        elif match := _STYLE.fullmatch(compact):
             self._read_style(match, numbered)
         elif line.startswith("!"):
             self._read_directive(line)
@@ -324,12 +335,15 @@ class _Normalizer:
             self._skip_to(r"end\s?note", numbered, "note")
 
     def _read_container(self, match: re.Match) -> None:
+        package = ""
         if match["kind"].lower() == "together":
             self._report("only about how the diagram is drawn, left out", "together")
         else:
-            self._report("left out, what they hold is in the model", f"{match['kind']} {match['name'].strip()}".strip())
+            package = f"{match['kind']} {match['name'].strip()}".strip()
+            self._report("left out, what they hold is in the model", package)
         if not match["end"]:
             self._containers.append(self._line)
+            self._packages.append(package)
 
     def _read_directive(self, line: str) -> None:
         if not line.startswith("!include"):
@@ -341,10 +355,15 @@ class _Normalizer:
         name = self._declare(match["name"], match["alias"])
         if kind in ("interface", "entity"):
             self._report("read as abstract classes" if kind == "interface" else "read as classes", f"{kind} {name}")
+        if match["visibility"] not in (None, "+"):
+            self._report("the visibility of classes was left out", f"{match['visibility']} of {name}")
+        packages = list(filter(None, self._packages))
+        if packages and self._declared_in.setdefault(name, packages) != packages:
+            self._report("declared in several packages, read as one class", name)
         if match["stereotypes"]:
             self._report("stereotypes were left out", f"{match['stereotypes']} of {name}")
         for general in re.findall(_REF, ",".join(filter(None, (match["extends"], match["implements"])))):
-            self._generalizations.append((self._line, self._refer(general), name))
+            self._generalizations.append((self._line, self._refer(general), self._refer(match["name"])))
         body = "enum" if kind == "enum" else "class"
         if self._kinds.setdefault(name, body) != body:
             raise self._error(f"'{name}' is declared as a class and as an enumeration")
@@ -369,10 +388,12 @@ class _Normalizer:
         left, right = (self._refer(side) for side in sides)
         heads = match["left_head"] or "", match["right_head"] or ""
         if heads in (("<|", ""), ("", "|>")):
+            if said := " ".join(filter(None, (match["left_label"], match["right_label"], match["label"]))):
+                self._report("the text at an inheritance was left out", said)
             self._generalizations.append((self._line, left, right) if heads[0] else (self._line, right, left))
         elif "<|" in heads or "|>" in heads:
             raise self._error(f"'{match[0]}' is an inheritance and something else")
-        elif "." in re.sub(_STYLE_OF_LINE, "", match["line"]):
+        elif "." in re.sub(_STYLE_OF_LINE, "", match["line"]) and not {"*", "o"} & set(heads):
             self._report("dependencies were left out", f"{left} to {right}")
         else:
             if "o" in heads:
@@ -384,7 +405,9 @@ class _Normalizer:
             raise self._error(f"'{match[0]}' is not read: an association class is written (A, B) .. C")
         pair, name = (match["left"], match["right"]) if pairs[0] else (match["right"], match["left"])
         left, right = (self._refer(side) for side in re.findall(_REF, pair))
-        self._out.association_classes.append(AssociationClassLink(self._line, left, right, self._refer(name)))
+        if match["label"]:
+            self._report("the text at an association class was left out", match["label"])
+        self._association_classes.append((self._line, left, right, self._refer(name)))
 
     # ── the body of a class or an enumeration ────────────────────────────────
 
@@ -400,7 +423,7 @@ class _Normalizer:
             self._read_member(line, self._body_name)
 
     def _read_literal(self, line: str) -> None:
-        match = _LITERAL.fullmatch(line)
+        match = _LITERAL.fullmatch(_compact(line))
         if not match:
             self._write_unknown(line)
             return
@@ -505,28 +528,36 @@ class _Normalizer:
     # ── the statements written after the classifiers ─────────────────────────
 
     def _write_held(self) -> None:
-        for self._line, owner, member in self._members:
+        names = {}
+        for reference, self._line in self._mentioned.items():
+            names[reference] = self._out.references.get(reference) or self._model_name(reference)
+        for self._line, reference, member in self._members:
+            owner = names[reference]
             if self._kinds.get(owner) == "enum":
                 raise self._error(f"'{owner}' is an enumeration: write its literals between its braces")
             self._write(f"class {self._token(owner)} {{")
             self._read_member(member, owner)
             self._write("}")
             self._kinds.setdefault(owner, "class")
-        for name, line in self._mentioned.items():
+        for reference, self._line in self._mentioned.items():
+            name = names[reference]
             if name not in self._kinds:
-                self._line = line
                 self._report("declared nowhere, added as classes with no attribute", name)
                 self._write(f"class {self._token(name)} {{}}")
         written = set()
-        for self._line, general, specific in self._generalizations:
+        for self._line, *ends in self._generalizations:
+            general, specific = (names[end] for end in ends)
             if (general, specific) not in written and not self._involves_enumeration(general, specific):
                 written.add((general, specific))
                 self._write(f"{self._token(general)} <|-- {self._token(specific)}")
-        self._write_associations()
+        self._write_associations(names)
+        self._out.association_classes = [AssociationClassLink(line, *(names[reference] for reference in references))
+                                         for line, *references in self._association_classes]
 
-    def _write_associations(self) -> None:
+    def _write_associations(self, references: dict[str, str]) -> None:
         names = set()
-        for self._line, left, right, match in self._associations:
+        for self._line, *ends, match in self._associations:
+            left, right = (references[end] for end in ends)
             if self._involves_enumeration(left, right):
                 continue
             label = re.sub(r"^[<>]\s+|\s+[<>]$", "", (match["label"] or "").strip())
@@ -557,7 +588,7 @@ class _Normalizer:
 
     def _end(self, label: str | None) -> tuple[tuple[int, int | str] | None, EndDetails]:
         """``"0..* books"`` -> its multiplicity and its role; both are optional, in either order."""
-        text = (label or "").strip('"').replace("\\n", " ").strip()
+        text = " ".join((label or "").strip('"').replace("\\n", " ").split())
         match = _END_LABEL.fullmatch(text)
         if not match or (match["before"] and match["after"]):
             raise self._error(f'the end "{text}" is not read: write a multiplicity, a role name or both ("0..* books")')
@@ -573,15 +604,14 @@ class _Normalizer:
             label = alias.strip('"')
         declared = self._model_name(label)
         for reference in filter(None, (name, alias)):
-            self._references[reference.strip('"')] = declared
+            self._out.references[reference.strip('"')] = declared
         return declared
 
     def _refer(self, reference: str) -> str:
-        """The model's name of the class a statement refers to, which need not be declared."""
+        """What a statement calls a class, which can be declared further down, under another name, or nowhere."""
         reference = reference.strip('"')
-        name = self._references.get(reference) or self._model_name(reference)
-        self._mentioned.setdefault(name, self._line)
-        return name
+        self._mentioned.setdefault(reference, self._line)
+        return reference
 
     def _model_name(self, label: str) -> str:
         name = identifier(label) if not re.fullmatch(NAME, label) else label
@@ -627,6 +657,11 @@ class _Normalizer:
 
     def _error(self, message: str, line: int | None = None) -> PlantUMLError:
         return PlantUMLError(f"line {line or self._line}: {message}")
+
+
+def _compact(line: str) -> str:
+    """``line`` with one space for each run of blanks outside quotes."""
+    return _BLANKS.sub(lambda match: match[1] or " ", line)
 
 
 def _first_match(patterns: Iterable[re.Pattern], text: str) -> re.Match | None:

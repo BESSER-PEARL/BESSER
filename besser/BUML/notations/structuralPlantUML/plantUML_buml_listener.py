@@ -51,6 +51,7 @@ class BUMLGenerationListener(PlantUMLListener):
 
     def __type(self, name: str, used_by: str) -> Type:
         """The type called ``name``: of the model, or a primitive one under any of its usual names."""
+        name = self.__source.references.get(name, name)
         found = self.__buml_model.get_type_by_name(name) \
             or self.__buml_model.get_type_by_name(name.lower()) \
             or self.__buml_model.get_type_by_name(_TYPE_ALIASES.get(name.lower(), ""))
@@ -88,7 +89,7 @@ class BUMLGenerationListener(PlantUMLListener):
         # Every type exists before any member is read: a member can have a type declared below it.
         # A class declared twice is one class, with the members of both.
         for cl in self.find_descendant_nodes_by_type(node=ctx, target_type=PlantUMLParser.ClassContext):
-            name = self.__name(cl.ID())
+            name = self.__declared_name(cl)
             new_class = self.__buml_model.get_class_by_name(name)
             if new_class is None:
                 new_class = AssociationClass(name, set(), None) if name in association_classes else Class(name)
@@ -96,9 +97,17 @@ class BUMLGenerationListener(PlantUMLListener):
             new_class.is_abstract = new_class.is_abstract or bool(cl.abstract())
 
         for enum in self.find_descendant_nodes_by_type(node=ctx, target_type=PlantUMLParser.EnumerationContext):
-            name = self.__name(enum.ID())
+            name = self.__declared_name(enum)
             if self.__buml_model.get_type_by_name(name) is None:
                 self.__buml_model.add_type(Enumeration(name=name))
+
+    def __declared_name(self, ctx) -> str:
+        """The name a class or an enumeration is declared with."""
+        self.line = self.__source.lines[ctx.start.line - 1]
+        name = self.__name(ctx.ID())
+        if isinstance(self.__buml_model.get_type_by_name(name), PrimitiveDataType):
+            raise ValueError(f"'{name}' is the name of a primitive type: give the class or enumeration another name")
+        return name
 
     def exitDomainModel(self, ctx: PlantUMLParser.DomainModelContext):
         for link in self.__source.association_classes:
@@ -109,6 +118,8 @@ class BUMLGenerationListener(PlantUMLListener):
                 raise ValueError(f"the association class '{link.name}' needs one association between '{link.left}' "
                                  f"and '{link.right}', and the diagram has {len(between)}")
             association_class = self.__buml_model.get_class_by_name(link.name)
+            if association_class is None:
+                raise ValueError(f"'{link.name}' is an enumeration, which cannot be an association class")
             if association_class.association is not None:
                 raise ValueError(f"'{link.name}' is the class of two associations")
             association_class.association = between[0]

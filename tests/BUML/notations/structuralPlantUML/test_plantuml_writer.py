@@ -10,7 +10,7 @@ import pytest
 
 import besser.cli
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateType, DomainModel, Enumeration,
+    AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DataType, DateType, DomainModel, Enumeration,
     EnumerationLiteral, FloatType, Generalization, IntegerType, Metadata, Method, Multiplicity, Parameter, Property,
     StringType,
 )
@@ -120,6 +120,28 @@ def test_what_plantuml_has_no_place_for_is_named(round_trip):
         "PlantUML has no place for read-only classes, left out: Book",
         "PlantUML has no place for the code of a method, left out: Book.borrow",
         "constraints are written as notes, which an import of the file leaves out: long",
+    ]
+
+
+def test_a_data_type_of_the_model_is_declared_so_that_the_file_can_be_read(tmp_path):
+    money = DataType("Money")
+    text, messages = domain_model_to_plantuml(DomainModel("M", types={money, Class("A", {Property("price", money)})}))
+    (tmp_path / "m.puml").write_text(text, encoding="utf-8")
+
+    assert messages == ["PlantUML has no place for data types that are not primitive (written as classes), left out: Money"]
+    assert {cls.name for cls in read_plantuml(str(tmp_path / "m.puml"))[0].get_classes()} == {"A", "Money"}
+
+
+def test_what_an_end_and_a_class_say_beside_is_named():
+    a, b = Class("A"), Class("B")
+    a.visibility = "private"
+    ends = {Property("a", a, is_read_only=True), Property("b", b)}
+    messages = domain_model_to_plantuml(DomainModel("M", types={a, b}, associations={BinaryAssociation("ab", ends)}))[1]
+
+    assert messages == [
+        "PlantUML has no place for the visibility of anything but members and roles, left out: A",
+        "PlantUML has no place for what an association end says beside its role, multiplicity, visibility and "
+        "navigability, left out: ab.a",
     ]
 
 

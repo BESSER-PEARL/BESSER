@@ -48,8 +48,12 @@ def read_plantuml(plantUML_model_path: str) -> tuple[DomainModel, list[str]]:
     Raises:
         PlantUMLError: The file is not a PlantUML class diagram BESSER reads; the message says the line.
     """
-    with open(plantUML_model_path, encoding="utf-8-sig") as file:
-        source = normalize(file.read())
+    try:
+        with open(plantUML_model_path, encoding="utf-8-sig") as file:
+            text = file.read()
+    except UnicodeDecodeError as exc:
+        raise PlantUMLError("the file is not UTF-8 text: save it with that encoding") from exc
+    source = normalize(text)
     errors = _SyntaxErrors(source)
     lexer = PlantUMLLexer(InputStream(source.text))
     parser = PlantUMLParser(CommonTokenStream(lexer))

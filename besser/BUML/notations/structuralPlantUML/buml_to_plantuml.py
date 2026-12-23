@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Iterator
 
-from besser.BUML.metamodel.structural import AssociationClass, BinaryAssociation, Class, DomainModel, Element, \
+from besser.BUML.metamodel.structural import AssociationClass, BinaryAssociation, Class, DataType, DomainModel, Element, \
     Enumeration, Method, Multiplicity, NamedElement, Parameter, PrimitiveDataType, Property, \
     UNLIMITED_MAX_MULTIPLICITY
 from besser.utilities import sort_by_timestamp
@@ -42,6 +42,11 @@ def domain_model_to_plantuml(model: DomainModel) -> tuple[str, list[str]]:
     for enumeration in sort_by_timestamp(model.get_enumerations()):
         lines += [f"enum {_name(enumeration)} {{",
                   *(f"  {_name(literal)}" for literal in sort_by_timestamp(enumeration.literals)), "}"]
+    own_data_types = [type_ for type_ in model.types
+                      if isinstance(type_, DataType) and not isinstance(type_, (PrimitiveDataType, Enumeration))]
+    for data_type in sort_by_timestamp(own_data_types):
+        lines.append(f"class {_name(data_type)} <<dataType>>")
+        lost.add("data types that are not primitive (written as classes)", data_type.name)
     for cls in classes:
         lines += _class_lines(cls)
 
@@ -194,6 +199,8 @@ def _report_lost(model: DomainModel, associations: list, lost: _Lost) -> None:
             lost.add("uncertainty", label)
         if element.is_derived and not (isinstance(element, Property) and isinstance(element.owner, Class)):
             lost.add("derived elements other than attributes", label)
+        if element.visibility != "public" and not isinstance(element, (Property, Method)):
+            lost.add("the visibility of anything but members and roles", label)
         if isinstance(element, Class) and element.is_read_only:
             lost.add("read-only classes", label)
         if isinstance(element, Class) and element.behaviors:
@@ -205,6 +212,13 @@ def _report_lost(model: DomainModel, associations: list, lost: _Lost) -> None:
                 lost.add("the model that implements a method", label)
             if element.pre or element.post:
                 lost.add("the conditions of a method", label)
+
+
+    for association in associations:
+        lost.add("what an association end says beside its role, multiplicity, visibility and navigability",
+                 *(f"{association.name}.{end.name}" for end in sort_by_timestamp(association.ends)
+                   if end.is_id or end.is_external_id or end.is_read_only or end.default_value is not None
+                   or (end.is_optional and end.multiplicity.min > 0)))
 
 
 def _elements(model: DomainModel, associations: list) -> Iterator[tuple[str, Any]]:

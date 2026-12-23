@@ -143,13 +143,45 @@ def test_a_one_wire_gate_stays_on_one_wire(operation):
     assert back.target_qubits == operation.target_qubits
 
 
-@pytest.mark.parametrize("operation", [QFTGate([0, 2]), QFTGate([1, 2, 3])])
+@pytest.mark.parametrize("operation", [
+    QFTGate([0, 2]), QFTGate([1, 2, 3]), QFTGate([2, 1, 0]), FunctionGate("F", [2, 1]), quantum.RZXGate(2, 1, 0.5),
+    quantum.BellGate(1, 0),
+], ids=repr)
 def test_a_gate_the_editor_cannot_draw_is_an_error(operation):
-    """A gate on wires that are not adjacent became one gate per wire."""
-    circuit = QuantumCircuit("Circuit", qubits=3)
-    circuit.add_operation(operation)
-    with pytest.raises(ValueError, match="QFT"):
-        quantum_circuit_to_editor_json(circuit)
+    """A gate on wires that are not adjacent became one gate per wire, and one on wires in reverse order was imported
+    in ascending order, which is another operation."""
+    with pytest.raises(ConversionError, match=operation.name):
+        _import(operation, qubits=3)
+
+
+def test_wires_in_any_order_when_the_gate_is_the_same():
+    """These gates do the same with their wires exchanged."""
+    back = _import(SwapGate(2, 0), quantum.RXXGate(1, 0, 0.0), quantum.iSwapGate(2, 0), qubits=3)
+    assert [op.target_qubits for op in _circuit(back).operations] == [[0, 2], [0, 1], [0, 2]]
+
+
+def test_a_circuit_the_editor_cannot_draw_does_not_stop_the_project_import(client):
+    """One such gate answered HTTP 400 for the whole project, its class diagram included."""
+    response = client.post("/besser_api/get-project-json-model", files={"buml_file": ("project.py", b"""
+# STRUCTURAL MODEL #
+from besser.BUML.metamodel.structural import *
+Book = Class(name="Book")
+domain_model = DomainModel(name="Library", types={Book})
+
+# QUANTUM MODEL #
+from besser.BUML.metamodel.quantum.quantum import *
+quantum_model = QuantumCircuit(name="Oracle", qubits=3)
+quantum_model.add_operation(CustomGate(name="Oracle", target_qubits=[0, 2]))
+
+# PROJECT DEFINITION #
+from besser.BUML.metamodel.project import Project
+from besser.BUML.metamodel.structural.structural import Metadata
+project = Project(name="P", models=[domain_model, quantum_model], owner="o", metadata=Metadata(description="d"))
+""", "text/plain")})
+    assert response.status_code == 200, response.text
+    [warning] = response.json()["warnings"]
+    assert "Skipped the quantum circuit" in warning["message"] and "Oracle is on [0, 2]" in warning["message"]
+    assert "Book" in json.dumps(response.json())
 
 
 # --- Circuits written by the assistant, by older editors, or by hand ---

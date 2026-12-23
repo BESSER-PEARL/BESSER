@@ -833,8 +833,8 @@ Conversion
   is loaded with the same AST allowlist as the models, restricted to the traceability metamodel, with the size caps
   of a whole project file (2 MB). The trace is best effort: a section that fails to load, or a file exported without
   its trace, gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project imports.
-  A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning that names
-  it; the project's other diagrams import.
+  A Component diagram that cannot be read, or a quantum circuit with a gate that the editor cannot draw, is skipped
+  with a ``buml-import-repaired`` warning that names it; the project's other diagrams import.
 
   Updating an existing diagram from a file: ``/get-json-model`` takes an optional ``existing_model`` form field,
   the editor's v4 model of the diagram the file updates (as JSON text; a project diagram entry with the model

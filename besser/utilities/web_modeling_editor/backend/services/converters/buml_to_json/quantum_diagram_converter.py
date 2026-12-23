@@ -21,9 +21,13 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 from besser.utilities.web_modeling_editor.backend.services.converters.quantum_symbols import (
     EDITOR_GATES, editor_gate_type, editor_symbol,
 )
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 # Gates written as one cell on each of their wires.
 _ONE_CELL_PER_WIRE = (RXXGate, RYYGate, RZZGate, RZXGate, BellGate, iSwapGate, SqrtSwapGate)
+
+# Operations that are the same whatever the order of their wires.
+_ANY_WIRE_ORDER = (SwapGate, RXXGate, RYYGate, RZZGate, iSwapGate, SqrtSwapGate, SpacerGate, DisplayOperation)
 
 
 def quantum_circuit_to_json(circuit: QuantumCircuit) -> dict:
@@ -79,7 +83,7 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
         A list representing a column in the circuit.
 
     Raises:
-        ValueError: When a column cannot hold the operation.
+        ConversionError: When a column cannot hold the operation.
     """
     # Initialize column with identity (1) for all qubits
     col = [1] * num_qubits
@@ -102,7 +106,10 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
         # A global phase is on no wire: the editor draws it on any free one
         targets = [col.index(1)] if 1 in col else []
     if not targets or targets[-1] >= num_qubits:
-        raise ValueError(f"The quantum editor has no wire for the gate {op.name}.")
+        raise ConversionError(f"The quantum editor has no wire for the gate {op.name}.")
+    if not isinstance(op, (ScalarGate, *_ANY_WIRE_ORDER)) and targets != op.target_qubits:
+        raise ConversionError(
+            f"The quantum editor draws a gate from its first wire down; {op.name} is on {op.target_qubits}.")
 
     if isinstance(op, _ONE_CELL_PER_WIRE):
         for target in targets:
@@ -113,7 +120,8 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
     first = targets[0]
     height = targets[-1] - first + 1
     if not isinstance(op, SwapGate) and len(targets) != height:
-        raise ValueError(f"The quantum editor draws a gate on adjacent wires; {op.name} is on {op.target_qubits}.")
+        raise ConversionError(
+            f"The quantum editor draws a gate on adjacent wires; {op.name} is on {op.target_qubits}.")
     metadata = {"type": gate_type, "height": height}
 
     if isinstance(op, (CustomGate, FunctionGate)):
@@ -420,6 +428,10 @@ def quantum_buml_to_json(content: str) -> Dict[str, Any]:
 
     Returns:
         Dictionary representing the quantum circuit diagram in JSON format
+
+    Raises:
+        ConversionError: When the editor cannot draw one of the circuit's gates.
+        ValueError: When the code cannot be read.
     """
     import besser.BUML.metamodel.quantum.quantum as quantum_module
 

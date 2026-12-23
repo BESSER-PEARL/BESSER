@@ -598,6 +598,7 @@ class NNCodeGenerator(GeneratorInterface):
         searched in order, with the ``strip_counter_suffix`` filter."""
         env = traced_environment(FileSystemLoader(templates_paths))
         env.globals['element_of'] = element_of
+        env.filters['uses_same_padding'] = lambda details: 'SamePadding(' in str(details)
 
         def strip_counter_suffix_filter(name):
             """Strip trailing _cN where N is one or more digits

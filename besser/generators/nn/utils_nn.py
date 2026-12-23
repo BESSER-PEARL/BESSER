@@ -3,6 +3,7 @@ This module provides helper functions to convert BUML code
 to PyTorch or TensorFlow code.
 """
 
+import math
 import os
 import random
 import re
@@ -1818,6 +1819,40 @@ class Permute(nn.Module):
     def forward(self, x):
         x = x.permute(self.dims)
         return x
+
+
+class SamePadding(nn.Module):
+    """Runs a convolution or pooling layer with 'same' padding as TensorFlow
+    defines it: ``ceil(size / stride)`` outputs, any odd padding at the end.
+
+    PyTorch offers 'same' only for convolutions with stride 1.
+    """
+    def __init__(self, layer):
+        super().__init__()
+        self.layer = layer
+
+    def forward(self, x):
+        sizes = x.shape[2:]
+        kernel, stride, dilation = (
+            value if isinstance(value, tuple) else (value,) * len(sizes)
+            for value in (self.layer.kernel_size, self.layer.stride,
+                          getattr(self.layer, "dilation", 1))
+        )
+        padding = []
+        # nn.functional.pad starts with the last dimension
+        for size, k, s, d in reversed(list(zip(sizes, kernel, stride,
+                                               dilation, strict=True))):
+            total = max((math.ceil(size / s) - 1) * s + d * (k - 1) + 1 - size,
+                        0)
+            padding += [total // 2, total - total // 2]
+        pad = nn.functional.pad
+        if isinstance(self.layer, (nn.MaxPool1d, nn.MaxPool2d, nn.MaxPool3d)):
+            return self.layer(pad(x, padding, value=float("-inf")))
+        if isinstance(self.layer, (nn.AvgPool1d, nn.AvgPool2d, nn.AvgPool3d)):
+            # The average is over the real values only
+            share = self.layer(pad(x.new_ones(x.shape), padding))
+            return self.layer(pad(x, padding)) / share
+        return self.layer(pad(x, padding))
 
 
 def _collect_op_and_temp_vars(modules_details):

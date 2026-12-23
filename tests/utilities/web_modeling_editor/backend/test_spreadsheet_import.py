@@ -166,7 +166,7 @@ def test_a_workbook_that_unpacks_to_too_much_is_refused(monkeypatch, limit):
     monkeypatch.setattr(conversion_router, limit, 100_000, raising=False)
     response = _import_workbook({}, rows=[("id", "name")] + [(i, "x" * 1000) for i in range(3000)])
     assert response.status_code == 400
-    assert "too large to import" in response.text
+    assert "User.xlsx is too large to import. Split it into smaller files." in response.text
 
 
 def test_blank_rows_and_columns_around_a_table_are_left_out():

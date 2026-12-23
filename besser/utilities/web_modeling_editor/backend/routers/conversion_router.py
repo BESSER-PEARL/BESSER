@@ -187,8 +187,7 @@ def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
     name = f"{Path(csv_path).stem}.xlsx"
     too_large = HTTPException(
         status_code=400,
-        detail=f"The worksheet in {name} is too large to import. If it looks small, delete the content far "
-               "to the right of or below the table.",
+        detail=f"{name} is too large to import. Split it into smaller files.",
     )
     try:
         with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as archive:
@@ -218,7 +217,11 @@ def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
                 filled = [index for index, cell in enumerate(row) if cell is not None and str(cell).strip()]
                 empty_cells += max(len(row), 1) - len(filled)
                 if empty_cells > _MAX_XLSX_EMPTY_CELLS:
-                    raise too_large
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"The worksheet in {name} is too large to import. If it looks small, delete the content "
+                               "far to the right of or below the table.",
+                    )
                 if not filled:
                     continue
                 if not columns:

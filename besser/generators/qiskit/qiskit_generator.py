@@ -40,6 +40,13 @@ _ANGLE_GATES = {
     CPhaseGate: "PhaseGate", RXXGate: "RXXGate", RYYGate: "RYYGate", RZZGate: "RZZGate", RZXGate: "RZXGate",
 }
 
+# The roots of X and Y that are generated as a rotation by the gate's parameter.
+_ROTATION_OF_ROOT = {
+    **dict.fromkeys(('X^1_4', 'X^1/4', 'SQRT_SQRT_X', 'X^_1_4', 'X^-1/4', 'SQRT_SQRT_X_DAG'), "RXGate"),
+    **dict.fromkeys(('SQRT_Y', 'Y^1/2', 'SQRT_Y_DAG', 'Y^-1/2',
+                     'Y^1_4', 'Y^1/4', 'SQRT_SQRT_Y', 'Y^_1_4', 'Y^-1/4', 'SQRT_SQRT_Y_DAG'), "RYGate"),
+}
+
 # The global phase of each scalar gate
 _SCALAR_PHASES = {
     '1': "0", '-1': "np.pi", 'i': "np.pi/2", '-i': "-np.pi/2", '√i': "np.pi/4", '√-i': "-np.pi/4", '-√i': "-np.pi/4",
@@ -271,12 +278,7 @@ class QiskitGenerator(GeneratorInterface):
             ))
 
         if isinstance(op, ScalarGate) and op.control_qubits and op.scalar_type in _SCALAR_PHASES:
-            # A phase under controls is a phase gate on one of them (an anti-control between two X gates)
-            controls = sorted(zip(op.control_qubits, op.control_states), key=lambda c: c[1] == ControlState.CONTROL)
-            others, (target, state) = controls[:-1], controls[-1]
-            phase = PhaseGate(target, _SCALAR_PHASES[op.scalar_type], [c[0] for c in others], [c[1] for c in others])
-            flip = [] if state == ControlState.CONTROL else [PauliXGate(target)]
-            return "\n".join(self._map_operation(gate, circuit, qubit) for gate in [*flip, phase, *flip])
+            return self._controlled_phase(op, _SCALAR_PHASES[op.scalar_type], circuit, qubit)
 
         # Handle Gates
         # Some gates have input_qubits (Arithmetic, Comparison, etc.)
@@ -311,7 +313,33 @@ class QiskitGenerator(GeneratorInterface):
         if gate_code == "IGate()" and len(qubit_indices) > 1:
             qubit_args = f"[{qubit_args}]"  # The gate on each of the qubits
 
-        return f"{circuit}.append({gate_code}, [{qubit_args}])"
+        line = f"{circuit}.append({gate_code}, [{qubit_args}])"
+        phase = self._left_out_phase(op)
+        if phase and op.control_qubits:
+            return f"{line}\n{self._controlled_phase(op, phase, circuit, qubit)}"
+        if phase and circuit != "qc":
+            # The function that holds the gate can be controlled
+            return f"{line}\n{circuit}.append(GlobalPhaseGate({phase}), [])"
+        return line
+
+    def _controlled_phase(self, op, phase, circuit, qubit) -> str:
+        """The code of a global phase under the controls of ``op``: a phase gate on one of them (an anti-control
+        between two X gates)."""
+        controls = sorted(zip(op.control_qubits, op.control_states), key=lambda c: c[1] == ControlState.CONTROL)
+        others, (target, state) = controls[:-1], controls[-1]
+        gate = PhaseGate(target, phase, [c[0] for c in others], [c[1] for c in others])
+        flip = [] if state == ControlState.CONTROL else [PauliXGate(target)]
+        return "\n".join(self._map_operation(part, circuit, qubit) for part in [*flip, gate, *flip])
+
+    @staticmethod
+    def _left_out_phase(op):
+        """The phase between a root or power of a Pauli gate and the rotation it is generated as, None for other
+        gates: X^t is RX(pi*t) times exp(i*pi*t/2). It only has an effect under a control."""
+        if isinstance(op, ParametricGate) and op.type_name in _ROTATION_OF_ROOT:
+            return op.parameter / 2
+        if isinstance(op, TimeDependentGate) and re.match(r"[XYZ]\^", op.type_name):
+            return f"np.pi*{op.parameter_expr}/2"
+        return None
 
     def _get_base_gate_code(self, gate) -> str:
         """
@@ -366,21 +394,11 @@ class QiskitGenerator(GeneratorInterface):
                 return "SXGate()"
             if gate.type_name == 'V_DAG':
                 return "SXdgGate()"
-            if gate.type_name in ('SQRT_Y', 'Y^1/2'):
-                return f"RYGate({param})"
-            if gate.type_name in ('SQRT_Y_DAG', 'Y^-1/2'):
-                return f"RYGate({param})"
             # Eighth turns
             if gate.type_name == 'T_DAG':
                 return "TdgGate()"
-            if gate.type_name in ('X^1_4', 'X^1/4', 'SQRT_SQRT_X'):
-                return f"RXGate({param})"
-            if gate.type_name in ('X^_1_4', 'X^-1/4', 'SQRT_SQRT_X_DAG'):
-                return f"RXGate({param})"
-            if gate.type_name in ('Y^1_4', 'Y^1/4', 'SQRT_SQRT_Y'):
-                return f"RYGate({param})"
-            if gate.type_name in ('Y^_1_4', 'Y^-1/4', 'SQRT_SQRT_Y_DAG'):
-                return f"RYGate({param})"
+            if gate.type_name in _ROTATION_OF_ROOT:
+                return f"{_ROTATION_OF_ROOT[gate.type_name]}({param})"
             return f"# Unsupported Parametric: {_comment_safe(gate.type_name)}"
 
         elif isinstance(gate, QFTGate):

@@ -9,6 +9,7 @@ import ast
 import builtins
 import inspect
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -481,3 +482,42 @@ def test_the_helper_gates_compute_what_they_say(gate, wires, permute, tmp_path):
     from qiskit.quantum_info import Operator
     matrix = Operator(namespace[gate](wires)).data
     assert [int(abs(matrix[:, x]).argmax()) for x in range(2 ** wires)] == [permute(x) for x in range(2 ** wires)]
+
+
+@pytest.mark.parametrize("root, times, whole", [
+    (quantum.ParametricGate("X^1_4", [1], math.pi / 4, [0]), 2, quantum.ParametricGate("V", [1], math.pi / 2, [0])),
+    (quantum.ParametricGate("X^1_4", [1], math.pi / 4, [0]), 4, PauliXGate(1, [0])),
+    (quantum.ParametricGate("X^_1_4", [1], -math.pi / 4, [0]), 4, PauliXGate(1, [0])),
+    (quantum.ParametricGate("SQRT_Y", [1], math.pi / 2, [0]), 2, quantum.PauliYGate(1, [0])),
+    (quantum.ParametricGate("SQRT_Y_DAG", [1], -math.pi / 2, [0]), 2, quantum.PauliYGate(1, [0])),
+    (quantum.ParametricGate("Y^1_4", [1], math.pi / 4, [0], [ControlState.ANTI_CONTROL]), 4,
+     quantum.PauliYGate(1, [0], [ControlState.ANTI_CONTROL])),
+    (quantum.ParametricGate("Y^_1_4", [2], -math.pi / 4, [0, 1]), 4, quantum.PauliYGate(2, [0, 1])),
+    # t is 0.5
+    (TimeDependentGate("X^t", [1], "t", [0]), 2, PauliXGate(1, [0])),
+    (TimeDependentGate("Y^-t", [1], "-t", [0]), 2, quantum.PauliYGate(1, [0])),
+    (TimeDependentGate("Z^t", [1], "t", [0]), 2, quantum.PauliZGate(1, [0])),
+    (FunctionGate("f", [1], gates=[quantum.ParametricGate("X^1_4", [0], math.pi / 4)], control_qubits=[0]), 4,
+     PauliXGate(1, [0])),
+], ids=lambda value: value.name if hasattr(value, "name") else str(value))
+def test_controlled_roots_multiply_to_the_controlled_gate(root, times, whole, tmp_path):
+    """A root of X or Y was generated as a rotation, which leaves out a phase; under a control the phase counts, so
+    four controlled X^1/4 were no controlled X."""
+    pytest.importorskip("qiskit_aer")
+    from qiskit.quantum_info import Operator
+
+    def unitary(operations):
+        circuit = QuantumCircuit("Circuit", qubits=3)
+        for operation in operations:
+            circuit.add_operation(operation)
+        script = _generate(circuit, tmp_path).split("# Draw")[0]
+        return Operator(_run(script)["qc"])
+
+    assert unitary([root] * times).equiv(unitary([whole]))
+
+
+def test_a_root_without_a_control_is_one_rotation(tmp_path):
+    """Its phase is the phase of the whole circuit, which has no effect."""
+    circuit = QuantumCircuit("Circuit", qubits=1)
+    circuit.add_operation(quantum.ParametricGate("X^1_4", [0], 0.5))
+    assert _operations(circuit, tmp_path) == ["qc.append(RXGate(0.5), [q[0]])"]

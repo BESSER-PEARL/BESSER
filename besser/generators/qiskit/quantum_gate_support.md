@@ -49,6 +49,9 @@ This document provides a comprehensive overview of all gates available in the BE
 | Y^(1/4) | ⁴√Y | ✅ | `RYGate(π/4)` |
 | Y^(-1/4) | ⁴√Y† | ✅ | `RYGate(-π/4)` |
 
+Under a control, a root or power (`√Y`, `X^(1/4)`, `X^t`, ...) also gets a `PhaseGate` on a control wire: the rotation
+leaves out a phase, which only matters there.
+
 ---
 
 ## Parametrized Rotations

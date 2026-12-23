@@ -482,6 +482,7 @@ def test_form_column_without_association_class_unchanged(plain_nm_models):
         "path": "rooms",
         "field": "rooms",
         "lookup_field": "number",
+        "lookup_type": "str",
         "target_field": "number",
         "target_type": "str",
         "entity": "Room",

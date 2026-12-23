@@ -121,7 +121,10 @@ Dynamic data tables with:
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
   as the Pydantic generator), so the non-owning side of a 1:1 association
   has no field whose value the backend would drop. A related record is named by
-  the attribute of the table's first column of that relation
+  the attribute of the table's first column of that relation, a date as a person reads it.
+  One record is chosen in a dropdown, which with more than ten choices is searched by typing
+  (``runtime/SearchSelect.tsx``); several are ticked in a list. A mandatory end that is
+  not navigable is asked for when the class stores it, since the backend refuses a record without it
 - Display-only form fields: a ``formColumns`` entry with ``"readOnly": true``
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
   required, and is left out of the POST/PUT body (the server owns the value)
@@ -243,8 +246,8 @@ always show what is stored (a file, a slider without a value, a choice that is n
 
 A new record often needs related records (an order line must reference its order, a book
 needs an author). For each such association end that no input of the form supplies, a new
-record's form gets a ``LookupSelect``: a select of the related class's records that sends
-the chosen record's key, or a ``LookupMultiSelect`` for an end to many records. An input
+record's form gets a ``LookupSelect``: the dropdown of the related class's records that sends
+the chosen record's key (the one of the dialog, with its search), or a ``LookupMultiSelect`` for an end to many records. An input
 or select named after an association end (its ``name`` or ``data-field-name``) is rendered
 the same way. They read their options the way the table's Add/Edit dialog does
 (``runtime/lookup.ts``). The links of an association class are left to that dialog.

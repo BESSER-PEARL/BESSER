@@ -58,6 +58,7 @@ from besser.generators.structural_utils import (
     is_server_owned_attribute,
     key_attribute,
     needs_a_value,
+    required_hidden_ends,
     shown_attributes,
 )
 from besser.utilities import sort_by_timestamp
@@ -923,19 +924,13 @@ class GuiSerializationMixin:
         for field in fields:
             if isinstance(field.type, Class):
                 column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
-                column = {key: column[key] for key in ("column_type", "field", "type", "lookup_field", "target_field")}
-                label = next((attr for attr in field.type.all_attributes() if attr.name == column["lookup_field"]), None)
-                if label is not None:
-                    column["lookup_type"] = self._field_type(label)
+                column = {key: column[key] for key in ("column_type", "field", "label", "type", "lookup_field",
+                                                       "lookup_type", "target_field") if key in column}
                 record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
                                       for screen in self._sorted_by_name(module.screens)
                                       if screen.record_class is field.type), None)
                 if record_screen is not None:
                     column["screen_path"] = record_screen.route_path
-                if isinstance(cls, AssociationClass) and field in cls.association.ends:
-                    # Its role names several records ("participants"), but a link joins one of them
-                    others = [end for end in cls.association.ends if end is not field and end.type is field.type]
-                    column["label"] = field.name if others else field.type.name
                 columns.append(column)
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
@@ -966,8 +961,12 @@ class GuiSerializationMixin:
         domain_model = getattr(self, "model", None)
         fkeys = get_foreign_keys(domain_model) if domain_model is not None else {}
         link_associations = set(self._association_class_index())
+        required = required_hidden_ends(domain_model) if domain_model is not None else set()
         settable = []
         for end in ends:
+            if end in required:
+                settable.append(end)
+                continue
             if not is_association_row and hasattr(end, "is_navigable") and not end.is_navigable:
                 continue
             # An end the backend's Create schema has no field for (the
@@ -1047,12 +1046,17 @@ class GuiSerializationMixin:
             "path": end.name,
             "field": end.name,
             "lookup_field": lookup_field,
+            "lookup_type": self._path_type(target, lookup_field) or "str",
             "target_field": target_field,
             "target_type": target_type,
             "entity": getattr(target, "name", "") if target else "",
             "type": "list" if is_list else "str",
             "required": False,
         }
+        if is_association_row:
+            # Its role names several records ("participants"), but a link joins one of them
+            others = [other for other in end.owner.ends if other is not end and other.type is target]
+            column_dict["label"] = end.name if others else target.name
 
         multiplicity = getattr(end, "multiplicity", None)
         if is_association_row or multiplicity and getattr(multiplicity, "min", 0) > 0:
@@ -1227,12 +1231,13 @@ class GuiSerializationMixin:
         return {
             "field": column["path"],
             "field_type": column["target_type"],
-            "label": readable_name(column["path"]),
+            "label": readable_name(column.get("label") or column["path"]),
             "nullable": not column["required"] or None,
             "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
                 "lookupField": column["lookup_field"],
+                "lookupType": column["lookup_type"],
                 "targetField": column["target_field"],
                 "targetType": column["target_type"],
             },

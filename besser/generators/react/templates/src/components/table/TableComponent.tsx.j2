@@ -11,6 +11,7 @@ import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOption
 import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
 import { recordPath } from "../runtime/recordPath";
+import { SearchSelect } from "../runtime/SearchSelect";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import { type DataColumn, columnKey, findColumn, getCellText, getCellValue, getCellValues, matchesFilter, searchRows, sortRows, textColorOn, toCsv } from "./tableData";
@@ -41,6 +42,7 @@ interface TableColumn {
   options?: string[];
   required?: boolean;
   lookupField?: string;
+  lookupType?: string;
   targetField?: string;
   targetType?: string;
   relationshipKey?: string;
@@ -323,6 +325,7 @@ export const TableComponent: React.FC<Props> = ({
           required: col.required ?? false,
           defaultValue: (col as any).defaultValue ?? (col as any).default_value,
           lookupField: col.column_type === "lookup" ? lookupField : undefined,
+          lookupType: (col as any).lookup_type,
           targetField: col.column_type === "lookup" ? targetField : undefined,
           targetType: col.column_type === "lookup" ? ((col as any).target_type ?? (col as any).targetType) : undefined,
           relationshipKey: relationshipKey,
@@ -527,9 +530,9 @@ export const TableComponent: React.FC<Props> = ({
     if (col.columnType === 'lookup' && col.lookupField) {
       const related = editRowData?.[col.relationshipKey || col.field];
       if (Array.isArray(related)) {
-        return related.map((item: any) => item?.[col.lookupField!]).filter((v: any) => v !== null && v !== undefined).join(', ');
+        return related.map((item: any) => formatValue(item?.[col.lookupField!], col.lookupType)).filter(Boolean).join(', ');
       }
-      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.type);
+      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.lookupType);
     }
     return formatValue(formValues[col.field], col.type);
   };
@@ -1369,7 +1372,7 @@ export const TableComponent: React.FC<Props> = ({
                                               background: "var(--ds-surface, #ffffff)",
                                             }}
                                           >
-                                            <option value="">-- Select {linkField.name} --</option>
+                                            <option value="">— Select —</option>
                                             {linkField.options.map((option: string) => (
                                               <option key={option} value={option}>
                                                 {humanize(option)}
@@ -1443,34 +1446,30 @@ export const TableComponent: React.FC<Props> = ({
                       );
                     }
 
-                    // For single lookups (N:1), use regular select
+                    // For single lookups (N:1), a dropdown
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
                           {col.label}
                           {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
                         </label>
-                        <select
+                        <SearchSelect
                           id={`modal-input-${col.field}`}
                           {...controlState(`modal-input-${col.field}`, col.required)}
-                          value={formValues[col.field] ?? ""}
-                          onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
+                          value={String(formValues[col.field] ?? "")}
+                          onChange={value => setFormValues(fv => ({ ...fv, [col.field]: value }))}
+                          options={options.map((option: any) => (
+                            { value: lookupOptionValue(col, option), label: lookupOptionLabel(col, option) }
+                          ))}
                           style={{
                             padding: "8px 12px",
                             borderRadius: "6px",
                             border: "1px solid var(--ds-border, #cbd5f5)",
                             fontSize: minimumFontSize("15px"),
                             color: "var(--ds-text, #1e293b)",
-                            background: "var(--ds-background, #f8fafc)",
+                            backgroundColor: "var(--ds-background, #f8fafc)",
                           }}
-                        >
-                          <option value="">-- Select {col.label} --</option>
-                          {options.map((option: any) => (
-                            <option key={lookupOptionValue(col, option)} value={lookupOptionValue(col, option)}>
-                              {lookupOptionLabel(col, option)}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </div>
                     );
                   }
@@ -1498,7 +1497,7 @@ export const TableComponent: React.FC<Props> = ({
                             background: "var(--ds-background, #f8fafc)",
                           }}
                         >
-                          <option value="">-- Select {col.label} --</option>
+                          <option value="">— Select —</option>
                           {col.options.map((option: string) => (
                             <option key={option} value={option}>
                               {humanize(option)}

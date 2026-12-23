@@ -1,0 +1,52 @@
+/* A long dropdown that is searched by typing. Colours come from the design's --ds-* variables. */
+
+.search-select {
+  padding-right: 28px !important;
+  text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%2394a3b8' stroke-width='2'%3E%3Cpath d='m2 4 4 4 4-4'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 10px center !important;
+}
+
+.search-select::placeholder {
+  color: inherit;
+  opacity: 1;
+}
+
+.search-select-list {
+  position: fixed;
+  /* Above the dialog of a table */
+  z-index: 2147483647;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--ds-border, #cbd5e1);
+  border-radius: 8px;
+  background: var(--ds-surface, #ffffff);
+  color: var(--ds-text, #1e293b);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.25);
+  font-family: var(--ds-font, inherit);
+  font-size: 15px;
+}
+
+.search-select-list li {
+  padding: 8px 10px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.search-select-list li[aria-selected="true"] {
+  font-weight: 600;
+}
+
+.search-select-list li[data-active] {
+  background: color-mix(in srgb, var(--ds-primary, #2563eb) 16%, transparent);
+}
+
+.search-select-list .search-select-none {
+  color: var(--ds-muted, #64748b);
+  cursor: default;
+}

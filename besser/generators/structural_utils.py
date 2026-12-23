@@ -400,6 +400,11 @@ def _tableless_parent(cls: Class) -> Optional[Class]:
     return parents[0] if len(parents) == 1 and is_tableless(parents[0]) else None
 
 
+def _parent_with_table(cls: Class) -> Optional[Class]:
+    """The parent whose table the table of ``cls`` extends, else None."""
+    return next((parent for parent in sorted(cls.parents(), key=lambda p: p.name) if not is_tableless(parent)), None)
+
+
 def _declared_key(cls: Class) -> Optional[Property]:
     """The key ``cls`` itself declares: its ``is_id`` attribute, else one literally named ``id``."""
     attributes = sort_by_timestamp(cls.attributes)
@@ -421,12 +426,17 @@ def key_attribute(cls: Class) -> Optional[Property]:
 def is_alternate_key(attribute: Property) -> bool:
     """Whether an ``is_id`` attribute is a unique column beside the primary key of its table.
 
-    A parent without a table is read as the union of its subclasses' tables, so these share one primary key:
-    the parent's, else a surrogate ``id``. SQLAlchemy leaves the rows of a table keyed differently out of the
-    union. The identifier such a subclass declares itself is therefore unique, not the primary key.
+    The table of a class below one with a table is keyed by ``id``, the foreign key to it. A parent without a
+    table is read as the union of its subclasses' tables, so these share one primary key: the parent's, else a
+    surrogate ``id``. SQLAlchemy leaves the rows of a table keyed differently out of the union. The identifier
+    either subclass declares itself is therefore unique, not (a part of) the primary key.
     """
     owner = attribute.owner
-    parent = _tableless_parent(owner) if attribute.is_id and isinstance(owner, Class) else None
+    if not attribute.is_id or not isinstance(owner, Class):
+        return False
+    if _parent_with_table(owner):
+        return True
+    parent = _tableless_parent(owner)
     if parent is None:
         return False
     parent_key = _declared_key(parent)
@@ -442,63 +452,43 @@ _PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "
                 "timedelta": "timedelta"}
 
 
+def _key_type(key: Property) -> str:
+    """The python type of an identifier; an enumeration keeps its own name."""
+    if isinstance(key.type, Enumeration):
+        return key.type.name
+    return _PK_PY_TYPES.get((getattr(key.type, "name", "") or "").lower(), "int")
+
+
+def _table_key(cls: Class) -> Tuple[str, Optional[str]]:
+    """The primary key of the table of ``cls``: its column, and its python type (None for the integer surrogate)."""
+    parent = _parent_with_table(cls)
+    if parent:
+        return "id", _table_key(parent)[1]
+    key = key_attribute(cls)
+    if key is None or is_alternate_key(key):
+        return "id", None
+    return key.name, _key_type(key)
+
+
 def get_table_keys(model: DomainModel) -> Dict[str, Tuple[str, str]]:
     """Class name -> (column, python type) a subclass's table references to join the class's own table."""
-    pk_types = get_pk_py_types(model)
-    table_keys = {}
-    for cls in model.get_classes():
-        key = key_attribute(cls)
-        if key is None:
-            table_keys[cls.name] = ("id", pk_types.get(cls.name, "int"))
-        elif is_alternate_key(key):
-            table_keys[cls.name] = ("id", "int")
-        else:
-            table_keys[cls.name] = (key.name, pk_types.get(cls.name, "int"))
-    return table_keys
+    keys = {cls.name: _table_key(cls) for cls in model.get_classes()}
+    return {name: (column, key_type or "int") for name, (column, key_type) in keys.items()}
 
 
 def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
-    """Class name -> python type of its primary key (default 'int').
+    """Class name -> python type of the key its records are addressed by (default 'int').
 
-    The key is the one of ``key_attribute``. Classes without one get the
-    integer surrogate and are simply absent from the mapping (callers use
-    ``.get(name, 'int')``). An enumeration keeps its own name.
+    The key is the one of ``key_attribute``, else the primary key of its table. In joined-table inheritance that
+    is the foreign key to the parent's table, so a subclass has the type of the parent's key. Classes with the
+    integer surrogate are absent from the mapping (callers use ``.get(name, 'int')``).
     """
-    def _resolve(cls, seen):
-        """The PK type, following inheritance.
-
-        A subclass in joined-table inheritance has no id attribute of its
-        own -- its PK IS the parent's, emitted as a ForeignKey to it. Looking
-        only at the class's own attributes therefore missed every subclass,
-        which then fell back to the 'int' default while the parent carried a
-        string uuid. Every FK pointing at Guest or Employee came out
-        Mapped_[int] against a String PK: the schema is inconsistent, the API
-        rejects the real id with 422, and nothing catches it because SQLite
-        creates the tables anyway.
-        """
-        if cls.name in seen:          # defensive: a cycle in parents()
-            return None
-        seen.add(cls.name)
-        key = key_attribute(cls)
-        if key is not None:
-            if isinstance(key.type, Enumeration):
-                return key.type.name
-            type_name = (getattr(key.type, "name", "") or "").lower()
-            return _PK_PY_TYPES.get(type_name, "int")
-        for parent in cls.parents():
-            parent_key = key_attribute(parent)
-            if parent_key is not None and is_alternate_key(parent_key):
-                continue  # its table is keyed by the integer surrogate
-            inherited = _resolve(parent, seen)
-            if inherited is not None:
-                return inherited
-        return None
-
     pk_types: Dict[str, str] = {}
     for cls in model.get_classes():
-        resolved = _resolve(cls, set())
-        if resolved is not None:
-            pk_types[cls.name] = resolved
+        key = key_attribute(cls)
+        key_type = _key_type(key) if key else _table_key(cls)[1]
+        if key_type is not None:
+            pk_types[cls.name] = key_type
     return pk_types
 
 

@@ -533,6 +533,13 @@ def _unusable_inheritance(model: DomainModel) -> list[str]:
             problems.append(f"Class '{cls.name}' specializes {' and '.join(repr(name) for name in parents)}, and its "
                             "table can only extend one of them. Keep one generalization and make the others "
                             "associations.")
+        keyed = [(parent.name, attribute.name) for parent in sorted(cls.parents(), key=lambda parent: parent.name)
+                 for attribute in parent.attributes
+                 if parent.name in tableless and (attribute.is_id or attribute.name == "id")]
+        if with_table and keyed:
+            problems.append(f"Class '{cls.name}' specializes '{keyed[0][0]}', which declares the identifier "
+                            f"'{keyed[0][1]}', and '{with_table[0]}', whose table already gives it a key. Keep one "
+                            "generalization, or remove that identifier.")
         links = sorted(parent.name for parent in cls.parents() if isinstance(parent, AssociationClass))
         if links:
             problems.append(f"Class '{cls.name}' specializes the association class '{links[0]}', whose records belong "

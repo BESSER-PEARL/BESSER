@@ -781,3 +781,20 @@ def test_a_generated_backend_refuses_a_duplicate_with_a_message(project, change,
         """))
     applied = besser("apply")
     assert applied.returncode == 0, applied.stdout + applied.stderr
+
+
+def test_a_class_with_the_only_association_of_the_model_is_removed(tmp_path, besser):
+    """The association goes, written in the model's set, and its own set of ends with it: two edits of one text."""
+    (tmp_path / "one.py").write_text(textwrap.dedent("""\
+        from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Multiplicity, Property
+
+        Visit = Class(name="Visit")
+        Doctor = Class(name="Doctor")
+        clinic = DomainModel(name="Clinic", types={Visit, Doctor}, associations={BinaryAssociation(name="done_by", ends={
+            Property(name="visits", type=Visit, multiplicity=Multiplicity(0, "*")),
+            Property(name="doctor", type=Doctor, multiplicity=Multiplicity(1, 1)),
+        })})
+        """), encoding="utf-8")
+    run = besser("model", "remove", "Doctor", "--file", "one.py")
+    assert run.returncode == 0 and "removed Doctor and association done_by" in run.stdout, run.stdout + run.stderr
+    assert 'types={Visit}, associations=set())' in (tmp_path / "one.py").read_text(encoding="utf-8")

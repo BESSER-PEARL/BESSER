@@ -2817,8 +2817,13 @@ def _drop_items(editor: ModelEditor, drops: dict[int, tuple[ast.AST, set[int]]],
                 what: str) -> None:
     """Plan the removal of the items ``drops`` holds per set or list literal, and refuse when a line that
     stays still uses a variable of ``removed_vars`` (``what`` names what is removed, for the message)."""
+    src = editor.src
+    gone = [(src.start(item), src.end(item)) for literal, indices in drops.values()
+            for index, item in enumerate(_items(literal)) if index in indices]
     for literal, indices in drops.values():
-        if not editor.src.is_deleted(literal):
+        # The set of an item that goes (the ends of an association) goes with it.
+        inside = any(low <= src.start(literal) and src.end(literal) <= high for low, high in gone)
+        if not inside and not src.is_deleted(literal):
             editor.src.remove_items(literal, _items(literal), indices)
     deleted = editor.src.replaced()
     still_used = sorted({node.lineno for node in _references(editor, removed_vars)

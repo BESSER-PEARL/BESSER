@@ -52,7 +52,7 @@ from besser.cli.importing import (
     import_models,
 )
 from besser.cli.discovery import SKIP_NO_MODEL, SKIP_PY, ModelFiles, SkippedFile, find_model_files
-from besser.cli.files import write_file
+from besser.cli.files import LockError, locked, write_file
 from besser.cli.loading import (
     STDIN,
     LoadedModel,
@@ -125,6 +125,20 @@ class _Stopped(Exception):
 
 
 # ── validate ────────────────────────────────────────────────────────────────
+
+
+@contextlib.contextmanager
+def _alone(command: str, path: str | Path, data: dict[str, Any]) -> Iterator[None]:
+    """Keep the other ``besser`` processes from working on ``path``, a file or an output folder.
+
+    Raises:
+        _Stopped: One of them took too long.
+    """
+    try:
+        with locked(path):
+            yield
+    except LockError as exc:
+        raise _Stopped(failure(command, str(exc), EXIT_FAILED, data)) from exc
 
 
 def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
@@ -644,11 +658,14 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
     notes: list[str] = []
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        if suffix == ".py":
-            write_file(target, starter_source(kind, target.name))
-        else:
-            warnings = _write_starter_json(kind, starter_source(kind, target.with_suffix(".py").name), target)
+        with _alone("new", target, data):
+            if suffix == ".py":
+                write_file(target, starter_source(kind, target.name))
+            else:
+                warnings = _write_starter_json(kind, starter_source(kind, target.with_suffix(".py").name), target)
         beside = _write_starter_files(kind, target.parent, force, notes)
+    except _Stopped as stopped:
+        return stopped.result
     except OSError as exc:
         return failure("new", f"cannot write {target}: {exc}", EXIT_FAILED, data, cause=exc)
     advice = " ('besser init' sets one up)" if _init_generator(kind) else ""
@@ -1581,9 +1598,11 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _generator_said() as said:
+        with _alone("generate", output_dir, data), _generator_said() as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
+    except _Stopped as stopped:
+        return stopped.result
     except regeneration.RegenerationError as exc:
         return Result(command="generate", exit_code=EXIT_USAGE, errors=[str(exc)], warnings=warnings, notes=notes,
                       data=data, traceback=format_traceback(exc))
@@ -1704,9 +1723,11 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
                      "a file can change because the generator did, not only the model")
 
     try:
-        with stdout_to_stderr(), _without_regeneration_log():
+        with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log():
             report = regenerate_generator(spec.id, given.models, output_dir, given.options, adopt=adopt,
                                           dry_run=dry_run)
+    except _Stopped as stopped:
+        return stopped.result
     except regeneration.RegenerationError as exc:
         message = _regeneration_refusal(exc, spec, output_dir, option_assignments, given, rerun)
         return Result(command="regenerate", exit_code=EXIT_USAGE, errors=[message], warnings=warnings, notes=notes,
@@ -2068,7 +2089,8 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
             status = _convert_status(target, content)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            write_file(target, content)
+            with _alone("convert", target, data):
+                write_file(target, content)
         warnings.extend(written_warnings)
     except _Stopped as stopped:  # a model the target format cannot hold: nothing was written
         _remove_empty_output(created, str(target.parent), recorded=False, had_record=True)
@@ -2284,6 +2306,16 @@ def build(names: Sequence[str] = (), config_path: str = CONFIG_FILENAME, dry_run
     ``rerun`` is the command a conflict message says to run again once the markers are resolved.
     """
     data: dict[str, Any] = {"config": config_path, "dry_run": dry_run, "outputs": []}
+    try:
+        # A build that read an older model must not write over the output of a later one.
+        with _alone("build", config_path, data):
+            return _build(names, config_path, dry_run, rerun, data)
+    except _Stopped as stopped:
+        return stopped.result
+
+
+def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, data: dict[str, Any]) -> Result:
+    """``build()``, while no other build of ``config_path`` runs."""
     try:
         outputs = load_config(config_path)
     except ConfigError as exc:
@@ -2761,13 +2793,19 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     """
     path = Path(model_path or default_model_path())
     data: dict[str, Any] = {"model": path.as_posix(), "changes": []}
+    try:
+        with _alone("model", path, data):  # from the read to the write: an edit made in between would be lost
+            return _edit_model(operations, path, use, data)
+    except _Stopped as stopped:
+        return stopped.result
+
+
+def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str], data: dict[str, Any]) -> Result:
+    """``model()``, on the file ``path`` that no other command edits meanwhile."""
     if path.suffix.lower() != ".py":
         return failure("model", f"{path}: 'besser model' edits a B-UML .py file: "
                                 f"'besser convert {path} -o model.py' first", data=data)
-    try:
-        raw = _read_model_text(path)
-    except _Stopped as stopped:
-        return stopped.result
+    raw = _read_model_text(path)
     # Edits are made on "\n" lines, without a byte order mark; a file written with "\r\n" or one gets them back.
     crlf, bom = "\r\n" in raw, "\ufeff" if raw.startswith("\ufeff") else ""
     text = raw.removeprefix(bom).replace("\r\n", "\n")
@@ -2829,6 +2867,9 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         return Result(command="model", exit_code=EXIT_FAILED, data=data, warnings=check_warnings,
                       errors=[*new_refusals, f"{path} not changed: a generator of {CONFIG_FILENAME} would refuse "
                                              "the model"])
+    if _read_model_text(path) != raw:  # an editor saved it
+        return failure("model", f"{path} was changed by another program meanwhile, and is not changed by this "
+                                "command: run it again", EXIT_FAILED, data)
     try:
         write_file(path, bom + (text.replace("\n", "\r\n") if crlf else text))
     except OSError as exc:

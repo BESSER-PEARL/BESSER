@@ -1041,6 +1041,13 @@ A file of yours (a model, ``besser.toml``, ``AGENTS.md``, ``conftest.py``, ...) 
 ``new``, ``init``, ``convert``, ``view`` and ``build``: a full disk or a stopped command leaves it as it was. A
 link is followed, and the file keeps its permissions.
 
+Commands run at the same time, as coding agents do, take turns: every ``besser model`` on one file lands, and two
+builds of one ``besser.toml``, or two commands that write one output folder or one model file, do not mix. A
+command waits up to 60 seconds for the other, then exits with status 1 and has changed nothing. The lock is an
+empty file in the temporary folder (``TMPDIR``), released when its command ends or is killed; commands that have
+different temporary folders, and other programs, are not seen by it. ``besser model`` therefore also refuses to
+write a file that changed since it read it.
+
 How the file keeps its form: the file is executed, as every command that reads
 it does, so each element and the top-level variable holding it are known;
 Python's ``ast`` gives where each is written. Only the characters of the

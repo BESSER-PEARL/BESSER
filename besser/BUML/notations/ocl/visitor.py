@@ -98,7 +98,8 @@ class BOCLVisitorImpl(BOCLVisitor):
         do the context class and the enclosing iterators stand in for it.
 
         Raises:
-            BOCLSyntaxError: if there is no such property.
+            BOCLSyntaxError: if there is no such property. It has no ``missing_element`` when the
+                receiver's type is unknown: the model may well have the property.
         """
         target_type = self._receiver_type(receiver)
         if target_type is not None:
@@ -108,12 +109,13 @@ class BOCLVisitorImpl(BOCLVisitor):
         if prop is not None:
             return prop
         context_name = self.context_class.name if self.context_class is not None else "?"
-        owner = target_type if target_type is not None else self.context_class
-        owner_name = getattr(owner, "name", owner)
         message = f"Property '{name}' not found in context '{context_name}'"
-        if owner is not self.context_class:
+        if target_type is None:
+            raise BOCLSyntaxError([f"{message}: the type of the expression it is navigated from is not known"])
+        owner_name = getattr(target_type, "name", target_type)
+        if target_type is not self.context_class:
             message += f": it is navigated from '{owner_name}', which has no such property"
-        raise BOCLSyntaxError([message], missing_element=f"{owner_name}.{name}" if owner is not None else name)
+        raise BOCLSyntaxError([message], missing_element=f"{owner_name}.{name}")
 
     def _get_class_by_name(self, name):
         for t in self.dm.types:

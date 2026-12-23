@@ -14,7 +14,7 @@ from besser.BUML.metamodel.structural import (
     BinaryAssociation, BooleanType, Class, Constraint, DomainModel, IntegerType, Method, Multiplicity, Parameter,
     Property,
 )
-from besser.BUML.notations.ocl import parse_ocl
+from besser.BUML.notations.ocl import BOCLSyntaxError, parse_ocl
 from besser.generators.pydantic_classes import PydanticGenerator
 
 
@@ -103,3 +103,18 @@ def test_a_rule_that_is_a_bare_attribute_or_null_does_not_stop_validation(text):
     result = model.validate(raise_exception=False)
 
     assert result["success"] and not result["warnings"]
+
+
+@pytest.mark.parametrize("body", [
+    "self.books->union(self.books)->forAll(b | b.pages > 0)",
+    "if self.width > 1 then self.books else self.books endif->forAll(b | b.pages > 0)",
+])
+def test_a_property_of_an_unknown_type_is_not_reported_as_missing(body):
+    """The parser does not infer the type of ``b`` here, and the warning said that ``Shelf`` has no ``pages``."""
+    model = _library()
+    model.add_constraint(Constraint("c", model.get_class_by_name("Shelf"), f"context Shelf inv: {body}", "OCL"))
+
+    assert not _constraint_warnings(model)
+    with pytest.raises(BOCLSyntaxError, match="the type of the expression it is navigated from is not known") as error:
+        parse_ocl(f"context Shelf inv: {body}", model)
+    assert error.value.missing_element is None

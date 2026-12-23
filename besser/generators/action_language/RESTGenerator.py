@@ -7,8 +7,9 @@ from besser.BUML.metamodel.action_language.action_language import Condition, Blo
     Assignment, BoolType, EnumType, IntType, StringType, RealType, Type, FunctionType, SequenceType, ObjectType, \
     Multiplicity, AnyType, OptionalType, FunctionDefinition, Parameter, AssignTarget, Nothing
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
+from besser.BUML.metamodel.structural import Class, Enumeration, Property
 from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
-    check_bal
+    check_bal, constructor_attributes
 from besser.generators.default_literals import enum_default
 
 
@@ -24,6 +25,12 @@ def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
         raise ValueError(f"Method {class_name}.{method.name} has errors in its code:\n" + "\n".join(msgs))
     generator = BALRESTGenerator(class_name)
     return generator.generate(method)
+
+def _create_value(attribute: Property, value: str) -> str:
+    """``value`` as ``<Class>Create`` takes it: an enumeration by name, the schemas have enums of their own."""
+    if isinstance(attribute.type, Enumeration):
+        return f"(_literal.name if (_literal := {value}) is not None else None)"
+    return value
 
 class RESTGenerationContext:
     def __init__(self):
@@ -151,10 +158,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
                 class_name = type.clazz.name
                 mapping = []
                 for attr in sorted(type.clazz.all_attributes(), key=lambda a: a.name):
-                    if attr.name == f_access.field.name:
-                        mapping.append(f"{attr.name} = {assignee}")
-                    else:
-                        mapping.append(f"{attr.name} = inst_to_update.{attr.name}")
+                    value = assignee if attr.name == f_access.field.name else f"inst_to_update.{attr.name}"
+                    mapping.append(f"{attr.name} = {_create_value(attr, value)}")
 
                 # <Class>Create takes related ids, not ORM objects
                 for end in sorted(type.clazz.all_association_ends(), key=lambda e: e.name):
@@ -276,11 +281,14 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
 
     def visit_New(self, node: New, context: RESTGenerationContext) -> list[str]:
         param_mapping_str = []
-        for param, arg in zip(node.clazz.clazz.all_attributes(), node.arguments):
+        name = node.clazz.clazz.name
+        for param, arg in zip(constructor_attributes(node.clazz.clazz), node.arguments):
             expr = arg.accept(self, context)[0]
-            param_mapping_str.append(f"{param.name} = {expr}")
+            param_mapping_str.append(f"{param.name} = {_create_value(param, expr)}")
 
-        return [f"(await create_{node.clazz.clazz.name.lower()}({node.clazz.clazz.name}Create({', '.join(param_mapping_str)}), database))"]
+        created = f"await create_{name.lower()}({name}Create({', '.join(param_mapping_str)}), database)"
+        # create_<class> of a class with to-many ends answers {"<class>": obj, "<end>_ids": [...]}
+        return [f"(_created['{name.lower()}'] if isinstance(_created := {created}, dict) else _created)"]
 
     def visit_MethodCall(self, node: MethodCall, context: RESTGenerationContext) -> list[str]:
         param_dict_str = []
@@ -312,7 +320,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
 
     def visit_FieldAccess(self, node: FieldAccess, context: RESTGenerationContext) -> list[str]:
         receiver = node.receiver.accept(self, context)[0]
-        if node.field.type.name in ['int', 'float', 'str', 'bool', 'time', 'date', 'datetime', 'timedelta', 'any']:
+        if not isinstance(node.field.type, Class):
             return [f"{receiver}.{node.field.name}"]
         elif node.field.multiplicity.max > 1:
             assoc = node.field.owner

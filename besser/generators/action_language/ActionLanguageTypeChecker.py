@@ -7,9 +7,11 @@ from besser.BUML.metamodel.action_language.action_language import Condition, Blo
     Assignment, BoolType, EnumType, IntType, StringType, RealType, Type, FunctionType, SequenceType, ObjectType, \
     Multiplicity, AnyType, OptionalType, FunctionDefinition, Parameter, AssignTarget, NoType, Nothing, TypeUnion
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
-from besser.BUML.metamodel.structural import Class, Enumeration
+from besser.BUML.metamodel.structural import Class, Enumeration, Property
 from besser.BUML.notations.action_language.helpers import UnknownClassifier, base_classes, get_typename
 from besser.generators.action_language.PythonGenerator import BALPythonGenerator, PythonGenerationContext
+from besser.generators.structural_utils import is_server_owned_attribute
+from besser.utilities.utils import sort_by_timestamp
 
 
 
@@ -57,6 +59,12 @@ def _action_type(model_type) -> Type:
     if isinstance(model_type, Enumeration):
         return EnumType(model_type)
     return NoType()
+
+
+def constructor_attributes(clazz: Class) -> list[Property]:
+    """The attributes the arguments of ``new`` set, in order: as declared, without those only the server sets."""
+    return [attribute for attribute in sort_by_timestamp(clazz.all_attributes())
+            if not is_server_owned_attribute(attribute)]
 
 
 def check_bal(method: FunctionDefinition) -> (list[Warning], list[Error]):
@@ -278,10 +286,29 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         pass
 
     def visit_New(self, node: New, context: TypeCheckingContext) -> Type:
-        args = []
-        for arg in node.arguments:
-            args.append(arg.accept(self, context)[0])
-        return [f"{node.clazz.clazz.name}({', '.join(args)})"]
+        clazz = node.clazz
+        args_types = [arg.accept(self, context) for arg in node.arguments]
+        if not isinstance(clazz, ObjectType) or clazz.clazz is None:
+            name = clazz.name() if isinstance(clazz, UnknownClassifier) else get_typename(clazz)
+            context.add_error(Error(f"\"{name}\" is not a class of the model, new cannot create it"))
+            return NoType()
+
+        attributes = constructor_attributes(clazz.clazz)
+        if len(args_types) > len(attributes):
+            repr = node.accept(self.__to_text_visitor, self.__to_text_context)
+            context.add_error(Error(
+                f"{clazz.clazz.name} has {len(attributes)} attributes to set, got {len(args_types)} values",
+                "\n".join(repr)
+            ))
+        for attribute, arg_type in zip(attributes, args_types):
+            expected = _action_type(attribute.type)
+            if not arg_type <= expected:
+                repr = node.accept(self.__to_text_visitor, self.__to_text_context)
+                context.add_error(Error(
+                    f"Value for attribute {attribute.name} is of type {get_typename(arg_type)}, {get_typename(expected)} expected",
+                    "\n".join(repr)
+                ))
+        return clazz
 
     def visit_MethodCall(self, node: MethodCall, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)
@@ -295,11 +322,8 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         for arg in node.arguments:
             args_types.append(arg.accept(self, context))
 
-        def struct_to_action_type(x):
-            return ObjectType(x.type) if isinstance(x.type, Class) else base_classes[x.type.name]
-
         parameters = list(node.method.parameters)
-        param_types = list(map(struct_to_action_type, parameters))
+        param_types = [_action_type(parameter.type) for parameter in parameters]
         shortest, longest = (args_types, param_types) \
             if len(args_types) <= len(param_types) \
             else (param_types, args_types)
@@ -320,8 +344,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
                     "\n".join(repr)
                 ))
 
-        # struct_to_action_type reads .type, so it takes the method itself; None means nothing
-        return Nothing() if node.method.type is None else struct_to_action_type(node.method)
+        return Nothing() if node.method.type is None else _action_type(node.method.type)
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)

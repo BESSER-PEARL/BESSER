@@ -60,6 +60,10 @@ def replies(first):
         if payload["action"].startswith("agent_reply_") and not payload.get("history") and payload["action"] not in (
                 "agent_reply_reasoning_step", "agent_reply_task_list_update"):
             message = payload["message"]
+            if payload["action"] == "agent_reply_audio":
+                message = "(speech)"  # not the sound itself
+            elif payload["action"] == "agent_reply_rag":
+                message = message["answer"]
             said.append(message if isinstance(message, str) else json.dumps(message, ensure_ascii=False))
             wait = 1
     return said
@@ -79,6 +83,8 @@ _COMPOSE_PROJECT = "COMPOSE_PROJECT_NAME"
 _NO_MODULE = re.compile(r"^(?:ModuleNotFoundError|.*[/\\]python[^/\\]*): No module named '?([\w.]+)'?")
 # What a generated backend logs when it starts on the SQLite file of an earlier model (its database.py).
 _OLD_DATABASE = re.compile(r"database (.+) was created from an earlier version of the model")
+# An error in the log of BAF, which answers nothing, or its fallback, and goes on.
+_BAF_ERROR = re.compile(r" - BESSER Agentic Framework - ERROR - (.+)")
 # What manage.py makemigrations says when the tables may have rows and a new column has no value for them.
 _NO_VALUE_FOR_ROWS = re.compile(r"Field '\w+' on model '\w+' not migrated")
 
@@ -595,6 +601,7 @@ class _Process:
     def __init__(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], echo: bool):
         self.tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
         self.old_database: str | None = None  # the file it says an earlier model made
+        self.problems: list[str] = []  # the exceptions and errors an agent logs, and goes on
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", **OWN_GROUP)
@@ -602,8 +609,17 @@ class _Process:
         self._reader.start()
 
     def _read(self, echo: bool) -> None:
+        in_traceback = False
         for line in self._popen.stdout:
-            self.tail.append(ANSI.sub("", line).rstrip())
+            text = ANSI.sub("", line).rstrip()
+            self.tail.append(text)
+            if text.startswith("Traceback (most recent call last)"):
+                in_traceback = True
+            elif in_traceback and text and not text[0].isspace():
+                in_traceback = False
+                self.problems.append(text)
+            elif (match := _BAF_ERROR.search(text)) and not text.endswith("exception:"):
+                self.problems.append(match[1])
             if match := _OLD_DATABASE.search(line):
                 self.old_database = match[1]
             if echo:
@@ -852,6 +868,7 @@ class _Run:
 
     def _talk(self, process: _Process, started: float) -> Result:
         """Say the messages of ``--say`` to the agent, and report what it replies to each."""
+        before = len(process.problems)
         talk = subprocess.run([self.app.argv[0], "-c", _SAY, str(self.app.port)], input=json.dumps(self.args.say),
                               env={**os.environ, **self.app.env}, capture_output=True, text=True, encoding="utf-8",
                               check=False)
@@ -866,6 +883,9 @@ class _Run:
         for turn in conversation:
             said = [f"> {turn['say']}"] if turn["say"] is not None else []
             result.text += "".join(f"\n{line}" for line in said + (turn["replies"] or ["(no reply)"]))
+        # Otherwise "(no reply)", or a fallback in place of the answer, is all there is to see.
+        result.warnings += [f"the agent logged, as it answered: {problem[:300]}"
+                            for problem in dict.fromkeys(process.problems[before:])]
         return result
 
     def _warn_of_old_database(self, process: _Process) -> None:

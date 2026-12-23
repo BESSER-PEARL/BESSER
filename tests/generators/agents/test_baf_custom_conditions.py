@@ -103,6 +103,40 @@ def test_variable_operation_on_an_unset_variable_does_not_stop_the_session(tmp_p
     assert transition.is_condition_true(SimpleNamespace(get={"x": "11"}.get)) is True
 
 
+# The value of the session -> whether it equals 3, '3', True and 'True'; None: not set.
+EQUALS = [(3, True, False), ("3", True, False), (3.0, True, False), ("03", False, False), (4, False, False),
+          (True, False, True), ("True", False, True), (False, False, False), ("guest", False, False),
+          (None, False, False)]
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+def test_a_variable_equals_a_number_or_true_also_when_one_of_them_is_text(tmp_path, monkeypatch, as_text):
+    """The editor keeps every target as text: ``visits == 3`` compared 3 with '3' and was never true, and ``!=`` always."""
+    agent = Agent("Helper")
+    start, reply = agent.new_state("start", initial=True), agent.new_state("reply")
+    for target in (3, True):
+        for operation in (operator.eq, operator.ne):
+            start.when_variable_matches_operation("x", operation, str(target) if as_text else target).go_to(reply)
+    _generate(agent, tmp_path)
+    pytest.importorskip("baf.core.agent")
+    monkeypatch.chdir(tmp_path)
+    is_3, is_not_3, is_true, is_not_true = runpy.run_path(str(tmp_path / "Helper.py"))["agent"].states[0].transitions
+    for value, three, true in EQUALS:
+        session = SimpleNamespace(get={"x": value}.get)
+        assert [way.is_condition_true(session) for way in (is_3, is_not_3, is_true, is_not_true)] == [
+            three, not three, true, not true], value
+
+
+@pytest.mark.parametrize("target", ["guest", "007", None, "None", ""])
+def test_a_comparison_with_any_other_target_is_written_as_before(tmp_path, target):
+    agent = Agent("Helper")
+    start, reply = agent.new_state("start", initial=True), agent.new_state("reply")
+    start.when_variable_matches_operation("x", operator.eq, target).go_to(reply)
+    code = _generate(agent, tmp_path)
+    assert f"start.when_variable_matches_operation('x', operator.eq, {target!r}).go_to(reply)" in code
+    assert "def _variable_" not in code
+
+
 def test_intent_matcher_with_a_guard_is_refused(tmp_path):
     """An intent and a custom condition on one transition wrote ``with_condition(intent_matched)``,
     a name nothing defines, so the agent stopped with a NameError."""

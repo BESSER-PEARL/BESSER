@@ -206,7 +206,8 @@ the generator produces the vector store setup (Chroma), text splitter configurat
 and ``session.run_rag()`` calls. A data folder is created for each RAG element
 where you should place your PDF documents before running the agent. The folder
 name is the lower-cased RAG element name (e.g. ``Knowledge_Base`` becomes
-``knowledge_base/``).
+``knowledge_base/``). Without a PDF there the agent starts with an empty store; with one, each start
+empties the store and indexes the folder again.
 
 
 Reasoning States and Multi-LLM

@@ -266,7 +266,7 @@ def test_llms_and_the_replies_that_ask_them(edit, agent_of, source):
 def test_a_reasoning_state_with_what_it_uses(edit, agent_of, besser):
     run, _ = edit(
         STARTER, "add-llm gpt-4o-mini", 'add-reasoning-state helper --prompt "Help." --max-steps 5',
-        "add-transition welcome helper --no-match", r'''add-tool --code "def find(title: str):\n    '''
+        "add-transition welcome helper --no-match", "add-transition helper helper --no-match", r'''add-tool --code "def find(title: str):\n    '''
         r"""'''Find a book.'''\n    return title" """.strip(), r'add-skill polite "# Politeness\nSay please."',
         'add-workspace docs ./docs --read-only --description "The manuals"', "add-rag manuals",
         'add-reply welcome "Only from these" --rag manuals', "set-option helper max_steps=12 system_prompt=Assist.")
@@ -432,12 +432,14 @@ def test_info_cuts_long_texts_unless_asked(edit, besser):
 
 def test_convert_says_what_the_editor_has_no_place_for(edit, besser):
     edit(STARTER, 'add-reply borrowing --code "def log(session): print(1)"', 'add-transition idle welcome --when "age >= 18"',
-         'add-transition idle hours --when "visits == 3"')
+         'add-transition idle hours --when "visits == 3"', 'add-transition idle hours --when "vip != true"',
+         'add-transition idle hours --when "name == None"')
     run = besser("convert", "model.py", "-o", "model.json", output=None)
 
     assert run.returncode == 0
-    # A target is text there: '18' is ordered as the number, and 3 is not '3'. Code beside other code is kept.
-    assert run.stderr.rstrip().endswith("the editor's diagram has no place for it: state idle: -> hours when visits == 3")
+    # A target is text there, and the agent compares '18', '3' and 'True' as what they read as; None asks whether the
+    # variable is set. Code beside other code is kept.
+    assert run.stderr.rstrip().endswith("the editor's diagram has no place for it: state idle: -> hours when name == None")
     edit(STARTER, "remove borrowing", "remove borrow_book")
     assert besser("convert", "model.py", "-o", "model.json", output=None).stderr == ""
 
@@ -484,6 +486,20 @@ def test_states_that_never_wait_for_the_user_are_a_warning(edit):
     assert "goes round" not in edit(STARTER, *loop, "add-transition advice idle --no-match")[0].stderr
     run, _ = edit(STARTER, *loop, "add-transition advice idle")
     assert "idle -> advice -> idle goes round without waiting for the user" in run.stderr
+
+
+def test_a_reasoning_state_that_answers_only_once_is_a_warning(edit):
+    """A session that built one saw its second message stay without an answer."""
+    run, text = edit(STARTER, "add-llm gpt-4o-mini", "add-reasoning-state helper", "add-transition idle helper --no-match")
+    assert run.returncode == 0 and ("reasoning state 'helper' answers one message and then no other: besser model "
+                                    "add-transition helper helper --no-match") in run.stderr
+    run, _ = edit(text, "add-transition helper helper --no-match")
+    assert run.returncode == 0 and run.stderr == ""
+
+
+def test_a_database_reply_says_where_its_database_is_set(edit):
+    run, _ = edit(STARTER, "add-llm gpt-4o-mini", "add-reply welcome --as db")
+    assert "db1 of the generated config.yaml (set it there; SQLite: dialect: sqlite, file: PATH)" in run.stdout
 
 
 def test_a_fallback_behind_a_no_match_transition_is_a_warning(edit):

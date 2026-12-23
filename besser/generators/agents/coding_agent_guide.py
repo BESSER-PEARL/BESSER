@@ -26,22 +26,22 @@ back says what changed, and it writes only a valid model.
   (buttons); `--session-vars` fills `{name}` from `session.get("name")`; `--code "def save(session): ..."`
   runs a function (`session.event.message`, `session.set`, `session.reply`; its imports go inside it).
 - An LLM: `add-llm gpt-4o-mini --provider openai`, then `add-reply advice "You are a friendly librarian."
-  --as llm` (`chat`: with the conversation so far; `--rag NAME`; `db`; `web` with a URL); `--save-as KEY`
-  keeps the answer. With an LLM the agent recognizes intents with it; without one it needs PyTorch.
-- An LLM that plans and calls functions: `add-reasoning-state helper --prompt "..."`, `add-tool --code "def
-  find_book(title: str): ..."` (the docstring says when to call it), `add-skill NAME "instructions"`,
-  `add-workspace NAME PATH`. `set-option helper max_steps=12` changes one in place.
+  --as llm` (`chat`: with the conversation so far; `--rag NAME`; `db` or `--sql QUERY`: from a database; `web` with a
+  URL); `--save-as KEY` keeps the answer. With an LLM the agent recognizes intents with it; without one it needs PyTorch.
+- An LLM that plans and calls functions (or an API): `add-reasoning-state helper --prompt "..."`, `add-transition helper
+  helper --no-match` (answers more than one message), `add-tool --code "def find_book(title: str): ..."` (docstring: when
+  to call it), `add-skill NAME "instructions"`, `add-workspace NAME PATH`; `set-option helper max_steps=12` changes one.
 - `rename LibraryAgent MuseumAgent` (the agent itself), `rename hours opening`, `remove hours` (a state or an intent goes with its transitions), `set-initial welcome`.
 - Several changes in one call: `besser model batch - <<'EOF'` with one change per line.
 
 Then `besser apply`: it validates the model and brings `{dir}/` up to it, keeping your edits. Never `--force`
 or `overwrite = true`: they discard edits.
 
-Then try it: `besser run --check --say "When are you open?" --say "Tell me a joke"` starts the agent, says these
+Then try it: `besser run {dir} --check --say "When are you open?" --say "Tell me a joke"` starts the agent, says these
 messages in one conversation, prints the replies and stops it (`--install` first, once, when a package is missing).
 Without an LLM the intents are matched by similarity: say also what no intent covers, and give such sentences an
 intent of their own when one answers them wrongly.
 
-Edit one generated file, `{dir}/config.yaml`: the API keys of the LLMs, ports and databases. Never print or
-commit its keys. `besser run` starts the agent and its chat page.
+Edit one generated file, `{dir}/config.yaml`: API keys, ports and `db1`, the database `db` asks (a backend's SQLite file:
+`dialect: sqlite`, `file: ../backend/data/NAME.db`). Never print or commit its keys. `besser run` starts agent and chat page.
 """

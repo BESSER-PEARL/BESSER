@@ -55,6 +55,7 @@ from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
+from .api_client import api_client_context
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -283,19 +284,15 @@ class GuiSerializationMixin:
                         attributes['method-class'] = class_name
                         del attributes['data-method-class']
 
-                    # Generate endpoint URL for method execution
-                    # Format: /book/{book_id}/methods/decrease_stock/
-                    class_name_lower = class_name.lower()
-                    endpoint = f"/{class_name_lower}/{{{class_name_lower}_id}}/methods/{clean_method_name}/"
-                    attributes['endpoint'] = endpoint
-
-                    # Use is_instance_method from Button object
-                    is_instance = getattr(element, "is_instance_method", False)
+                    # /book/{book_id}/methods/decrease_stock/, or /book/methods/count_books/
+                    # for a class-level method, which runs on no row
+                    attributes['endpoint'], class_level = self._method_route(class_name, clean_method_name)
+                    is_instance = getattr(element, "is_instance_method", False) and not class_level
                     attributes['is-instance-method'] = str(is_instance).lower()
 
                     # An association class has two key fields but one id in its method routes
                     key_fields = self._row_key_fields(method_class)
-                    if len(key_fields) == 1 and key_fields != ["id"]:
+                    if is_instance and len(key_fields) == 1 and key_fields != ["id"]:
                         attributes['instance-key-fields'] = key_fields
 
                     # Same default message as a CRUD button's confirmation
@@ -834,6 +831,18 @@ class GuiSerializationMixin:
                 continue
             settable.append(end)
         return settable
+
+    def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
+        """The path the backend serves a method on, and whether that route is class-level."""
+        if not self._api_context:
+            self._api_context = api_client_context(self.model)
+        entity = self._api_context["api_routes"].get(class_name, {"methods": []})
+        for route in entity["methods"]:
+            if route["op"] == method_name:
+                return route["path"], route["class_level"]
+        # A class outside the domain model has no route: addressed as an instance method
+        lower = class_name.lower()
+        return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False
 
     @staticmethod
     def _target_key(attributes: List[Any]) -> Tuple[str, str]:

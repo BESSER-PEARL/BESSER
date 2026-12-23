@@ -83,6 +83,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         )
         register_api_client_filters(self.env)
         self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+        self._api_context: Dict[str, Any] = {}
 
     def generate(self):
         """
@@ -91,8 +92,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         Generates all chart component files (ChartBlock imports them unconditionally).
         """
 
+        self._api_context = api_client_context(self.model)
         context = self._build_generation_context()
-        context.update(api_client_context(self.model))
+        context.update(self._api_context)
         used_component_types = self._get_used_component_types()
 
         def generate_file_from_template(rel_template_path: str):

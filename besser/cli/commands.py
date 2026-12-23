@@ -52,6 +52,7 @@ from besser.cli.importing import (
     import_models,
 )
 from besser.cli.discovery import SKIP_NO_MODEL, SKIP_PY, ModelFiles, SkippedFile, find_model_files
+from besser.cli.files import write_file
 from besser.cli.loading import (
     STDIN,
     LoadedModel,
@@ -548,8 +549,9 @@ def _write_starter_json(kind: str, source: str, target: Path) -> list[str]:
         script = Path(scratch, f"{target.stem}.py")
         script.write_text(source, encoding="utf-8")
         loaded = load_models(script)
-        with stdout_to_stderr():
-            return write_editor_json(loaded, target)
+        content, warnings = _converted(loaded, target.name, write_editor_json)
+    write_file(target, content)
+    return warnings
 
 
 def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str]) -> list[str]:
@@ -561,7 +563,7 @@ def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str])
         if path.exists() and not force:
             notes.append(f"kept {path.as_posix()}: it exists")
             continue
-        path.write_text(text, encoding="utf-8")
+        write_file(path, text)
         written.append(path.as_posix())
     return written
 
@@ -643,7 +645,7 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         if suffix == ".py":
-            target.write_text(starter_source(kind, target.name), encoding="utf-8")
+            write_file(target, starter_source(kind, target.name))
         else:
             warnings = _write_starter_json(kind, starter_source(kind, target.with_suffix(".py").name), target)
         beside = _write_starter_files(kind, target.parent, force, notes)
@@ -836,7 +838,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
             elif target.exists():
                 notes.append(f"kept {target.as_posix()}: it exists")
             else:
-                target.write_text(text, encoding="utf-8")
+                write_file(target, text)
                 files.append(target.as_posix())
         # Read from the besser.toml in place, written or kept: importing a fixture it does not generate
         # would break every test of the project.
@@ -853,7 +855,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
             notes.append(f"kept {target.as_posix()}: it exists" + (
                 "" if line in held else f"; for the generated client fixture add '{line}' to it"))
         else:
-            target.write_text(conftest, encoding="utf-8")
+            write_file(target, conftest)
             files.append(target.as_posix())
     except OSError as exc:
         return failure("init", f"cannot write in {root}: {exc}", EXIT_FAILED, data, cause=exc)
@@ -2061,12 +2063,12 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
                            data=data)
         if loaded.errors:
             return Result(command="convert", exit_code=EXIT_FAILED, errors=loaded.errors, data=data)
+        content, written_warnings = _converted(loaded, target.name, write)
         if dry_run:
-            status, written_warnings = _convert_dry_run(loaded, target, write)
+            status = _convert_status(target, content)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
-            with stdout_to_stderr():
-                written_warnings = write(loaded, target)
+            write_file(target, content)
         warnings.extend(written_warnings)
     except _Stopped as stopped:  # a model the target format cannot hold: nothing was written
         _remove_empty_output(created, str(target.parent), recorded=False, had_record=True)
@@ -2127,24 +2129,25 @@ _CONVERT_PREVIEW = {
 }
 
 
-def _convert_dry_run(loaded: LoadedModels, target: Path, write: Callable[[LoadedModels, Path], list[str]],
-                     ) -> tuple[str, list[str]]:
-    """Convert into a scratch file, so the conversion's failures and warnings are those of a real run.
-
-    Returns:
-        What the run would do to ``target`` (new, changed or unchanged), and the warnings.
-    """
+def _converted(loaded: LoadedModels, name: str, write: Callable[[LoadedModels, Path], list[str]],
+               ) -> tuple[bytes, list[str]]:
+    """What ``write`` makes of the models for a file called ``name``, and its warnings. It writes a scratch file, so
+    a conversion that fails halfway leaves the user's file as it was."""
     from besser.utilities.web_modeling_editor.backend.constants.constants import TEMP_DIR_PREFIX
 
     with tempfile.TemporaryDirectory(prefix=TEMP_DIR_PREFIX) as scratch:
-        converted = Path(scratch, target.name)
+        converted = Path(scratch, name)
         with stdout_to_stderr():
             warnings = write(loaded, converted)
-        content = converted.read_bytes()
+        return converted.read_bytes(), warnings
+
+
+def _convert_status(target: Path, content: bytes) -> str:
+    """What converting would do to ``target``: it is new, changed or unchanged."""
     if not target.exists():
-        return regeneration.NEW, warnings
+        return regeneration.NEW
     unchanged = target.is_file() and target.read_bytes() == content
-    return (regeneration.UNCHANGED if unchanged else regeneration.CHANGED), warnings
+    return regeneration.UNCHANGED if unchanged else regeneration.CHANGED
 
 
 # ── build ───────────────────────────────────────────────────────────────────
@@ -2826,7 +2829,10 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         return Result(command="model", exit_code=EXIT_FAILED, data=data, warnings=check_warnings,
                       errors=[*new_refusals, f"{path} not changed: a generator of {CONFIG_FILENAME} would refuse "
                                              "the model"])
-    path.write_bytes((bom + (text.replace("\n", "\r\n") if crlf else text)).encode("utf-8"))
+    try:
+        write_file(path, bom + (text.replace("\n", "\r\n") if crlf else text))
+    except OSError as exc:
+        return failure("model", f"{path} cannot be written: {exc.strerror} ({path} not changed)", EXIT_FAILED, data, exc)
     warnings = [warning for edited in edits for warning in edited.warnings]
     if "domain" in changed:
         warnings += _left_behind(path, operations)

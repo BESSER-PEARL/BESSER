@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from besser.cli.files import write_file
 from besser.utilities.three_way_merge import lf, same_text, with_endings_of
 
 AGENTS_FILENAME = "AGENTS.md"
@@ -290,7 +291,7 @@ def update_file(path: Path, new_text: str, changed: list[str]) -> None:
     old = path.read_bytes() if path.exists() else b""
     new = with_endings_of(old, new_text.encode("utf-8"))
     if not same_text(old, new):
-        path.write_bytes(new)
+        write_file(path, new)
         changed.append(path.as_posix())
 
 

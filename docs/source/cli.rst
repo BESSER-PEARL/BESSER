@@ -1037,6 +1037,10 @@ name one of each).
        they go before ``batch``, not on a line. The file is written once, when
        all apply.
 
+A file of yours (a model, ``besser.toml``, ``AGENTS.md``, ``conftest.py``, ...) is replaced in one step, here and in
+``new``, ``init``, ``convert``, ``view`` and ``build``: a full disk or a stopped command leaves it as it was. A
+link is followed, and the file keeps its permissions.
+
 How the file keeps its form: the file is executed, as every command that reads
 it does, so each element and the top-level variable holding it are known;
 Python's ``ast`` gives where each is written. Only the characters of the

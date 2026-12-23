@@ -259,6 +259,20 @@ def test_init_refuses_a_kind_the_model_does_not_hold(besser, write, tmp_path):
     assert sorted(path.name for path in tmp_path.iterdir()) == ["model.py"]
 
 
+def test_init_makes_a_web_app_project_of_a_class_diagram(besser, tmp_path):
+    """Before: it refused ("holds no model for --kind gui"), and a session with an imported diagram set up a
+    backend project, then rewrote its besser.toml by hand."""
+    assert besser("new", "model.py").returncode == 0
+    run = besser("init", "--kind", "gui")
+    assert run.returncode == 0, run.stderr
+    assert "model.py has no page yet: add them with 'besser model add-screen CLASS'" in run.stdout
+    assert 'generator = "web_app"' in (tmp_path / "besser.toml").read_text()
+    assert GUI_GUIDE.splitlines()[0] in (tmp_path / "AGENTS.md").read_text()
+    assert besser("model", "add-screen", "Book").stderr == ""
+    assert besser("build").returncode == 0
+    assert (tmp_path / "web_app" / "frontend").is_dir()
+
+
 def _project_guide(text: str, backend: str) -> str:
     """The guide as a project reads it: its own paths where ``text`` names the file and the database."""
     text = text.replace("`extensions.py` beside `main_api.py`", f"`{backend}/extensions.py`")

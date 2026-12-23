@@ -786,6 +786,8 @@ def _init_conftest(output_name: str, parts: tuple[str, ...]) -> str:
 def _builds(kind: str, held: set[str]) -> bool:
     """Whether a project of ``kind`` can be set up on a model file that holds models of the kinds ``held``."""
     generator = _init_generator(kind)
+    if kind == "gui" and DEFAULT_KIND in held:  # its pages are added next, with 'besser model add-screen'
+        return True
     return held.issuperset(get_generator(generator).models) if generator else kind in held
 
 
@@ -801,6 +803,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
     files: list[str] = []
     notes: list[str] = []
     warnings: list[str] = []
+    no_pages = False
     if (root / _INIT_MODEL).is_file() and not (root / CONFIG_FILENAME).exists():
         try:
             held = {model.kind for model in load_models(root / _INIT_MODEL).models}
@@ -817,6 +820,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
                                    f"(it holds: {', '.join(sorted(held))})"
                                    + (f": use --kind {fits[0]}" if fits else ""), data=data)
         kind = kind or next(iter(fits), None)
+        no_pages = kind == "gui" and bool(held) and "gui" not in held
     kind = data["kind"] = kind or DEFAULT_KIND
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -862,7 +866,10 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
         # The generated tests are configured but 'test' is commented out: 'besser apply' would fail on an import.
         brief += (f"; to run the generated API tests: pip install {' '.join(missing)}, "
                   f"then uncomment 'test' in {CONFIG_FILENAME}")
-    if (root / CONFIG_FILENAME).is_file():
+    if no_pages:
+        brief += f"; {_INIT_MODEL} has no page yet: add them with 'besser model add-screen CLASS', then 'besser apply'"
+        text = f"{brief}."
+    elif (root / CONFIG_FILENAME).is_file():
         text = f"{brief}.\nNext: edit {_INIT_MODEL}, then run 'besser apply' (validate, build, test)."
     else:
         text = f"{brief}.\nNext: edit {_INIT_MODEL}, then run 'besser validate {_INIT_MODEL}'."

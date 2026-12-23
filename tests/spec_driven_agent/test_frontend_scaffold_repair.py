@@ -26,9 +26,11 @@ import fnmatch
 import json
 import os
 import re
+from pathlib import Path
 
 import pytest
 
+from besser.generators import react
 from besser.spec_driven_agent.repair.scaffold_repair import ensure_frontend_scaffold
 
 
@@ -586,3 +588,15 @@ def test_frontend_dockerfile_builds_on_node_22(tmp_path):
 
     first = (frontend / "Dockerfile").read_text(encoding="utf-8").splitlines()[0]
     assert first == "FROM node:22-alpine AS build"
+
+
+def test_undeclared_vite_and_router_get_the_versions_of_the_react_generator(tmp_path):
+    """The repair wrote its own, older majors, which npm audit reports."""
+    _flat_app(tmp_path, package_json={"scripts": {"build": "vite build"}, "dependencies": {"react": "^18.3.1"}})
+
+    ensure_frontend_scaffold(str(tmp_path))
+
+    manifest = json.loads((tmp_path / "frontend" / "package.json").read_text(encoding="utf-8"))
+    template = (Path(react.__file__).parent / "templates" / "package.json.j2").read_text(encoding="utf-8")
+    assert f'"vite": "{manifest["devDependencies"]["vite"]}"' in template
+    assert f'"react-router-dom": "{manifest["dependencies"]["react-router-dom"]}"' in template

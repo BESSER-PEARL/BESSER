@@ -131,7 +131,7 @@ def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
     return report
 
 
-def _validation_text(path: str, reports: list[dict[str, Any]], project_errors: list[str],
+def _validation_text(path: str, reports: list[dict[str, Any]], loaded: LoadedModels,
                      diagnostics: Sequence[Mapping[str, Any]] = ()) -> list[str]:
     """The report of one file; a message whose line is known (see ``diagnostics``) ends with it."""
     lines_of = {(entry.get("model"), entry["message"]): entry["line"] for entry in diagnostics if "line" in entry}
@@ -151,7 +151,8 @@ def _validation_text(path: str, reports: list[dict[str, Any]], project_errors: l
         lines.append(f"  {report['name']} ({report['type']}): {status}")
         lines.extend(f"    error: {located(report['name'], error)}" for error in report["errors"])
         lines.extend(f"    warning: {located(report['name'], warning)}" for warning in report["warnings"])
-    lines.extend(f"  error: {error}" for error in project_errors)
+    lines.extend(f"  error: {error}" for error in loaded.errors)
+    lines.extend(f"  warning: {warning}" for warning in loaded.warnings)
     return lines
 
 
@@ -204,7 +205,7 @@ class _FileCheck:
 
     file: str
     exit_code: int = EXIT_OK
-    # Each starts with the model's name, except a load error and the project's own errors.
+    # Each starts with the model's name, except a load error and what is said of the file as a whole.
     errors: list[str] = dataclasses.field(default_factory=list)
     warnings: list[str] = dataclasses.field(default_factory=list)
     models: list[dict[str, Any]] = dataclasses.field(default_factory=list)
@@ -234,6 +235,7 @@ def _check_file(path: str, loaded: LoadedModels, strict: bool,
     check.errors = [f"{report['name']}: {error}" for report in check.models for error in report["errors"]]
     check.errors.extend(loaded.errors)
     check.warnings = [f"{report['name']}: {warning}" for report in check.models for warning in report["warnings"]]
+    check.warnings.extend(loaded.warnings)
     check.exit_code = EXIT_FAILED if check.errors or (strict and check.warnings) else EXIT_OK
     source = _script_source(loaded)
     for report in check.models:
@@ -241,6 +243,7 @@ def _check_file(path: str, loaded: LoadedModels, strict: bool,
             check.diagnostics.extend(_diagnostic(severity, path, message, report["name"], source)
                                      for message in report[f"{severity}s"])
     check.diagnostics.extend(_diagnostic("error", path, message) for message in loaded.errors)
+    check.diagnostics.extend(_diagnostic("warning", path, message) for message in loaded.warnings)
     return check, outcome
 
 
@@ -321,14 +324,13 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
             lines.append(_load_error_text(model_file.path, str(load_error)))
             traceback += format_traceback(load_error)
             continue
-        warnings.extend(loaded.warnings)
         check, outcome = _check_file(model_file.path, loaded, strict, checker, exec_py)
         checks.append(check)
         if outcome is not None:
             constraints += outcome.constraints
             evaluations += outcome.evaluations
             unevaluated += outcome.unevaluated
-        lines.extend(_validation_text(str(loaded.path), check.models, loaded.errors, check.diagnostics))
+        lines.extend(_validation_text(str(loaded.path), check.models, loaded, check.diagnostics))
     if not checks:
         return _nothing_to_validate(model_paths, dataclasses.replace(found, skipped=skipped), exec_py)
 
@@ -1143,7 +1145,8 @@ def _rerun_use(chosen: dict[str, LoadedModel], loaded: LoadedModels, use: Sequen
     return names
 
 
-# What the settings file of a provider's cluster holds: Terraform arguments the generator copies.
+# The providers the terraform generator supports -> what a cluster's settings file holds: Terraform arguments
+# it copies.
 _PROVIDER_SETTINGS = {
     Provider.google: 'project = "my-gcp-project"',
     Provider.aws: 'access_key = "..." and secret_key = "...", one per line',
@@ -1151,17 +1154,18 @@ _PROVIDER_SETTINGS = {
 
 
 def _find_cluster_settings(model: DeploymentModel, folder: Path) -> list[str]:
-    """Point each public cluster at its settings file: a relative ``config_file`` starts at ``folder``, the
-    model file's, wherever the command runs. Returns an error per cluster whose file does not exist."""
+    """Point each cluster the terraform generator reads at its settings file: a relative ``config_file`` starts
+    at ``folder``, the model file's, wherever the command runs. Returns an error per cluster whose file does
+    not exist."""
     errors = []
-    for cluster in sorted((cluster for cluster in model.clusters if isinstance(cluster, PublicCluster)),
-                          key=lambda cluster: cluster.name):
+    read = [cluster for cluster in model.clusters
+            if isinstance(cluster, PublicCluster) and cluster.provider in _PROVIDER_SETTINGS]
+    for cluster in sorted(read, key=lambda cluster: cluster.name):
         path = folder / (cluster.config_file or "")
         if not path.is_file():
-            holds = _PROVIDER_SETTINGS.get(cluster.provider)
             errors.append(f"cluster '{cluster.name}' reads its provider settings from its config_file "
-                          f"{cluster.config_file!r}, which does not exist (looked for {path.absolute()})"
-                          + (f"; write it, with: {holds}" if holds else ""))
+                          f"{cluster.config_file!r}, which does not exist (looked for {path.absolute()}); "
+                          f"write it, with: {_PROVIDER_SETTINGS[cluster.provider]}")
         cluster.config_file = str(path)
     return errors
 
@@ -1199,7 +1203,7 @@ def _generator_input(
     if errors:
         raise _Stopped(Result(command=command, exit_code=EXIT_FAILED, errors=errors, warnings=warnings,
                               notes=notes, data=data))
-    if "deployment" in models:
+    if spec.id == "terraform":  # the one generator that opens it
         errors = _find_cluster_settings(models["deployment"].model, loaded.path.parent)
         if errors:
             raise _Stopped(Result(command=command, exit_code=EXIT_USAGE, errors=errors, warnings=warnings,

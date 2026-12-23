@@ -101,14 +101,20 @@ def test_an_agent_to_translate_stays_as_written_and_a_warning_says_what_to_insta
     export = json.loads((tmp_path / "agent.json").read_text(encoding="utf-8"))
     export["project"]["diagrams"]["AgentDiagram"][0]["config"] = {"language": "French"}
     (tmp_path / "agent.json").write_text(json.dumps(export), encoding="utf-8")
-    info, validated, converted = plain(["info", "agent.json"], ["validate", "agent.json"],
-                                       ["convert", "agent.json", "-o", "agent.py"])
+    info, validated, converted, _, strict = plain(
+        ["info", "agent.json"], ["validate", "agent.json"], ["convert", "agent.json", "-o", "agent.py"],
+        ["new", "shop.json"], ["validate", "agent.json", "shop.json", "--strict"])
 
-    warning = ("agent.json: the agent's texts are not translated to french: deep-translator is not installed; "
+    warning = ("the agent's texts are not translated to french: deep-translator is not installed; "
                'install it with: pip install "besser[agents]"')
     assert created["ok"]
     for result in (info, validated, converted):
         assert result["ok"] and warning in result["warnings"]
+    # The warning is the file's, not only the run's: with several files, it says which one --strict refuses.
+    assert strict["warnings"] == [f"agent.json: {warning}"]
+    assert [(entry["file"], entry["ok"], entry["warnings"]) for entry in strict["results"]] == [
+        ("agent.json", False, [warning]), ("shop.json", True, [])]
+    assert strict["diagnostics"] == [{"severity": "warning", "file": "agent.json", "message": warning}]
 
 
 def test_with_deep_translator_an_agent_is_translated(monkeypatch, tmp_path, capsys):

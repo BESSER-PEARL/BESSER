@@ -209,6 +209,50 @@ def test_missing_cluster_settings_are_an_error_that_says_where_they_are_looked_f
     assert not (tmp_path / "out").exists()
 
 
+def test_only_the_terraform_generator_needs_the_cluster_settings(besser, write, tmp_path):
+    """A project's own generator of deployment models was refused for a file it does not read."""
+    besser("new", "model.py", "--kind", "deployment")
+    (tmp_path / "cluster.conf").unlink()
+    write("own.py", """\
+        from pathlib import Path
+
+        from besser.generators import GeneratorInterface
+
+        class Names(GeneratorInterface):
+            def __init__(self, model, output_dir=None):
+                super().__init__(model, output_dir)
+
+            def generate(self):
+                clusters = sorted(cluster.name for cluster in self.model.clusters)
+                Path(self.build_generation_path("names.txt")).write_text("".join(clusters))
+        """)
+    write("besser.toml", """\
+        model = "model.py"
+        [generator.names]
+        class = "own:Names"
+        models = ["deployment"]
+        [output.names]
+        generator = "names"
+        dir = "out"
+        """)
+    run = besser("build", "--json")
+
+    assert run.returncode == 0, run.stdout
+    assert (tmp_path / "out" / "names.txt").read_text() == "library"
+
+
+def test_a_cluster_of_a_provider_without_templates_is_not_asked_for_settings(besser, tmp_path):
+    besser("new", "model.py", "--kind", "deployment")
+    (tmp_path / "cluster.conf").unlink()
+    model = tmp_path / "model.py"
+    model.write_text(model.read_text(encoding="utf-8").replace("Provider.google", "Provider.azure"), encoding="utf-8")
+    run = besser("generate", "terraform", "model.py", "-o", "out", "--json")
+
+    assert run.returncode == 1
+    [error] = run.json["errors"]
+    assert "Unsupported provider 'Azure' for cluster 'library'" in error and "cluster.conf" not in error
+
+
 def test_quiet_and_verbose_write_the_model_and_print_nothing_on_standard_error(besser, tmp_path):
     for flag, name in (("-q", "quiet.py"), ("-v", "verbose.py")):
         run = besser("new", name, flag, "--no-agent-files")

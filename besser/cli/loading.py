@@ -135,7 +135,7 @@ class LoadedModels:
     project: Project | None = None
     # Dangling references between the diagrams of an editor project.
     errors: list[str] = field(default_factory=list)
-    # What loading the file left undone, each naming the file.
+    # What loading the file left undone.
     warnings: list[str] = field(default_factory=list)
     # Kind -> the model of the diagram the editor project marks as current (``currentDiagramIndices``).
     current: dict[str, CurrentModel] = field(default_factory=dict)
@@ -321,7 +321,7 @@ def _load_json(path: Path, text: str) -> LoadedModels:
     return LoadedModels(
         path=path, models=models, suffix=".json", project=project,
         errors=list(project._cross_diagram_errors["errors"]),
-        warnings=[f"{path}: {reason}" for reason in dict.fromkeys(filter(None, untranslated))],
+        warnings=list(dict.fromkeys(filter(None, untranslated))),
         current=current, current_unresolved=unresolved,
     )
 

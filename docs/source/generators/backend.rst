@@ -298,6 +298,9 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
 - **Rules on a record**: listen to SQLAlchemy's ``before_insert`` and ``before_update`` events of a class of
   ``sql_alchemy.py`` and raise ``HTTPException`` to refuse the change. The listener reads the foreign key of a
   to-one end (``booking.room_id``) and the record it names (``booking.room``), on a create as on an update.
+  It runs whichever side changes the link: ``POST /room/`` and ``PUT /room/{room_id}/`` with a list of
+  ``bookings`` run ``before_update`` for each booking added or removed, and deleting a room for each booking it
+  leaves without one. Add ``propagate=True`` for the records of the subclasses too.
 
   .. code-block:: python
 
@@ -313,6 +316,11 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
       def no_booking_in_a_closed_room(mapper, connection, booking):
           if booking.room is not None and booking.room.closed:
               raise HTTPException(status_code=422, detail="The room is closed")
+
+  A link of a **many-to-many** association belongs to no class: adding or removing one runs no listener of the
+  two records (only a ``PUT`` runs ``before_update`` of the record it is sent to). Write a rule on such links as an
+  OCL constraint (``self.items->size() <= 3``), which is checked whenever a change is committed, from both
+  sides. The links of an association class are records of that class, with its listeners.
 
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at

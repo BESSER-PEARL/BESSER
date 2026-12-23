@@ -147,16 +147,13 @@ def method_record_param(database, model, key, value):
 
 
 
-def link_body_attrs(link, names, schema):
-    """``link_attrs`` of a link sent as a free JSON body, each value parsed as the field of the same
-    name in ``schema`` (the ``<AssocClass>LinkCreate`` other routes read links with): an ISO date-time
-    becomes a datetime, as the column needs. 422 for a value that does not parse."""
-    values = link_attrs(link, names)
-    for name, value in values.items():
-        try:
-            value = _TypeAdapter(schema.model_fields[name].annotation).validate_python(value)
-        except _ValidationError as error:
-            raise _HTTPException(status_code=422, detail=f"{name}: {error.errors()[0]['msg']}") from None
-        values[name] = value.value if isinstance(value, _Enum) else value
-    return values
+def link_body_attrs(link, names, schema, target):
+    """``link_attrs`` of a link sent as a free JSON body, read as the link payload of the other routes:
+    ``schema`` (``<AssocClass>LinkCreate``) parses, completes and checks it. 422 when it refuses the body."""
+    try:
+        link = schema.model_validate({**(link or {}), "target": target})
+    except _ValidationError as error:
+        first = error.errors()[0]
+        raise _HTTPException(status_code=422, detail=": ".join([*map(str, first["loc"]), first["msg"]])) from None
+    return link_attrs(link, names)
 {%- endif %}

@@ -1511,7 +1511,7 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{
     database.add({{x[4]}}(
         {{x[2]}}_id={{ class.name | lower}}_id,
         {{x[3]}}_id={{ related_param_name }},
-        **{{ link_record_values(x[4], ('link_body_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4]) ~ ', ' ~ x[4] ~ 'LinkCreate)') }}
+        **{{ link_record_values(x[4], ('link_body_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4]) ~ ', ' ~ x[4] ~ 'LinkCreate, ' ~ related_param_name ~ ')') }}
     ))
     database.commit()
 

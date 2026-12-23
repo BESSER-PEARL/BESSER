@@ -45,6 +45,10 @@ whitespace-only value: each ``<Class>Create`` schema has a ``field_validator`` n
 not stripped. Optional ``str`` attributes accept any value, and the classes generated without
 ``backend`` are unchanged.
 
+With ``backend=True``, ``<AssociationClass>LinkCreate`` also has the defaults of the association class's attributes
+and the validators of its rules and value ranges, except a rule that reads an association end: a link payload
+carries the attributes and the id of the linked record.
+
 OCL Constraint Validation
 -------------------------
 

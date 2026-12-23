@@ -16,7 +16,7 @@ from besser.generators.structural_utils import (
 )
 from besser.generators.pydantic_classes.ocl_utils import (
     ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
-    format_enforced_at_commit_comment, skip_rules_on_server_owned_attributes,
+    format_enforced_at_commit_comment, rule_attributes, skip_rules_on_server_owned_attributes,
 )
 from besser.generators.template_names import TemplateNames
 from besser.utilities.utils import sort_by_timestamp
@@ -157,19 +157,18 @@ class PydanticGenerator(GeneratorInterface):
             target_types = sorted({
                 pk_types.get(end.type.name, "int") for end in cls.association.ends
             })
+            link_attributes = [attr for attr in sort_by_timestamp(cls.attributes) if not is_server_owned_attribute(attr)]
+            # A rule that reads an end is left to <AssocClass>Create: a link payload has a target, not the two ends.
+            carried = {attr.name for attr in link_attributes}
+            link_rules = [rule for rule in constraints_map.get(cls.name, ())
+                          if rule_attributes(rule) and rule_attributes(rule) <= carried]
             assoc_link_meta.append({
                 "link_class": link_class,
                 "target_type": (target_types[0] if len(target_types) == 1
                                 else "Union[" + ", ".join(target_types) + "]"),
-                "attributes": [
-                    {
-                        "name": attr.name,
-                        "type_name": attr.type.name,
-                        "optional": attr.is_optional,
-                    }
-                    for attr in sort_by_timestamp(cls.attributes)
-                    if not is_server_owned_attribute(attr)
-                ],
+                "owner": cls.name,
+                "attributes": link_attributes,
+                "rules": link_rules,
             })
             assoc_end_fields[cls.name] = [
                 {"name": end.name, "type_name": end.type.name}

@@ -592,9 +592,10 @@ For many-to-many relationships, additional endpoints are generated:
      - Remove a relationship
 
 When an association class carries the association, the ``POST`` body holds the link's attributes
-(``{"savedAt": "2026-12-09T10:00:00"}``). Each is parsed as the same field of
-``<AssocClass>LinkCreate``, as the create and update routes parse links: a date or time arrives as ISO
-text, and a value that does not parse is refused with ``422`` naming the attribute.
+(``{"savedAt": "2026-12-09T10:00:00"}``). It is read as ``<AssocClass>LinkCreate``, as the create and
+update routes read links: a date or time arrives as ISO text, an attribute left out takes its default, and
+a value that does not parse, or that breaks a rule or value range of the association class, is refused
+with ``422`` naming the attribute.
 
 
 Model Rules Across Associations

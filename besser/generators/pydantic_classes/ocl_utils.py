@@ -143,11 +143,11 @@ def format_enforced_at_commit_comment(name: Optional[str], expression: str,
 
 def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
     """
-    Parse an OCL constraint using the BESSER OCL parser and extract validation info.
+    Translate the text of an OCL constraint into validation info, with this module's patterns.
 
     Args:
         constraint: A Constraint object from the domain model
-        domain_model: The DomainModel of the constraint
+        domain_model: Not used: the text is enough. Kept for the callers that pass it.
 
     Returns:
         A dict describing a field validator, a model validator, or a skipped
@@ -184,7 +184,7 @@ def get_constraints_for_class(
     Args:
         constraints: Set of Constraint objects from the domain model
         class_name: Name of the class to get constraints for
-        domain_model: The DomainModel for parsing context
+        domain_model: Passed on to :func:`parse_ocl_constraint`, which does not use it
         include_model_level: Include multi-property constraints, which need a
             model-level validator. Callers that only render per-field validators
             (e.g. the Django generator) leave this off.

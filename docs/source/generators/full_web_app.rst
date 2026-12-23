@@ -277,8 +277,8 @@ OCL Constraint Validation
 
 When you define OCL constraints in your B-UML model, they are automatically:
 
-1. Parsed from the OCL expression using BESSER's ANTLR-based parser
-2. Transformed into Pydantic field validators
+1. Translated from the OCL expression into Pydantic validators
+2. Checked on each create and update (see :doc:`pydantic` for the rules this covers)
 3. Displayed as error messages in the frontend
 
 **Example constraint:**

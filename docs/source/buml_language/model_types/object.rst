@@ -47,6 +47,8 @@ The following example shows how to create object instances from a structural mod
 .. literalinclude:: ../../../../examples/documentation/object_model.py
    :language: python
 
+For objects linked to each other, see the :doc:`../../examples/object_example`.
+
 Supported Notations (additional)
 ---------------------------------
 

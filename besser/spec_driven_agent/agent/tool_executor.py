@@ -79,11 +79,10 @@ from besser.spec_driven_agent.agent.edit_apply import (
     TYPOGRAPHIC_TRANSLATION,
     _OMISSION_PHRASES,
     _strip_line_numbers,
+    added_elision,
     anchored_occurrences,
     apply_edit,
     describe_escape_mismatch,
-    elided_lines,
-    find_elision,
     find_similar_lines,
     gutter_line,
     locate_anchored_span,
@@ -915,9 +914,10 @@ def _rewrite_loss(rel_path: str, before: str, after: str) -> str:
         for what, count in old.counts.items():
             if new.counts[what] < count:
                 return f"this rewrite has {new.counts[what]} {what} where the file has {count}"
-    elision = find_elision(after, rel_path)
-    if elision and elision[1].strip() not in elided_lines(before):
-        return f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]})"
+    elision = added_elision(after, before, rel_path)
+    if elision:
+        return (f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]}; "
+                "for a text that really ends in dots, write the character '\u2026')")
     placeholder = _placeholder_standing_in(before, after)
     if placeholder:
         return placeholder
@@ -3273,8 +3273,8 @@ class ToolExecutor:
         stray = stray_gutter_line(replacement, before, old)
         if stray:
             return _gutter_refusal("new_text", stray)
-        elision = find_elision(replacement, args["path"])
-        if elision and elision[1].strip() not in elided_lines(old):
+        elision = added_elision(replacement, old, args["path"])
+        if elision:
             return {"error": f"new_text abbreviates the code at line {elision[0]}: {elision[1].strip()!r}. Write every "
                              f"replacement line in full; no '...' placeholders. {LITERAL_DOTS_HINT}",
                     "rejection_kind": "elision"}
@@ -3611,7 +3611,7 @@ class ToolExecutor:
             "that. "
             if rel_path.strip() not in self._known_paths else ""
         )
-        elision = find_elision(old_text, rel_path)
+        elision = added_elision(old_text, content, rel_path)
         retained_anchor = any(
             locate_chunk(content[lo:hi], old_text)
             for lo, hi in completed
@@ -3892,8 +3892,8 @@ class ToolExecutor:
                     "failed_hunk": hunk_idx,
                     "total_hunks": total_hunks,
                 }
-            new_elision = find_elision(new_text, rel_path)
-            if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+            new_elision = added_elision(new_text, old_text, rel_path)
+            if new_elision:
                 line_no, line = new_elision
                 self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
                 self._note_rejection(rel_path, rej_old, "")
@@ -4110,8 +4110,8 @@ class ToolExecutor:
                     "new_text = the changed lines."
                 ),
             }
-        new_elision = find_elision(new_text, rel_path)
-        if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+        new_elision = added_elision(new_text, old_text, rel_path)
+        if new_elision:
             line_no, line = new_elision
             self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
             self._note_rejection(rel_path, old_text, new_text)

@@ -80,6 +80,7 @@ which is tolerable only because it never applies anything.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import re
 
@@ -881,20 +882,33 @@ def _is_prose(lines: list[str], index: int, path: str) -> bool:
             and bool(_JSX_TEXT_RE.match(lines[index])))
 
 
-def find_elision(text: str, path: str = "") -> tuple[int, str] | None:
+def find_elision(text: str) -> tuple[int, str] | None:
     """First line of *text* that abbreviates rather than quotes, or None.
 
     Returns ``(line_number, line)`` 1-based. Deliberately narrow: calibrated
     over 2,077 files / 400,777 lines of this repo, it flags one prose docstring
     and nothing else. A comment merely STARTING with "..." is not an elision --
-    that is this codebase's own continuation style. Nor is prose ending in dots:
-    a comment, a text file (by ``path``), or JSX text closed on the next line.
+    that is this codebase's own continuation style.
     """
-    lines = text.splitlines()
+    return next(((n, line) for n, line in enumerate(text.splitlines(), 1) if _abbreviates(line)), None)
+
+
+def added_elision(new_text: str, replaced: str, path: str = "") -> tuple[int, str] | None:
+    """First line of *new_text* that abbreviates and is not a line of *replaced* already, or None.
+
+    Prose ending in dots (a comment, JSX text closed on the next line, a text file by ``path``) passes
+    only when *new_text* keeps every line of *replaced*: "# other routes..." may stand for those it drops.
+    """
+    lines, standing = new_text.splitlines(), elided_lines(replaced)
+    dropped = _line_counts(replaced) - _line_counts(new_text)
     for index, line in enumerate(lines):
-        if _abbreviates(line) and not _is_prose(lines, index, path):
+        if _abbreviates(line) and line.strip() not in standing and (dropped or not _is_prose(lines, index, path)):
             return index + 1, line
     return None
+
+
+def _line_counts(text: str) -> Counter:
+    return Counter(line.strip() for line in text.splitlines() if line.strip())
 
 
 def elided_lines(text: str) -> set[str]:
@@ -902,8 +916,7 @@ def elided_lines(text: str) -> set[str]:
 
     ``find_elision`` answers "does this abbreviate?"; a rewrite that preserves
     an ellipsis the file already had is legitimate, so the guard needs to know
-    *which* lines rather than merely whether any exist. Prose counts here: its
-    line may stand elsewhere in the rewrite.
+    *which* lines rather than merely whether any exist.
     """
     return {line.strip() for line in text.splitlines() if _abbreviates(line)}
 

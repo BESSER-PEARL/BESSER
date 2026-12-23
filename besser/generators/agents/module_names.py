@@ -173,7 +173,9 @@ def _clashes(tree: ast.Module, names: Iterable[str]) -> Dict[str, int]:
             elif name in defined:
                 rebound.setdefault(name, position)
     for name, position in rebound.items():
-        if name in _bound(tree.body[position]) and _set_up(name, tree.body[position + 1:]):
+        # One the module has not used yet is not done with: connecting it later would use the other thing.
+        if name in _bound(tree.body[position]) and (
+                _set_up(name, tree.body[position + 1:]) or not _set_up(name, tree.body[:position])):
             clashes[name] = tree.body[position].lineno
         else:
             del defined[name]  # the module is done with the element: from here on the name is the code's

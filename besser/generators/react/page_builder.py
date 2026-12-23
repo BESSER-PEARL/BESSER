@@ -499,8 +499,6 @@ class PageBuilderMixin:
             )
             return f"{indent_str}<CardListBlock{props} />"
 
-            return f"{indent_str}<div{self._build_element_props(component_id, class_list, style, {}, None)} />"
-
         # Embedded content (iframe)
         if comp_type == "embedded-content":
             if not node.get("src"):

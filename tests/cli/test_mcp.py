@@ -548,6 +548,27 @@ def test_no_operation_runs_the_code_a_client_gives(tmp_path):
     assert accepted == {"add-method", "add-tool"}
 
 
+@pytest.mark.parametrize("given", ["../outside.txt", "{outside}", "link.txt"])
+def test_generate_copies_no_settings_file_from_outside_the_root(tmp_path, given):
+    pytest.importorskip("jsonschema")
+    outside, root = tmp_path / "outside.txt", tmp_path / "root"
+    outside.write_text('secret_key = "of someone else"\n', encoding="utf-8")
+    root.mkdir()
+    (root / "link.txt").symlink_to(outside)
+    tools = Tools(root, exec_py=True)
+    generate = {"generator": "terraform", "model": "infra.py", "output_dir": "out"}
+    assert tools.call("new", {"path": "infra.py", "kind": "deployment"})["ok"]
+    assert tools.call("generate", {**generate, "output_dir": "inside"})["ok"]  # its own cluster.conf
+
+    option = shlex.quote(f"config_file={given.format(outside=outside)}")
+    changed = tools.call("model", {"model": "infra.py", "operations": [f"set-element production {option}"]})
+    refused = tools.call("generate", generate)
+
+    assert changed["ok"], changed["errors"]
+    assert not refused["ok"] and "which is outside" in refused["errors"][0]
+    assert not (root / "out").exists()
+
+
 def test_model_needs_a_server_that_loads_py_models(serve, write):
     write("library.py", LIBRARY_MODEL)
     refused = serve().call("model", model="library.py", operations=["add-class Author"])

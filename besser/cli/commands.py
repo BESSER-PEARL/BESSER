@@ -1160,16 +1160,19 @@ _PROVIDER_SETTINGS = {
 }
 
 
-def _find_cluster_settings(model: DeploymentModel, folder: Path) -> list[str]:
+def _find_cluster_settings(model: DeploymentModel, folder: Path, root: Path | None) -> list[str]:
     """Point each cluster the terraform generator reads at its settings file: a relative ``config_file`` starts
     at ``folder``, the model file's, wherever the command runs. Returns an error per cluster whose file does
-    not exist."""
+    not exist, or is outside ``root`` when one is given: the generator copies its lines to the output."""
     errors = []
     read = [cluster for cluster in model.clusters
             if isinstance(cluster, PublicCluster) and cluster.provider in _PROVIDER_SETTINGS]
     for cluster in sorted(read, key=lambda cluster: cluster.name):
         path = folder / (cluster.config_file or "")
-        if not path.is_file():
+        if root is not None and not path.resolve().is_relative_to(root):
+            errors.append(f"cluster '{cluster.name}' reads its provider settings from its config_file "
+                          f"{cluster.config_file!r}, which is outside the root {root}")
+        elif not path.is_file():
             errors.append(f"cluster '{cluster.name}' reads its provider settings from its config_file "
                           f"{cluster.config_file!r}, which does not exist (looked for {path.absolute()}); "
                           f"write it, with: {_PROVIDER_SETTINGS[cluster.provider]}")
@@ -1179,7 +1182,7 @@ def _find_cluster_settings(model: DeploymentModel, folder: Path) -> list[str]:
 
 def _generator_input(
     command: str, spec: GeneratorSpec, model_path: str, option_assignments: list[str], use: Sequence[str],
-    data: dict[str, Any],
+    data: dict[str, Any], root: Path | None = None,
 ) -> _GeneratorInput:
     """The models the generator reads and its options, refused when the models have errors.
 
@@ -1188,7 +1191,7 @@ def _generator_input(
     Raises:
         _Stopped: The file does not load, an option does not parse, a model has validation errors, the
             diagrams of an editor project reference ones it does not hold, or a cluster's settings file
-            does not exist.
+            does not exist or is outside ``root``.
     """
     try:
         options = parse_options(spec, option_assignments)
@@ -1211,7 +1214,7 @@ def _generator_input(
         raise _Stopped(Result(command=command, exit_code=EXIT_FAILED, errors=errors, warnings=warnings,
                               notes=notes, data=data))
     if spec.id == "terraform":  # the one generator that opens it
-        errors = _find_cluster_settings(models["deployment"].model, loaded.path.parent)
+        errors = _find_cluster_settings(models["deployment"].model, loaded.path.parent, root)
         if errors:
             raise _Stopped(Result(command=command, exit_code=EXIT_USAGE, errors=errors, warnings=warnings,
                                   notes=notes, data=data))
@@ -1473,9 +1476,10 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
 
 
 def generate(generator_id: str, model_path: str, output_dir: str, option_assignments: list[str],
-             use: Sequence[str] = (), force: bool = False, dry_run: bool = False) -> Result:
+             use: Sequence[str] = (), force: bool = False, dry_run: bool = False, root: Path | None = None) -> Result:
     """Validate the models the generator reads, then run it into ``output_dir``, recording its output when
-    it supports ``regenerate``; with ``dry_run``, say what it would write instead."""
+    it supports ``regenerate``; with ``dry_run``, say what it would write instead. ``root``: a file the model
+    names must be inside it."""
     data: dict[str, Any] = {"generator": generator_id, "model": model_path, "output_dir": output_dir,
                             "dry_run": dry_run, "recorded": False}
     try:
@@ -1484,7 +1488,7 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
         _require_output_dir("generate", output_dir, data)
         if not force:
             _require_no_output(spec, model_path, output_dir, option_assignments, use, data)
-        given = _generator_input("generate", spec, model_path, option_assignments, use, data)
+        given = _generator_input("generate", spec, model_path, option_assignments, use, data, root)
     except _Stopped as stopped:
         return stopped.result
     if dry_run:

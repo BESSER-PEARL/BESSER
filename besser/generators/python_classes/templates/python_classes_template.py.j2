@@ -65,6 +65,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
         if old_value is not None:
             {%- if end.multiplicity.max > 1 %}
             for item in old_value:
+                if value is not None and item in value:
+                    continue
                 if hasattr(item, "{{ opp.name }}"):
                     opp_val = getattr(item, "{{ opp.name }}", None)
                     {% if opp.multiplicity.max > 1 %}
@@ -97,7 +99,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
                     elif isinstance(opp_val, set):
                         opp_val.add(self)
                     {% else %}
-                    setattr(item, "{{ opp.name }}", self)
+                    if opp_val is not self:
+                        setattr(item, "{{ opp.name }}", self)
                     {% endif %}
             {%- else %}
             if hasattr(value, "{{ opp.name }}"):
@@ -108,7 +111,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
                 elif isinstance(opp_val, set):
                     opp_val.add(self)
                 {%- else %}
-                setattr(value, "{{ opp.name }}", self)
+                if opp_val is not self:
+                    setattr(value, "{{ opp.name }}", self)
                 {%- endif %}
             {%- endif %}
         {%- endif %}

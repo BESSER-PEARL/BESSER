@@ -2,6 +2,7 @@
 
 import os
 import runpy
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,16 +49,16 @@ def _generate(agent, out, **options) -> str:
 CASES = [
     ("None", [EDITOR_TEMPLATE, EDITOR_TEMPLATE],
      "start.when_condition(lambda session: condition_1_1(session, {}) and condition_1_2(session, {})).go_to(reply)"),
-    ("None", [EDITOR_TEMPLATE], "start.when_condition(condition_1_1, params={}).go_to(reply)"),
+    ("None", [EDITOR_TEMPLATE], "start.when_condition(lambda session: condition_1_1(session, {})).go_to(reply)"),
     ("ReceiveTextEvent", [EDITOR_TEMPLATE],
-     "start.when_event(ReceiveTextEvent()).with_condition(condition_1_1, params={}).go_to(reply)"),
+     "start.when_event(ReceiveTextEvent()).with_condition(lambda session: condition_1_1(session, {})).go_to(reply)"),
     ("None", [ONE_ARGUMENT, ONE_ARGUMENT],
      "start.when_condition(lambda session: condition_1_1(session) and condition_1_2(session)).go_to(reply)"),
 ]
 
 
 @pytest.mark.parametrize("event, conditions, chain", CASES)
-def test_condition_with_params_is_registered_with_params(tmp_path, event, conditions, chain):
+def test_condition_with_params_is_called_with_params(tmp_path, event, conditions, chain):
     """The editor's template takes (session, params), and the agent registered it without ``params``."""
     assert chain in _generate(process_agent_diagram(_diagram(event, *conditions)), tmp_path)
 
@@ -71,6 +72,18 @@ def test_agent_with_custom_conditions_loads_in_baf(tmp_path, monkeypatch, event,
     monkeypatch.chdir(tmp_path)
     agent = runpy.run_path(str(tmp_path / "Helper.py"))["agent"]
     assert [len(state.transitions) for state in agent.states] == [1, 0]
+
+
+@pytest.mark.parametrize("event, conditions, chain", CASES[:3])
+def test_condition_that_raises_does_not_stop_the_session(tmp_path, monkeypatch, event, conditions, chain):
+    """The editor's template raises while ``x`` is unset. Registered with ``params``, BAF's error handler
+    then failed on ``functools.partial`` having no ``__name__``, and the session never checked again."""
+    pytest.importorskip("baf.core.agent")
+    _generate(process_agent_diagram(_diagram(event, *conditions)), tmp_path)
+    monkeypatch.chdir(tmp_path)
+    transition = runpy.run_path(str(tmp_path / "Helper.py"))["agent"].states[0].transitions[0]
+    assert transition.is_condition_true(SimpleNamespace(get={}.get)) is False
+    assert transition.is_condition_true(SimpleNamespace(get={"x": 11}.get)) is True
 
 
 def test_intent_matcher_with_a_guard_is_refused(tmp_path):

@@ -372,7 +372,7 @@ def llm_variables(agent: Agent) -> dict[str, str]:
 
 
 def takes_params(condition: Condition) -> bool:
-    """True when *condition* is a ``(session, params)`` function, which BAF registers only with ``params``.
+    """True when *condition* is a ``(session, params)`` function, False for ``(session)``.
 
     Raises:
         ValueError: If there is no such function, or its signature is neither ``(session)``
@@ -414,12 +414,12 @@ def condition_argument(conditions: list, suffix: str) -> str:
     """The argument that registers *conditions* on one BAF transition.
 
     Several conditions become one function: BAF's own way of chaining them raises
-    a ``NameError`` before Python 3.14.
+    a ``NameError`` before Python 3.14. A ``(session, params)`` one is wrapped too: BAF
+    registers it as a ``partial``, and a condition that raises then stops the session.
     """
-    if len(conditions) > 1:
+    if len(conditions) > 1 or takes_params(conditions[0]):
         return "lambda session: " + " and ".join(condition_call(condition, suffix) for condition in conditions)
-    params = ', params={}' if takes_params(conditions[0]) else ''
-    return f"{conditions[0].name}{suffix}{params}"
+    return f"{conditions[0].name}{suffix}"
 
 
 def require_agent_identifiers(agent: Agent) -> None:

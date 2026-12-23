@@ -10,7 +10,8 @@ class, and an id several of them have needs it: 409, never a wrong record.
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, Generalization, IntegerType, Method, MethodImplementationType, Parameter, Property, StringType,
+    BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Method, MethodImplementationType, Multiplicity,
+    Parameter, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from tests.generators.backend.generated_app import route_failures
@@ -143,6 +144,26 @@ def test_every_route_answers_what_the_contract_says(own_id, tmp_path):
     BackendGenerator(_payments(own_id=own_id), output_dir=str(tmp_path), tests=True).generate()
 
     assert route_failures(tmp_path) == []
+
+
+def test_a_method_body_keeps_the_builtins_of_python(run_generated_backend):
+    """``type(self)`` was a 500: ``type`` was the parameter that names the class. So was ``filter()``, below, the join
+    table of an association with that name."""
+    model = _payments()
+    payment, shop = (next(cls for cls in model.get_classes() if cls.name == name) for name in ("Payment", "Shop"))
+    payment.methods = payment.methods | {_method(
+        "kind", "def kind(self):\n    return type(self).__name__ + str(*filter(None, [0, self.amount]))")}
+    gift = Class("Gift")
+    model.types = model.types | {gift}
+    model.associations = {BinaryAssociation("filter", ends={
+        Property("shops", shop, multiplicity=Multiplicity(0, "*")),
+        Property("gifts", gift, multiplicity=Multiplicity(0, "*"))})}
+
+    assert run_generated_backend(model, SEED + """
+    print(json.dumps([call("POST", "/payment/2/methods/kind/")["result"],
+                      call("POST", "/payment/1/methods/kind/?type=card")["result"],
+                      call("POST", "/payment/1/methods/kind/")]))
+""") == ["Cash3", "Card1", 409]
 
 
 def _two_kinds_of_parents() -> DomainModel:

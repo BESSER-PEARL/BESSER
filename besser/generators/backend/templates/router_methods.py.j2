@@ -7,10 +7,13 @@
    target small and stops a botched rewrite taking the CRUD with it.
    Routes are unchanged: same paths, same tags, a second APIRouter that
    main_api includes alongside the CRUD one. #}
-{% if aliases_paths %}
+{# The name of the parameter `type` of a route (see router.py.j2) in the code: a method body calls type() #}
+{% set kind = class.name | kind_parameter %}
+{% set kind_variable = '_' ~ kind %}
+{% if aliases_paths or kind %}
 import typing
 {% endif %}
-from fastapi import APIRouter, Depends, HTTPException, Body{% if aliases_paths %}, Path{% endif %}
+from fastapi import APIRouter, Depends, HTTPException, Body{% if kind %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
 
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import joinedload
@@ -187,8 +190,8 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
     {% set own_type = ('DurationId' | own) if own_type == 'timedelta' else own_type %}
     {{ own_id }}: {% if own_param == own_id %}{{ own_type }}{% else %}{{ 'typing' | own }}.Annotated[{{ own_type }}, Path(alias="{{ own_param }}")]{% endif %},  # the {{ class.name }} that {{ clean_name }} runs on
     params: dict = Body(default=None, embed=True),
-    {% if class.name | kind_parameter %}
-    {{ class.name | kind_parameter }}: str = None,  # which subclass, for an id several of them have
+    {% if kind %}
+    {{ kind_variable }}: {{ 'typing' | own }}.Annotated[str, Query(alias="{{ kind }}")] = None,  # which subclass, for an id several of them have
     {% endif %}
     database: Session = Depends(get_db)
 ):
@@ -206,7 +209,7 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
     {% endif %}
     """
     # {{ class.name }}.{{ clean_name }}: load the instance
-    _{{ class.name | lower }}_object = {% if class.name | kind_parameter %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ own_id }}, "{{ class.name | kind_parameter }}", {{ class.name | kind_parameter }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first(){% endif %}
+    _{{ class.name | lower }}_object = {% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ own_id }}, "{{ kind }}", {{ kind_variable }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first(){% endif %}
 
     if _{{ class.name | lower }}_object is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")

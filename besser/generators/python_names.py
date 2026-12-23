@@ -17,6 +17,7 @@ in ``template_names.py``.
 
 from __future__ import annotations
 
+import builtins
 import copy
 import keyword
 import logging
@@ -327,8 +328,9 @@ _LOCAL_SUFFIXES = ("data", "id", "ids", "list", "obj", "dict", "payload", "targe
 def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
     """``(variable, table)`` of each association's join table, by association name.
 
-    Both are the association's lower-case name. The variable gives way to Python's keywords and to what
-    the generated modules define; the table to a class's table and to another join table.
+    Both are the association's lower-case name. The variable gives way to Python's keywords and builtins (a
+    method body sees it) and to what the generated modules define; the table to a class's table and to another
+    join table.
     """
     lowered = {cls.name.lower() for cls in model.get_classes()}
     ends = {end.name for association in model.associations for end in association.ends}
@@ -341,8 +343,8 @@ def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
         lower = association.name.lower()
         table = free_name(lower, taken) if lower in taken else lower
         variable = table
-        if (is_reserved_word(variable) or variable.startswith("_") or variable in _TABLE_VARIABLES_TAKEN
-                or local.fullmatch(variable)):
+        if (is_reserved_word(variable) or hasattr(builtins, variable) or variable.startswith("_")
+                or variable in _TABLE_VARIABLES_TAKEN or local.fullmatch(variable)):
             variable = free_name(variable.lstrip("_") or "table", taken | _TABLE_VARIABLES_TAKEN)
         names[association.name] = (variable, table)
         if all(end.multiplicity.max > 1 for end in association.ends):

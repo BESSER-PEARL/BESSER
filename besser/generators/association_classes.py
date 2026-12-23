@@ -1,12 +1,12 @@
 """Association classes as generators need them: a class with an ordinary link to each class it connects."""
 
 import copy
-from collections.abc import Iterable
+from collections.abc import Collection
 
 from besser.BUML.metamodel.structural import (
     AssociationClass, BinaryAssociation, Class, DomainModel, Multiplicity, Property, UNLIMITED_MAX_MULTIPLICITY,
 )
-from besser.generators.python_names import free_name, link_rows_names
+from besser.generators.python_names import is_reserved_word
 
 
 class LinkAssociation(BinaryAssociation):
@@ -20,16 +20,16 @@ class LinkAssociation(BinaryAssociation):
         role (Property): ``Enrollment.students``: the one student of a link, required. It is the composite end,
             because a link is deleted with either object it links.
         rows (Property): ``Student.enrollments``, the links of a student.
-        others (list[LinkAssociation]): The associations from ``Enrollment`` to its other ends (to ``Course``).
-        is_unique (bool): Whether an object has one link at most, because each opposite end holds one object.
+        other (LinkAssociation): The association from ``Enrollment`` to ``Course``.
+        is_unique (bool): Whether an object has one link at most, because the opposite end holds one object.
     """
 
     def __init__(self, name: str, link_class: AssociationClass, end: Property, role_name: str, rows_name: str):
         association = link_class.association
         self.link_class = link_class
         self.end = end
-        self.others: list[LinkAssociation] = []
-        self.is_unique = all(other.multiplicity.max == 1 for other in association.ends if other is not end)
+        self.other: LinkAssociation = None
+        self.is_unique = next(other for other in association.ends if other is not end).multiplicity.max == 1
         self.role = Property(role_name, end.type, multiplicity=Multiplicity(1, 1), is_composite=True,
                              timestamp=end.timestamp, metadata=end.metadata, id=end.id)
         self.rows = Property(rows_name, link_class, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY),
@@ -42,8 +42,9 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
     """``model`` with each association class linked to the classes it connects by ordinary associations.
 
     The names are those of ``sql_alchemy.py``: the class has the ends of its association, and a linked class lists
-    its links under ``link_rows_names``. When one object can be at both ends (a self association), the list says
-    at which: ``requirements_as_prerequisite``. A name the class has already gets a trailing underscore.
+    its links under the lower-case class name and an ``s``. When one object can be at both ends (a self
+    association), the list says at which: ``requirements_as_prerequisite``. A name that is taken gets the prefix
+    ``linked_``: Django refuses the trailing underscore other names get, and Java field names lose it.
 
     Args:
         model: The model; never modified.
@@ -58,7 +59,6 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
     linked = copy.deepcopy(model)
     link_classes = sorted((cls for cls in linked.get_classes() if isinstance(cls, AssociationClass)),
                           key=lambda cls: cls.name)
-    rows_names = link_rows_names(linked)
     association_names = {association.name for association in linked.associations}
     for link_class in link_classes:
         ends = sorted(link_class.association.ends, key=lambda end: end.name)
@@ -66,13 +66,12 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
         shared = len(set().union(*holders)) < sum(map(len, holders))
         links = []
         for end in ends:
-            rows_name = rows_names[link_class.name] + (f"_as_{end.name}" if shared else "")
+            rows_name = f"{link_class.name.lower()}s" + (f"_as_{end.name}" if shared else "")
             name = _unused(f"{link_class.association.name}_{end.name}", association_names)
             association_names.add(name)
             links.append(LinkAssociation(name, link_class, end, _unused(end.name, _member_names(link_class)),
                                          _unused(rows_name, _member_names(end.type))))
-        for link in links:
-            link.others = [other for other in links if other is not link]
+        links[0].other, links[1].other = links[1], links[0]
         direct = set() if keep_direct else {link_class.association}
         linked.associations = (linked.associations - direct) | set(links)
     return linked
@@ -108,5 +107,7 @@ def _member_names(cls: Class) -> set[str]:
             for member in (*owner.attributes, *owner.association_ends(), *owner.methods)}
 
 
-def _unused(name: str, taken: Iterable[str]) -> str:
-    return free_name(name, taken) if name in taken else name
+def _unused(name: str, taken: Collection[str]) -> str:
+    while name in taken or is_reserved_word(name):
+        name = f"linked_{name}"
+    return name

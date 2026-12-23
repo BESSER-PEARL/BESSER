@@ -97,7 +97,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {%- endfor %}
     {# ManyToManyField through an association class, from one end of a self association only #}
     {%- for link in linked_rows(class_obj) %}
-        {%- set other = link.others[0] %}
+        {%- set other = link.other %}
         {%- if class_obj.name == (through or {}).get(link.link_class.association.name)
                and (other.end.type is not sameas class_obj or link.role.name < other.role.name) %}
     {% trace link.link_class.association, "many_to_many" %}

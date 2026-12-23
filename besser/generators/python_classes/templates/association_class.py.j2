@@ -15,7 +15,7 @@
         """Link these objects. All are required, and only one {{ class.name }} links the same objects."""
         if {% for link in links %}{{ link.role.name }} is None{{ " or " if not loop.last }}{% endfor %}:
             raise ValueError("{{ class.name }} needs {{ links | map(attribute='role.name') | join(' and ') }}")
-        if any({% for other in links[0].others %}link.{{ other.role.name }} is {{ other.role.name }}{{ " and " if not loop.last }}{% endfor %} for link in {{ links[0].role.name }}._{{ links[0].rows.name }} if link is not self):
+        if any(link.{{ links[1].role.name }} is {{ links[1].role.name }} for link in {{ links[0].role.name }}._{{ links[0].rows.name }} if link is not self):
             raise ValueError("These objects are already linked by another {{ class.name }}")
         {%- for link in links if link.is_unique %}
         if {{ link.role.name }}._{{ link.rows.name }} - {self}:
@@ -48,7 +48,7 @@
     def {{ link.rows.name }}(self):
         """The {{ link.link_class.name }} objects that link this one: each adds itself when it is created."""
         return frozenset(self._{{ link.rows.name }})
-{% for other in link.others if link.others | length == 1 and other.end.is_navigable %}{% trace other.end, "association_end" %}
+{% set other = link.other %}{% if other.end.is_navigable %}{% trace other.end, "association_end" %}
     @property
     def {{ other.end.name }}(self):
         """The objects linked by ``{{ link.rows.name }}``: a new {{ link.link_class.name }} links another one."""
@@ -57,5 +57,5 @@
         {%- else %}
         return next((link.{{ other.role.name }} for link in self._{{ link.rows.name }}), None)
         {%- endif %}
-{% endtrace %}{% endfor %}{% endtrace %}{% endfor %}
+{% endtrace %}{% endif %}{% endtrace %}{% endfor %}
 {%- endmacro -%}

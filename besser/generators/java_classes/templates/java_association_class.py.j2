@@ -35,8 +35,7 @@
         if ({% for link in links %}{{ link.role.name }} == null{{ " || " if not loop.last }}{% endfor %}) {
             throw new IllegalArgumentException("{{ class_obj.name }} needs {{ links | map(attribute='role.name') | join(' and ') }}");
         }
-        if ({{ links[0].role.name }}.{{ links[0].rows.name }}.stream().anyMatch(link -> link != this
-                {%- for other in links[0].others %} && link.get{{ accessor(other.role.name) }}() == {{ other.role.name }}{% endfor %})) {
+        if ({{ links[0].role.name }}.{{ links[0].rows.name }}.stream().anyMatch(link -> link != this && link.get{{ accessor(links[1].role.name) }}() == {{ links[1].role.name }})) {
             throw new IllegalArgumentException("These objects are already linked by another {{ class_obj.name }}");
         }
 {% for link in links if link.is_unique %}
@@ -72,7 +71,8 @@
     public List<{{ link.link_class.name }}> get{{ accessor(link.rows.name) }}() {
         return java.util.Collections.unmodifiableList(this.{{ link.rows.name }});
     }
-{% for other in link.others if link.others | length == 1 and other.end.is_navigable %}
+{% set other = link.other %}
+{% if other.end.is_navigable %}
 
 {% trace other.end, "association_accessors" %}
     /** The objects linked by {{ link.rows.name }}: a new {{ link.link_class.name }} links another one. */
@@ -90,7 +90,7 @@
     }
 {% endif %}
 {% endtrace %}
-{% endfor %}
+{% endif %}
 {% endtrace %}
 {% endfor %}
 {% endmacro %}

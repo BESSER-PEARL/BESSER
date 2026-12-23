@@ -2,6 +2,7 @@ import datetime
 import re
 from typing import Union
 from besser.BUML.metamodel.structural import (
+    Metadata,
     NamedElement,
     Property,
     Type,
@@ -453,14 +454,16 @@ class ObjectModel(NamedElement):
     Args:
         name (str): the name of the object model
         objects (set[Object]): set of objects in the model
+        metadata (Metadata): Metadata information for the model, such as its description (None as default)
 
     Attributes:
         name (str): inherited from NamedElement, represents the name of the model
+        metadata (Metadata): inherited from NamedElement, metadata information for the model (None as default)
         objects (set[Object]): set of objects in the model
     """
 
-    def __init__(self, name: str, objects: set[Object] = None):
-        super().__init__(name)
+    def __init__(self, name: str, objects: set[Object] = None, metadata: Metadata = None):
+        super().__init__(name, metadata=metadata)
         self.objects: set[Object] = objects if objects is not None else set()
 
     @property

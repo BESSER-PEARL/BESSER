@@ -2,7 +2,7 @@ import inspect
 import textwrap
 from typing import Any, Callable, List, Optional
 
-from besser.BUML.metamodel.structural import NamedElement, Model, Method, Parameter, Type
+from besser.BUML.metamodel.structural import NamedElement, Metadata, Model, Method, Parameter, Type
 from abc import ABC, abstractmethod
 
 
@@ -425,16 +425,18 @@ class StateMachine(Model):
 
     Args:
         name (str): the state machine name
+        metadata (Metadata): Metadata information for the state machine, such as its description (None as default).
 
     Attributes:
         name (str): Inherited from Model, represents the name of the state machine.
+        metadata (Metadata): Inherited from Model, metadata information for the state machine (None as default).
         visibility (str): Inherited from Model, determines the kind of visibility of the state machine (public as default).
         states (list[State]): the states of the state machine
         properties (list[ConfigProperty]): the configuration properties of the state machine.
     """
 
-    def __init__(self, name: str):
-        super().__init__(name)
+    def __init__(self, name: str, metadata: Metadata = None):
+        super().__init__(name, metadata=metadata)
         self.states: list[State] = []
         self.properties: list[ConfigProperty] = []
 

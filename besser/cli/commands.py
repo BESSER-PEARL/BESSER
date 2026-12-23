@@ -1790,11 +1790,15 @@ def _regeneration_text(spec: GeneratorSpec, model_path: str, output_dir: str, li
     changed = [(label, path) for name, label in _REPORT_LABELS.items() for path in lists[name]]
     counts = ", ".join(f"{len(lists[name])} {label}" for name, label in _REPORT_LABELS.items() if lists[name])
     if adopt and dry_run:
+        would = (f"{plural(len(changed), 'missing file')} would be written, no other changed" if changed else
+                 "no file would change")
         lines = [_DRY_RUN, f"Adopting would record {output_dir} as the '{spec.id}' generator's output for "
-                           f"{model_path}; no file would change."]
+                           f"{model_path}; {would}."]
     elif adopt:
-        lines = [f"Recorded {output_dir} as the '{spec.id}' generator's output for {model_path}; no file was "
-                 "changed. 'besser regenerate' now keeps the edits made in it."]
+        did = (f"{plural(len(changed), 'missing file')} written, no other changed" if changed else
+               "no file was changed")
+        lines = [f"Recorded {output_dir} as the '{spec.id}' generator's output for {model_path}; {did}. "
+                 "'besser regenerate' now keeps the edits made in it."]
     elif changed and dry_run:
         lines = [_DRY_RUN, f"Regenerating {output_dir} with the '{spec.id}' generator would change "
                            f"{plural(len(changed), 'file')} ({counts}):"]
@@ -1804,7 +1808,7 @@ def _regeneration_text(spec: GeneratorSpec, model_path: str, output_dir: str, li
         lines = [_DRY_RUN, f"{output_dir} is up to date with {model_path}: no file would change."]
     else:
         lines = [f"{output_dir} is up to date with {model_path}: no file changed."]
-    if changed and not adopt:
+    if changed:
         width = max(len(label) for label, _ in changed)
         lines.extend(f"  {label.ljust(width)}  {path}" for label, path in changed)
     return lines

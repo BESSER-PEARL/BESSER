@@ -98,7 +98,8 @@ Folders generated earlier
 -------------------------
 
 A folder holding generated files but no record is refused, because edits cannot be told from
-generated code. Adopt it once, using the model those files came from. This changes no file, and
+generated code. Adopt it once, using the model those files came from. This changes no file that is
+there, writes the generated files that are missing (``report.written``), and
 ``report.differs_from_model`` lists what differs from that model: those differences count as
 your edits from then on, so a long list usually means it was the wrong model.
 

@@ -1490,7 +1490,8 @@ generated code, and ``regenerate`` refuses it (status 2):
    error: out holds generated files (classes.py) but no .besser_generated.json, so your edits cannot be told from generated code. Record it once with the model those files came from: 'besser regenerate python <that model> -o out --adopt', then regenerate with the changed model.
 
 Adopt it once with ``--adopt`` and the model it was generated from, before you
-change the model. This changes no file:
+change the model. This changes no file that is there; a generated file that is
+missing is written:
 
 .. code-block:: console
 

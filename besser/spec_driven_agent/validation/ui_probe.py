@@ -109,6 +109,11 @@ _BASENAME = re.compile(r"""\bbasename\s*[=:]\s*\{?\s*(['"`])(/[^'"`]*)\1""")
 _COMPONENT = re.compile(r"<\s*([A-Z][\w$]*)")
 _IDENTIFIER = re.compile(r"\s*([A-Z][\w$]*)\s*$")
 _LOCAL_ORIGIN = re.compile(r"https?://(?:(?:[\w-]+\.)*localhost|127\.0\.0\.1)(?::(\d{2,5}))?(?![\w.])")
+# The same port on the host the page was opened on, as the generated client names it:
+# `http://${location.hostname||"localhost"}:8000`, or the parts joined with "+".
+_PAGE_HOST_ORIGIN = re.compile(
+    r"(?:https?:|\bprotocol(?:\}|\s*\+\s*[\"']))//(?:\$\{|[\"']\s*\+)[^`;\n]{0,120}?\bhostname\b"
+    r"[^`;\n]{0,40}?[\"'}]:(\d{2,5})(?!\d)")
 _DATA_REQUESTS = ("Fetch", "XHR", "EventSource")
 _ASSET_REF = re.compile(r"""(?:src|href)\s*=\s*["'](/[^"'?#]+)""")
 _BUILD_ENV_FILES = (".env", ".env.local", ".env.production", ".env.production.local")  # read by ``vite build``
@@ -359,15 +364,17 @@ def _build_base(site: str) -> str:
 def _bundle_backend_ports(site: str) -> list[int]:
     """The local ports the built bundle names, most named first; ``[8000]`` when it names none.
 
-    A build-time API address and the code's fallback (``VITE_API_URL || "http://localhost:8000"``)
-    both stay in the bundle, so the backend answers on each of them.
+    A build-time API address and the code's fallback (``VITE_API_URL || "http://localhost:8000"``, or
+    port 8000 of the page's host) both stay in the bundle, so the backend answers on each of them.
     """
     counts: Counter = Counter()
     for folder, _, files in os.walk(site):
         for name in files:
             path = os.path.join(folder, name)
             if name.endswith((".js", ".mjs", ".html")) and os.path.getsize(path) < 10_000_000:
-                counts.update(int(port) for port in _LOCAL_ORIGIN.findall(_read(path)) if port)
+                text = _read(path)
+                counts.update(int(port) for origin in (_LOCAL_ORIGIN, _PAGE_HOST_ORIGIN)
+                              for port in origin.findall(text) if port)
     ports = [port for port, _ in counts.most_common() if 0 < port < 65536]
     return ports[:_MAX_BACKEND_PORTS] or [_DEFAULT_BACKEND_PORT]
 

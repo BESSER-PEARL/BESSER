@@ -681,8 +681,9 @@ def build_parser() -> argparse.ArgumentParser:
         + _EXECUTES_PYTHON,
     )
     validate.add_argument(
-        "model", nargs="+", metavar="model",
-        help=_MODEL_HELP + ", or a directory of them; several are checked in one run",
+        "model", nargs="*", metavar="model",
+        help=_MODEL_HELP + ", or a directory of them; several are checked in one run (default: the model files "
+             f"{CONFIG_FILENAME} names)",
     )
     validate.add_argument("--strict", action="store_true", help="fail (exit 1) on warnings too")
     validate.add_argument(

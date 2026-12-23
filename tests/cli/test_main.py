@@ -75,7 +75,7 @@ def test_an_unknown_command_is_a_usage_error(besser):
 
 
 def test_a_usage_error_is_json_with_the_json_option(besser):
-    run = besser("--json", "validate")
+    run = besser("--json", "info")
 
     assert run.returncode == 2
     assert run.json["ok"] is False and run.json["files"] == [] and run.json["warnings"] == []

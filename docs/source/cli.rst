@@ -40,7 +40,7 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser schema [topic]``
      - Describes the formats: the B-UML classes of a model kind, the editor
        project JSON Schema, the ``--json`` output, ``besser.toml``.
-   * - ``besser validate <model|dir>...``
+   * - ``besser validate [model|dir]...``
      - Runs ``validate()`` on every model in each file or directory;
        ``--ocl`` checks the OCL constraints too.
    * - ``besser info <model> [--class X]``
@@ -183,7 +183,7 @@ A ``<model>`` is one of:
    do not pipe a download you have not read into ``besser validate -``.
 
    Nothing but the files you name is executed (and those ``besser.toml`` names
-   for ``build``, the ``model.py`` that ``init`` finds, and, with
+   for ``build`` and for a ``validate`` without a name, the ``model.py`` that ``init`` finds, and, with
    ``validate --exec-py``, the ``.py`` files found in a directory you name). A
    :ref:`generator of the project <cli-own-generator>` is imported when it runs;
    ``besser model`` and ``info --class`` also ask the one that ``besser.toml``
@@ -512,6 +512,8 @@ Errors and warnings are listed under the model they belong to:
      broken_model (DomainModel): 1 error, 0 warnings
        error: Attribute 'title' of class 'Book' has type 'Text', which is not in the domain model 'Broken'. ...
    FAILED: 1 error, 0 warnings
+
+Without a name, the model files ``besser.toml`` names are checked.
 
 Warnings do not fail the command. Pass ``--strict`` to exit with status 1 on
 warnings too.

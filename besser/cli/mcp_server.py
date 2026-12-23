@@ -229,6 +229,8 @@ def _tool_call(tool: str, command_line: str) -> str | None:
     for word in words:
         if word in ("-o", "--output"):
             arguments["output" if tool == "convert" else "output_dir"] = next(words, "")
+        elif word == "--from":
+            arguments["from"] = next(words, "")
         elif word.startswith(("--option", "--use")):
             name, _, value = word.partition("=")
             value = value or next(words, "")

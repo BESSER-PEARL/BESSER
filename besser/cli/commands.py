@@ -293,6 +293,11 @@ def _check_file(path: str, loaded: LoadedModels, strict: bool,
 _EXEC_PY_HINT = "pass --exec-py to load the .py files found in a directory"
 
 
+def _nothing_checked(skipped: Sequence[SkippedFile] = ()) -> dict[str, Any]:
+    return {"model_files": [], "models": [], "results": [], "diagnostics": [],
+            "skipped": [{"file": entry.path, "reason": entry.reason} for entry in skipped]}
+
+
 def _nothing_to_validate(model_paths: Sequence[str], found: ModelFiles, exec_py: bool) -> Result:
     where = ", ".join(model_paths)
     skipped_py = sum(skipped.reason == SKIP_PY for skipped in found.skipped)
@@ -304,9 +309,7 @@ def _nothing_to_validate(model_paths: Sequence[str], found: ModelFiles, exec_py:
     else:
         message = (f"nothing to validate: no editor .json export found in {where} "
                    "(.py models in a directory are loaded with --exec-py)")
-    skipped = [{"file": skipped.path, "reason": skipped.reason} for skipped in found.skipped]
-    return failure("validate", message, data={"model_files": [], "models": [], "results": [], "skipped": skipped,
-                                               "diagnostics": []})
+    return failure("validate", message, data=_nothing_checked(found.skipped))
 
 
 def _ocl_note(constraints: int, evaluations: int, unevaluated: int) -> str:
@@ -327,12 +330,34 @@ def _load_error_text(path: str, message: str) -> str:
     return f"{path}: does not load: {message.removeprefix(f'{ShownPath(path)}: ').removeprefix(f'{path}: ')}"
 
 
+def _project_models() -> list[str]:
+    """The model files ``besser.toml`` names, that of a single output included.
+
+    Raises:
+        ConfigError: There is no such file, it cannot be read or it names none.
+    """
+    name_one = "name a model file, or a directory of them"
+    if not Path(CONFIG_FILENAME).exists():
+        raise ConfigError(f"{name_one}: there is no {CONFIG_FILENAME} here to take it from")
+    named = [load_default_model(CONFIG_FILENAME), *(output.model for output in _outputs())]
+    models = list(dict.fromkeys(model for model in named if model))
+    if not models:
+        raise ConfigError(f"{name_one}: {CONFIG_FILENAME} names none")
+    return models
+
+
 def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = False, ocl: bool = False) -> Result:
-    """Run ``validate()`` on every model of each file, and of each model file found in a directory.
+    """Run ``validate()`` on every model of each file, and of each model file found in a directory; without a
+    path, on those of the files ``besser.toml`` names.
 
     With ``ocl``, also check the domain models' OCL constraints and evaluate
     them on the object models. The exit status is the worst file's.
     """
+    if not model_paths:
+        try:
+            model_paths = _project_models()
+        except ConfigError as exc:
+            return failure("validate", str(exc), data=_nothing_checked())
     found = find_model_files(model_paths, exec_py=exec_py)
     skipped = list(found.skipped)
     checker, warnings, notes = None, [], []
@@ -1385,7 +1410,11 @@ def _regenerate_command(spec: GeneratorSpec, model_path: str | None, output_dir:
         tail.append("--adopt")
     model = "<that model>" if model_path is None else shell_quoted(model_path)
     command = f"besser regenerate {shell_quoted(spec.id)} {model} {' '.join(map(shell_quoted, tail))}"
-    # In single quotes as the other commands named in messages, unless shell quoting is in it.
+    return _named(command)
+
+
+def _named(command: str) -> str:
+    """``command`` as a message names it: in single quotes, unless shell quoting is in it."""
     return f'"{command}"' if "'" in command else f"'{command}'"
 
 
@@ -2145,7 +2174,8 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         fmt = _source_format(inputs, source_format)
         # Refused before the file is loaded (a .py model is executed): there is nothing to convert.
         if fmt is None and not class_diagram and source.suffix.lower() == written_format:
-            return failure("convert", _SAME_FORMAT.format(held=source.name, target=target.name), data=data)
+            return failure("convert", _SAME_FORMAT.format(held=source.name, target=target.name)
+                           + _code_hint(source, output_path), data=data)
         if fmt is not None and fmt.name == written_format == "plantuml":
             return failure("convert", f"{source.name} is PlantUML already: convert it to a .py or .json model", data=data)
         overwritten = _overwritten_source(inputs, target)
@@ -2183,7 +2213,7 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         _remove_empty_output(created, str(target.parent), recorded=False, had_record=True)
         return dataclasses.replace(stopped.result, data=data)
     except ModelLoadError as exc:
-        return failure("convert", str(exc), data=data, cause=exc)
+        return failure("convert", f"{exc}{_code_hint(source, output_path)}", data=data, cause=exc)
     except Exception as exc:
         return failure("convert", f"cannot convert {source}: {type(exc).__name__}: {exc}", EXIT_FAILED, data, exc)
 
@@ -2201,6 +2231,18 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
 
 
 _BUML_IMPORT = re.compile(r"^(from|import) besser\.BUML\b", re.MULTILINE)
+
+
+def _code_hint(source: Path, output_path: str) -> str:
+    """How to import ``source`` when it is Python code with classes and no B-UML script, to end an error with; else
+    nothing."""
+    if source.suffix.lower() != ".py" or not source.is_file():
+        return ""
+    text = source.read_text(encoding="utf-8", errors="replace")
+    if _BUML_IMPORT.search(text) or not re.search(r"^\s*class \w", text, re.MULTILINE):
+        return ""
+    command = f"besser convert {shell_quoted(source.parent.as_posix())} -o {shell_quoted(output_path)} --from code"
+    return f". {source.name} is no B-UML script: to import the classes of its code, name its folder: {_named(command)}"
 
 
 def _overwritten_source(inputs: Sequence[str], target: Path) -> str | None:

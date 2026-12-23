@@ -334,3 +334,42 @@ def test_a_model_on_standard_input_may_pass_functions(besser, tmp_path):
     run = besser("validate", "-", stdin=(tmp_path / "machine.py").read_text())
 
     assert run.returncode == 0, run.stderr
+
+
+def test_without_a_name_the_model_files_of_besser_toml_are_checked(besser, model, write):
+    """Before: exit status 2, although besser.toml names the model."""
+    write("other.py", INVALID_MODEL)
+    write("besser.toml", f'model = "{model}"\n[output.a]\ngenerator = "python"\ndir = "a"\n')
+    alone = besser("validate", "--json").json
+    write("besser.toml", f'model = "{model}"\n[output.a]\ngenerator = "python"\ndir = "a"\n'
+                         '[output.b]\ngenerator = "python"\ndir = "b"\nmodel = "other.py"\n')
+    both = besser("validate", "--json").json
+
+    assert alone["exit_code"] == 0 and alone["model_files"] == [model]
+    assert both["exit_code"] == 1 and both["model_files"] == [model, "other.py"]
+
+
+@pytest.mark.parametrize("config, said", [
+    (None, "name a model file, or a directory of them: there is no besser.toml here to take it from"),
+    ('test = "true"\n', "name a model file, or a directory of them: besser.toml names none"),
+    ("model = 3\n", "besser.toml: model must be a string"),
+])
+def test_without_a_name_and_a_model_to_take_the_error_says_what_to_name(besser, model, write, config, said):
+    if config:
+        write("besser.toml", config)
+    run = besser("validate", "--json")
+
+    assert run.returncode == 2 and said in run.json["errors"][0]
+    assert run.json["model_files"] == []
+
+
+@pytest.mark.parametrize("encoding, line", [("utf-8", 2), ("utf-16-le", 1), ("utf-16", 1)])
+def test_a_python_file_with_nul_bytes_says_what_to_do(besser, tmp_path, encoding, line):
+    """Before: 'line None: SyntaxError: source code string cannot contain null bytes'."""
+    (tmp_path / "broken.py").write_bytes("x = 1\ny = 2\0\n".encode(encoding))
+    run = besser("validate", "broken.py", "--json")
+
+    assert run.returncode == 2
+    assert run.json["errors"] == [f"broken.py: line {line}: there is a NUL byte, so this is not a Python file as "
+                                  "Python reads it: save it as UTF-8 text"]
+    assert run.json["diagnostics"][0]["line"] == line

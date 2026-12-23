@@ -664,6 +664,49 @@ def test_the_pools_of_a_process_are_added_below_it(edit, tmp_path):
     assert [pool.process.name for pool in model_of(text, "bpmn", tmp_path).collaboration.participants] == ["Order handling"]
 
 
+# ── the groups of a feature model ────────────────────────────────────────────
+
+
+def groups_of(text, name, tmp_path):
+    features = [model_of(text, "feature", tmp_path).root_feature]
+    for feature in features:
+        features += [child for group in feature.children_groups for child in group.features]
+    return [(group.kind, [child.name for child in group.features]) for group in named(features)[name].children_groups]
+
+
+def test_a_group_starts_with_the_features_named_together(edit, tmp_path):
+    code, out, err, text = edit(
+        starter_source("feature", "model.py"), "add-element Feature Audio --in EReader",
+        "add-element Feature MP3 FLAC max=2 --in Audio --as alternative",
+        "add-element Feature OGG --in Audio --as alternative", "connect EReader FrontLight Storage --as or")
+    assert code == 0, err
+    assert "added Feature 'MP3', 'FLAC' to 'Audio' (alternative)" in out
+    assert "made 'FrontLight', 'Storage' the 'or' children of 'EReader'" in out
+    assert groups_of(text, "Audio", tmp_path) == [("alternative", ["MP3", "FLAC", "OGG"])]
+    assert ("or", ["FrontLight", "Storage"]) in groups_of(text, "EReader", tmp_path)
+    assert 'flac = Feature(name="FLAC", max=2)\n' in text
+
+
+@pytest.mark.parametrize("operation, message", [
+    ("add-element Feature MP3 --in Storage --as or",
+     "name them all, add-element Feature MP3 OTHER --in Storage --as or"),
+    ("connect Storage WiFi --as alternative", "name them all, connect Storage WiFi OTHER --as alternative"),
+    ("add-element Feature MP3 FLAC --in Storage", "several features at once are a group"),
+    ("add-element Feature MP3 MP3 --in Storage --as or", "'MP3': given twice"),
+    ("connect Storage WiFi WiFi --as or", "'WiFi': given twice"),
+    ("connect Storage WiFi EReader --as or", "'EReader' is above 'Storage' in the tree"),
+])
+def test_a_group_that_cannot_be_is_refused(refused, operation, message):
+    assert message in refused(starter_source("feature", "model.py"), operation)
+
+
+@pytest.mark.parametrize("operation", [
+    "add-element Task Pack --in Nowhere --as flow_nodes", 'connect "Ship order" Nowhere --as MessageFlow',
+    'rename Nowhere "Pack order"'])
+def test_an_error_repeats_the_operation_as_it_was_typed(refused, operation):
+    assert refused(starter_source("bpmn", "model.py"), operation).startswith(f"error: {operation}: ")
+
+
 # ── info gives the names ─────────────────────────────────────────────────────
 
 

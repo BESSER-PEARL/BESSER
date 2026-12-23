@@ -157,6 +157,25 @@ def test_a_path_in_the_api_address_survives_the_rewrite(tmp_path):
     assert ensure_frontend_scaffold(str(tmp_path)) == []
 
 
+@pytest.mark.parametrize("folder", ["src/config", "config"])
+def test_browser_source_named_like_a_config_gets_the_configurable_address(tmp_path, folder):
+    """Each ``*.config.js`` was taken for a file Node runs, so ``src/config/api.config.js`` kept
+    calling localhost:8000 in a build made with VITE_API_URL."""
+    frontend = _flat_app(tmp_path)
+    if folder == "config":
+        for name in ("main.jsx", "App.jsx", "api.js"):
+            (frontend / "src" / name).rename(frontend / name)
+        (frontend / "src").rmdir()
+    source = frontend / folder / "api.config.js"
+    source.parent.mkdir()
+    source.write_text("export const API_URL = 'http://localhost:8000';\n", encoding="utf-8")
+
+    ensure_frontend_scaffold(str(tmp_path))
+
+    assert source.read_text(encoding="utf-8") == (
+        "export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000');\n")
+
+
 @pytest.mark.parametrize("has_src", [True, False])
 def test_files_that_run_in_node_keep_their_api_address(tmp_path, has_src):
     """``import.meta.env`` went into vite.config.js, where it is undefined: neither

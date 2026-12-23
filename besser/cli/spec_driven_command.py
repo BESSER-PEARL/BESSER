@@ -153,6 +153,11 @@ def run(args: argparse.Namespace) -> Result:
     """Check everything that can be checked without the language model, then run the agent."""
     data: dict[str, Any] = {"model": args.model, "output_dir": args.output, "provider": args.provider}
     try:
+        # The whole engine, so that a package it lacks is known before anything is sent or written.
+        import besser.spec_driven_agent.pipeline.orchestrator  # noqa: F401
+    except ImportError as exc:
+        return _missing_package(exc, data)
+    try:
         spec = _specification(args.spec)
         _check_output_dir(args)
         client, about = _client(args)
@@ -160,6 +165,8 @@ def run(args: argparse.Namespace) -> Result:
                     max_minutes=args.max_minutes)
         with stdout_to_stderr():  # what a .py model prints
             models, name, warnings = _models(args.model)
+    except ImportError as exc:  # the provider's SDK
+        return _missing_package(exc, data)
     except _Refused as refused:
         return failure(COMMAND, str(refused), data=data, cause=refused.__cause__)
     except commands._Stopped as stopped:
@@ -168,6 +175,11 @@ def run(args: argparse.Namespace) -> Result:
         print(_start_line(client, about, args), file=sys.stderr, flush=True)
     with _engine_log(shown=getattr(args, "verbose", False)):
         return _run_agent(args, spec, client, models, name, warnings, data)
+
+
+def _missing_package(exc: ImportError, data: dict[str, Any]) -> Result:
+    return failure(COMMAND, f'{COMMAND} needs the language model packages: pip install "besser[agents]" ({exc})',
+                   data=data, cause=exc)
 
 
 class _Refused(Exception):
@@ -238,6 +250,9 @@ def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     if provider in ("openai", LOCAL_PROVIDER) and base_url and not _is_own_network(base_url):
         # Without this the engine takes any other endpoint for a free local one, and the cost cap never trips.
         options["server_paid_routes"] = (base_url,)
+    elif provider == LOCAL_PROVIDER:
+        # Planning asks the same model: the server has none of OpenAI's cheaper ones.
+        options["free_route"] = True
     try:
         from besser.spec_driven_agent.providers.llm_client import create_llm_client
 
@@ -245,8 +260,6 @@ def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
             provider="openai" if provider == LOCAL_PROVIDER else provider, api_key=key,
             model=args.llm or (catalog.default_model(provider) if provider == LOCAL_PROVIDER else None),
             base_url=None if provider in gateways else base_url, **options)
-    except ImportError as exc:
-        raise _Refused(f'{COMMAND} needs the language model packages: pip install "besser[agents]" ({exc})') from exc
     except ValueError as exc:
         raise _Refused(str(exc)) from exc
     return client, {"base_url": _shown_url(base_url), "key_from": key_from}
@@ -296,7 +309,7 @@ def _shown_url(url: str | None) -> str | None:
 
 
 def _is_own_network(url: str) -> bool:
-    """Whether ``url`` is this computer or its private network, where nobody bills a call."""
+    """Whether ``url`` is this computer or its private network, where a model the engine knows as open is free."""
     host = urlsplit(url).hostname or ""
     try:
         address = ipaddress.ip_address(host)

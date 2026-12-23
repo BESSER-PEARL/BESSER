@@ -48,8 +48,9 @@ A vendor's key such as ``OPENAI_API_KEY`` is not sent to it.
 
     $ besser spec-driven run --model model.py --spec "A REST API" -o app --provider local --llm qwen2.5-coder:7b
 
-On this computer or a private network the model counts as free, so only the time cap limits the run. On any
-other address it is priced, so that the cost cap works.
+On this computer or a private network, an Ollama name such as ``qwen2.5-coder:7b`` or a known open model counts
+as free, so only the time cap limits the run; the first line says so. Any other name, and any model at a public
+address, is counted at a list price, so that the cost cap works: raise ``--max-cost`` if nobody bills you for it.
 
 The caps
 --------

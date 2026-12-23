@@ -28,6 +28,7 @@ from tests.spec_driven_agent.conftest import (  # noqa: F401 (autouse: no networ
 pytest.importorskip("openai")
 pytest.importorskip("anthropic")
 
+from besser.spec_driven_agent.agent.tools import _SHELL_TOOLS  # noqa: E402
 from tests.cli.fake_model_server import FakeModelServer, Script  # noqa: E402
 from tests.spec_driven_agent.run_transport import FakeAnthropic, Step, Usage  # noqa: E402
 
@@ -82,11 +83,13 @@ def test_a_run_delivers_an_app_and_modify_changes_it(project, capsys, monkeypatc
 
         assert {authorization for authorization, _body in server.requests} == {f"Bearer {KEY}"}
         offered = {tool["function"]["name"] for _auth, body in server.requests for tool in body.get("tools") or []}
-        assert "write_file" in offered and "run_command" not in offered
+        assert "write_file" in offered and not offered & _SHELL_TOOLS
+        assert {body["model"] for _auth, body in server.requests} == {"qwen2.5-coder:7b"}
         for path in Path("app").rglob("*"):
             assert not path.is_file() or KEY.encode() not in path.read_bytes(), path
 
         Path("app/mine.txt").write_text("my own file", encoding="utf-8")
+        Path("app/.env").write_text("SECRET_KEY=mine", encoding="utf-8")
         sent = len(server.requests)
         status, result, _err = run(capsys, "--provider", "local", "--base-url", server.url)
         assert status == 2 and "app is not empty" in result["errors"][0] and "--modify" in result["errors"][0]
@@ -99,6 +102,7 @@ def test_a_run_delivers_an_app_and_modify_changes_it(project, capsys, monkeypatc
     assert (status, result["outcome"], result["modify"]) == (0, "delivered", True)
     assert "app/CHANGES.md" in result["files"] and "app/backend/main_api.py" not in result["files"]
     assert Path("app/mine.txt").read_text(encoding="utf-8") == "my own file"
+    assert Path("app/.env").read_text(encoding="utf-8") == "SECRET_KEY=mine"
 
 
 def test_a_blocker_left_in_the_app_fails_the_run(capsys):
@@ -142,6 +146,37 @@ def test_ctrl_c_stops_the_run_and_says_what_was_kept(capsys):
     assert result["errors"][0] == "stopped with Ctrl-C" and "files so far are in app" in result["errors"][-1]
     assert "app/NOTES.md" in result["files"] and len(turns) < 6
     assert "Ctrl-C again" in err and signal.getsignal(signal.SIGINT) is before
+
+    # --force starts over: nothing of the stopped run is asked for again.
+    with FakeModelServer(Script([write_file("OTHER.md", "# Other\n")])) as server:
+        status, result, _err = run(capsys, "--provider", "local", "--base-url", server.url, "--force",
+                                   spec="An API with a statistics page")
+        first = json.dumps([body["messages"] for _auth, body in server.requests])
+    assert (status, result["outcome"]) == (0, "delivered") and "app/OTHER.md" in result["files"]
+    assert "statistics page" in first and "NOTES.md\\\"" not in first
+
+
+def test_a_second_ctrl_c_stops_at_once(capsys, monkeypatch):
+    from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+
+    def interrupted_twice(_orchestrator, _spec):  # in the main thread, where Python handles a signal at once
+        signal.raise_signal(signal.SIGINT)
+        signal.raise_signal(signal.SIGINT)
+        pytest.fail("the second Ctrl-C did not stop the run")
+
+    monkeypatch.setattr(LLMOrchestrator, "run", interrupted_twice)
+    status, result, err = run(capsys, "--provider", "local")
+
+    assert (status, result["outcome"], result["errors"]) == (1, "stopped", ["stopped with Ctrl-C", "nothing was written"])
+    assert "Traceback" not in err and not Path("app").exists()
+
+
+def test_a_vendor_s_key_is_not_sent_to_a_local_server(capsys, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    with FakeModelServer(error=(400, "no such model")) as server:
+        assert run(capsys, "--provider", "local", "--base-url", server.url)[0] == 1
+
+    assert server.requests and not any(KEY in authorization for authorization, _body in server.requests)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGINT cannot be sent to one process on Windows")
@@ -283,6 +318,28 @@ def test_a_missing_package_names_the_install(no_run, capsys, monkeypatch):
     assert status == 2 and 'pip install "besser[agents]"' in result["errors"][0]
 
 
+def test_a_plain_install_is_told_what_to_install(project):
+    """``pip install besser`` brings none of these: in a new process, as an import may be cached here."""
+    program = ("import sys\n"
+               "for name in ('openai', 'anthropic', 'tiktoken', 'pygments', 'pygit2'): sys.modules[name] = None\n"
+               "from besser.cli.main import main\n"
+               "sys.exit(main(['spec-driven', 'run', '--model', 'model.py', '--spec', 'x', '-o', 'app',"
+               " '--provider', sys.argv[1]]))")
+    for provider in ("local", "anthropic"):
+        done = subprocess.run([sys.executable, "-c", program, provider], capture_output=True, text=True, check=False)
+        assert done.returncode == 2 and 'pip install "besser[agents]"' in done.stderr, done.stderr
+        assert "Traceback" not in done.stderr and not (project / "app").exists()
+
+
+def test_planning_on_a_local_server_asks_the_model_it_has(no_run):
+    """An untagged name got OpenAI's cheaper model for planning, which the server does not have."""
+    import besser.cli.spec_driven_command as command
+
+    client, _about = command._client(build_parser().parse_args(
+        ["spec-driven", "run", "--model", "m.py", "--spec", "s", "-o", "o", "--provider", "local", "--llm", "my-model"]))
+    assert client.planning_model is None
+
+
 def test_a_paid_endpoint_is_priced_and_a_local_one_is_free(no_run, monkeypatch):
     """A name such as ``qwen3`` is free on this computer; on a gateway it is billed, or the cost cap never trips."""
     import besser.cli.spec_driven_command as command
@@ -339,13 +396,17 @@ def test_the_other_commands_ask_no_model_though_keys_are_set(project, capsys, mo
     monkeypatch.setattr("openai.OpenAI.__init__", asked)
     monkeypatch.setattr("anthropic.Anthropic.__init__", asked)
     (project / "board.png").write_bytes(b"x")
+    every = set(next(action for action in build_parser()._actions if action.dest == "command").choices)
     commands = [
         ["--version"], ["new", "agent.py", "--kind", "agent"], ["new", "gui.py", "--kind", "gui"], ["guide"],
         ["schema", "domain"], ["validate", "model.py"], ["info", "model.py"], ["generators"],
         ["generate", "agent", "agent.py", "-o", "bot"], ["generate", "backend", "model.py", "-o", "api"],
-        ["generate", "web_app", "gui.py", "-o", "web"], ["convert", "model.py", "-o", "model.json"],
+        ["generate", "web_app", "gui.py", "-o", "web"], ["regenerate", "python", "model.py", "-o", "py"], ["convert", "model.py", "-o", "model.json"],
         ["model", "add-class", "Shelf", "--file", "model.py"], ["completion", "bash"],
     ]
+    # A new command is added here, or to those that may ask one ("spec-driven"); mcp has its own test, and
+    # init, build and apply run what the others run.
+    assert every - {command[0] for command in commands} == {"spec-driven", "mcp", "init", "build", "apply"}
     for command in commands:
         assert main(command) == 0, (command, capsys.readouterr().err)
     assert main(["convert", "board.png", "-o", "b.py"]) == 2

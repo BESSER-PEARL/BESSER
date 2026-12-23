@@ -169,7 +169,7 @@ def test_the_written_model_calls_only_the_metamodel(openai, picture, tmp_path, c
 
     assert status == 0
     tree = ast.parse((tmp_path / "model.py").read_text(encoding="utf-8"))
-    called = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and hasattr(node.func, "id")}
+    called = {ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     assert called <= {"Class", "Property", "Method", "Parameter", "BinaryAssociation", "Multiplicity",
                       "DomainModel", "Project", "Metadata", "set"}
 

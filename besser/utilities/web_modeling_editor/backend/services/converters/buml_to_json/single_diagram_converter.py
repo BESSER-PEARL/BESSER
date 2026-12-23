@@ -10,7 +10,7 @@ import tempfile
 from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from besser.BUML.metamodel.object import AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel
+from besser.BUML.metamodel.object import AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel, removed_links
 from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.buml_code_builder.domain_model_builder import object_model_to_code
 from besser.utilities.buml_code_builder.project_builder import is_user_reference_domain_model
@@ -50,6 +50,8 @@ _DIAGRAM_TYPE_BY_CONSTRUCTOR = {
     "Class": "ClassDiagram",
 }
 _CONSTRUCTORS = {PROJECT_CONSTRUCTOR, *_DIAGRAM_TYPE_BY_CONSTRUCTOR}
+
+_MAX_LISTED_LINKS = 5
 
 _READERS = {
     "StateMachineDiagram": state_machine_to_json,
@@ -206,12 +208,27 @@ def _restore_links(content: str, variables: Dict[str, Any]) -> None:
                 variables[name].add_link(target, end_name)
 
 
+def _missing_links(removed: List[Link], objects: Set[Object]) -> List[str]:
+    """The links the file set, as ``b.author = x``, that ``objects`` do not have: a later line replaced them, or one
+    of the two objects is not in ``objects``."""
+    def ends(link: Link) -> frozenset:
+        return frozenset((id(end.association_end), id(end.object)) for end in link.connections)
+
+    linked = {link for obj in objects for link in obj.links}
+    kept = {ends(link) for link in linked if all(end.object in objects for end in link.connections)}
+    return sorted({f"{source.object.name_}.{target.name} = {target.object.name_}"
+                   for link in linked.union(removed) if ends(link) not in kept
+                   for source, target in zip(link.connections, link.connections[1:])
+                   if source.object in objects or target.object in objects})
+
+
 def _load_objects(content: str, warnings: List[str]) -> Tuple[DomainModel, ObjectModel]:
     """The classes and the objects of a B-UML file, however its code builds the objects.
 
     The objects come from the variables the file set and from its object models, as the classes do.
     """
-    domain_model, variables = load_buml_content(content, warnings, extra_names=_OBJECT_NAMES)
+    with removed_links() as removed:
+        domain_model, variables = load_buml_content(content, warnings, extra_names=_OBJECT_NAMES)
     _restore_links(content, variables)
     object_models = [value for value in variables.values() if isinstance(value, ObjectModel)]
     objects = {value for value in variables.values() if isinstance(value, Object)}
@@ -220,6 +237,12 @@ def _load_objects(content: str, warnings: List[str]) -> Tuple[DomainModel, Objec
     stray = sorted(str(obj.name_) for obj in objects if obj.classifier.name not in classes)
     if stray:
         raise ValueError(f"the class of object '{stray[0]}' is not one of the classes of the file")
+    missing = _missing_links(removed, objects)
+    if missing:
+        more = f" and {len(missing) - _MAX_LISTED_LINKS} more" if len(missing) > _MAX_LISTED_LINKS else ""
+        warnings.append(
+            f"The file sets links that the imported diagram does not have: {', '.join(missing[:_MAX_LISTED_LINKS])}"
+            f"{more}. A later line replaces them, or one of their objects is not in the object model.")
     merged = ObjectModel("object_model", objects)
     merged.metadata = next((model.metadata for model in object_models if model.metadata), None)
     return domain_model, merged

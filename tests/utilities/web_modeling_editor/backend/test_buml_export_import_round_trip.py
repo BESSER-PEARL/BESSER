@@ -320,6 +320,50 @@ def test_every_link_of_an_exported_file_is_imported_once(client, endpoint, state
     assert all(edge["data"]["associationId"] for edge in objects["edges"])
 
 
+_BUILD = """def build():
+    x = Author("x").build()
+    b0 = Book("b0").build()
+    b1 = Book("b1").build()
+    b0.author = x
+    x.books = {b1}
+    return ObjectModel(name="P", objects={x, b0, b1})
+built = build()"""
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+@pytest.mark.parametrize("statements", [
+    "found = {b1_obj}\nb0_obj.author = x_obj\nx_obj.books = found",
+    "b0_obj.author = x_obj\nx_obj.books = {b1_obj}\ny_obj.books = b2_obj\ny_obj.books = None",
+    "b0_obj.author: set = {x_obj}\nx_obj.books: set = {b1_obj}",
+    'if __name__ == "__main__":\n    b0_obj.author = x_obj\n    x_obj.books = {b1_obj}',
+    _BUILD,
+    "x_obj = Author('x').link(b0_obj, 'books').build()\nx_obj.books = {b1_obj}",
+    "b0_obj.author = x_obj\nb0_obj.author = y_obj",
+    "b0_obj.author = x_obj\nx_obj = Author('z').build()",
+], ids=["from a variable", "beside an emptied end", "annotated", "in the main block", "in a function", "by the builder",
+        "on purpose", "of an object that is gone"])
+def test_a_link_the_file_replaces_is_reported(client, endpoint, statements):
+    """The import left the link out without a word."""
+    _, warnings = _import(client, endpoint, _AUTHORS_AND_BOOKS % statements)
+    messages = [warning["message"] for warning in warnings if warning["code"] == "buml-import-repaired"]
+    [message] = messages
+    assert "b0.author = x" in message or "x.books = b0" in message
+    assert "b1" not in message
+
+
+def test_only_the_first_missing_links_are_listed(client):
+    authors = "".join(f"b0_obj.author = Author('a{number}').build()\n" for number in range(8))
+    _, warnings = _import(client, "get-json-model", _AUTHORS_AND_BOOKS % authors)
+    [message] = [warning["message"] for warning in warnings if warning["code"] == "buml-import-repaired"]
+    assert "b0.author = a4 and 3 more." in message
+
+
+def test_a_file_that_keeps_its_links_has_nothing_to_report(client):
+    statements = "x_obj.books = {b0_obj}\nx_obj.books = {b0_obj, b1_obj}\nb2_obj.author = y_obj"
+    _, warnings = _import(client, "get-json-model", _AUTHORS_AND_BOOKS % statements)
+    assert [warning["code"] for warning in warnings] == ["buml-import-partial"]  # the classes are separate
+
+
 @pytest.mark.parametrize("as_project", [False, True], ids=["diagram file", "project file"])
 def test_links_the_multiplicity_forbids_survive_the_round_trip(client, as_project):
     """Two men with the same two wives: no assignment can give these four links, so the export adds each."""

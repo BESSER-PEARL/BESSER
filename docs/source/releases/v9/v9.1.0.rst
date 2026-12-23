@@ -73,4 +73,6 @@ empty set removes the links. ``x.add_link(b, "books")`` keeps the others. See
 
 The Python code exported for an object model gives the same links when it is run, also those a multiplicity forbids. A
 file exported by an earlier version, with links of one association drawn from both sides, can lose some when it is run:
-import it in the editor, which keeps them all, and export it again.
+import it in the editor, which keeps them all, and export it again. The links of a file written by hand are imported as
+running the file leaves them, or with those an old export would lose; a warning lists links the file sets that the
+diagram does not have (the first five).

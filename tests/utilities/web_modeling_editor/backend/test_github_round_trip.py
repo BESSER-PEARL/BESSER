@@ -6,11 +6,14 @@ paging) and assert on the files GitHub would hold afterwards.
 """
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import threading
 import time
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -505,17 +508,20 @@ def test_sign_in_then_out_revokes_the_token(github, monkeypatch, route_settings)
     route_settings.deployment_url = "http://editor"
     for module in (spec_driven_router, github_deploy_api):
         monkeypatch.setattr(module, "get_user_token", github_oauth.get_user_token)
-    state = "s" * 32
-    app.state.github_sessions.oauth_states.set(state, {"client_ip": "test"})
+    verifier = "v" * 43
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    login = _call("GET", "/besser_api/github/auth/login", params={"challenge": challenge})
+    state = parse_qs(urlsplit(login.headers["location"]).query)["state"][0]
 
     callback = _call("GET", "/besser_api/github/auth/callback", params={"code": "c", "state": state})
     assert callback.status_code == 302, callback.text
-    fragment = dict(part.split("=", 1) for part in callback.headers["location"].split("#", 1)[1].split("&"))
-    session = {"X-GitHub-Session": fragment["github_session"]}
-    assert fragment["username"] == "ana"
+    code = parse_qs(urlsplit(callback.headers["location"]).fragment)["github_code"][0]
+    signed_in = _call("POST", "/besser_api/github/auth/session", json={"code": code, "verifier": verifier}).json()
+    session = {"X-GitHub-Session": signed_in["session_id"]}
+    assert signed_in["username"] == "ana"
     assert _call("GET", "/besser_api/github/repos", headers=session).status_code == 200
 
-    out = _call("POST", "/besser_api/github/auth/logout", json={"session_id": fragment["github_session"]})
+    out = _call("POST", "/besser_api/github/auth/logout", json={"session_id": signed_in["session_id"]})
 
     assert out.status_code == 200, out.text
     assert github.revoked == [github.token]

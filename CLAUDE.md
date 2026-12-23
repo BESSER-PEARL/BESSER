@@ -126,7 +126,11 @@ variables are documented in `docs/source/web_editor_backend.rst`. Backend facts 
   that. A v3 model (`elements` / `relationships`) is refused with HTTP 400 (`services/validators/legacy_format.py`),
   never converted to an empty model. GUI and quantum models keep their own formats. The per-type wire contract
   is `docs/source/migrations/uml-v4-shape.md`; update it with any converter field change.
-- Per-client rate limits only on the agent simulator; otherwise
+- The server's `OPENAI_API_KEY` serves a request only with a GitHub session, an allowed model, a bounded input and
+  a per-account rate limit (`services/server_ai_key.py`, on every route through an app-level dependency).
+  `BESSER_SERVER_AI_ALLOW_ANONYMOUS` drops the session only, for an installation without GitHub sign-in. New code that
+  calls OpenAI with the environment's key must call `besser.llm.environment_key.check_environment_key` first.
+- Per-client rate limits only on the agent simulator and on that key; otherwise
   the throughput control is `BESSER_LLM_MAX_CONCURRENT_RUNS` on spec-driven runs (429 when full, 409 when
   that run id is already active).
 

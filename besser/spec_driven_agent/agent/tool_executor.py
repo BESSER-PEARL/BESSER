@@ -40,7 +40,13 @@ from typing import Any, Callable, Literal, NamedTuple
 from uuid import uuid4
 
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators.agents.agent_personalization import (
+    _resolve_openai_api_key,
+    personalization_uses_llm,
+    without_llm_personalization,
+)
 from besser.generators.registry import GENERATORS, GeneratorSpec
+from besser.llm.environment_key import EnvironmentKeyRefused
 from besser.utilities.provenance import get_besser_version
 # The canonical set, shared with get_tools_for() so the advertised list and the
 # dispatch gate can never disagree about which tools are shell tools.
@@ -1163,6 +1169,7 @@ class ToolExecutor:
         gui_model: Optional GUI model.
         agent_model: Optional agent model.
         agent_config: Optional agent config dict.
+        openai_api_key: The run's own OpenAI key, if it has one: personalizes the agent of a web app.
         app_name: The project's name, given to the generators that show one (web app, React).
     """
 
@@ -1173,6 +1180,7 @@ class ToolExecutor:
         gui_model: Any = None,
         agent_model: Any = None,
         agent_config: dict | None = None,
+        openai_api_key: str | None = None,
         quantum_circuit: Any = None,
         object_model: Any = None,
         bpmn_model: Any = None,
@@ -1195,6 +1203,7 @@ class ToolExecutor:
         self.gui_model = gui_model
         self.agent_model = agent_model
         self.agent_config = agent_config
+        self._openai_api_key = openai_api_key
         self.quantum_circuit = quantum_circuit
         self.object_model = object_model
         self.bpmn_model = bpmn_model
@@ -2643,21 +2652,46 @@ class ToolExecutor:
             logger.warning("%s refused: %s", tool.name, refusal)
             return {"error": f"{tool.name} refused: {refusal} A generator writes only into a real folder "
                              "inside the workspace. Remove the link (run_command) and call the tool again."}
+        note = None
+        try:
+            try:
+                out, generator = self._generate(tool, generator_class, kwargs)
+            except Exception as exc:
+                if not personalization_uses_llm(kwargs.get("agent_config")):
+                    raise
+                # An extra must not cost the app: once more, with the agent as it was modeled.
+                logger.warning("%s failed with the agent's AI personalization (%s); running it without",
+                               tool.name, type(exc).__name__)
+                if isinstance(exc, EnvironmentKeyRefused):
+                    reason = str(exc)
+                elif _resolve_openai_api_key(kwargs["agent_config"]) is None:
+                    reason = "no OpenAI key is available. Start the run with your own OpenAI key to include it."
+                else:
+                    reason = "OpenAI gave no usable answer."  # not the error's text: it can quote the key
+                kwargs["agent_config"] = without_llm_personalization(kwargs["agent_config"])
+                out, generator = self._generate(tool, generator_class, kwargs)
+                note = "The agent was generated without its AI personalization: " + reason
+        except ImportError as exc:
+            return self._missing_library(tool.name, exc)
+        result = {"status": "ok", "files": self._track_generated_files(out, tool.name, generator)}
+        if note:
+            result["note"] = note
+        if tool.name in self._MODIFICATION_GUIDES:
+            result["guide"] = self._MODIFICATION_GUIDES[tool.name]
+        return result
+
+    def _generate(self, tool, generator_class, kwargs: dict) -> tuple[str, Any]:
+        """Run the generator into its folder; one that raises leaves the folder as it was."""
         created = not os.path.isdir(os.path.join(self.workspace, tool.output_dir))
         out = self._gen_dir(tool.output_dir)
         kept = {} if created else self._folder_bytes(out)
         try:
             generator = generator_class(output_dir=out, **kwargs)
             generator.generate()
-        except BaseException as exc:
+        except BaseException:
             self._undo_generation(out, created, kept)
-            if isinstance(exc, ImportError):
-                return self._missing_library(tool.name, exc)
             raise
-        result = {"status": "ok", "files": self._track_generated_files(out, tool.name, generator)}
-        if tool.name in self._MODIFICATION_GUIDES:
-            result["guide"] = self._MODIFICATION_GUIDES[tool.name]
-        return result
+        return out, generator
 
     def _generator_folder_refusal(self, name: str) -> str | None:
         """Why no generator may write into the workspace folder ``name``, or None when it may.
@@ -2727,6 +2761,9 @@ class ToolExecutor:
                 logger.warning("%s: agent %s left out, no screen uses it", tool.name, self.agent_model.name)
             inputs["agent_model"] = self.agent_model if ships_agent else None
             inputs["agent_config"] = self.agent_config if ships_agent else None
+            if self._openai_api_key and personalization_uses_llm(inputs["agent_config"]):
+                # In a copy, so that no record of the run's config holds the key.
+                inputs["agent_config"] = {**inputs["agent_config"], "openai_api_key": self._openai_api_key}
         return inputs
 
     @staticmethod

@@ -328,6 +328,7 @@ class PageBuilderMixin:
                     ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
                 )
                 from besser.generators.gui.tts import create_text2speech
+                from besser.llm.environment_key import EnvironmentKeyRefused
                 spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
                 if spoken_content:
                     self.read_aloud_budget.spend(spoken_content)
@@ -346,7 +347,10 @@ class PageBuilderMixin:
                     os.makedirs(audio_dir, exist_ok=True)
                     audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
                     if not os.path.isfile(audio_path):
-                        clip = synthesize_audio_text(spoken_content, provider, language=language)
+                        try:
+                            clip = synthesize_audio_text(spoken_content, provider, language=language)
+                        except EnvironmentKeyRefused as refused:
+                            raise ReadAloudAudioError(f"Read-aloud audio is not available. {refused}") from refused
                         with open(audio_path, "wb") as stream:
                             stream.write(clip)
                     context.imports.add("ReadAloud")

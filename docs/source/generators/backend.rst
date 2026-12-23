@@ -481,8 +481,8 @@ How the model shapes these endpoints:
   the record uses the mapped name.
 * A primary key (``is_id=True``) can have any plain type or be an enumeration: the
   routes, schemas and foreign keys take its type (``GET /slot/2026-01-01/``). A
-  duration is a number of seconds in a record, and ISO 8601 in a path
-  (``/slot/PT90S/``).
+  duration in a path is a number of seconds, as in a record, or ISO 8601
+  (``/slot/90/``, ``/slot/PT90S/``).
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
   ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before

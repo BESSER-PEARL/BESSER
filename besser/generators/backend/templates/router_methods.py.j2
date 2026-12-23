@@ -180,7 +180,9 @@ async def {{ class.name | lower }}_{{ clean_name }}(
    (test_method_stubs_are_distinguishable). #}
 @router.post("/{{ class.name | lower }}/{{ '{' }}{{ own_param }}{{ '}' }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
 async def execute_{{ class.name | lower }}_{{ clean_name }}(
-    {{ own_id }}: {% if own_param == own_id %}{{ pk_types.get(class.name, 'int') }}{% else %}Annotated[{{ pk_types.get(class.name, 'int') }}, Path(alias="{{ own_param }}")]{% endif %},  # the {{ class.name }} that {{ clean_name }} runs on
+    {% set own_type = pk_types.get(class.name, 'int') %}
+    {% set own_type = ('DurationId' | own) if own_type == 'timedelta' else own_type %}
+    {{ own_id }}: {% if own_param == own_id %}{{ own_type }}{% else %}Annotated[{{ own_type }}, Path(alias="{{ own_param }}")]{% endif %},  # the {{ class.name }} that {{ clean_name }} runs on
     params: dict = Body(default=None, embed=True),
     database: Session = Depends(get_db)
 ):

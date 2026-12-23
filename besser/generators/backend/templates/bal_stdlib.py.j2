@@ -131,9 +131,21 @@ def rows_by_key(query, key, keys):
 ############################################
 # Method routes read their parameters from a free-form `params` body.
 from datetime import timedelta as _timedelta
+from typing import Annotated as _Annotated
 
 from fastapi import HTTPException as _HTTPException
-from pydantic import TypeAdapter as _TypeAdapter, ValidationError as _ValidationError
+from pydantic import BeforeValidator as _BeforeValidator, TypeAdapter as _TypeAdapter, ValidationError as _ValidationError
+
+
+def _path_seconds(value):
+    """A duration in a path, in seconds as the records hold it; other text is read as ISO 8601."""
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+DurationId = _Annotated[_timedelta, _BeforeValidator(_path_seconds)]
 
 
 def method_enum_param(enum_type, name, value):

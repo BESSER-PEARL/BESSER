@@ -56,7 +56,8 @@ COLOR = Enumeration("Color", {EnumerationLiteral("RED"), EnumerationLiteral("BLU
 
 @pytest.mark.parametrize("name, key, first, second", [
     ("code", StringType, "D1", "D2"), ("number", IntegerType, 7, 8), ("day", DateType, "2026-01-01", "2026-01-02"),
-    ("color", COLOR, "RED", "BLUE"), ("id", StringType, "a", "b"), (None, None, 1, 2),
+    ("color", COLOR, "RED", "BLUE"), ("length", TimeDeltaType, "PT1M", "PT1M30S"),
+    ("id", StringType, "a", "b"), (None, None, 1, 2),
 ])
 def test_a_record_is_read_changed_and_deleted_by_its_key(tmp_path, name, key, first, second):
     """The routes by id read ``.id`` as an ``int`` whatever the key: a text key answered 422, and a key of

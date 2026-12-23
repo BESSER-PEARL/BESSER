@@ -57,8 +57,7 @@ def test_records_with_the_key_are_read_changed_linked_and_deleted(tmp_path, name
             return answer.json()
 
         def segment(value):
-            # A path has no JSON: a duration is written in ISO 8601 there.
-            return {"timedelta": f"PT{value}S", "bool": str(value).lower()}.get(name, value)
+            return str(value).lower() if isinstance(value, bool) else value
 
         slot = f"/slot/{segment(first)}/"
         for value in (first, second):
@@ -81,6 +80,8 @@ def test_records_with_the_key_are_read_changed_linked_and_deleted(tmp_path, name
         call("PUT", f"/room/{room}/", name="r", slots=[first, {"target": second, "day": 3}])
         assert sorted([str(link["slots_id"]), link["day"]] for link in call("GET", "/booking/")) == sorted(
             [[str(first), None], [str(second), 3]])
+        if name == "timedelta":
+            assert call("GET", "/slot/P1D/") == call("GET", slot)
         call("DELETE", f"/room/{room}/slots/{segment(first)}/")
         call("DELETE", slot)
         assert client.get(slot).status_code == 404

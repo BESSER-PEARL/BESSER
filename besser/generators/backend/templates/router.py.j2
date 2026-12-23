@@ -21,7 +21,7 @@
 {%- macro int_segment(end) -%}{% if pk_types.get(end.type_name, 'int') == 'int' %}:int{% endif %}{%- endmacro -%}
 {#- A path parameter in the route, and as the argument `name` of the handler (see path_parameters) #}
 {%- macro path_segment(param, converter='') -%}{{ '{' }}{{ param }}{{ converter }}{{ '}' }}{%- endmacro -%}
-{%- macro path_argument(name, param, type) -%}{{ name }}: {% if param == name %}{{ type }}{% else %}Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
+{%- macro path_argument(name, param, type) -%}{% set type = ('DurationId' | own) if type == 'timedelta' else type %}{{ name }}: {% if param == name %}{{ type }}{% else %}Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
 {#- The key type of the class a link of `x` (see ns.assoc_links) points to, where text or a number of the
     payload's `target` can also be a key of the other end. #}
 {%- macro target_type(x) -%}{% set type = pk_types.get(x[1], 'int') %}{% if type in ('date', 'datetime', 'time', 'timedelta') and type != pk_types.get(x[0], 'int') %}, {{ type }}{% endif %}{%- endmacro -%}

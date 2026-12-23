@@ -81,8 +81,9 @@ It serves the API on ``http://localhost:8000``, with interactive documentation u
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
 
 The routes are plain ``def`` functions, which FastAPI runs in worker threads: a request that waits for the database
-does not hold up the others. SQLite takes one writer at a time, so a write waits up to 30 seconds for the writes
-before it.
+does not hold up the others. Only the requests that can change data (``POST``, ``PUT`` and ``DELETE``) take turns
+within one process, so that two methods never overwrite each other's change: a slow one delays the writes after it,
+not the reads. To let a router's writes overlap, remove ``one_write_at_a_time`` from its ``APIRouter``.
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
 folder, for the elements that have an ``id`` (as every element drawn in the web editor does): the lines of each

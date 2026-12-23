@@ -437,8 +437,8 @@ def test_backend_sqlalchemy_and_main_api_share_one_database(simple_model, tmpdir
     assert database_default is not None, "database.py must read DATABASE_URL from the environment"
     assert sqlalchemy_default.group(1) == database_default.group(1) == "sqlite:///./data/Name.db"
 
-    # check_same_thread and timeout are sqlite-only: database.py must guard them on the URL scheme
-    assert ('connect_args = {"check_same_thread": False, "timeout": 30} '
+    # check_same_thread is sqlite-only: database.py must guard it on the URL scheme
+    assert ('connect_args = {"check_same_thread": False} '
             'if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}') in database_code
     assert "connect_args=connect_args" in database_code
 

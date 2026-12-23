@@ -129,39 +129,9 @@ def rows_by_key(query, key, keys):
 #   Running a method
 #
 ############################################
-import contextlib as _contextlib
-import io as _io
-import sys as _sys
-from contextvars import ContextVar as _ContextVar
 from inspect import iscoroutinefunction as _iscoroutinefunction
 
 from fastapi.concurrency import run_in_threadpool as _run_in_threadpool
-
-_output = _ContextVar("output", default=None)
-
-
-class _OutputPerRequest:
-    """``sys.stdout`` once a method ran: what a method prints goes to its own answer, whatever the methods
-    running at the same time in other threads print. All other output goes to the stream it stands for."""
-
-    def __init__(self, stream):
-        self._stream = stream
-
-    def __getattr__(self, name):
-        return getattr(_output.get() or self._stream, name)
-
-
-@_contextlib.contextmanager
-def captured_output():
-    """Collect what this request prints; ``getvalue()`` of the result is the text."""
-    if not isinstance(_sys.stdout, _OutputPerRequest):
-        _sys.stdout = _OutputPerRequest(_sys.stdout)
-    output = _io.StringIO()
-    token = _output.set(output)
-    try:
-        yield output
-    finally:
-        _output.reset(token)
 
 
 async def call_route(route, *args, **kwargs):

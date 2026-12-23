@@ -1,7 +1,8 @@
 import os
 import logging
 import re
-from fastapi import HTTPException
+import anyio
+from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, event, inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
@@ -65,9 +66,8 @@ def schema_mismatch(engine):
 def init_db():
     global SCHEMA_MISMATCH
     SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/{{name}}.db")
-    # SQLite-only arguments; do not pass them to other drivers. Requests run in parallel and SQLite takes
-    # one writer at a time: wait up to 30 seconds for the others (its default is 5), then fail.
-    connect_args = {"check_same_thread": False, "timeout": 30} if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}
+    # check_same_thread is a SQLite-only argument; do not pass it to other drivers
+    connect_args = {"check_same_thread": False} if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}
     if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
         # Folder for the default local SQLite database; other DBMS need no local directory
         os.makedirs("data", exist_ok=True)
@@ -116,6 +116,23 @@ def get_db():
         raise
     finally:
         db.close()
+
+
+_writes = anyio.Lock()
+
+
+async def one_write_at_a_time(request: Request):
+    """Dependency of every generated router: the requests that can change data take turns.
+
+    A method reads a value and writes it back (``stock = stock - 1``): two at the same time would read
+    the same value, and one of the changes would be lost. The requests wait here on the event loop,
+    not in a worker thread, so the ones that only read go on meanwhile.
+    """
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        yield
+    else:
+        async with _writes:
+            yield
 
 
 def integrity_error_detail(exc) -> str:

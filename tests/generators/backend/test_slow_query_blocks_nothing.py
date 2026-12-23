@@ -1,9 +1,9 @@
-"""A request that waits for the database holds up no other request of the generated backend."""
+"""A request that waits for the database holds up no other request, and no change is lost."""
 import asyncio
 import json
 import sys
 import threading
-import types
+import time
 
 import pytest
 
@@ -33,13 +33,9 @@ def _school():
     student = Class(name="Student", attributes={
         Property(name="name", type=StringType), Property(name="credits", type=IntegerType)})
     add_bal_method(student, "earn", IntegerType, "this.credits = this.credits + 1; return this.credits;")
-    _python_method(student, "shout", "def shout(self):\n    self.name = self.name.upper()\n    return self.name")
-    _python_method(student, "meet", (
-        "def meet(self):\n"
-        "    from meeting import everyone_is_here\n"
-        "    print(self.name, 'arrives')\n"
-        "    everyone_is_here.wait()\n"
-        "    print(self.name, 'leaves')"))
+    _python_method(student, "shout", (
+        "def shout(self):\n    self.name = self.name.upper()\n    print(self.name, 'shouts')\n    return self.name"))
+    _python_method(student, "gain", "def gain(self):\n    self.credits = self.credits + 1\n    return self.credits")
     course = Class(name="Course", attributes={Property(name="title", type=StringType)})
     room = Class(name="Room", attributes={Property(name="code", type=StringType)})
     many = Multiplicity(0, "*")
@@ -58,15 +54,6 @@ def _school():
                        associations={held_in, likes, takes})
 
 
-@pytest.fixture
-def meeting(monkeypatch):
-    """The module ``meeting`` that ``Student.meet`` imports: two calls have to run at the same time."""
-    module = types.ModuleType("meeting")
-    module.everyone_is_here = threading.Barrier(2, timeout=_GIVE_UP)
-    monkeypatch.setitem(sys.modules, "meeting", module)
-    return module
-
-
 def _engine():
     return sys.modules["database"].SessionLocal.kw["bind"]
 
@@ -80,9 +67,8 @@ def _on_the_event_loop() -> bool:
 
 
 @pytest.mark.parametrize("nested_creations", [False, True])
-def test_no_route_waits_for_the_database_on_the_event_loop(tmp_path, meeting, nested_creations):
+def test_no_route_waits_for_the_database_on_the_event_loop(tmp_path, nested_creations):
     """The event loop serves every request: a statement that runs on it stops them all."""
-    meeting.everyone_is_here = threading.Barrier(1)
     BackendGenerator(_school(), output_dir=str(tmp_path), nested_creations=nested_creations, tests=True).generate()
     contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
     in_a_worker, on_the_loop = [], []
@@ -138,24 +124,78 @@ def test_another_route_answers_while_one_waits_for_the_database(tmp_path, method
     assert answers[0].status_code == 200, answers[0].text
 
 
-def test_methods_that_run_at_the_same_time_keep_their_own_output(tmp_path, meeting):
+@pytest.mark.parametrize("method", ["earn", "gain"], ids=["bal-method", "python-method"])
+def test_two_methods_at_the_same_time_both_count(tmp_path, method):
+    """Each reads the credits and writes them back plus one: overlapping, they would add one in all."""
     BackendGenerator(_school(), output_dir=str(tmp_path), tests=True).generate()
-    printed = {}
+    first_writes, second_reads = threading.Event(), threading.Event()
 
     with booted(tmp_path) as (client, _):
-        students = {name: create(client, "student", name=name, credits=0) for name in ("Ada", "Bob")}
+        ada = create(client, "student", name="Ada", credits=0)
 
-        def meet(name):
-            printed[name] = client.post(f"/student/{students[name]}/methods/meet/", json={"params": {}}).json()
+        @event.listens_for(_engine(), "before_cursor_execute")
+        def overlap(connection, cursor, statement, *_):
+            """Hold the first UPDATE until the second request has read the old value, if it can."""
+            if first_writes.is_set():
+                second_reads.set()
+            elif statement.startswith("UPDATE"):
+                first_writes.set()
+                second_reads.wait(1)
 
-        calls = [threading.Thread(target=meet, args=(name,)) for name in students]
-        for thread in calls:
-            thread.start()
+        calls = [threading.Thread(target=call, args=(client, "student", ada, method)) for _ in range(2)]
+        calls[0].start()
+        assert first_writes.wait(_GIVE_UP)
+        calls[1].start()
         for thread in calls:
             thread.join()
 
-    assert {name: answer.get("output") for name, answer in printed.items()} == {
-        "Ada": "Ada arrives\nAda leaves\n", "Bob": "Bob arrives\nBob leaves\n"}, printed
+        assert client.get(f"/student/{ada}/").json()["student"]["credits"] == 2
+
+
+def test_writes_that_wait_for_their_turn_leave_the_reads_alone(tmp_path):
+    """More of them than there are worker threads (40): they wait without one, so a read still gets one."""
+    BackendGenerator(_school(), output_dir=str(tmp_path), tests=True).generate()
+    waiting, let_go = threading.Event(), threading.Event()
+    held, answers = [], []
+
+    with booted(tmp_path) as (client, _):
+        @event.listens_for(_engine(), "before_cursor_execute")
+        def hold(connection, cursor, statement, *_):
+            if statement.startswith("INSERT") and not held:
+                held.append(None)
+                waiting.set()
+                held[0] = let_go.wait(_GIVE_UP)
+
+        def add():
+            answers.append(client.post("/student/", json={"name": "Eve", "credits": 0}).status_code)
+
+        writes = [threading.Thread(target=add) for _ in range(60)]
+        for thread in writes:
+            thread.start()
+        try:
+            assert waiting.wait(_GIVE_UP)
+            turns, deadline = sys.modules["database"]._writes, time.monotonic() + _GIVE_UP
+            while turns.statistics().tasks_waiting < len(writes) - 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert client.get("/student/count/").json() == {"count": 0}
+            assert answers == []
+        finally:
+            let_go.set()
+            for thread in writes:
+                thread.join()
+
+        assert held == [True], "the read was answered only after the first write gave up"
+        assert answers == [200] * len(writes)
+        assert client.get("/student/count/").json() == {"count": len(writes)}
+
+
+def test_what_a_method_prints_is_in_its_answer_and_in_no_other(tmp_path):
+    BackendGenerator(_school(), output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        ada = create(client, "student", name="Ada", credits=0)
+        outputs = [client.post(f"/student/{ada}/methods/{method}/", json={"params": {}}).json()["output"]
+                   for method in ("shout", "gain")]
+    assert outputs == ["ADA shouts\n", None]
 
 
 def test_python_code_that_awaits_a_route_still_runs(tmp_path):
@@ -175,11 +215,3 @@ def test_python_code_that_awaits_a_route_still_runs(tmp_path):
         first = create(client, "book", title="Dune")
         assert call(client, "book", first, "copy") == "Dune!"
         assert [record["title"] for record in client.get("/book/").json()] == ["Dune!", "Dune!"]
-
-
-def test_a_write_waits_for_the_writes_before_it(tmp_path):
-    """SQLite takes one writer at a time, and requests now write in parallel: they queue instead of failing."""
-    BackendGenerator(_school(), output_dir=str(tmp_path), tests=True).generate()
-    with booted(tmp_path):
-        with _engine().connect() as connection:
-            assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar() == 30_000

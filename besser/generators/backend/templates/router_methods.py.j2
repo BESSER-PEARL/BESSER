@@ -22,10 +22,10 @@ from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
 {% if underscore_types %}
 from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
-from database import get_db
+from database import get_db, one_write_at_a_time
 from bal_stdlib import *
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(one_write_at_a_time)])
 {% set pk = class.name | pk %}
 {% set own_id = class.name | lower ~ '_id' %}
 {% set own_param = path_parameters(own_id)[0] %}
@@ -98,6 +98,7 @@ def {{ class.name | lower }}_{{ clean_name }}(
     """
     try:
         # {{ class.name }}.{{ clean_name }}: modules its code can use without importing them
+        import contextlib
         import io
         import sys
         {% for imp in cross_router_calls(method_code, class.name) %}
@@ -129,7 +130,7 @@ def {{ class.name | lower }}_{{ clean_name }}(
 {{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
         # What {{ clean_name }} prints is part of the answer
-        with captured_output() as _{{ clean_name }}_output:
+        with contextlib.redirect_stdout(io.StringIO()) as _{{ clean_name }}_output:
             result = _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
         output = _{{ clean_name }}_output.getvalue()
 
@@ -236,6 +237,7 @@ def {{ class.name | lower }}_{{ clean_name }}(
     # {{ class.name }}.{{ clean_name }}: execute
     try:
         # {{ class.name }}.{{ clean_name }}: modules its code can use without importing them
+        import contextlib
         import io
         import sys
         {% for imp in cross_router_calls(method_code, class.name) %}
@@ -258,7 +260,7 @@ def {{ class.name | lower }}_{{ clean_name }}(
 {{ body.code | indent(4, first=True) | indent(4, first=True) }}
 
         # What {{ clean_name }} prints is part of the answer
-        with captured_output() as _{{ clean_name }}_output:
+        with contextlib.redirect_stdout(io.StringIO()) as _{{ clean_name }}_output:
             result = {% if awaits %}await {% endif %}wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
             # Commit DB
             database.commit()

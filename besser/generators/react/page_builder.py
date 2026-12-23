@@ -1205,8 +1205,9 @@ class PageBuilderMixin:
                             indent_str: str) -> str:
         """The label of a form's input: as designed, else in the default look (src/index.css)."""
         label_id = field.get("label_id")
+        default_look = ["bsr-label", "ds-label"] if field.get("is_block") else ["bsr-label"]
         props = self._build_element_props(
-            label_id, field.get("label_class") or ["bsr-label"], selector_style_map.get(f"#{label_id}") or {}, {}, None)
+            label_id, field.get("label_class") or default_look, selector_style_map.get(f"#{label_id}") or {}, {}, None)
         text = f"{{{json.dumps(field['label'], ensure_ascii=False)}}}"
         if field.get("required"):
             required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
@@ -1221,7 +1222,7 @@ class PageBuilderMixin:
 
     def _render_form_field(self, node: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
                            context: _PageRenderContext, indent: int) -> str:
-        """An input of a form with its label, unless the form shows that elsewhere (``own_label``)."""
+        """An input with its label, unless the form shows that elsewhere (``own_label``)."""
         field = node["field"]
         control_id = self._control_id(field)
         style = selector_style_map.get(f"#{field.get('dom_id')}") or {}
@@ -1233,7 +1234,8 @@ class PageBuilderMixin:
         inner_indent = indent + 2 if boxed else indent
         indent_str = " " * inner_indent
         initial = f"initial[{json.dumps(field['id'])}]" if context.form_is_edit and field.get("field") else None
-        control_classes = [] if is_block else class_list
+        # In a block of the editor the parts have the classes they have on the canvas
+        control_classes = ["bsr-control", "ds-input"] if is_block else class_list
         control_style = {} if is_block else style
 
         lookup = field.get("lookup")

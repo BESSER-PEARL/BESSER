@@ -124,7 +124,7 @@ code {
     mix-blend-mode: difference;
   }
 
-  /* The default look of the inputs of a form. Any rule of the design wins. */
+  /* The default look of inputs. Any rule of the design wins. */
   .bsr-field {
     margin-bottom: 16px;
   }
@@ -132,6 +132,15 @@ code {
     display: block;
     margin-bottom: 5px;
     font-weight: 500;
+  }
+  .ds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 16px;
+  }
+  .ds-field > .bsr-label {
+    margin-bottom: 0;
   }
   .bsr-check {
     display: flex;

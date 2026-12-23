@@ -77,6 +77,10 @@ Dynamic data tables with:
   (``inProgress`` reads "In progress"). The cells, column filters and dialog
   selects show the same label; sorting, filtering and the API keep the raw value
 - Pagination
+- A "Download CSV" button: the rows the filters keep, on all pages and in the order
+  shown, with the model's columns. Dates, times and numbers are written as the API
+  sends them, other values as the cells show them, and a text a spreadsheet would run
+  as a formula gets a leading ``'``. Columns added by ``src/extensions.tsx`` are not in it
 - Add/Edit modals with form validation; an empty field of an ``is_optional``
   attribute (``"nullable": true`` in ``formColumns``) is saved as ``null``, not
   ``""`` or ``0``
@@ -449,7 +453,7 @@ backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` outpu
      Book: [{ label: "Long read", render: (row) => (row.pages > 300 ? "yes" : "no") }],
    };
    export const tableLinks: Extensions["tableLinks"] = {
-     Book: [{ label: "Export CSV", href: `${API_BASE_URL}/book/export/` }],
+     Book: [{ label: "Stock report", href: `${API_BASE_URL}/book/report/` }],
    };
    export const rowActions: Extensions["rowActions"] = {
      Book: [{ label: "Archive", onClick: (row) => archive(row.id) }],

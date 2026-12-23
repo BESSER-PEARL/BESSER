@@ -11,7 +11,7 @@ import { formatValue, humanize } from "../runtime/humanize";
 import { recordPath } from "../runtime/recordPath";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
-import { type DataColumn, getCellValue, matchesFilter, sortRows } from "./tableData";
+import { type DataColumn, getCellValue, matchesFilter, sortRows, toCsv } from "./tableData";
 import "./TableComponent.css";
 
 // Attribute of an association class carried by an N:M relationship
@@ -761,6 +761,16 @@ export const TableComponent: React.FC<Props> = ({
     }
   };
 
+  // The rows the filters keep, on every page of the table, in the order shown
+  const downloadCsv = () => {
+    const url = URL.createObjectURL(new Blob([toCsv(sortedAndFilteredRows, columns)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${title || entityLabel || id}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url));
+  };
+
   // Create/update/delete buttons elsewhere on the page drive this table's own
   // dialog and endpoint (re-registered each render so they see current state).
   useEffect(() => registerTableActions(id, {
@@ -812,9 +822,27 @@ export const TableComponent: React.FC<Props> = ({
       )}
 
       {/* Action Buttons above table */}
-      {resolvedOptions.actionButtons && (
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "8px" }}>
-          <button
+      {(resolvedOptions.actionButtons || normalizedRows.length > 0) && (
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginBottom: "8px" }}>
+          {normalizedRows.length > 0 && (
+            <button
+              type="button"
+              onClick={downloadCsv}
+              style={{
+                padding: "6px 14px",
+                background: "#ffffff",
+                color: "#475569",
+                border: "1px solid #cbd5e1",
+                borderRadius: "4px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontSize: minimumFontSize("13px"),
+              }}
+            >
+              Download CSV
+            </button>
+          )}
+          {resolvedOptions.actionButtons && <button
             style={{
               padding: '6px 14px',
               background: 'linear-gradient(90deg, #2563eb 0%, #1e40af 100%)',
@@ -846,7 +874,7 @@ export const TableComponent: React.FC<Props> = ({
               <rect x="5.5" y="9" width="9" height="2" rx="1" fill="white"/>
             </svg>
             {`Add ${entityLabel || 'Register'}`}
-          </button>
+          </button>}
         </div>
       )}
 

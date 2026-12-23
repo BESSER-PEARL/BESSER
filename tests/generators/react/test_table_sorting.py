@@ -4,6 +4,8 @@ Any text the browser could read as a date was compared as one: "Zebra 1" (Januar
 "Apple 2" (February 2001). A relation column compared the related objects themselves, which are all
 equal as text, so its sort arrow moved no row.
 """
+import csv
+import io
 import json
 import re
 
@@ -16,7 +18,8 @@ PAGES = {"Rooms": [{"type": "table", "attributes": {"id": "rooms", "data-source"
 
 @pytest.fixture
 def table_data(build_app, run_ts, ts_modules):
-    source = ts_modules(build_app(CLASSES, PAGES, ASSOCIATIONS), "components/runtime/bindingData.ts",
+    app = build_app(CLASSES, PAGES, ASSOCIATIONS)
+    source = ts_modules(app, "components/runtime/humanize.ts", "components/runtime/bindingData.ts",
                         "components/table/tableData.ts")
 
     def run(script):
@@ -102,6 +105,34 @@ def test_a_column_filter_compares_values_not_guessed_dates(table_data):
                          ".map(([value, filter, type]: any) => matchesFilter(value, filter, type))));")
 
     assert dict(zip(checks, results)) == checks
+
+
+def test_the_table_downloads_as_csv(table_data, build_app):
+    """A generated app offered no way to take its records into a spreadsheet."""
+    columns = [
+        {"field": "name", "label": "Name", "type": "str"}, {"field": "price", "label": "Price", "type": "float"},
+        {"field": "due", "label": "Due, on", "type": "datetime"}, {"field": "paid", "label": "Paid", "type": "bool"},
+        {"field": "state", "label": "State", "type": "enum"},
+        {"field": "building", "label": "Building", "type": "str", "columnType": "lookup", "lookupField": "title"},
+    ]
+    rows = [
+        {"name": 'Zoé "Z", Lux\nCity', "price": -5.5, "due": "2026-12-07T12:33:28", "paid": True,
+         "state": "inProgress", "building": {"title": "+South"}},
+        {"name": "=1+2", "price": 0, "due": None, "paid": None, "state": None, "building": None},
+        {"name": "-5", "price": None, "due": None, "paid": False, "state": "OPEN", "building": {"title": "@b"}},
+    ]
+    text = table_data(f"console.log(JSON.stringify(toCsv({json.dumps(rows)}, {json.dumps(columns)})));")
+
+    assert text.startswith("\ufeff") and text.endswith("\r\n")
+    assert list(csv.reader(io.StringIO(text[1:], newline=""))) == [
+        ["Name", "Price", "Due, on", "Paid", "State", "Building"],
+        ['Zoé "Z", Lux\nCity', "-5.5", "2026-12-07T12:33:28", "Yes", "In progress", "'+South"],
+        ["'=1+2", "0", "", "", "", ""],
+        ["-5", "", "", "No", "OPEN", "'@b"],
+    ]
+    # The file holds what the filters and the sort leave, on all pages.
+    table = build_app(CLASSES, PAGES, ASSOCIATIONS).file("components", "table", "TableComponent.tsx")
+    assert "new Blob([toCsv(sortedAndFilteredRows, columns)]" in table and "onClick={downloadCsv}" in table
 
 
 def test_the_cells_the_filter_and_the_sort_read_one_value(build_app):

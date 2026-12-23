@@ -1,5 +1,6 @@
-// The values of a table: what a column shows of a row, and how a column's values are filtered and ordered.
+// The values of a table: what a column shows of a row, and how a column's values are filtered, ordered and exported.
 import { getNestedValue, parseIsoDate } from "../runtime/bindingData";
+import { formatValue } from "../runtime/humanize";
 
 export interface DataColumn {
   field: string;
@@ -101,4 +102,19 @@ export const matchesFilter = (cellValue: any, filter: string, type?: string): bo
     default:
       return false;
   }
+};
+
+// A spreadsheet runs a text that starts with = + - @ as a formula; a leading ' makes it text ("-5" stays a number).
+const csvField = (text: string): string => {
+  const safe = /^[=+\-@\t\r]/.test(text) && isNaN(Number(text)) ? `'${text}` : text;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
+
+/** The rows as CSV text: numbers, dates and times as the API sends them, other values as the cells show them. */
+export const toCsv = (rows: any[], columns: Array<DataColumn & { label: string }>): string => {
+  const lines = rows.map((row) =>
+    columns.map((column) => formatValue(getCellValue(row, column), column.type === "enum" ? "enum" : undefined))
+  );
+  // The byte order mark tells Excel the file is UTF-8.
+  return "\uFEFF" + [columns.map((column) => column.label), ...lines].map((line) => line.map(csvField).join(",")).join("\r\n") + "\r\n";
 };

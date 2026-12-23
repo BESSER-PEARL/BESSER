@@ -10,6 +10,7 @@ backend runs one, see ``backend.py`` and the Dockerfile ``CMD``).
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import uuid
 from collections import OrderedDict, deque
@@ -30,10 +31,12 @@ class SlidingWindowRateLimiter:
 
     Expired timestamps are dropped on every check, idle keys are swept once per
     window, and at most ``max_keys`` keys are tracked (least recently used keys
-    are evicted first).
+    are evicted first). ``subject`` says what is limited, in the 429's message.
     """
 
-    def __init__(self, window_seconds: int, max_requests: int, max_keys: int):
+    def __init__(self, window_seconds: int, max_requests: int, max_keys: int,
+                 subject: str = "agent simulator endpoints"):
+        self._subject = subject
         self._window_seconds = max(window_seconds, 1)
         self._max_requests = max(max_requests, 1)
         self._max_keys = max(max_keys, 1)
@@ -73,8 +76,9 @@ class SlidingWindowRateLimiter:
             if len(events) >= self._max_requests:
                 raise HTTPException(
                     status_code=429,
-                    detail="Rate limit exceeded for agent simulator endpoints. Please retry shortly.",
-                    headers={"Retry-After": str(self._window_seconds)},
+                    detail=f"Rate limit exceeded for {self._subject}. Please retry later.",
+                    # When the oldest request leaves the window.
+                    headers={"Retry-After": str(math.ceil(events[0] - threshold) or 1)},
                 )
             events.append(now)
 

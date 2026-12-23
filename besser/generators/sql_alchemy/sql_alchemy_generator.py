@@ -17,9 +17,13 @@ from besser.generators.structural_utils import (
     external_id_key,
     get_deferred_fk_associations,
     get_foreign_keys,
+    is_alternate_key,
     is_shadowed_by_association_end,
+    is_tableless,
+    key_attribute,
     normalize_method_code,
     get_pk_py_types,
+    get_table_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -158,22 +162,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
     def get_ids(self):
         """
-        Returns a dictionary with the class names as keys and the id attributes as values.
+        Returns a dictionary with the class names as keys and the id attributes as values
+        (see ``structural_utils.key_attribute``); a class without one is left out.
         """
-        ids_dict = {}
-        for cls in self.model.get_classes():
-            # First, look for the first attribute marked with is_id
-            id_attr = next((attr.name for attr in cls.attributes if attr.is_id), None)
-
-            # If no attribute with is_id is found, check for an attribute with name "id"
-            if not id_attr:
-                id_attr = next((attr.name for attr in cls.attributes if attr.name == "id"), None)
-
-            # Only add to the dictionary if an is_id or "id" attribute is found
-            if id_attr:
-                ids_dict[cls.name] = id_attr
-
-        return ids_dict
+        keys = {cls.name: key_attribute(cls) for cls in self.model.get_classes()}
+        return {name: key.name for name, key in keys.items() if key}
 
     def separate_classes(self):
         """
@@ -216,11 +209,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         Returns:
             list: A list of class parents that use concrete table inheritance.
         """
-        concrete_parents = []
-        for class_ in self.model.get_classes():
-            if class_.is_abstract and not class_.parents() and not class_.association_ends():
-                concrete_parents.append(class_.name)
-        return concrete_parents
+        return [class_.name for class_ in self.model.get_classes() if is_tableless(class_)]
 
     def get_columns_beside_the_key(self, dbms: str) -> dict[str, str]:
         """The column of each attribute that differs only in case from the generated key ``id`` of its table
@@ -416,6 +405,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         env = traced_environment(templates_path)
         env.globals.update(normalize_code=normalize_method_code,
                            is_shadowed_by_association_end=is_shadowed_by_association_end,
+                           is_alternate_key=is_alternate_key,
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
                            key_string_type=self.KEY_STRING_TYPE,
@@ -441,6 +431,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             dbms=dbms,
             ids=self.get_ids(),
             pk_types=self.get_pk_py_types(),
+            table_keys=get_table_keys(self.model),
             fkeys=get_foreign_keys(self.model),
             deferred_fks=get_deferred_fk_associations(self.model),
             sort=sort_by_timestamp,

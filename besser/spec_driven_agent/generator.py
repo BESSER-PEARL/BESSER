@@ -147,6 +147,9 @@ class LLMGenerator(GeneratorInterface):
         self.max_cost_usd = max_cost_usd
         self.max_runtime_seconds = max_runtime_seconds
 
+        # Also personalizes a web app's agent: an OpenAI key, never one for another service.
+        self._openai_api_key = api_key if provider == "openai" and not base_url else None
+
         # Create client via factory (handles API key resolution per provider)
         self.llm_client: LLMProvider = create_llm_client(
             provider=provider,
@@ -178,6 +181,7 @@ class LLMGenerator(GeneratorInterface):
             gui_model=self.gui_model,
             agent_model=self.agent_model,
             agent_config=self.agent_config,
+            openai_api_key=self._openai_api_key,
             object_model=self.object_model,
             state_machines=self.state_machines,
             quantum_circuit=self.quantum_circuit,

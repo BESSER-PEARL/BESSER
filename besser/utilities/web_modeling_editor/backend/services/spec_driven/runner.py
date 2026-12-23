@@ -2584,6 +2584,9 @@ class SmartGenerationRunner:
             gui_model=assembled.gui_model,
             agent_model=assembled.agent_model,
             agent_config=assembled.agent_config,
+            # The user's OpenAI key, never one for another service or gateway.
+            openai_api_key=(self.request.resolved_api_key()
+                            if self.request.provider == "openai" and not self.request.base_url else None),
             object_model=assembled.object_model,
             state_machines=assembled.state_machines,
             quantum_circuit=assembled.quantum_circuit,

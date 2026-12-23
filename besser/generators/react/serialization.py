@@ -161,9 +161,16 @@ def _is_label_around(container: ViewContainer) -> bool:
     return (container.tag_name or "").lower() in ("label", "p", "span") and len(inputs) == 1
 
 
-def _chosen_color(color: Optional[str], default: str) -> Optional[str]:
-    """None for the colour the editor stores on every widget: one nobody chose leaves room for the theme's."""
-    return None if color == default else color
+def _chosen_color(color: Optional[str], *defaults: str) -> Optional[str]:
+    """None for a colour the editor stores on every widget: one nobody chose leaves room for the theme's."""
+    return None if color and color.lower() in map(str.lower, defaults) else color
+
+
+#: What the editor and the assistant gave the series and slices of a new chart before the theme decided on them,
+#: as in ``chartBinding.ts`` of the editor.
+_NEW_SERIES_COLORS = (
+    "#2563eb", "#3498db", "#4CAF50", "#8884d8", "#F39C12", "#00C49F", "#0088FE", "#FFBB28", "#FF8042", "#A569BD",
+)
 
 
 def _insert_before_submit(nodes: List[Dict[str, Any]], extra: List[Dict[str, Any]]) -> bool:
@@ -604,7 +611,7 @@ class GuiSerializationMixin:
                 }
             )
             chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("line") or "#4CAF50"
+            node["color"] = _chosen_color(element.primary_color or chart_colors.get("line"), *_NEW_SERIES_COLORS)
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -627,7 +634,7 @@ class GuiSerializationMixin:
                 }
             )
             chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("bar") or "#3498db"
+            node["color"] = _chosen_color(element.primary_color or chart_colors.get("bar"), *_NEW_SERIES_COLORS)
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -648,8 +655,7 @@ class GuiSerializationMixin:
                     "endAngle": element.end_angle,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("palette") or "#8884d8"
+            node["color"] = _chosen_color(element.primary_color, *_NEW_SERIES_COLORS)
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -669,8 +675,7 @@ class GuiSerializationMixin:
                     "showRadiusAxis": element.show_radius_axis,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("palette") or "#8884d8"
+            node["color"] = _chosen_color(element.primary_color, *_NEW_SERIES_COLORS)
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -689,8 +694,7 @@ class GuiSerializationMixin:
                     "showTooltip": element.show_tooltip,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("palette") or "#8884d8"
+            node["color"] = _chosen_color(element.primary_color, *_NEW_SERIES_COLORS)
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -1594,13 +1598,12 @@ class GuiSerializationMixin:
         serialized = []
         # The runtime keeps the values of a series under its name, beside the label under "name".
         used_names = {"name"}
-        default_colors = ["#4CAF50", "#2196F3", "#FF9800", "#E91E63", "#9C27B0", "#00BCD4", "#FF5722", "#795548"]
 
-        for idx, series in enumerate(series_list):
+        for series in series_list:
             binding = getattr(series, "data_binding", None)
             styling = getattr(series, "styling", None)
 
-            # Extract color from styling or use default
+            # Extract color from styling; without one the theme decides
             # Check multiple color properties in order of preference
             color = None
             if styling:
@@ -1611,19 +1614,20 @@ class GuiSerializationMixin:
                              getattr(color_obj, "line_color", None) or
                              getattr(color_obj, "bar_color", None) or
                              getattr(color_obj, "background_color", None))
-            if not color:
-                color = default_colors[idx % len(default_colors)]
 
             name, repeat = series.name, 2
             while name in used_names:
                 name, repeat = f"{series.name}_{repeat}", repeat + 1
             used_names.add(name)
             palette = getattr(getattr(styling, "color", None), "color_palette", None)
+            palette = palette.split(",") if palette and palette != "default" else []
+            if not any(_chosen_color(one, *_NEW_SERIES_COLORS) for one in palette):
+                palette = None
             series_data: Dict[str, Any] = {
                 "name": name,
                 "label": series.label or series.name,
-                "color": color,
-                "palette": palette.split(",") if palette and palette != "default" else None,
+                "color": _chosen_color(color, *_NEW_SERIES_COLORS),
+                "palette": palette,
             }
 
             # Add data binding info if available
@@ -1945,8 +1949,6 @@ class GuiSerializationMixin:
         return {
             "line": getattr(color, "line_color", None),
             "bar": getattr(color, "bar_color", None),
-            "palette": getattr(color, "color_palette", None),
-            "background": getattr(color, "background_color", None),
         }
 
     def _add_style_entry(self, selectors: Sequence[str], style: Dict[str, Any]):

@@ -325,7 +325,9 @@ Visualization components including:
 - Pie charts
 - Data binding to backend entities
 - A series appears in the legend and tooltip under its ``label``; its ``name``
-  is the key of its values in the chart data
+  is the key of its values in the chart data. A line, bar or radar chart whose only
+  series still has the name of a new one ("Series 1") has no legend, and its
+  tooltip names the field the numbers come from, or "Number of records"
 - Aggregation: a series groups the records by its label field and shows one
   value per group (``count``, ``sum``, ``avg``, ``min``, ``max``, ``median``,
   ``first``, ``last``). Without an ``aggregation`` it sums its value field, or
@@ -337,9 +339,18 @@ Visualization components including:
   (0 for a count or a sum; the line of an average, minimum... passes over them)
 - Labels are written as in a table: an enumeration literal ``in_progress`` as
   "In progress", a date in the format of the browser and a week in its language
-- Pie and radial bar charts give each label its own colour, from the palette of
-  the first series (``Styling.color.color_palette``), else its colour followed by
-  the default ones
+- Colours: a series keeps the colour chosen for it. One without a colour, or with
+  one the editor used to store on every new chart (such as ``#2563eb`` or
+  ``#3498db``), takes the main colour of the theme (``--ds-primary``); the next ones
+  take colours that suit the theme's cards and differ as much as possible from each
+  other, also for colour-blind people (``charts/chartColors.ts``)
+- Pie and radial bar charts give each label its own colour: those of the palette of
+  the first series (``Styling.color.color_palette``), else its colour, and for the
+  labels beyond them further colours as above. No colour is used twice for up to 24
+  labels
+- Labels wrap, lean or, where a chart has no room left, end in "…", by the width of
+  the chart, so that they stay readable on a phone. The legend stands outside of the
+  drawing
 - The texts, axes, grid and tooltip take the colours of the theme (the ``--ds-*``
   variables of the design), except a ``grid_color`` other than the default
 - A chart without records shows "No data yet", one that could not load them
@@ -353,7 +364,8 @@ Visualization components including:
 Metric cards (``MetricCardBlock``) show their binding's ``aggregation`` over all
 records; without one, the sum of the bound field, or the number of records when
 no field is bound. A card without a value, such as the average of no records or
-one whose data could not be loaded, shows a dash. Numbers keep up to two decimals,
+one whose data could not be loaded, shows a dash. A number too long for a narrow card
+gets smaller instead of breaking. Numbers keep up to two decimals,
 and amounts are written in ``GUIModel.currency``. The card takes the colours, corners and
 font of the theme, except a ``value_color`` other than the default. No trend is computed: ``show_trend``, ``positive_color`` and
 ``negative_color`` are carried in the page's metric data but draw nothing, and

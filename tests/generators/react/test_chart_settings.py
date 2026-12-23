@@ -203,9 +203,8 @@ def test_a_pie_and_a_radial_chart_draw_what_chart_rows_returns(app):
     pie = built.file("components", "charts", "PieChartComponent.tsx")
     radial = built.file("components", "charts", "RadialBarChartComponent.tsx")
     assert "const dataKey = series[0].name;" in pie and "dataKey={dataKey}" in pie and 'nameKey="name"' in pie
-    assert "colors[index % colors.length]" in pie and "colors[index % colors.length]" in radial
     assert "console.log" not in pie
-    assert 'PolarAngleAxis({ type: "number"' in radial and "height={350}" in radial
+    assert 'PolarAngleAxis({ type: "number"' in radial and "height={HEIGHT}" in radial
 
 
 def test_charts_and_cards_take_the_colours_of_the_theme(app):

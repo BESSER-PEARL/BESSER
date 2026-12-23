@@ -1,10 +1,11 @@
 import React, { CSSProperties, useEffect, useMemo, useState } from "react";
 import { BarChartComponent } from "../charts/BarChartComponent";
+import { TEXT_COLOR } from "../charts/chartTheme";
 import { LineChartComponent } from "../charts/LineChartComponent";
 import { PieChartComponent } from "../charts/PieChartComponent";
 import { RadarChartComponent } from "../charts/RadarChartComponent";
 import { RadialBarChartComponent } from "../charts/RadialBarChartComponent";
-import { chartRows, ChartSeries } from "./chartData";
+import { chartRows, ChartSeries, contentName, isUnnamed } from "./chartData";
 import { DataMessage, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, UNBOUND_TEXT } from "./DataMessage";
 import { useDataVersion } from "./dataVersion";
 import { loadRows } from "./loadRows";
@@ -97,9 +98,9 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
       <div
         id={id}
         className={className ? `bsr-runtime ${className}` : "bsr-runtime"}
-        style={{ width: "100%", minHeight: "400px", marginBottom: "20px", ...styles, display: "flex", flexDirection: "column" }}
+        style={{ width: "100%", minHeight: "400px", color: TEXT_COLOR, ...styles, display: "flex", flexDirection: "column" }}
       >
-        {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
+        {title && <h3 style={{ textAlign: "center", margin: "0 0 10px", fontSize: "1.17em", lineHeight: 1.5, fontWeight: "bold" }}>{title}</h3>}
         <div style={{ margin: "auto" }}>
           <DataMessage text={text} onRetry={text === FAILED_TEXT ? retry : undefined} />
         </div>
@@ -107,6 +108,9 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
     );
   }
 
+  // One series that nobody named: a legend would say nothing, and the tooltip says what the numbers are.
+  const unnamed = bound.length === 1 && isUnnamed(bound[0]);
+  const byLabel = chartType === "pie-chart" || chartType === "radial-bar-chart";
   const Chart = CHARTS[chartType];
   if (!Chart) return null;
   return (
@@ -115,10 +119,10 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
       title={title}
       color={color}
       data={data}
-      series={bound}
+      series={unnamed ? [{ ...bound[0], label: contentName(bound[0]) }] : bound}
       labelField="name"
       dataField={bound[0].name}
-      options={chart || {}}
+      options={unnamed && !byLabel ? { ...chart, showLegend: false } : chart || {}}
       styles={styles}
       className={className}
     >

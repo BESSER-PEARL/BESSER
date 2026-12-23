@@ -36,8 +36,8 @@ that was already broken is never refused, so it can be repaired.
   ``validate_app``, which writes no source file (a build still writes its
   output folder), does not report a file that step would restore.
   Several other common mistakes are repaired outright without spending
-  an LLM turn (``npm ci`` with no lockfile anywhere in the project becomes
-  ``npm install``; a ``COPY`` of a non-existent ``package-lock.json`` is
+  an LLM turn (``npm ci`` with no lockfile anywhere in the project, or with
+  one that does not match its ``package.json``, becomes ``npm install``; a ``COPY`` of a non-existent ``package-lock.json`` is
   dropped).
 - Known-incompatible dependencies — a table of pairs that pip resolves
   without complaint but that break at runtime (``passlib`` needs

@@ -3,7 +3,7 @@
 import os
 import re
 
-from besser.BUML.metamodel.structural import DomainModel
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.utilities import sort_by_timestamp
@@ -75,6 +75,8 @@ class TestCaseGenerator(GeneratorInterface):
         generated_code = template.render(
             domain=self.model,
             module_name=self.module_name,
+            # Their links are made through the association class: the ends are read-only.
+            link_associations={cls.association for cls in self.model.get_classes() if isinstance(cls, AssociationClass)},
             sort_by_timestamp=sort_by_timestamp,
         )
         self._write_traced("test_hypothesis.py", generated_code)

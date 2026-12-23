@@ -140,7 +140,7 @@ def test_{{ class.name | lower }}_{{ assoc.name }}_multiplicity(instance):
     value = instance.{{ assoc.name }}
 
     {%- if assoc.multiplicity.max > 1 %}
-    assert isinstance(value, set)
+    assert isinstance(value, {{ "(set, frozenset)" if assoc.owner in link_associations else "set" }})
     {%- else %}
     # The st.builds strategy does not populate association ends, so a
     # single-valued end is None here; accept None or an instance of the target.

@@ -7,9 +7,10 @@ file calls (``StateMachine(...)``, ``Agent(...)``), read from the syntax tree.
 import ast
 import os
 import tempfile
+from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from besser.BUML.metamodel.object import AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel
+from besser.BUML.metamodel.object import AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel, removed_links
 from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.buml_code_builder.domain_model_builder import object_model_to_code
 from besser.utilities.buml_code_builder.project_builder import is_user_reference_domain_model
@@ -24,7 +25,7 @@ from .deployment_diagram_converter import deployment_buml_to_json
 from .gui_diagram_converter import gui_buml_to_json
 from .kg_diagram_converter import kg_buml_to_json
 from .nn_diagram_converter import nn_buml_to_json
-from .object_diagram_converter import object_buml_to_json
+from .object_diagram_converter import link_statements, object_buml_to_json
 from .quantum_diagram_converter import quantum_buml_to_json
 from .state_machine_converter import state_machine_to_json
 
@@ -49,6 +50,8 @@ _DIAGRAM_TYPE_BY_CONSTRUCTOR = {
     "Class": "ClassDiagram",
 }
 _CONSTRUCTORS = {PROJECT_CONSTRUCTOR, *_DIAGRAM_TYPE_BY_CONSTRUCTOR}
+
+_MAX_LISTED_LINKS = 5
 
 _READERS = {
     "StateMachineDiagram": state_machine_to_json,
@@ -179,12 +182,54 @@ def detect_diagram_type(content: str) -> str:
                  if name in constructors), "")
 
 
+def _restore_links(content: str, variables: Dict[str, Any]) -> None:
+    """Add the links the file sets at one end and takes away at the other.
+
+    Before 9.1, links drawn from both sides were exported as ``b.author = x`` and ``x.books = {c}``, and running the
+    file kept both; now the second takes ``b`` from ``x``. A file that sets an end twice or empties it changes its
+    links on purpose, which no export does: it is left as it ran.
+    """
+    tree = ast.parse(content.removeprefix("\ufeff"))
+    bound = Counter(node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store))
+    links = []
+    for name, end_name, targets in (link for statement in tree.body if isinstance(statement, ast.Assign)
+                                    for link in link_statements(statement)):
+        obj = variables.get(name)
+        if isinstance(obj, Object) and end_name in {end.name for end in obj.classifier.all_association_ends()}:
+            links.append((name, end_name, targets))
+    set_once = len({(name, end_name) for name, end_name, _ in links}) == len(links)
+    if not set_once or any(not targets or any(bound[name] > 1 or not isinstance(variables.get(name), Object)
+                                              for name in (holder, *targets)) for holder, _, targets in links):
+        return
+    for name, end_name, targets in links:
+        linked = {id(end.object) for end in variables[name].link_ends() if end.association_end.name == end_name}
+        for target in (variables[target] for target in targets):
+            if id(target) not in linked:
+                variables[name].add_link(target, end_name)
+
+
+def _missing_links(removed: List[Link], objects: Set[Object]) -> List[str]:
+    """The links the file set, as ``b.author = x``, that ``objects`` do not have: a later line replaced them, or one
+    of the two objects is not in ``objects``."""
+    def ends(link: Link) -> frozenset:
+        return frozenset((id(end.association_end), id(end.object)) for end in link.connections)
+
+    linked = {link for obj in objects for link in obj.links}
+    kept = {ends(link) for link in linked if all(end.object in objects for end in link.connections)}
+    return sorted({f"{source.object.name_}.{target.name} = {target.object.name_}"
+                   for link in linked.union(removed) if ends(link) not in kept
+                   for source, target in zip(link.connections, link.connections[1:])
+                   if source.object in objects or target.object in objects})
+
+
 def _load_objects(content: str, warnings: List[str]) -> Tuple[DomainModel, ObjectModel]:
     """The classes and the objects of a B-UML file, however its code builds the objects.
 
     The objects come from the variables the file set and from its object models, as the classes do.
     """
-    domain_model, variables = load_buml_content(content, warnings, extra_names=_OBJECT_NAMES)
+    with removed_links() as removed:
+        domain_model, variables = load_buml_content(content, warnings, extra_names=_OBJECT_NAMES)
+    _restore_links(content, variables)
     object_models = [value for value in variables.values() if isinstance(value, ObjectModel)]
     objects = {value for value in variables.values() if isinstance(value, Object)}
     objects = objects.union(*(model.objects for model in object_models))
@@ -192,6 +237,12 @@ def _load_objects(content: str, warnings: List[str]) -> Tuple[DomainModel, Objec
     stray = sorted(str(obj.name_) for obj in objects if obj.classifier.name not in classes)
     if stray:
         raise ValueError(f"the class of object '{stray[0]}' is not one of the classes of the file")
+    missing = _missing_links(removed, objects)
+    if missing:
+        more = f" and {len(missing) - _MAX_LISTED_LINKS} more" if len(missing) > _MAX_LISTED_LINKS else ""
+        warnings.append(
+            f"The file sets links that the imported diagram does not have: {', '.join(missing[:_MAX_LISTED_LINKS])}"
+            f"{more}. A later line replaces them, or one of their objects is not in the object model.")
     merged = ObjectModel("object_model", objects)
     merged.metadata = next((model.metadata for model in object_models if model.metadata), None)
     return domain_model, merged

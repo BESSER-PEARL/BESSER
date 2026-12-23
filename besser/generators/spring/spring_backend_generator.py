@@ -7,6 +7,7 @@ import stat
 from pathlib import Path
 
 from besser.BUML.metamodel.structural import DomainModel, IntegerType, Property
+from besser.generators.association_classes import with_association_class_links
 from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.spring._sub_generator import build_environment
 from besser.generators.spring.java_types import to_java_class_name, validate_java_package
@@ -119,10 +120,10 @@ class SpringBackendGenerator(GeneratorInterface):
         return Path(*self.package_name.split("."))
 
     def generate(self):
-        # Generate from a copy in which every class has an identifier, so the
-        # caller's model is never modified.
+        # Generate from a copy in which every class has an identifier and every
+        # association class its links, so the caller's model is never modified.
         original_model = self.model
-        self.model = with_surrogate_ids(original_model)
+        self.model = with_association_class_links(with_surrogate_ids(original_model))
         self.warnings = []
         try:
             self._generate_pom_file()

@@ -1,0 +1,70 @@
+{#- The members of an association class: the objects it links, both required, one link for each pair. -#}
+{%- macro links(class) -%}
+{%- set links = class_links(class) %}
+{%- for link in links %}{% trace link, "association" %}{% trace link.role, "association_end" %}
+    @property
+    def {{ link.role.name }}(self):
+        return self.__{{ link.role.name }}
+
+    @{{ link.role.name }}.setter
+    def {{ link.role.name }}(self, value):
+        self.__{{ method_name(class, "link") }}({% for other in links %}{% if other is sameas link %}value{% else %}self.__{{ other.role.name }}{% endif %}{{ ", " if not loop.last }}{% endfor %})
+{% endtrace %}{% endtrace %}{% endfor %}
+{%- if links %}
+{%- set roles = links | map(attribute="role.name") | list %}
+{%- set link_ = unused_name("link", roles) %}
+    def __{{ method_name(class, "check_link") }}(self, {{ roles | join(", ") }}):
+        """All objects are required, and only one {{ class.name }} links the same ones."""
+        if {% for link in links %}{{ link.role.name }} is None{{ " or " if not loop.last }}{% endfor %}:
+            raise ValueError("{{ class.name }} needs {{ links | map(attribute='role.name') | join(' and ') }}")
+        if any({{ link_ }}.{{ links[1].role.name }} is {{ links[1].role.name }} for {{ link_ }} in {{ links[0].role.name }}._{{ links[0].rows.name }} if {{ link_ }} is not self):
+            raise ValueError("These objects are already linked by another {{ class.name }}")
+        {%- for link in links if link.is_unique %}
+        if {{ link.role.name }}._{{ link.rows.name }} - {self}:
+            raise ValueError("This {{ link.role.type.name }} already has another {{ class.name }}")
+        {%- endfor %}
+
+    def __{{ method_name(class, "link") }}(self, {{ roles | join(", ") }}):
+        """Link these objects, and no longer the ones linked before."""
+        self.__{{ method_name(class, "check_link") }}({{ roles | join(", ") }})
+        {%- for link in links %}
+        if self.__{{ link.role.name }} is not None:
+            self.__{{ link.role.name }}._{{ link.rows.name }}.discard(self)
+        {%- endfor %}
+        {%- for link in links %}
+        self.__{{ link.role.name }} = {{ link.role.name }}
+        {{ link.role.name }}._{{ link.rows.name }}.add(self)
+        {%- endfor %}
+{% endif %}
+{%- set link_parents = [] %}
+{%- for parent in class.parents() | sort(attribute="name") if link_owners(parent) %}{% set _ = link_parents.append(parent) %}{% endfor %}
+{%- if links or link_parents | length > 1 %}
+    def {{ method_name(class, "unlink") }}(self):
+        """Remove this link from the objects it links."""
+        {%- for link in links %}
+        self.__{{ link.role.name }}._{{ link.rows.name }}.discard(self)
+        {%- endfor %}
+        {%- for parent in link_parents %}
+        {{ parent.name }}.{{ method_name(class, "unlink") }}(self)
+        {%- endfor %}
+{% endif %}
+{%- endmacro -%}
+
+{#- The members of a class that an association class links: its links, and the objects at their other end. -#}
+{%- macro linked_class(class) -%}
+{%- for link in linked_rows(class) %}{% trace link, "association" %}
+    @property
+    def {{ link.rows.name }}(self):
+        """The {{ link.link_class.name }} objects that link this one: each adds itself when it is created."""
+        return frozenset(self._{{ link.rows.name }})
+{% set other = link.other %}{% if other.end.is_navigable %}{% trace other.end, "association_end" %}
+    @property
+    def {{ other.end.name }}(self):
+        """The objects linked by ``{{ link.rows.name }}``: a new {{ link.link_class.name }} links another one."""
+        {%- if other.end.multiplicity.max > 1 %}
+        return frozenset(link.{{ other.role.name }} for link in self._{{ link.rows.name }})
+        {%- else %}
+        return next((link.{{ other.role.name }} for link in self._{{ link.rows.name }}), None)
+        {%- endif %}
+{% endtrace %}{% endif %}{% endtrace %}{% endfor %}
+{%- endmacro -%}

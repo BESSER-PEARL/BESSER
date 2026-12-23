@@ -257,6 +257,13 @@ def _content_hash(lines: list[str]) -> str:
     return "sha256:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
+def has_ranges(text: str, ranges: list[dict]) -> bool:
+    """Whether ``text`` is the file a trace record describes with ``ranges``: every line hashes as recorded."""
+    lines = text.splitlines()
+    return sum(r["end_line"] - r["start_line"] + 1 for r in ranges) == len(lines) and all(
+        _content_hash(lines[r["start_line"] - 1:r["end_line"]]) == r["content_hash"] for r in ranges)
+
+
 class AttributionState:
     """Per-line contributors for the files of one workspace."""
 

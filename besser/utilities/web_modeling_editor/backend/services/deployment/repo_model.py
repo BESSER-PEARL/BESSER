@@ -93,6 +93,7 @@ LINK_SCHEMA_VERSION = 1
 # a user's BESSER repos without opening each one.
 BESSER_TOPIC = "besser"
 ORIGIN_TRAILER = "BESSER-Origin"
+RUN_TRAILER = "BESSER-Run"
 ORIGIN_AGENT = "spec-driven-agent"
 ORIGIN_EDITOR = "editor"
 # The agent diagram's config.yaml text (frontend ``ProjectDiagram``, shared/types/project.ts).
@@ -122,11 +123,16 @@ def with_origin(message: str, origin: str,
 
 
 def commit_origin(message: str) -> Optional[str]:
-    """The ``BESSER-Origin`` of a commit message's trailer block (its last paragraph), or None for a person's commit."""
+    """The ``BESSER-Origin`` of a commit message, or None for a person's commit."""
+    return commit_trailer(message, ORIGIN_TRAILER)
+
+
+def commit_trailer(message: str, name: str) -> Optional[str]:
+    """The value of the trailer ``name`` in a commit message's trailer block (its last paragraph), or None."""
     paragraphs = message.replace("\r\n", "\n").rstrip().split("\n\n")
     if len(paragraphs) < 2:
         return None
-    prefix = f"{ORIGIN_TRAILER}:"
+    prefix = f"{name}:"
     for line in reversed(paragraphs[-1].splitlines()):
         if line.startswith(prefix):
             return line[len(prefix):].strip() or None

@@ -557,7 +557,12 @@ async def _push_app(
     synced_sha: Optional[str], deploy_shas: List[str],
 ) -> dict:
     """Add the model files, the README and BESSER's records to the app in ``temp_dir`` and push it."""
-    base = await find_deploy_base(github, owner, repo, branch, synced_sha, deploy_shas) if reused_repo else None
+    base = None
+    if reused_repo:
+        project = body.get("projectExport")
+        base = await find_deploy_base(
+            github, owner, repo, branch, generator, project if isinstance(project, dict) else diagrams,
+            synced_sha, deploy_shas)
     export = await _write_deploy_model(
         temp_dir, body, diagrams, github, owner, repo, branch, base.model if base else None)
     write_generation_provenance(temp_dir, generator, {"target": deploy_target})

@@ -197,6 +197,19 @@ def test_the_designed_selects_of_an_association_class_form_are_its_two_ends(buil
         assert f'name="{name}"' in select and "required={true}" in select
 
 
+def test_the_form_of_an_association_class_offers_its_own_required_relation(build_app, jsx):
+    """Its Create schema requires the teacher, so a form with only the two linked records could never save."""
+    classes = {"Student": [("name", "str")], "Course": [("title", "str")], "Teacher": [("name", "str")],
+               "Enrolment": [("grade", "int")]}
+    associations = [("enrols", ("Student", "students", "0..*"), ("Course", "courses", "0..*")),
+                    ("grades", ("Enrolment", "enrolments", "0..*"), ("Teacher", "teacher", "1"))]
+    form = _form(_input("grade", "number"), data_source="cls-Enrolment")
+    page = build_app(classes, {"Enrol": [form]}, associations, link_classes={"enrols": "Enrolment"}).page("Enrol")
+
+    assert page.count("<LookupSelect") == 3
+    assert "required={true}" in jsx(page, "LookupSelect", 'entity="Teacher"')
+
+
 def test_the_parent_select_labels_records_by_a_readable_attribute_not_the_generated_id(build_app, jsx):
     """An ``id`` flagged as external id is still the server's generated key, not a label."""
     classes = {**CLASSES, "Order": [("id", "int", {"isExternalId": True}), ("reference", "str")]}

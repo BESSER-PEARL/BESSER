@@ -113,12 +113,22 @@ code {
     margin-bottom: 5px;
     font-weight: 500;
   }
+  .bsr-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .bsr-check .bsr-label {
+    margin: 0;
+  }
   .bsr-control {
     width: 100%;
     box-sizing: border-box;
     padding: 6px 10px;
     border: 1px solid var(--ds-border, #cbd5e1);
     border-radius: var(--ds-radius, 4px);
+    background-color: var(--ds-surface, #ffffff);
+    color: var(--ds-text, #0f172a);
     font-family: inherit;
   }
   textarea.bsr-control {

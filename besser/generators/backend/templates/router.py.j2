@@ -530,10 +530,18 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     if related_{{ end.name }} is None:
         raise HTTPException(status_code=404, detail=f"{{ end.type_name }} with ID {% raw %}{{% endraw %}{{ end.name }}_target{% raw %}}{% endraw %} not found")
     {% endfor %}
+    {# A to-one relation of the association class itself, besides its two ends #}
+    {% for x in ns.end_name_one if fkeys.get(x[3]) == [class.name, x[2]] %}
+    if {{ class.name | lower}}_data.{{x[2]}} is not None and not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first():
+        raise HTTPException(status_code=400, detail="{{x[0]}} not found")
+    {% endfor %}
 
     db_{{ class.name | lower}} = {{ class.name }}(
         {% for end in ac_ends %}
         {{ end.name }}_id={{ end.name }}_target,
+        {% endfor %}
+        {% for x in ns.end_name_one if fkeys.get(x[3]) == [class.name, x[2]] %}
+        {{x[2]}}_id={{ class.name | lower}}_data.{{x[2]}},
         {% endfor %}
         {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') %}
         {{ attribute.name | orm }}={% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower}}_data.{{ attribute.name }}{% endif %}{% if not loop.last %},{% endif %}
@@ -1108,6 +1116,12 @@ async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_i
 
     {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') if not attribute.is_id and attribute.name not in put_password_fields %}
     setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
+    {% endfor %}
+    {# A to-one relation of the association class itself, besides its two ends #}
+    {% for x in ns.end_name_one if fkeys.get(x[3]) == [class.name, x[2]] %}
+    if {{ class.name | lower}}_data.{{x[2]}} is not None and not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first():
+        raise HTTPException(status_code=400, detail="{{x[0]}} not found")
+    db_{{ class.name | lower }}.{{x[2]}}_id = {{ class.name | lower }}_data.{{x[2]}}
     {% endfor %}
     database.commit()
     database.refresh(db_{{ class.name | lower }})

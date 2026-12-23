@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import axios from "axios";
 import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
@@ -671,6 +672,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     <>
       <button
         id={id}
+        type="button"
         onClick={handleClick}
         disabled={loading}
         aria-disabled={waitsForSelection || undefined}
@@ -683,8 +685,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         <span role="status" className="method-button-hint">{`Select a row (${entityLabel}) in the table first`}</span>
       )}
 
+      {/* What pops up is drawn outside the page: a browser does not run the submit handler of a form inside
+          a form, and a card that moves under the mouse would hold the dialog in its own area */}
       {/* Success toast */}
-      {showSuccessToast && (
+      {showSuccessToast && createPortal((
         <div style={{
           position: "fixed",
           bottom: "20px",
@@ -704,10 +708,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           <span style={{ fontSize: "18px" }}>✓</span>
           Operation completed successfully
         </div>
-      )}
+      ), document.body)}
 
       {/* Error toast */}
-      {showErrorToast && error && (
+      {showErrorToast && error && createPortal((
         <div style={{
           position: "fixed",
           bottom: "20px",
@@ -726,10 +730,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           <strong style={{ display: "block", marginBottom: "4px" }}>Error:</strong>
           {error}
         </div>
-      )}
+      ), document.body)}
 
       {/* Result popup */}
-      {showResultModal && (
+      {showResultModal && createPortal((
         <div className="bsr-runtime" style={{
           position: "fixed",
           top: 0,
@@ -808,10 +812,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
 
       {/* Parameter input modal */}
-      {showModal && (
+      {showModal && createPortal((
         <div className="bsr-runtime" style={{
           position: "fixed",
           top: 0,
@@ -967,7 +971,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             >×</button>
           </div>
         </div>
-      )}
+      ), document.body)}
     </>
   );
 };

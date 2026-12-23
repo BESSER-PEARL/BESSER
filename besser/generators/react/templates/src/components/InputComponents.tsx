@@ -46,6 +46,7 @@ export function AlertBlock({
       </div>
       {dismissible && (
         <button
+          type="button"
           onClick={() => setDismissed(true)}
           style={{ background: "none", border: "none", cursor: "pointer", color: colors.text, padding: 0, lineHeight: 1 }}
           aria-label="Dismiss"
@@ -90,10 +91,10 @@ export function ToggleInput({
 }: ToggleInputProps) {
   const [checked, setChecked] = useState(defaultChecked);
   return (
-    <div style={{ marginBottom: "4px" }}>
+    <div style={{ display: "flex" }}>
       <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", cursor: disabled ? "default" : "pointer", userSelect: "none" }}>
         {label && (
-          <span style={{ fontSize: "0.875em", fontWeight: 500, color: "#374151" }}>{label}</span>
+          <span style={{ fontSize: "0.875em", fontWeight: 500, color: "var(--ds-text, #374151)" }}>{label}</span>
         )}
         <span style={{ position: "relative", display: "inline-block", width: "44px", height: "24px", flexShrink: 0 }}>
           <input
@@ -122,30 +123,31 @@ export interface SliderInputProps {
   min?: number;
   max?: number;
   step?: number;
-  defaultValue?: number;
+  // null: the record has no value, and the slider submits none until it is moved
+  defaultValue?: number | null;
   disabled?: boolean;
 }
 
 export function SliderInput({
   id, name, min = 0, max = 100, step = 1, defaultValue, disabled,
 }: SliderInputProps) {
-  const [value, setValue] = useState<number>(defaultValue ?? min);
+  const [value, setValue] = useState(defaultValue === undefined ? min : defaultValue);
   return (
     <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
       <input
         type="range"
         id={id}
-        name={name}
         min={min}
         max={max}
         step={step}
-        value={value}
+        value={value ?? min}
         disabled={disabled}
         style={{ flex: 1 }}
         onChange={(e) => setValue(Number(e.target.value))}
       />
-      <span style={{ minWidth: "2.5em", textAlign: "right", fontSize: "0.875em", color: "#374151" }}>
-        {value}
+      <input type="hidden" name={name} value={value ?? ""} disabled={disabled} />
+      <span style={{ minWidth: "2.5em", textAlign: "right", fontSize: "0.875em", color: "var(--ds-text, #374151)" }}>
+        {value ?? "–"}
       </span>
     </div>
   );
@@ -358,6 +360,9 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
 
 // ─── MultiSelect ──────────────────────────────────────────────────────────────
 
+// The background of a chosen value: the main colour, thinned over the colour of the fields
+const CHOSEN = "color-mix(in srgb, var(--ds-primary, #2563eb) 15%, var(--ds-surface, #fff))";
+
 export interface MultiSelectOption {
   label: string;
   value: string;
@@ -397,7 +402,7 @@ export function MultiSelectInput({
                 key={val}
                 style={{
                   display: "inline-flex", alignItems: "center", gap: "4px",
-                  padding: "2px 8px", background: "#eff6ff", color: "#1d4ed8",
+                  padding: "2px 8px", background: CHOSEN, color: "var(--ds-text, #1d4ed8)",
                   borderRadius: "12px", fontSize: "0.82em",
                 }}
               >
@@ -413,9 +418,9 @@ export function MultiSelectInput({
           })}
         </div>
       )}
-      <div style={{ border: "1px solid #cbd5e1", borderRadius: "4px", overflow: "hidden" }}>
+      <div style={{ border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 4px)", maxHeight: "170px", overflowY: "auto" }}>
         {options.length === 0 && emptyText && (
-          <div style={{ padding: "6px 10px", color: "#64748b" }}>{emptyText}</div>
+          <div style={{ padding: "6px 10px", color: "var(--ds-muted, #64748b)" }}>{emptyText}</div>
         )}
         {options.map((o, i) => {
           const isSelected = selected.includes(o.value);
@@ -430,16 +435,16 @@ export function MultiSelectInput({
                 width: "100%", border: 0, borderRadius: 0, font: "inherit", textAlign: "left",
                 padding: "6px 10px",
                 cursor: disabled ? "default" : "pointer",
-                background: isSelected ? "#dbeafe" : i % 2 === 0 ? "#fff" : "#f8fafc",
-                color: isSelected ? "#1d4ed8" : "#374151",
+                background: isSelected ? CHOSEN : i % 2 === 0 ? "var(--ds-surface, #fff)" : "var(--ds-background, #f8fafc)",
+                color: "var(--ds-text, #374151)",
                 fontWeight: isSelected ? 500 : 400,
-                borderBottom: i < options.length - 1 ? "1px solid #e2e8f0" : "none",
+                borderBottom: i < options.length - 1 ? "1px solid var(--ds-border, #e2e8f0)" : "none",
                 userSelect: "none" as const,
                 display: "flex", justifyContent: "space-between", alignItems: "center",
               }}
             >
               <span>{o.label}</span>
-              {isSelected && <span style={{ color: "#2563eb", fontWeight: 700 }}>✓</span>}
+              {isSelected && <span style={{ color: "var(--ds-primary, #2563eb)", fontWeight: 700 }}>✓</span>}
             </button>
           );
         })}
@@ -476,14 +481,19 @@ export function ColorInput({ id, name, defaultValue, disabled, required, classNa
         value={color || "#000000"}
         disabled={disabled}
         className={className}
-        style={{ width: "48px", height: "36px", padding: "2px", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer", ...style }}
+        style={{ width: "48px", height: "36px", padding: "2px", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "4px", cursor: "pointer", ...style }}
         onChange={(e) => setColor(e.target.value)}
       />
       <input type="hidden" name={name} value={color} />
       {!required && (color ? (
-        <button type="button" disabled={disabled} onClick={() => setColor("")}>Clear</button>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => setColor("")}
+          style={{ padding: "4px 10px", background: "none", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "4px", cursor: "pointer" }}
+        >Clear</button>
       ) : (
-        <span style={{ fontSize: "0.875em", color: "#64748b" }}>No colour chosen</span>
+        <span style={{ fontSize: "0.875em", color: "var(--ds-muted, #64748b)" }}>No colour chosen</span>
       ))}
     </div>
   );

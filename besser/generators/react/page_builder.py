@@ -892,7 +892,7 @@ class PageBuilderMixin:
             props = defaults(self._build_component_props(
                 component_id=component_id, class_list=[], style={},
                 extra_props=ep(name=name, min=min_value, max=max_value, step=step),
-            ), value=self._number(default_value), expression=as_number)
+            ), value=self._number(default_value), expression=f'{initial} === "" ? null : Number({initial})')
             return with_label(f"{indent_str}  <SliderInput{props} />") if label else f"{indent_str}<SliderInput{props} />"
 
         # Rating — interactive star buttons
@@ -1241,6 +1241,9 @@ class PageBuilderMixin:
 
         lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
         lines.append(control)
+        if has_label and is_block and field.get("type") in ("Checkbox", "Toggle"):
+            # Its label stands beside it, as on the canvas
+            lines = [f'{indent_str}<div className="bsr-check">', *reversed(lines), f"{indent_str}</div>"]
         if not boxed:
             return control
         box = self._build_element_props(

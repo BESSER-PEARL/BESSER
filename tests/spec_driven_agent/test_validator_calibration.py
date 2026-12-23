@@ -76,12 +76,12 @@ def _orchestrator(workspace: Path, **models) -> LLMOrchestrator:
         **models)
 
 
-def _generated(workspace: Path, model) -> LLMOrchestrator:
+def _generated(workspace: Path, model, generator: str = GENERATOR) -> LLMOrchestrator:
     """Phase 1 of a FastAPI run: the scaffold, and the generator recorded as used."""
     orch = _orchestrator(workspace, domain_model=model)
-    result = json.loads(orch.executor.execute(GENERATOR, {}))
+    result = json.loads(orch.executor.execute(generator, {}))
     assert result["status"] == "ok", result
-    orch._generator_used = GENERATOR
+    orch._generator_used = generator
     return orch
 
 
@@ -126,6 +126,14 @@ def test_untouched_generator_output_gets_no_blocker(name, request, tmp_path):
         assert sorted(found[mode]) == expected[mode], (mode, found[mode])
     # The probe booted the backend and created a record of every class: no blocker is a verdict.
     assert orch._runtime_probe_verdict == _RUNTIME_OK
+
+
+@pytest.mark.parametrize("name", sorted(UNTOUCHED))
+def test_untouched_rest_api_output_gets_no_blocker(name, request, tmp_path):
+    """Every class was a blocker: its list and by-id routes were functions of one name (ruff F811)."""
+    orch = _generated(tmp_path, UNTOUCHED[name](request), "generate_rest_api")
+    for mode, found in _findings(orch).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
 
 
 def test_an_instance_method_that_runs_its_body_is_not_a_fake_success():

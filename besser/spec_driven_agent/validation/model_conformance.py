@@ -253,6 +253,56 @@ def _parse(path: str, workspace: str) -> _Module | None:
         return None  # the syntax check reports it
 
 
+def _declaration(field: _Field) -> dict:
+    """What a field declares, whatever way it is written: its type, optionality, default and call arguments."""
+    column, inner = field.column_call(), field.mapped_annotation()
+    inner, optional = _unwrap_optional(field.annotation if inner is None else inner)
+    type_arg = field.column_type_arg()
+    declared = {
+        "optional": not field.is_not_null if column is not None else optional,
+        "type": _ANNOTATION_TYPES.get(_bare(_name(inner)) or "") or (inner is not None and ast.unparse(inner)),
+        "column": _column_type(type_arg) if type_arg is not None else None,
+    }
+    if isinstance(field.value, ast.Call):
+        declared.update({k.arg: ast.unparse(k.value) for k in field.value.keywords if k.arg != "nullable"})
+    elif field.value is not None:
+        declared["default"] = ast.unparse(field.value)
+    return declared
+
+
+def follows_change(old: str, new: str, current: str) -> bool | None:
+    """Whether the classes of ``current`` have the fields as the change from ``old`` to ``new`` left them.
+
+    The three are one generated Python file: two outputs of the generator, and the app's. A field that
+    is only a relationship may have another name in the app. None when the change touches no field."""
+    def fields(module: _Module) -> dict:
+        return {(cls, name): field for group in (module.fields, module.outside_fields)
+                for cls, members in group.items() for name, field in members.items()}
+
+    try:
+        before, after, now = (fields(_Module(ast.parse(text))) for text in (old, new, current))
+    except SyntaxError:
+        return None
+    changed = False
+    for key in before.keys() | after.keys():
+        was, wanted = (_declaration(side[key]) if key in side else None for side in (before, after))
+        if was == wanted:
+            continue
+        changed = True
+        if wanted is None:
+            if key in now:
+                return False
+        elif key not in now:
+            if was is not None or not after[key].is_relationship:
+                return False
+        elif was is not None:
+            has = _declaration(now[key])
+            if any(has.get(part) != wanted.get(part) for part in was.keys() | wanted.keys()
+                   if was.get(part) != wanted.get(part)):
+                return False
+    return True if changed else None
+
+
 def _files(workspace: str, name: str) -> list[str]:
     found = []
     for root, dirs, files in walk_plain(workspace):

@@ -150,7 +150,8 @@ class _Caller:
         record = records[0]
         link = entity["association_class"]
         for part in entity["key"]:
-            path = path.replace("{%s}" % part["name"], str(record[part["name"] if link else entity["primary_key"]]))
+            field = part.get("field", part["name"]) if link else entity["primary_key"]
+            path = path.replace("{%s}" % part["name"], str(record[field]))
         op = route["op"]
         if route["group"] == "method":
             self.call("POST", path, (200,) if route["implemented"] else (501,), json={"params": {}})

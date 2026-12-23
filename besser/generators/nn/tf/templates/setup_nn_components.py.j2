@@ -392,24 +392,10 @@ from datetime import datetime
         {%- endif %}
 {% endmacro -%}
 
-{%- macro from_logits(modules_details) %}
-    {%- set last_module = modules_details.items() | last -%}
-    {%- if last_module[0].endswith("layer") -%}
-        {%- if last_module[1][-1].actv_func is none -%}
-    {%- set from_logits =  namespace(flag=True) -%}
-        {%- else -%}
-    {%- set from_logits =  namespace(flag=False) -%}
-        {%- endif -%}
-    {%- elif last_module[0].endswith("nn") -%}
-    {%- set last_layer_sub_nn = last_module[1].items() | last -%}
-    {%- if last_layer_sub_nn[1][-1].actv_func is none -%}
-    {%- set from_logits =  namespace(flag=True) -%}
-    {%- else -%}
-    {%- set from_logits =  namespace(flag=False) -%}
-    {%- endif %}
-    {%- endif %}
-    {{ from_logits.flag }}
-{% endmacro -%}
+{#- The raw score 0 is the probability 0.5. -#}
+{%- macro binary_threshold(configuration, output_activation) -%}
+    {{ 0 if configuration.loss_function == "binary_crossentropy" and output_activation not in ("sigmoid", "softmax") else 0.5 }}
+{%- endmacro -%}
 
 
 {%- macro get_loss_function(configuration, from_logits) %}
@@ -463,7 +449,7 @@ IMAGE_SIZE = {{ IMAGE_SIZE }}
 
 # Function to load and preprocess images
 {%- if train_data.image.normalize %}
-scale, mean, std = compute_mean_std("{{ train_data.path_data }}", 
+scale, mean, std = compute_mean_std({{ train_data.path_data | str_literal }}, 
                                     num_samples=100, target_size=IMAGE_SIZE)
 def preprocess_image(image, label, to_scale, mean, std):
     if to_scale:
@@ -472,7 +458,7 @@ def preprocess_image(image, label, to_scale, mean, std):
     return image, label
 
 {%- else %}
-scale, _, _ = compute_mean_std("{{ train_data.path_data }}", num_samples=100,
+scale, _, _ = compute_mean_std({{ train_data.path_data | str_literal }}, num_samples=100,
                                target_size=IMAGE_SIZE)
 def preprocess_image(image, label, to_scale):
     if to_scale:
@@ -504,8 +490,8 @@ def load_dataset(directory, mode, image_size):
     return dataset
 
 # Load datasets
-train_loader = load_dataset("{{ train_data.path_data }}", "train", IMAGE_SIZE)
-test_loader = load_dataset("{{ test_data.path_data }}", "test", IMAGE_SIZE)
+train_loader = load_dataset({{ train_data.path_data | str_literal }}, "train", IMAGE_SIZE)
+test_loader = load_dataset({{ test_data.path_data | str_literal }}, "test", IMAGE_SIZE)
 
    {%- else -%}
     def load_dataset(csv_file):
@@ -513,7 +499,7 @@ test_loader = load_dataset("{{ test_data.path_data }}", "test", IMAGE_SIZE)
     data = pd.read_csv(csv_file)
     # Extract features and targets
     features = data.iloc[:, :-1].values.astype("float32")
-    targets = data.iloc[:, -1].values.astype("float32")
+    targets = data.iloc[:, -1].values.astype("{{ 'int64' if train_data.task_type in ('binary', 'multi_class') else 'float32' }}")
     # Convert to TensorFlow tensors
     features_tensor = tf.convert_to_tensor(features)
     targets_tensor = tf.convert_to_tensor(targets)
@@ -523,8 +509,8 @@ test_loader = load_dataset("{{ test_data.path_data }}", "test", IMAGE_SIZE)
     return dataset
 
 # Load training and test data
-train_dataset = load_dataset("{{ train_data.path_data }}")
-test_dataset = load_dataset("{{ test_data.path_data }}")
+train_dataset = load_dataset({{ train_data.path_data | str_literal }})
+test_dataset = load_dataset({{ test_data.path_data | str_literal }})
 
 # Create data loaders
 def create_data_loader(dataset, mode):
@@ -643,7 +629,7 @@ print("Mean Absolute Error (MAE):", mae)
 
 {% macro save_model(model) -%}
 print('##### Saving the model')
-{{ model.name }}.save(f"{{ model.name | lower }}_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+{{ model.name }}.save(f"{{ model.name | lower }}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.keras")
 print("The model is saved successfully")
 {% endmacro -%}
 
@@ -688,7 +674,7 @@ print('Training finished')
 {%- endmacro -%}
 
 
-{% macro evaluate_model_body(model, prediction_task) -%}
+{% macro evaluate_model_body(model, prediction_task, output_activation) -%}
 print('##### Evaluating the model')
 predicted_labels = []
 true_labels = []
@@ -698,7 +684,7 @@ for inputs, labels in test_loader:
     outputs = model(inputs, training=False)
     true_labels.extend(labels.numpy())
     {% if prediction_task == "binary" -%}
-    predicted = (outputs.numpy() > 0.5).astype(int)
+    predicted = (outputs.numpy() > {{ binary_threshold(model.configuration, output_activation) }}).astype(int)
     {%- elif prediction_task == "multi_class" -%}
     predicted = tf.argmax(outputs, axis=-1).numpy()
     if labels.shape.rank > 1 and labels.shape[-1] == 1:
@@ -722,6 +708,11 @@ metrics = {{ model.configuration.metrics }}
 report = classification_report(true_labels, predicted_labels,
                                output_dict=True)
 for metric in metrics:
+{%- if "accuracy" in model.configuration.metrics %}
+    if metric == "accuracy":  # one value for the whole report, not one per class
+        print(f"Accuracy: {report['accuracy']}")
+        continue
+{%- endif %}
     {%- if prediction_task == "binary" %}
     print(f"{metric.capitalize()}:", report['1'][metric])
     {%- elif prediction_task == 'multi_class' %}

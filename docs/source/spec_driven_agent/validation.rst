@@ -781,9 +781,10 @@ they survive every Phase 3 pass.
   Phase 3 exit it is read again: it stays a blocker while the files the generator
   wrote are unchanged, is dropped once the delivered app started, and is otherwise
   not confirmed (the code was changed and nothing started it).
-- Other warnings (an attribute and an association end sharing a name, isolated
-  classes, abstract classes without a concrete subclass, parts with several
-  mandatory owners, duplicate associations) describe an app that is generated but
+- Other warnings (inherited members sharing a name, an attribute and an
+  association end sharing a name, isolated classes, abstract classes without a
+  concrete subclass, parts with several mandatory owners, duplicate
+  associations) describe an app that is generated but
   degraded, and stay warnings.
 
 Severities

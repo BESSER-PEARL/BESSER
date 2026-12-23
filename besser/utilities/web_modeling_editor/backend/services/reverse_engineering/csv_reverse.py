@@ -1,6 +1,7 @@
 __all__ = ["csv_to_domain_model"]
 
 import csv
+import io
 import os
 import re
 from besser.BUML.metamodel.structural.structural import (
@@ -8,6 +9,7 @@ from besser.BUML.metamodel.structural.structural import (
     FloatType, BooleanType, BinaryAssociation, Multiplicity,
     UNLIMITED_MAX_MULTIPLICITY
 )
+from besser.utilities.identifiers import sanitize_identifier
 
 def infer_type(values):
     """Infer the BUML type from a list of values."""
@@ -51,9 +53,50 @@ def pluralize(s: str) -> str:
         return s
     return s + 's'
 
+def _identifier(text: str, fallback: str, taken) -> str:
+    """``text`` as a B-UML name that is not in ``taken``; a valid identifier is kept as it is."""
+    name = text if text.isidentifier() else sanitize_identifier(
+        text, collapse_underscores=True, strip_underscores=True, empty=fallback)
+    candidate, counter = name, 2
+    while candidate in taken:
+        candidate = f"{name}_{counter}"
+        counter += 1
+    return candidate
+
+def _read_table(source) -> dict:
+    """The columns of a CSV file (a path or an open text file) and their types, ``{}`` without data rows.
+
+    Reads what Excel writes: an optional byte order mark, and ``;`` with decimal commas in most
+    European locales. Columns with a blank header, and cells beyond the header, are ignored.
+    """
+    if isinstance(source, str):
+        with open(source, newline='', encoding='utf-8') as f:
+            text = f.read()
+    else:
+        text = "".join(source)
+    text = text.removeprefix("\ufeff")
+
+    def rows(delimiter):
+        return (row for row in csv.reader(io.StringIO(text, newline=''), delimiter=delimiter) if row)
+
+    delimiter = max((',', ';'), key=lambda d: len(next(rows(d), [])))
+    header, *records = [*rows(delimiter)] or [[]]
+    if not records:
+        return {}
+    types = {}
+    for index, title in enumerate(header):
+        if not title.strip():
+            continue
+        values = [row[index] if index < len(row) else None for row in records]
+        if delimiter == ';':
+            values = [value and value.replace(',', '.') for value in values]
+        types[_identifier(title.strip(), "column", types)] = infer_type(values)
+    return types
+
 def csv_to_domain_model(csv_paths, model_name=None) -> DomainModel:
     """
     Reverse engineer one or more CSV files into a BUML DomainModel with classes and associations.
+    Headers and file names that are not identifiers are turned into one (``first name`` -> ``first_name``).
     Args:
         csv_paths: List of CSV file paths or file-like objects.
         model_name: Optional name for the DomainModel.
@@ -65,50 +108,27 @@ def csv_to_domain_model(csv_paths, model_name=None) -> DomainModel:
     field_props = {}  # class_name -> {field: Property}
     id_fields = {}  # class_name -> id field name
     fk_candidates = {}  # class_name -> set of fields that are foreign keys
-    # 1. First pass: collect id fields for all classes
-    for csv_path in csv_paths:
-        if isinstance(csv_path, str):
-            with open(csv_path, newline='', encoding='utf-8') as f:
-                reader = list(csv.DictReader(f))
-        else:
-            reader = list(csv.DictReader(csv_path))
-        if not reader:
+    # 1. First pass: read the files and collect id fields for all classes
+    for csv_path in dict.fromkeys(csv_paths):
+        types = _read_table(csv_path)
+        if not types:
             continue
-        fieldnames = list(reader[0].keys())
-        class_name = os.path.splitext(os.path.basename(csv_path if isinstance(csv_path, str) else getattr(csv_path, 'name', 'CSVTable')))[0]
-        first_field = fieldnames[0]
-        id_field = None
-        for field in fieldnames:
-            if field == first_field and (field.lower() == "id" or field.lower().endswith("_id")):
-                id_field = field
+        file_name = os.path.basename(csv_path if isinstance(csv_path, str) else getattr(csv_path, 'name', 'CSVTable'))
+        class_name = _identifier(os.path.splitext(file_name)[0].strip(), "Table", field_types)
+        field_types[class_name] = types
+        first_field = next(iter(types))
+        id_field = first_field if first_field.lower() == "id" or first_field.lower().endswith("_id") else None
         if id_field:
             id_fields[class_name] = id_field
-        fk_candidates[class_name] = {field for field in fieldnames if (field.endswith('_id') or field.lower().endswith('id')) and field != id_field}
+        fk_candidates[class_name] = {field for field in types if (field.endswith('_id') or field.lower().endswith('id')) and field != id_field}
 
     # 2. Second pass: create classes and properties, but always create Property for all fields (add as attribute only if not a true association)
-    for csv_path in csv_paths:
-        if isinstance(csv_path, str):
-            with open(csv_path, newline='', encoding='utf-8') as f:
-                reader = list(csv.DictReader(f))
-        else:
-            reader = list(csv.DictReader(csv_path))
-        if not reader:
-            continue
-        fieldnames = list(reader[0].keys())
-        columns = {field: [row[field] for row in reader] for field in fieldnames}
-        types = {field: infer_type(values) for field, values in columns.items()}
-        class_name = os.path.splitext(os.path.basename(csv_path if isinstance(csv_path, str) else getattr(csv_path, 'name', 'CSVTable')))[0]
+    for class_name, types in field_types.items():
         buml_class = Class(class_name)
         class_map[class_name] = buml_class
-        field_types[class_name] = types
         field_props[class_name] = {}
-        first_field = fieldnames[0]
-        id_field = id_fields.get(class_name)
-        for field in fieldnames:
-            is_id = False
-            if field == first_field and (field.lower() == "id" or field.lower().endswith("_id")):
-                is_id = True
-            prop = Property(name=field, type=types[field], owner=buml_class, is_id=is_id)
+        for field, field_type in types.items():
+            prop = Property(name=field, type=field_type, owner=buml_class, is_id=field == id_fields.get(class_name))
             field_props[class_name][field] = prop
             # Only add as attribute if not a true association (foreign key to another class)
             if not (

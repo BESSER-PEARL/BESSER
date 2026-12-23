@@ -51,6 +51,9 @@ The Full Web App Generator internally uses these specialized generators:
 ``web_app`` generator) passes the backend generator's option of that name to the backend:
 see :ref:`backend-response-shapes`. The frontend is the same either way.
 
+``WebAppGenerator(..., tests=True)`` (off by default) also writes the backend's API tests in
+``backend/tests/``: see :ref:`backend-api-tests`.
+
 
 Multi-Diagram Projects
 ----------------------
@@ -178,6 +181,9 @@ How It Works
    - ``/backend`` (FastAPI + SQLAlchemy)
    - ``/frontend`` (React)
    - ``docker-compose.yml``, ``backend/Dockerfile``, ``frontend/Dockerfile``
+   - ``.gitignore``, and a ``.dockerignore`` beside each Dockerfile: the local database,
+     ``node_modules``, virtual environments and ``.env`` files stay out of git and, except the
+     frontend's ``.env`` files, which its build reads, out of the images
    - ``README.md``: how to run the app with Docker Compose or without it
 
 4. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
@@ -221,6 +227,7 @@ Generated Output Structure
    │       ├── config.yaml
    │       ├── readme.txt
    │       └── Dockerfile
+   ├── .gitignore
    ├── docker-compose.yml       # Container orchestration
    └── README.md                # How to run the app
 
@@ -278,8 +285,8 @@ OCL Constraint Validation
 
 When you define OCL constraints in your B-UML model, they are automatically:
 
-1. Parsed from the OCL expression using BESSER's ANTLR-based parser
-2. Transformed into Pydantic field validators
+1. Translated from the OCL expression into Pydantic validators
+2. Checked on each create and update (see :doc:`pydantic` for the rules this covers)
 3. Displayed as error messages in the frontend
 
 **Example constraint:**

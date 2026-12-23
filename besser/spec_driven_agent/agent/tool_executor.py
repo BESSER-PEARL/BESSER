@@ -75,14 +75,14 @@ from besser.utilities.workspace_fs import (
 )
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.agent.edit_apply import (
+    LITERAL_DOTS_HINT,
     TYPOGRAPHIC_TRANSLATION,
     _OMISSION_PHRASES,
     _strip_line_numbers,
+    added_elision,
     anchored_occurrences,
     apply_edit,
     describe_escape_mismatch,
-    elided_lines,
-    find_elision,
     find_similar_lines,
     gutter_line,
     locate_anchored_span,
@@ -914,9 +914,10 @@ def _rewrite_loss(rel_path: str, before: str, after: str) -> str:
         for what, count in old.counts.items():
             if new.counts[what] < count:
                 return f"this rewrite has {new.counts[what]} {what} where the file has {count}"
-    elision = find_elision(after)
-    if elision and elision[1].strip() not in elided_lines(before):
-        return f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]})"
+    elision = added_elision(after, before, rel_path)
+    if elision:
+        return (f"this rewrite abbreviates code at line {elision[0]} ({elision[1].strip()[:80]}; "
+                "for a text that really ends in dots, write the character '\u2026')")
     placeholder = _placeholder_standing_in(before, after)
     if placeholder:
         return placeholder
@@ -1633,12 +1634,19 @@ class ToolExecutor:
         self._tasks = restored
 
     def evidence_snapshot(self) -> dict:
-        """The paths the model has seen this run, for a checkpoint."""
-        return {"known_paths": sorted(self._known_paths)}
+        """The paths the model has seen this run, for a checkpoint; those seen whole with their digest."""
+        return {"known_paths": sorted(self._known_paths),
+                "full_views": {path: self._named_file_digest(path) for path in sorted(self._fully_seen)},
+                "evicted_views": sorted(self._evicted_views)}
 
     def restore_evidence(self, snapshot: dict) -> None:
-        """Restore :meth:`evidence_snapshot`."""
+        """Restore :meth:`evidence_snapshot`. A file changed since then is no longer seen whole."""
         self._known_paths.update(p for p in snapshot.get("known_paths") or [] if isinstance(p, str))
+        self._evicted_views.update(p for p in snapshot.get("evicted_views") or [] if isinstance(p, str))
+        full_views = snapshot.get("full_views")
+        for path, digest in (full_views if isinstance(full_views, dict) else {}).items():
+            seen = self._fully_seen if digest and digest == self._named_file_digest(path) else self._evicted_views
+            seen.add(path)
 
     def open_tasks(self) -> list[dict]:
         """Checklist items still to do.
@@ -3265,9 +3273,10 @@ class ToolExecutor:
         stray = stray_gutter_line(replacement, before, old)
         if stray:
             return _gutter_refusal("new_text", stray)
-        elision = find_elision(replacement)
-        if elision and elision[1].strip() not in elided_lines(old):
-            return {"error": "new_text abbreviates the code. Write every replacement line in full; no '...' placeholders.",
+        elision = added_elision(replacement, old, args["path"])
+        if elision:
+            return {"error": f"new_text abbreviates the code at line {elision[0]}: {elision[1].strip()!r}. Write every "
+                             f"replacement line in full; no '...' placeholders. {LITERAL_DOTS_HINT}",
                     "rejection_kind": "elision"}
         # Preserve the boundary to the next line, not the caller's indentation.
         if replacement and not replacement.endswith("\n") and old.endswith("\n"):
@@ -3602,7 +3611,7 @@ class ToolExecutor:
             "that. "
             if rel_path.strip() not in self._known_paths else ""
         )
-        elision = find_elision(old_text)
+        elision = added_elision(old_text, content, rel_path)
         retained_anchor = any(
             locate_chunk(content[lo:hi], old_text)
             for lo, hi in completed
@@ -3883,15 +3892,15 @@ class ToolExecutor:
                     "failed_hunk": hunk_idx,
                     "total_hunks": total_hunks,
                 }
-            new_elision = find_elision(new_text)
-            if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+            new_elision = added_elision(new_text, old_text, rel_path)
+            if new_elision:
                 line_no, line = new_elision
                 self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
                 self._note_rejection(rel_path, rej_old, "")
                 return {
                     "error": hunk_prefix + (
                         f"new_text abbreviates the code at line {line_no}: {line.strip()!r}. "
-                        "Write out every line in full."
+                        f"Write out every line in full. {LITERAL_DOTS_HINT}"
                     ),
                     "failed_hunk": hunk_idx,
                     "total_hunks": total_hunks,
@@ -4101,8 +4110,8 @@ class ToolExecutor:
                     "new_text = the changed lines."
                 ),
             }
-        new_elision = find_elision(new_text)
-        if new_elision and new_elision[1].strip() not in elided_lines(old_text):
+        new_elision = added_elision(new_text, old_text, rel_path)
+        if new_elision:
             line_no, line = new_elision
             self._failed_modifies[rel_path] = self._failed_modifies.get(rel_path, 0) + 1
             self._note_rejection(rel_path, old_text, new_text)
@@ -4110,7 +4119,7 @@ class ToolExecutor:
                 "error": (
                     f"new_text abbreviates the code at line {line_no}: {line.strip()!r}. "
                     "new_text must be the complete literal text to write - an editor "
-                    "cannot expand \"...\". Write out every line in full."
+                    f"cannot expand \"...\". Write out every line in full. {LITERAL_DOTS_HINT}"
                 ),
             }
         stray = stray_gutter_line(new_text, content, old_text)

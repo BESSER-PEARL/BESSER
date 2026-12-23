@@ -34,11 +34,14 @@ Mapping — UML Deployment → docker-compose.yml
    * - ``DeploymentComponent``
      - Not a service (the Component an Artifact manifests, shown on the diagram);
        dependencies on it are dropped
+   * - ``Artifact`` with the stereotype ``llm``, ``db``, ``rag``, ``tool`` or ``skill``
+     - Not a service (a capability hosted elsewhere); dependencies on it are dropped
    * - ``Node``
      - Named network under ``networks:``
    * - ``DeploymentRelation`` (Artifact → Node)
      - Service joins the node's network; ``multiplicity.max`` →
-       ``deploy.replicas`` when > 1
+       ``deploy.replicas`` when > 1. An unlimited maximum (``*``) uses the lower
+       bound instead: ``1..*`` runs one instance, ``2..*`` two
    * - ``CommunicationPath`` (Node ↔ Node)
      - Shared bridging network ``<nodeA>_<nodeB>_link`` both sides join
    * - ``DeploymentDependency`` (Artifact → Artifact)

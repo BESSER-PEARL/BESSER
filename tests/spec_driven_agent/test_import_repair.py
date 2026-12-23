@@ -72,6 +72,25 @@ def test_an_ambiguous_name_is_left_alone(name):
     assert repaired == source and notes == []
 
 
+@pytest.mark.parametrize("use", [
+    "UPLOADS = Path('uploads')",
+    "HERE = Path(__file__).parent",
+    "def read(item_id: int = Path(gt=0)):\n    return item_id",
+])
+def test_a_missing_path_is_not_taken_for_fastapis(use):
+    """Path was added to ``from fastapi import ...`` for file handling code: fastapi's
+    Path('uploads') raises an AssertionError, so the app no longer started."""
+    source = f"from fastapi import APIRouter\n\n{use}\n"
+
+    assert repair_missing_imports("x.py", source) == (source, [])
+
+
+def test_a_name_only_pathlib_exports_is_imported():
+    repaired, notes = repair_missing_imports("x.py", "ROOT = PurePath('uploads')\n")
+
+    assert "from pathlib import PurePath" in repaired and notes
+
+
 def test_an_unambiguous_typing_name_is_imported():
     source = "def go(x: Optional) -> None:\n    return None\n"
 

@@ -1,0 +1,54 @@
+"""The complete Python samples the documentation includes.
+
+Nothing ran them, so renamed arguments and the naming rules of the metamodel broke the
+quantum, GUI, map, object, JSON Schema and mobile app samples with CI green. A sample that
+stands on its own goes in ``examples/documentation/``, included with ``literalinclude``.
+"""
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from besser.generators.qiskit import QiskitGenerator
+
+ROOT = Path(__file__).resolve().parents[2]
+STRUCTURAL = ROOT / "tests/BUML/metamodel/structural/library"
+SAMPLES = [
+    *sorted((ROOT / "examples/documentation").glob("*.py")),
+    STRUCTURAL / "library.py",
+    ROOT / "tests/BUML/metamodel/object/library_object.py",
+]
+
+
+@pytest.mark.parametrize("sample", SAMPLES, ids=lambda path: path.name)
+def test_a_documented_sample_runs(sample, tmp_path):
+    """Each raised a TypeError, NameError or ValueError when copied from its page."""
+    # library_gui.py imports the model of library.py, as the mobile application page tells.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(STRUCTURAL)])}
+    run = subprocess.run([sys.executable, str(sample)], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+
+
+def test_the_quantum_sample_generates_valid_python(tmp_path):
+    """The sample's CNOT became a comment inside a call, so qiskit_circuit.py was a SyntaxError."""
+    circuit = runpy.run_path(str(ROOT / "examples/documentation/quantum_circuit.py"))["circuit"]
+
+    QiskitGenerator(circuit, output_dir=str(tmp_path)).generate()
+
+    code = (tmp_path / "qiskit_circuit.py").read_text(encoding="utf-8")
+    compile(code, "qiskit_circuit.py", "exec")
+    assert "[q[0], q[1]]" in code, "the controlled gate of the Bell state is missing"
+
+
+def test_the_generator_skeleton_generates(library_book_author_model, tmp_path, monkeypatch):
+    """The guide's skeleton called ``render_template`` and ``write_file``, which no generator has."""
+    monkeypatch.syspath_prepend(str(ROOT / "examples/documentation"))
+    from my_generator import MyGenerator
+
+    MyGenerator(library_book_author_model, output_dir=str(tmp_path)).generate()
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["Author.py", "Book.py", "Library.py"]
+    assert "class Book:" in (tmp_path / "Book.py").read_text()

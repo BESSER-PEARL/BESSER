@@ -46,6 +46,20 @@ inv|pre|post|init`` header and resolved against ``model.types``.
   pass ``context_class`` explicitly. The supported shapes are summarized in
   :doc:`../ocl`.
 
+``parse_ocl`` returns one constraint, so a text with several ``inv`` under one
+header raises ``BOCLSyntaxError``. ``split_invariants`` writes it as one text per
+invariant:
+
+.. code-block:: python
+
+  from besser.BUML.notations.ocl import split_invariants
+
+  text = "context Account inv a: self.balance >= 0 inv b: self.balance < 100"
+  constraints = [parse_ocl(rule, model) for rule in split_invariants(text)]
+
+A ``--`` comment runs to the end of its line and is no part of the rule. On a line of
+its own it goes with the invariant below it.
+
 The ``expression`` / ``ast`` split
 ----------------------------------
 

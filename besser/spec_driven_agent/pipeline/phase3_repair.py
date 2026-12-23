@@ -1750,7 +1750,7 @@ class Phase3RepairMixin:
                     lambda history: self._shrink_fix_history(history, opening, brief, prefix_tokens, list(seeded)))
             except InvalidApiKeyError:
                 # Same rule as Phase 2: an auth failure must PROPAGATE so the
-                # runner reports INVALID_KEY. Swallowed here it would read as
+                # runner names the key. Swallowed here it would read as
                 # "repair interrupted", which tells the user nothing about the
                 # one thing they can fix.
                 raise

@@ -276,3 +276,75 @@ def test_a_unique_invariant_refuses_a_duplicate_value_with_409(run_generated_bac
     schemas = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
     assert "TODO: OCL constraint" not in schemas
     assert "OCL constraint 'uniqueLogin' is enforced by a unique column (sql_alchemy.py)" in schemas
+
+
+NEGATIVE_CLIENT = """
+    def order(code):
+        return client.post("/order/", json={"code": code}).json()["order"]["id"]
+
+    responses = [client.post("/item/", json={"qty": qty, "order": order(code)})
+                 for qty, code in ((-4, "a"), (-5, "b"), (3, "draft"))]
+    print(json.dumps([[r.status_code, "inv Rule" in r.text] for r in responses]))
+"""
+
+
+def test_a_negative_number_in_a_rule_checked_at_commit_is_enforced(run_generated_backend):
+    """The check for unexpected nodes refused the minus sign, so no backend was generated at all."""
+    rule = "context Item inv Rule: self.qty > -5 and self.order.code <> 'draft'"
+
+    outcome = run_generated_backend(_order_model(rule), NEGATIVE_CLIENT)
+    assert outcome == [[200, False], [422, True], [422, True]]
+
+
+@pytest.mark.parametrize("body, python", [
+    ("self.labels->notEmpty() implies self.number > -1.5", "-1.5)"),
+    ("self.labels->size() > -1", "-1)"),
+])
+def test_a_negative_number_is_translated(body, python):
+    """As above, for a real number and for the size of a collection."""
+    translated = _translated(_caselens_model(f"context Request inv Negative: {body}"))
+    assert python in translated["Negative"]
+
+
+def _family_model(rule: str) -> DomainModel:
+    """A child with one parent; both have an age, only the parent a quota."""
+    parent = Class(name="Parent", attributes={Property(name="age", type=IntegerType),
+                                              Property(name="quota", type=IntegerType)})
+    child = Class(name="Child", attributes={Property(name="age", type=IntegerType)})
+    family = BinaryAssociation(name="Family", ends={
+        Property(name="parent", type=parent, multiplicity=Multiplicity(1, 1)),
+        Property(name="children", type=child, multiplicity=Multiplicity(0, "*")),
+    })
+    constraint = Constraint(name="Rule", context=child, expression=f"context Child inv Rule: {rule}", language="OCL")
+    return DomainModel(name="Family", types={parent, child}, associations={family}, constraints={constraint})
+
+
+@pytest.mark.parametrize("rule", [
+    "self.parent.age >= 18",
+    "18 <= self.parent.age",
+    "self.parent.quota >= 18",
+    "self.parent.age >= 18 and self.parent.age < 90",
+    "self.parent.age >= 18 and self.age < 90",
+])
+def test_a_rule_on_an_attribute_of_a_related_record_is_checked_on_that_record(rule, run_generated_backend):
+    """``self.parent.age >= 18`` became a validator of the child's own age: a child of 5 was refused and a
+    parent of 3 accepted. With an attribute only the parent has, main_api did not import; with two
+    comparisons the validator read ``.age`` of the parent's id and every POST answered 500."""
+    seen = run_generated_backend(_family_model(rule), """
+        adult = client.post("/parent/", json={"age": 40, "quota": 40}).json()["parent"]["id"]
+        minor = client.post("/parent/", json={"age": 3, "quota": 3}).json()["parent"]["id"]
+        print(json.dumps([client.post("/child/", json={"age": age, "parent": parent}).status_code
+                          for age, parent in ((5, adult), (20, minor))]))
+    """)
+    assert seen == [200, 422]
+
+
+def test_a_rule_no_check_can_enforce_is_no_validator_of_the_link(run_generated_backend):
+    """``self.parent.age + 1 > 5`` was a validator of ``parent`` reading ``.age`` of an id: POST answered 500."""
+    seen = run_generated_backend(_family_model("self.parent.age + 1 > 5"), """
+        parent = client.post("/parent/", json={"age": 40, "quota": 1}).json()["parent"]["id"]
+        schemas = open("pydantic_classes.py", encoding="utf-8").read()
+        print(json.dumps([client.post("/child/", json={"age": 5, "parent": parent}).status_code,
+                          "TODO: OCL constraint 'Rule'" in schemas]))
+    """)
+    assert seen == [200, True]

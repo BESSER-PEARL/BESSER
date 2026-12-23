@@ -232,7 +232,7 @@ _FRONTEND_SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__",
 # drop the interpolation.
 _LOCALHOST_BASE = (
     r"""(?P<q>['"`])"""
-    r"""(?P<url>https?://(?:localhost|127\.0\.0\.1):8000(?:/[^'"`${}\s]*)?)"""
+    r"""(?P<origin>https?://(?:localhost|127\.0\.0\.1):8000)(?P<path>/[^'"`${}\s]*)?"""
     r"""(?P=q)"""
 )
 
@@ -247,6 +247,9 @@ _API_BASE_DECL_RE = _re.compile(
 _API_BASE_OPTION_RE = _re.compile(
     r"(?P<lead>\bbaseURL[ \t]*:[ \t]*)" + _LOCALHOST_BASE
 )
+
+# A build or test config beside package.json runs in Node, where ``import.meta.env`` is undefined.
+_NODE_CONFIG_RE = _re.compile(r"\.config\.[cm]?[jt]s$")
 
 _COMPOSE_NAMES = ("docker-compose.yml", "docker-compose.yaml",
                   "compose.yml", "compose.yaml")
@@ -705,17 +708,25 @@ def _rewrite_api_base(frontend_dir: str) -> list:
 
     A hardcoded ``http://localhost:8000`` means a busy port 8000 can only be
     worked around by editing delivered source, and a container build has no
-    way to point the bundle anywhere else at all.
+    way to point the bundle anywhere else at all. Browser source only: ``src``
+    when the project has one, and never a tool's config beside package.json. The variable holds the
+    server's address, so a path in the literal stays outside the fallback.
     """
     changed = []
 
     def _sub(match):
-        return (f"{match.group('lead')}(import.meta.env.VITE_API_URL || "
-                f"{match.group('q')}{match.group('url')}{match.group('q')})")
+        quote = match.group("q")
+        base = f"(import.meta.env.VITE_API_URL || {quote}{match.group('origin')}{quote})"
+        if match.group("path"):
+            base = f"({base} + {quote}{match.group('path')}{quote})"
+        return match.group("lead") + base
 
-    for folder, files in _iter_project_dirs(frontend_dir):
+    source_dir = os.path.join(frontend_dir, "src")
+    for folder, files in _iter_project_dirs(source_dir if os.path.isdir(source_dir) else frontend_dir):
         for fname in files:
             if not fname.endswith(_FRONTEND_SOURCE_EXT):
+                continue
+            if folder == frontend_dir and _NODE_CONFIG_RE.search(fname):
                 continue
             path = os.path.join(folder, fname)
             original = _read_text(path)

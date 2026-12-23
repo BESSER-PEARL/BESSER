@@ -97,6 +97,25 @@ Go to the project folder and run the following command.
     # Run docker-compose
     docker-compose up
 
+The container creates and applies the migrations when it starts, and stops with Django's message when that fails.
+
+.. _django_required_columns:
+
+Generating an existing project again
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A project that keeps its migrations and its database needs a new migration for every column that is new in
+``models.py``. Projects generated with version 9.0.3 or earlier have no columns for ``time``, ``timedelta`` and ``any``
+attributes, so these are new too. Django cannot add a column that is required and has no default without a value for the
+rows that exist: ``makemigrations`` asks for one, and fails in the container, where nobody can answer. Either
+
+- give the attribute a default value in the model and generate again, or
+- run ``makemigrations`` once in a terminal and enter a one-off value. With containers, go around the start script:
+
+.. code-block:: bash
+
+    docker-compose run --rm --entrypoint python web manage.py makemigrations
+
 Access the Web Application
 --------------------------
 
@@ -115,6 +134,21 @@ Login Credentials:
 If you have generated the full web app, you can also check the home page and different forms at:
 
 `http://localhost:8000 <http://localhost:8000>`_
+
+Attributes
+----------
+
+Each attribute becomes a model field:
+
+- ``str`` is a ``CharField``, ``int`` an ``IntegerField``, ``float`` a ``FloatField``, ``bool`` a ``BooleanField``,
+  ``date`` a ``DateField``, ``datetime`` a ``DateTimeField``, ``time`` a ``TimeField``, ``timedelta`` a
+  ``DurationField``, ``any`` a ``JSONField``, and an enumeration a ``CharField`` with its literals as choices.
+  An attribute whose type is a class has no field: generation stops and asks for an association instead.
+- An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
+- A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
+  (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
+  ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
+  field holds one value.
 
 Value Ranges
 ------------

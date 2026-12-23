@@ -1,5 +1,8 @@
 grammar BESSERActionLanguage;
 
+// The code of a method: one definition and nothing after it
+method_code: function_definition ';'* EOF;
+
 function_definition: 'def' name=ID '('
                      (
                         (params+=parameter (',' params+=parameter)* (',' paramsDefault+=parameterWithDefault)*)
@@ -14,7 +17,8 @@ parameterWithDefault: name=ID ':' declared_type=type '=' expr=expression;
  *                                               STATEMENTS                                                         *
  *******************************************************************************************************************/
 
-statements: cond_loop | for | condition | return | function_definition | assignment | expression ';';
+statements: cond_loop | for | condition | function_definition | simple_statement ';';
+simple_statement: return | assignment | expression;
 
 cond_loop: while | do_while ;
 while: 'while' '(' cond=expression ')' body=block;
@@ -23,14 +27,15 @@ for: 'for' '(' iterators+=iterator (',' iterators+=iterator)* ')' body=block ;
 iterator: var_name=symbol 'in' sequence=expression ;
 
 conditional_branch: block | condition;
-block: '{' stmts+=statements* '}';
+// The last ';' can be left out, and one too many is no statement
+block: '{' (stmts+=statements | ';')* last=simple_statement? '}';
 condition: 'if' '(' cond=expression ')' then=block ('else' elze=conditional_branch)? ;
 
 assign_target: field_access | array_access | symbol | explicit_declaration;
 explicit_declaration: name=ID ':' declared_type=type;
-assignment: target=assign_target '=' assignee=expression ';';
+assignment: target=assign_target '=' assignee=expression;
 
-return: 'return' expr=expression ';';
+return: 'return' expr=expression;
 
 type:   single_type |
         sequence_type |
@@ -82,15 +87,14 @@ instanceof: instance=instanceof 'instanceof' the_type=classifier_type | arithmet
 
 arithmetic: plus_minus;
 plus_minus: left=plus_minus op=('+'|'-') right=mult_div | mult_div;
-mult_div: left=mult_div op=('*'|'/') right=remain | remain;
-remain: left=remain '%' right=primary | primary;
+mult_div: left=mult_div op=('*'|'/'|'%') right=primary | primary;
 
 
 primary
     : selection_expression #Select
-    | '-' expr=expression #Minus
-    | '!' expr=expression #Not
-    | '(' as=classifier_type ')' expr=expression #Cast
+    | '-' expr=primary #Minus
+    | '!' expr=primary #Not
+    | '(' as=classifier_type ')' expr=primary #Cast
     | nullable=primary '??' elze=expression #NullCoalessing
 ;
 
@@ -147,7 +151,9 @@ INT             : [0-9]+ ;
 FLOAT           : [0-9]+ '.' [0-9]+ ;
 WS              : (' ' | '\t' | NL)+ -> skip ;
 NL              :  ('\r'? '\n')+ ;
+LINE_COMMENT    : '//' ~[\r\n]* -> skip ;
+BLOCK_COMMENT   : '/*' .*? '*/' -> skip ;
 STR :
-    ('"' ( ~[\\"\n\r] | '\\' [\\"] )* '"') |
-    ('\'' ( ~[\\"\n\r] | '\\' [\\"] )* '\'' )
+    ('"' ( ~[\\"\n\r] | '\\' [\\"'] )* '"') |
+    ('\'' ( ~[\\'\n\r] | '\\' [\\"'] )* '\'' )
 ;

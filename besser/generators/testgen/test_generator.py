@@ -5,6 +5,7 @@ import re
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import require_valid_identifiers
 from besser.utilities import sort_by_timestamp
 from besser.utilities.buml_code_builder.common import _escape_python_string
 from besser.utilities.generation_trace import traced_environment
@@ -57,6 +58,7 @@ class TestCaseGenerator(GeneratorInterface):
 
         ``traced_files["test_hypothesis.py"]`` then holds the lines rendered from each element with an ``id``.
         """
+        require_valid_identifiers(self.model)
         templates_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "templates"
         )

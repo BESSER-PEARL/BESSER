@@ -504,25 +504,63 @@ def request_validation_refusal(response: dict) -> bool:
                     for error in detail))
 
 
-def _records(value):
+def record_keys() -> dict[str, tuple]:
+    """``{ORM class: JSON fields that identify its records, the likeliest first}`` of the app this child imported.
+
+    The one-column primary key (the natural key of a class with an ``is_id`` attribute) under its
+    attribute and its column name, which differ for a reserved one (``metadata_``), then ``id``.
+    Empty before the app's ``sql_alchemy`` module is imported."""
+    module = sys.modules.get("sql_alchemy")
+    if module is None:
+        return {}
+    from sqlalchemy import inspect
+
+    keys = {}
+    for name, value in list(vars(module).items()):
+        if isinstance(value, type) and hasattr(value, "__mapper__"):
+            try:
+                mapper = inspect(value)
+                [column] = mapper.primary_key
+                names = (mapper.get_property_by_column(column).key, column.name)
+            except Exception:  # a composite key, or a mapping that does not configure
+                names = ()
+            keys[value.__name__] = tuple(dict.fromkeys((*names, "id")))
+    return keys
+
+
+def item_url(template: str, record_id) -> str:
+    """``template`` with its first path parameter set to ``record_id``; a natural key may hold ``/`` or ``@``."""
+    return re.sub(r"\{[^/{}]+\}", lambda _: quote(str(record_id), safe=""), template, count=1)
+
+
+def _records(value, keys=("id",)):
+    """``(record, its key)`` for each object in ``value`` that carries ``id``, else another of ``keys``."""
     if isinstance(value, dict):
-        if type(value.get("id")) in (int, str):
-            return [value]
-        return [record for child in value.values() for record in _records(child)]
+        key = next((key for key in keys if type(value.get(key)) in (int, str)), None)
+        if key == "id":
+            return [(value, key)]
+        # Any object may have a field named like a natural key: what it holds is looked at too.
+        nested = [record for child in value.values() for record in _records(child, keys)]
+        return nested if key is None else [(value, key), *nested]
     if isinstance(value, list):
-        return [record for child in value for record in _records(child)]
+        return [record for child in value for record in _records(child, keys)]
     return []
 
 
-def _reads_back(created, observed) -> bool:
-    """Whether ``observed`` holds a record of ``created``: the same id and one equal plain field."""
-    for inserted in _records(created):
-        for record in _records(observed):
-            common = set(inserted) & set(record) - {"id"}
+def _reads_back(created, observed, keys=("id",)) -> bool:
+    """Whether ``observed`` holds a record of ``created``: the same key and one equal plain field.
+
+    A natural key the record has no other field beside is enough: the client chose it."""
+    observed_records = _records(observed, keys)
+    for inserted, key in _records(created, keys):
+        for record, record_key in observed_records:
+            if record_key != key or not _same_literal(inserted[key], record[key]):
+                continue
+            common = set(inserted) & set(record) - {key}
             # Two redacted values are equal whatever they hid, so they prove nothing.
-            if (_same_literal(inserted["id"], record["id"])
-                    and any(isinstance(inserted[key], (str, int, float, bool)) and inserted[key] != _REDACTED
-                            and _same_literal(inserted[key], record[key]) for key in common)):
+            if (key != "id" and len(inserted) == 1) or any(
+                    isinstance(inserted[name], (str, int, float, bool)) and inserted[name] != _REDACTED
+                    and _same_literal(inserted[name], record[name]) for name in common):
                 return True
     return False
 
@@ -643,6 +681,7 @@ async def _run_requests(app, requests):
     import httpx
 
     previous, responses, failures, secrets = [], [], [], set()
+    keys = ("id", *sorted({key for names in record_keys().values() for key in names} - {"id"}))
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=transport, base_url="http://besser-probe.invalid", follow_redirects=False) as client:
@@ -748,7 +787,7 @@ async def _run_requests(app, requests):
                     # Compared here, before redaction: a record whose only field is a secret is read back too.
                     item["reads_back"] = [earlier for earlier, raw in enumerate(previous)
                                           if requests[earlier]["method"] == "POST" and raw is not _NO_JSON
-                                          and _reads_back(raw, body)]
+                                          and _reads_back(raw, body, keys)]
                 previous.append(body)
                 count = len(item["failures"])
                 item["failure_count"] = count

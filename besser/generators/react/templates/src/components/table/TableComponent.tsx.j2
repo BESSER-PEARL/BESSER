@@ -1,4 +1,4 @@
-import React, { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import React, { CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "../../api/generated/client";
 import { createPortal } from "react-dom";
@@ -8,8 +8,10 @@ import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
 import { formatValue, humanize } from "../runtime/humanize";
+import { recordPath } from "../runtime/recordPath";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
+import { type DataColumn, getCellValue, matchesFilter, sortRows, toCsv } from "./tableData";
 import "./TableComponent.css";
 
 // Attribute of an association class carried by an N:M relationship
@@ -359,119 +361,13 @@ export const TableComponent: React.FC<Props> = ({
       return normalizedRows;
     }
 
-    return normalizedRows.filter((row) => {
-      return Object.entries(columnFilters).every(([field, filterValue]) => {
+    return normalizedRows.filter((row) =>
+      Object.entries(columnFilters).every(([field, filterValue]) => {
         if (!filterValue) return true;
-
-        // Find the column definition to check if it's a lookup
-        const column = columns.find(col => col.field === field);
-        let cellValue;
-
-        // Handle lookup columns
-        if (column?.columnType === 'lookup' && column.lookupField) {
-          if (column.type === 'list') {
-            // For list lookups (e.g., books array), get array of nested values
-            const relatedArray = row[column.field];
-            if (Array.isArray(relatedArray)) {
-              // Extract all lookup field values and join them for filtering
-              cellValue = relatedArray
-                .map(item => item[column.lookupField!])
-                .filter(val => val !== null && val !== undefined)
-                .join(', ');
-            } else {
-              cellValue = '';
-            }
-          } else {
-            // For single lookups (e.g., library.name), get nested value
-            if (column.relationshipKey) {
-              cellValue = getNestedValue(row, `${column.relationshipKey}.${column.lookupField}`);
-            }
-            if (!cellValue) {
-              cellValue = getNestedValue(row, `${column.field}.${column.lookupField}`);
-            }
-          }
-        } else {
-          cellValue = row[field];
-        }
-
-        // Special operators that don't need a value
-        if (filterValue === "empty") {
-          return cellValue === null || cellValue === undefined || cellValue === "";
-        }
-        if (filterValue === "not_empty") {
-          return cellValue !== null && cellValue !== undefined && cellValue !== "";
-        }
-
-        // Parse operator and value (format: "operator:value")
-        const parts = filterValue.split(":");
-        const operator = parts[0];
-        const searchValue = parts.slice(1).join(":");
-
-        if (!searchValue && operator !== "empty" && operator !== "not_empty") {
-          // Backward compatibility: no operator means contains
-          return String(cellValue || "").toLowerCase().includes(filterValue.toLowerCase());
-        }
-
-        // Handle null/undefined
-        if (cellValue === null || cellValue === undefined) {
-          return false;
-        }
-
-        const cellStr = String(cellValue).toLowerCase();
-        const searchStr = searchValue.toLowerCase();
-
-        // String operators
-        if (operator === "contains") {
-          return cellStr.includes(searchStr);
-        }
-        if (operator === "equals") {
-          return cellStr === searchStr;
-        }
-        if (operator === "starts_with") {
-          return cellStr.startsWith(searchStr);
-        }
-        if (operator === "ends_with") {
-          return cellStr.endsWith(searchStr);
-        }
-
-        // Numeric/Date operators
-        const cellNum = Number(cellValue);
-        const searchNum = Number(searchValue);
-
-        // Try numeric comparison first
-        if (!isNaN(cellNum) && !isNaN(searchNum)) {
-          if (operator === "eq") return cellNum === searchNum;
-          if (operator === "ne") return cellNum !== searchNum;
-          if (operator === "gt") return cellNum > searchNum;
-          if (operator === "gte") return cellNum >= searchNum;
-          if (operator === "lt") return cellNum < searchNum;
-          if (operator === "lte") return cellNum <= searchNum;
-        }
-
-        // Try date comparison
-        const cellDate = new Date(cellValue);
-        const searchDate = new Date(searchValue);
-        
-        if (!isNaN(cellDate.getTime()) && !isNaN(searchDate.getTime())) {
-          if (operator === "eq") return cellDate.getTime() === searchDate.getTime();
-          if (operator === "ne") return cellDate.getTime() !== searchDate.getTime();
-          if (operator === "gt") return cellDate.getTime() > searchDate.getTime();
-          if (operator === "gte") return cellDate.getTime() >= searchDate.getTime();
-          if (operator === "lt") return cellDate.getTime() < searchDate.getTime();
-          if (operator === "lte") return cellDate.getTime() <= searchDate.getTime();
-        }
-
-        // String comparison as fallback
-        if (operator === "eq") return cellStr === searchStr;
-        if (operator === "ne") return cellStr !== searchStr;
-        if (operator === "gt") return cellStr > searchStr;
-        if (operator === "gte") return cellStr >= searchStr;
-        if (operator === "lt") return cellStr < searchStr;
-        if (operator === "lte") return cellStr <= searchStr;
-
-        return false;
-      });
-    });
+        const column: DataColumn = columns.find((col) => col.field === field) ?? { field };
+        return matchesFilter(getCellValue(row, column), filterValue, column.type);
+      })
+    );
   }, [normalizedRows, columnFilters, columns]);
 
   const handleFilterChange = (field: string, value: string) => {
@@ -504,45 +400,9 @@ export const TableComponent: React.FC<Props> = ({
       return filteredRows;
     }
 
-    const sorted = [...filteredRows].sort((a, b) => {
-      const aValue = a[sortConfig.field];
-      const bValue = b[sortConfig.field];
-
-      // Handle null/undefined
-      if (aValue === null || aValue === undefined) return 1;
-      if (bValue === null || bValue === undefined) return -1;
-
-      // Detect type and sort accordingly
-      const aNum = Number(aValue);
-      const bNum = Number(bValue);
-
-      // If both are valid numbers, sort numerically
-      if (!isNaN(aNum) && !isNaN(bNum)) {
-        return sortConfig.direction === 'asc' ? aNum - bNum : bNum - aNum;
-      }
-
-      // Try date parsing
-      const aDate = new Date(aValue);
-      const bDate = new Date(bValue);
-      if (!isNaN(aDate.getTime()) && !isNaN(bDate.getTime())) {
-        return sortConfig.direction === 'asc' 
-          ? aDate.getTime() - bDate.getTime() 
-          : bDate.getTime() - aDate.getTime();
-      }
-
-      // Default to string comparison
-      const aStr = String(aValue).toLowerCase();
-      const bStr = String(bValue).toLowerCase();
-      
-      if (sortConfig.direction === 'asc') {
-        return aStr < bStr ? -1 : aStr > bStr ? 1 : 0;
-      } else {
-        return bStr < aStr ? -1 : bStr > aStr ? 1 : 0;
-      }
-    });
-
-    return sorted;
-  }, [filteredRows, sortConfig]);
+    const column: DataColumn = columns.find((col) => col.field === sortConfig.field) ?? { field: sortConfig.field };
+    return sortRows(filteredRows, column, sortConfig.direction);
+  }, [filteredRows, sortConfig, columns]);
 
   const pageSize = Math.max(
     1,
@@ -563,6 +423,13 @@ export const TableComponent: React.FC<Props> = ({
   const [rowActionError, setRowActionError] = useState<string>("");
   const [lookupOptions, setLookupOptions] = useState<Record<string, any[]>>({});
   const [validationError, setValidationError] = useState<string>("");
+  // Ids of the dialog's controls the last submit found missing or out of range
+  const [invalidFields, setInvalidFields] = useState<string[]>([]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // The dialog's values as it opened, to tell whether closing it loses anything
+  const openedValuesRef = useRef("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   // Association class attributes of the selected targets, keyed by
   // { [column field]: { [target id]: { [association class attribute]: value } } }
   const [linkAttrValues, setLinkAttrValues] = useState<Record<string, Record<string, Record<string, any>>>>({});
@@ -626,25 +493,61 @@ export const TableComponent: React.FC<Props> = ({
     setCurrentPage(1);
   }, [pageSize, filteredRows.length]);
 
+  const hasUnsavedChanges = () => JSON.stringify([formValues, linkAttrValues]) !== openedValuesRef.current;
+
+  const closeAfterAsking = () => {
+    if (!hasUnsavedChanges() || window.confirm("Discard what you entered?")) {
+      setShowModal(false);
+    }
+  };
+
+  // Escape closes the dialog; Tab stays inside it
+  const handleDialogKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      closeAfterAsking();
+    } else if (event.key === "Tab" && dialogRef.current) {
+      const stops = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+        "input:not([tabindex='-1']), select, button:not([disabled])"));
+      const leaving = event.shiftKey ? stops[0] : stops[stops.length - 1];
+      if (document.activeElement === leaving || !dialogRef.current.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? stops[stops.length - 1] : stops[0])?.focus();
+      }
+    }
+  };
+
   useEffect(() => {
     if (!showModal) {
       return;
     }
+    window.addEventListener("keydown", handleDialogKey);
+    return () => window.removeEventListener("keydown", handleDialogKey);
+  });
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setShowModal(false);
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+  // The first field takes the focus, and the button that opened the dialog gets it back
+  useEffect(() => {
+    if (!showModal) {
+      return;
+    }
+    const opener = document.activeElement as HTMLElement | null;
+    dialogRef.current?.querySelector<HTMLElement>("form input:not([tabindex='-1']), form select, form button")?.focus();
+    return () => opener?.focus();
   }, [showModal]);
 
-  // Reset form values when modal opens
   useEffect(() => {
+    document.getElementById(invalidFields[0])?.focus();
+  }, [invalidFields]);
+
+  // ARIA attributes of a field's control
+  const controlState = (controlId: string, required?: boolean) => {
+    return { "aria-required": required || undefined, "aria-invalid": invalidFields.includes(controlId) || undefined };
+  };
+
+  // Reset form values when modal opens, before it is painted: it must not show the last record's values
+  useLayoutEffect(() => {
     if (showModal) {
       setValidationError("");
+      setInvalidFields([]);
       setLookupFilters({});
       const initialValues: Record<string, any> = {};
       const unknownRelationships: string[] = [];
@@ -728,6 +631,7 @@ export const TableComponent: React.FC<Props> = ({
         initialLinkValues[col.field] = perTarget;
       });
       setLinkAttrValues(initialLinkValues);
+      openedValuesRef.current = JSON.stringify([initialValues, initialLinkValues]);
 
       // Fetch lookup options for lookup columns
       const loadLookupOptions = async () => {
@@ -762,6 +666,9 @@ export const TableComponent: React.FC<Props> = ({
     const start = (currentPage - 1) * pageSize;
     return sortedAndFilteredRows.slice(start, start + pageSize);
   }, [currentPage, sortedAndFilteredRows, pageSize, resolvedOptions.showPagination]);
+
+  const columnCount = columns.length + (extraColumns ?? []).length
+    + (resolvedOptions.rowActions.length > 0 ? 1 : 0) + (resolvedOptions.actionButtons ? 1 : 0);
 
   const containerStyle: CSSProperties = {
     display: "flex",
@@ -814,14 +721,21 @@ export const TableComponent: React.FC<Props> = ({
   // the key fields: the declared primary key (e.g. Room.number) or, for an
   // association class, both foreign keys in the backend's route order.
   const getRowId = (row: any) => {
-    const keyFields: string[] | undefined = dataBinding?.row_key_fields ?? dataBinding?.rowKeyFields;
-    if (row && Array.isArray(keyFields) && keyFields.length > 0) {
-      const parts = keyFields.map((field) => row[field]);
-      if (parts.every((part) => part !== undefined && part !== null)) {
-        return parts.join("/");
-      }
+    return recordPath(row, rowKeyFields) ?? encodeURIComponent(String(Object.values(row)[0]));
+  };
+
+  // One save at a time: the ref also stops a second submit that comes before the button is disabled.
+  const submitOnce = (save: () => Promise<void>) => async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await save();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
-    return row?.id ?? row?.ID ?? row?.Id ?? Object.values(row)[0];
   };
 
   const deleteRow = async (row: any) => {
@@ -845,6 +759,16 @@ export const TableComponent: React.FC<Props> = ({
           : "Could not delete this row."
       );
     }
+  };
+
+  // The rows the filters keep, on every page of the table, in the order shown
+  const downloadCsv = () => {
+    const url = URL.createObjectURL(new Blob([toCsv(sortedAndFilteredRows, columns)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${title || entityLabel || id}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url));
   };
 
   // Create/update/delete buttons elsewhere on the page drive this table's own
@@ -898,9 +822,27 @@ export const TableComponent: React.FC<Props> = ({
       )}
 
       {/* Action Buttons above table */}
-      {resolvedOptions.actionButtons && (
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "8px" }}>
-          <button
+      {(resolvedOptions.actionButtons || normalizedRows.length > 0) && (
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginBottom: "8px" }}>
+          {normalizedRows.length > 0 && (
+            <button
+              type="button"
+              onClick={downloadCsv}
+              style={{
+                padding: "6px 14px",
+                background: "#ffffff",
+                color: "#475569",
+                border: "1px solid #cbd5e1",
+                borderRadius: "4px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontSize: minimumFontSize("13px"),
+              }}
+            >
+              Download CSV
+            </button>
+          )}
+          {resolvedOptions.actionButtons && <button
             style={{
               padding: '6px 14px',
               background: 'linear-gradient(90deg, #2563eb 0%, #1e40af 100%)',
@@ -932,7 +874,7 @@ export const TableComponent: React.FC<Props> = ({
               <rect x="5.5" y="9" width="9" height="2" rx="1" fill="white"/>
             </svg>
             {`Add ${entityLabel || 'Register'}`}
-          </button>
+          </button>}
         </div>
       )}
 
@@ -940,7 +882,11 @@ export const TableComponent: React.FC<Props> = ({
       {showModal && (
         createPortal(
           <div
-            onClick={() => setShowModal(false)}
+            onClick={() => {
+              if (!hasUnsavedChanges()) {
+                setShowModal(false);
+              }
+            }}
             style={{
             position: "fixed",
             top: 0,
@@ -955,7 +901,11 @@ export const TableComponent: React.FC<Props> = ({
           }}
           >
             <div
+              ref={dialogRef}
               className="bsr-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby={`${id}-dialog-title`}
               onClick={e => e.stopPropagation()}
               style={{
               background: "#fff",
@@ -972,7 +922,7 @@ export const TableComponent: React.FC<Props> = ({
             }}
             >
               <div style={{ marginBottom: "16px", paddingRight: "28px" }}>
-                <h4 style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
+                <h4 id={`${id}-dialog-title`} style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
                   {modalMode === 'edit' ? `Edit ${entityLabel || 'Register'}` : `Add ${entityLabel || 'Register'}`}
                 </h4>
                 <div style={{ marginTop: "3px", fontSize: "13px", color: "#64748b" }}>
@@ -980,7 +930,7 @@ export const TableComponent: React.FC<Props> = ({
                 </div>
               </div>
               {validationError && (
-                <div style={{
+                <div role="alert" style={{
                   padding: "12px",
                   marginBottom: "16px",
                   backgroundColor: "#fee2e2",
@@ -993,12 +943,12 @@ export const TableComponent: React.FC<Props> = ({
                 </div>
               )}
               <form
-                onSubmit={async e => {
-                  e.preventDefault();
-                  
+                onSubmit={submitOnce(async () => {
                   // Validate required fields
                   const missingFields: string[] = [];
+                  const missingIds: string[] = [];
                   const rangeErrors: string[] = [];
+                  const rangeIds: string[] = [];
                   formColumns.forEach(col => {
                     if (col.readOnly) {
                       return;
@@ -1008,26 +958,16 @@ export const TableComponent: React.FC<Props> = ({
                       const rangeError = valueRangeError(col.label, formValues[col.field], col.minValue, col.maxValue);
                       if (rangeError) {
                         rangeErrors.push(rangeError);
+                        rangeIds.push(`modal-input-${col.field}`);
                       }
                     }
                     if (col.required) {
-                      if (col.columnType === 'lookup') {
-                        if (col.type === 'list') {
-                          const value = formValues[col.field];
-                          if (!value || (Array.isArray(value) && value.length === 0)) {
-                            missingFields.push(col.label);
-                          }
-                        } else {
-                          const value = formValues[col.field];
-                          if (value === undefined || value === null || value === "") {
-                            missingFields.push(col.label);
-                          }
-                        }
-                      } else {
-                        const value = formValues[col.field];
-                        if (value === undefined || value === null || value === "") {
-                          missingFields.push(col.label);
-                        }
+                      const value = formValues[col.field];
+                      const noneSelected = col.columnType === 'lookup' && col.type === 'list'
+                        && (!value || (Array.isArray(value) && value.length === 0));
+                      if (noneSelected || value === undefined || value === null || value === "") {
+                        missingFields.push(col.label);
+                        missingIds.push(`modal-input-${col.field}`);
                       }
                     }
 
@@ -1042,6 +982,7 @@ export const TableComponent: React.FC<Props> = ({
                           const value = getLinkAttrValue(col.field, String(targetId), linkField.name);
                           if (value === undefined || value === null || value === "") {
                             missingFields.push(`${col.label} - ${getLookupOptionLabel(col, String(targetId))} - ${linkField.name}`);
+                            missingIds.push(`modal-input-${col.field}-${targetId}-${linkField.name}`);
                           }
                         });
                       });
@@ -1050,15 +991,18 @@ export const TableComponent: React.FC<Props> = ({
 
                   if (missingFields.length > 0) {
                     setValidationError(`Please fill in the following required fields: ${missingFields.join(', ')}`);
+                    setInvalidFields(missingIds);
                     return;
                   }
 
                   if (rangeErrors.length > 0) {
                     setValidationError(rangeErrors.join('. '));
+                    setInvalidFields(rangeIds);
                     return;
                   }
                   
                   setValidationError("");
+                  setInvalidFields([]);
                   const endpoint = getEndpoint();
                   const backendBase = API_BASE_URL;
                   
@@ -1212,7 +1156,7 @@ export const TableComponent: React.FC<Props> = ({
                       return; // Keep modal open on error
                     }
                   }
-                }}
+                })}
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -1283,8 +1227,15 @@ export const TableComponent: React.FC<Props> = ({
                         : options;
 
                       return (
-                        <div key={col.field} style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: "8px" }}>
-                          <label style={{ fontWeight: 500, color: "#334155" }}>
+                        <div
+                          key={col.field}
+                          id={`modal-input-${col.field}`}
+                          role="group"
+                          aria-labelledby={`modal-label-${col.field}`}
+                          tabIndex={-1}
+                          style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: "8px" }}
+                        >
+                          <label id={`modal-label-${col.field}`} style={{ fontWeight: 500, color: "#334155" }}>
                             {col.label}
                             {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
                             <span style={{ fontSize: minimumFontSize("11px"), color: "#64748b", marginLeft: "6px" }}>
@@ -1297,6 +1248,7 @@ export const TableComponent: React.FC<Props> = ({
                               value={lookupFilters[col.field] || ""}
                               onChange={e => setLookupFilters(f => ({ ...f, [col.field]: e.target.value }))}
                               placeholder={`Filter ${col.label.toLowerCase()}...`}
+                              aria-label={`Filter ${col.label.toLowerCase()}`}
                               style={{
                                 padding: "6px 10px",
                                 borderRadius: "6px",
@@ -1351,6 +1303,7 @@ export const TableComponent: React.FC<Props> = ({
                                   >
                                     <input
                                       type="checkbox"
+                                      aria-label={optionLabel(option)}
                                       checked={isChecked}
                                       onChange={() => {}} // Handled by parent div onClick
                                       // The record this option stands for. Its label is a
@@ -1399,6 +1352,7 @@ export const TableComponent: React.FC<Props> = ({
                                           {linkLabel}
                                           <select
                                             id={linkInputId}
+                                            {...controlState(linkInputId, linkField.required)}
                                             value={linkValue ?? ""}
                                             onChange={e => setLinkAttrValue(col.field, String(targetId), linkField.name, e.target.value)}
                                             style={{
@@ -1445,6 +1399,7 @@ export const TableComponent: React.FC<Props> = ({
                                         {linkLabel}
                                         <input
                                           id={linkInputId}
+                                          {...controlState(linkInputId, linkField.required)}
                                           type={
                                             linkField.type === 'int' || linkField.type === 'float' ? 'number' :
                                             linkField.type === 'date' ? 'date' :
@@ -1492,6 +1447,7 @@ export const TableComponent: React.FC<Props> = ({
                         </label>
                         <select
                           id={`modal-input-${col.field}`}
+                          {...controlState(`modal-input-${col.field}`, col.required)}
                           value={formValues[col.field] ?? ""}
                           onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
                           style={{
@@ -1525,6 +1481,7 @@ export const TableComponent: React.FC<Props> = ({
                         </label>
                         <select
                           id={`modal-input-${col.field}`}
+                          {...controlState(`modal-input-${col.field}`, col.required)}
                           value={formValues[col.field] ?? ""}
                           onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
                           style={{
@@ -1581,6 +1538,7 @@ export const TableComponent: React.FC<Props> = ({
                       </label>
                       <input
                         id={`modal-input-${col.field}`}
+                        {...controlState(`modal-input-${col.field}`, col.required)}
                         type={
                           col.type === 'int' || col.type === 'float' ? 'number' : 
                           col.type === 'date' ? 'date' : 
@@ -1653,6 +1611,7 @@ export const TableComponent: React.FC<Props> = ({
                   >Cancel</button>
                   <button
                     type="submit"
+                    disabled={saving}
                     style={{
                       padding: "9px 22px",
                       borderRadius: "8px",
@@ -1661,15 +1620,16 @@ export const TableComponent: React.FC<Props> = ({
                       color: "#fff",
                       fontWeight: 700,
                       fontSize: "14px",
-                      cursor: "pointer",
+                      cursor: saving ? "wait" : "pointer",
+                      opacity: saving ? 0.7 : 1,
                       boxShadow: "0 1px 2px rgba(37,99,235,0.4)",
                     }}
-                  >{modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
+                  >{saving ? 'Saving...' : modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
                 </div>
               </form>
               <button
                 type="button"
-                onClick={() => setShowModal(false)}
+                onClick={closeAfterAsking}
                 style={{
                   position: "absolute",
                   top: "14px",
@@ -1750,6 +1710,20 @@ export const TableComponent: React.FC<Props> = ({
               </thead>
             )}
             <tbody>
+              {filteredRows.length === 0 && (
+                <tr>
+                  <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "#64748b" }}>
+                    {`No ${entityLabel.toLowerCase() || "row"} matches the filters. `}
+                    <button
+                      type="button"
+                      onClick={() => setColumnFilters({})}
+                      style={{ background: "none", border: "none", padding: 0, color: "#2563eb", textDecoration: "underline", cursor: "pointer" }}
+                    >
+                      Clear filters
+                    </button>
+                  </td>
+                </tr>
+              )}
               {visibleRows.map((row, rowIndex) => {
                 const rowKey = getRowKey(row, rowKeyFields);
                 const isSelected = row === selectedRow || (rowKey !== undefined && rowKey === selectedRowKey);
@@ -1758,6 +1732,13 @@ export const TableComponent: React.FC<Props> = ({
                 <tr
                   key={`${id}-row-${rowKey ?? rowIndex}`}
                   aria-selected={isSelected}
+                  tabIndex={0}
+                  onKeyDown={(event) => {
+                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                      event.preventDefault();
+                      event.currentTarget.click();
+                    }
+                  }}
                   onClick={(event) => {
                     setSelectedRow(id, row);
                     console.log(`[TableComponent] Row selected in table ${id}:`, row);
@@ -1791,39 +1772,8 @@ export const TableComponent: React.FC<Props> = ({
                   }}
                 >
                   {columns.map((column) => {
-                    // For lookup columns, get nested value using the API relationship key
-                    let cellValue;
-                    if (column.columnType === 'lookup' && column.lookupField) {
-                      // Check if this is a list type (1:N or N:M relationship)
-                      if (column.type === 'list') {
-                        // Get the array of related objects using the field name
-                        const relatedArray = row[column.field];
-                        if (Array.isArray(relatedArray) && column.lookupField) {
-                          // Extract the field values from each object and join them
-                          cellValue = relatedArray
-                            .map(item => item[column.lookupField!])
-                            .filter(val => val !== null && val !== undefined)
-                            .join(', ');
-                        } else {
-                          cellValue = '';
-                        }
-                      } else {
-                        // Single value lookup (N:1 relationship)
-                        // Try the relationship key first (e.g., customer.name)
-                        if (column.relationshipKey) {
-                          const nestedPath = `${column.relationshipKey}.${column.lookupField}`;
-                          cellValue = getNestedValue(row, nestedPath);
-                        }
-                        // Fallback to direct path (e.g., customer.name)
-                        if (!cellValue) {
-                          const nestedPath = `${column.field}.${column.lookupField}`;
-                          cellValue = getNestedValue(row, nestedPath);
-                        }
-                      }
-                    } else {
-                      cellValue = row[column.field];
-                    }
-                    
+                    const cellValue = getCellValue(row, column);
+
                     return (
                       <td
                         key={`${id}-row-${rowIndex}-cell-${column.field}`}
@@ -1915,7 +1865,7 @@ export const TableComponent: React.FC<Props> = ({
         </div>
       )}
 
-      {resolvedOptions.showPagination && filteredRows.length > 0 && (
+      {resolvedOptions.showPagination && normalizedRows.length > 0 && (
         <div
           style={{
             display: "flex",

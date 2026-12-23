@@ -7,6 +7,7 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
+from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
@@ -69,12 +70,7 @@ class BackendGenerator(GeneratorInterface):
                  api_title: str = None, api_description: str = None, api_version: str = None,
                  uniform_responses: bool = False, tests: bool = False):
         super().__init__(model, output_dir)
-        allowed_methods = ["GET", "POST", "PUT", "DELETE"]
-        if not http_methods:
-            http_methods = allowed_methods
-        else:
-            http_methods = [method for method in http_methods if method in allowed_methods]
-        self.http_methods = http_methods
+        self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
         self.docker_image = docker_image
         self.docker_config_path = docker_config_path

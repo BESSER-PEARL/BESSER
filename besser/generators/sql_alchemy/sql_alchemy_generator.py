@@ -393,6 +393,15 @@ class SQLAlchemyGenerator(GeneratorInterface):
         def column(name: str) -> str:
             return beside_key.get(name) or model_names.get(name, name)
 
+        index_names = set()
+
+        def has_free_index_name(table: str, column_name: str) -> bool:
+            """Whether SQLAlchemy's name for the index of a column is not taken yet: a database holds each name once."""
+            name = f"ix_{table}_{column_name}".lower()
+            free = name not in index_names
+            index_names.add(name)
+            return free
+
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
         external_id_keys, composite_keys = self.get_external_id_keys(
@@ -408,6 +417,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         env.globals.update(normalize_code=normalize_method_code,
                            is_shadowed_by_association_end=is_shadowed_by_association_end,
                            end_hidden_by_attribute=end_hidden_by_attribute,
+                           has_free_index_name=has_free_index_name,
                            key_string_type=self.KEY_STRING_TYPE,
                            orm_names=orm_names)
         # The mapped attribute name of a model attribute (see orm_attribute_names)

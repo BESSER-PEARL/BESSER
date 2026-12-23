@@ -264,6 +264,11 @@ Other diagrams refer to class-diagram elements by these ids:
   ``field`` does not name an association end (the editor writes the target
   class name for an end without a role) is resolved through ``lookupEntity``
   when exactly one end of the table's class leads to that class.
+  Table columns, record fields and form fields carry the id of their attribute
+  (``fieldId``, ``lookupFieldId``, ``data-field-id``) beside its name, so they
+  follow a rename too. What no longer resolves is left out with a warning in the
+  log, and so is each component that would show or do nothing: a table, chart or
+  form without a class, or a form field that saves nothing.
 - Component diagrams: ``Component.realizes``.
 
 A Spec-Driven Agent modify run re-serialises the class diagram and leaves the

@@ -344,6 +344,8 @@ def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace) ->
             f"at most ${args.max_cost:.2f} and {args.max_minutes:g} minutes")
     if not any(client.usage.pricing.values()):
         line += " (this model is counted as free: only the time cap limits the run)"
+    elif args.provider == LOCAL_PROVIDER:
+        line += " (counted at a list price: raise --max-cost if nobody bills you for this model)"
     return line
 
 

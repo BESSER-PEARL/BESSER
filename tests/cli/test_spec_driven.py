@@ -267,9 +267,11 @@ def test_control_characters_of_the_model_do_not_reach_the_terminal(capsys):
 def test_a_vendor_s_key_is_not_sent_to_a_local_server(capsys, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
     with FakeModelServer(error=(400, "no such model")) as server:
-        assert run(capsys, "--provider", "local", "--base-url", server.url)[0] == 1
+        status, _result, err = run(capsys, "--provider", "local", "--base-url", server.url, "--llm", "my-own-model")
+    assert status == 1
 
     assert server.requests and not any(KEY in authorization for authorization, _body in server.requests)
+    assert "(counted at a list price: raise --max-cost if nobody bills you for this model)" in err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGINT cannot be sent to one process on Windows")

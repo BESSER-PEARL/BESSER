@@ -49,8 +49,8 @@ at once when no server listens at an address of this computer or a private netwo
     $ besser spec-driven run --model model.py --spec "A REST API" -o app --provider local --llm qwen2.5-coder:7b
 
 On this computer or a private network, an Ollama name such as ``qwen2.5-coder:7b`` or a known open model counts
-as free, so only the time cap limits the run; the first line says so. Any other name, and any model at a public
-address, is counted at a list price, so that the cost cap works: raise ``--max-cost`` if nobody bills you for it.
+as free, so only the time cap limits the run. Any other name, and any model at a public address, is counted at a
+list price, so that the cost cap works: raise ``--max-cost`` if nobody bills you for it. The first line says which.
 
 The caps
 --------

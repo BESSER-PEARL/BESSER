@@ -366,17 +366,15 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         match ctx.op.text:
             case '+':
                 if isinstance(left_type, StringType) or isinstance(right_type, StringType):
-                    self.__current_type = StringType
+                    self.__current_type = StringType()
                     return Concatenation(left, right)
                 elif isinstance(left_type, RealType):
-                    self.__current_type = RealType
+                    self.__current_type = RealType()
                 return Plus(left, right)
 
             case '-':
-                if isinstance(left_type, StringType) or isinstance(right_type, StringType):
-                    return None
-                elif isinstance(left_type, RealType):
-                    self.__current_type = RealType
+                if isinstance(left_type, RealType):
+                    self.__current_type = RealType()
                 return Minus(left, right)
 
 
@@ -388,7 +386,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         left_type = self.__current_type
         right = self.visit(ctx.right)
         if isinstance(left_type, RealType):
-            self.__current_type = RealType
+            self.__current_type = RealType()
         match ctx.op.text:
             case '*':
                 return Mult(left, right)

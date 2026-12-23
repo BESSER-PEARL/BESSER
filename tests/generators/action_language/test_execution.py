@@ -62,6 +62,27 @@ def test_remainder_has_the_precedence_of_multiplication(expression, value):
     assert run(f"return {expression};") == value
 
 
+@pytest.mark.parametrize("returns, body, value", [
+    ("float", "x = this.rate * 2; return x;", 3.0),
+    ("float", "x = this.rate * this.n * 2; return x;", 30.0),
+    ("float", "x = this.rate + 1; return x;", 2.5),
+    ("float", "x = this.rate - 1; y = x + 1; return y;", 1.5),
+    ("str", 'x = "a" + "b"; return x;', "ab"),
+    ("str", 'return "a" + "b" + 1;', "ab1"),
+])
+def test_a_variable_takes_the_type_of_an_operation(returns, body, value):
+    """The result of a float operation or a concatenation had the type class for its type, not an instance,
+    so assigning it to a new variable or using it in a further operation was refused."""
+    assert run(body, returns) == value
+
+
+@pytest.mark.parametrize("expression", ['"a" - 1', '"a" + "b" - 1', '1 - "a"'])
+def test_a_subtraction_with_a_string_is_reported(expression):
+    """The parser returned nothing for it, so the message did not name the operation."""
+    with pytest.raises(ValueError, match="side of a minus operation is not a number"):
+        run(f"return {expression};")
+
+
 @pytest.mark.parametrize("body, value", [
     ("return this.owner == 'eve' || this.owner == 'ana';", True),
     ("x = 'a'; y = 'b'; return y;", "b"),

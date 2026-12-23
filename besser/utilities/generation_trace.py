@@ -47,7 +47,7 @@ from jinja2 import BaseLoader, Environment, FileSystemLoader, nodes
 from jinja2.ext import Extension
 from markupsafe import Markup
 
-from besser.BUML.metamodel.structural import BinaryAssociation, Constraint, Model, NamedElement
+from besser.BUML.metamodel.structural import Constraint, Model, NamedElement
 from besser.BUML.metamodel.traceability import (
     AIEvidence, CodeArtifact, CodeGeneration, CodeGenerator, Confidence, ExecutionStatus, LLM, ModelArtifact, Person,
     RuleEvidence, ToolCall, TraceLink, TraceModel,
@@ -104,13 +104,15 @@ class ElementRef:
 
 
 # Specialisations recorded under the metaclass the editor names them by: an OCL constraint parsed
-# from the editor is an ``OCLConstraint``, but the editor records the constraint box as a ``Constraint``. The
-# generators link an association class with a ``BinaryAssociation`` of their own.
-_TRACED_AS = (Constraint, BinaryAssociation)
+# from the editor is an ``OCLConstraint``, but the editor records the constraint box as a ``Constraint``.
+_TRACED_AS = (Constraint,)
 
 
 def element_ref(element) -> Optional[ElementRef]:
-    """The reference of a B-UML element, or None when it has no ``id`` (it cannot be traced)."""
+    """The reference of a B-UML element, or None when it has no ``id`` (it cannot be traced).
+
+    An element that a generator adds to its copy of the model names the user's own one in ``traced_as``."""
+    element = getattr(element, "traced_as", element)
     element_id = getattr(element, "id", None)
     if not element_id:
         return None

@@ -31,11 +31,11 @@ class LinkAssociation(BinaryAssociation):
         self.other: LinkAssociation = None
         self.is_unique = next(other for other in association.ends if other is not end).multiplicity.max == 1
         self.role = Property(role_name, end.type, multiplicity=Multiplicity(1, 1), is_composite=True,
-                             timestamp=end.timestamp, metadata=end.metadata, id=end.id)
+                             timestamp=end.timestamp, metadata=end.metadata)
+        self.role.traced_as, self.traced_as = end, association
         self.rows = Property(rows_name, link_class, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY),
                              timestamp=end.timestamp)
-        super().__init__(name, {self.role, self.rows}, timestamp=association.timestamp,
-                         metadata=association.metadata, id=association.id)
+        super().__init__(name, {self.role, self.rows}, timestamp=association.timestamp, metadata=association.metadata)
 
 
 def with_association_class_links(model: DomainModel, keep_direct: bool = False) -> DomainModel:

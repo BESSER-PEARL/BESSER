@@ -467,7 +467,32 @@ def test_spring_controller_test_saves_the_linked_objects_first(tmp_path):
     assert "entity.setStudent(savedStudent());" in code and "private Student savedStudent()" in code
 
 
-# ---------------------------------------------------------------- The model
+# ---------------------------------------------------------------- Traces and the model
+
+@pytest.mark.parametrize("shape", [enrollment, attribute_named_like_an_end], ids=lambda shape: shape.__name__)
+@pytest.mark.parametrize("generator", [PythonGenerator, JavaGenerator, JSONSchemaGenerator,
+                                       DjangoGenerator, SpringBackendGenerator])
+def test_links_are_traced_to_the_association_of_the_model(tmp_path, generator, shape):
+    """The associations a generator adds for the links are not in the user's model: a trace may not name them."""
+    model = shape()
+    association = _link_class(model).association
+    ends = sorted(association.ends, key=lambda end: end.name)
+    expected = {element: (type(element).__name__, element.name) for element in (association, *ends)}
+    for index, element in enumerate(expected):
+        element.id = f"element-{index}"
+    if generator is DjangoGenerator:
+        generated = DjangoGenerator(model, project_name="site", app_name="shop", output_dir=str(tmp_path))
+        (tmp_path / "site" / "shop").mkdir(parents=True)
+        generated.generate_models()
+    else:
+        generated = generator(model, output_dir=str(tmp_path))
+        generated.generate()
+    traced = {(ref.element_id, ref.element_type, ref.element_name) for file in generated.traced_files.values()
+              for region in file.regions for ref in (region, region.owner) if ref}
+    assert (association.id, *expected[association]) in traced
+    assert traced <= {(element.id, *expected[element]) for element in expected}
+
+
 
 def test_generating_leaves_the_model_as_it_was(tmp_path):
     model = enrollment()

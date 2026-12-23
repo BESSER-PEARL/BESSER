@@ -390,6 +390,15 @@ class PrimitiveDataType(DataType):
             raise ValueError("Invalid primitive data type")
         super(PrimitiveDataType, PrimitiveDataType).name.fset(self, name)
 
+    # A primitive type is its name: the one of a converted diagram or of a copied model is ``IntegerType`` too.
+    def __eq__(self, other):
+        if not isinstance(other, PrimitiveDataType):
+            return NotImplemented
+        return self.name == other.name
+
+    def __hash__(self):
+        return hash(self.name)
+
     def __repr__(self):
         return f"PrimitiveDataType({self.name}, {self.timestamp}, {self.metadata})"
 

@@ -138,8 +138,8 @@ def _parse_series(view_comp: Dict[str, Any], attrs: Dict[str, Any], class_model,
     series_objs = []
     for s in series_json:
         s_attrs = s if isinstance(s, dict) else {}
-        s_raw_name = s_attrs.get('name', 'Series')
-        s_name = s_raw_name.replace(' ', '_') if isinstance(s_raw_name, str) else 'Series'
+        s_raw_name = str(s_attrs.get('name') or '').strip() or 'Series'
+        s_name = s_raw_name.replace(' ', '_')
         binding_attrs = s_attrs
         if field_aliases:
             binding_attrs = {**s_attrs, **{key: s_attrs.get(alias) or s_attrs.get(key)
@@ -593,15 +593,14 @@ def _parse_table_columns(columns_json, domain_class, class_model, owner: str = "
         if not isinstance(col_data, dict):
             continue
 
-        column_type = col_data.get('columnType', 'field').lower()
+        column_type = str(col_data.get('columnType') or 'field').lower()
         label = col_data.get('label', '')
         value_format = parse_choice(col_data, 'format', COLUMN_FORMATS, 'auto')
 
         if column_type == 'field':
             # Parse FieldColumn
-            field_name = col_data.get('field', '')
             # Remove leading '+ ' if present
-            field_name = field_name.lstrip('+ ').strip()
+            field_name = str(col_data.get('field') or '').lstrip('+ ').strip()
 
             field_attr = find_attribute(domain_class, class_model, col_data.get('fieldId'), field_name)
             if field_attr:
@@ -665,7 +664,7 @@ def _parse_table_columns(columns_json, domain_class, class_model, owner: str = "
 
         elif column_type == 'expression':
             # Parse ExpressionColumn
-            expression = col_data.get('expression', '')
+            expression = str(col_data.get('expression') or '')
             if not expression:
                 _warn_left_out(label, owner, domain_class, "it has no formula")
             else:
@@ -676,6 +675,9 @@ def _parse_table_columns(columns_json, domain_class, class_model, owner: str = "
                                    "empty.", label, ", ".join(map(repr, unknown)), getattr(domain_class, "name", None))
                 column = ExpressionColumn(label=label, expression=expression, format=value_format)
                 columns_list.append(column)
+
+        else:
+            _warn_left_out(label or column_type, owner, domain_class, f"no kind of column is called {column_type!r}")
 
     return columns_list
 

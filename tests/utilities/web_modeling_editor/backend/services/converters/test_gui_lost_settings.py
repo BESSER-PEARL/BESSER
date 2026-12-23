@@ -1,6 +1,9 @@
 """What the import of a GUI says about components whose class, attribute or setting is missing."""
 
+import copy
+import functools
 import logging
+import operator
 
 import pytest
 
@@ -98,3 +101,52 @@ def test_connected_components_are_not_reported(caplog):
 
 def test_an_emptied_table_title_stays_empty():
     assert _import([_table(**{"chart-title": ""})]).pop().title == ""
+
+
+_COLUMNS = [{"columnType": "field", "field": "title", "fieldId": "a-Book-title", "label": "Title", "format": "auto"},
+            {"columnType": "lookup", "field": "author", "lookupEntity": "c-Author", "lookupField": "name", "label": "By"},
+            {"columnType": "expression", "expression": "pages * 2", "label": "Twice"}]
+_SERIES = {"name": "Books", "data-source": "c-Book", "label-field": "title", "aggregation": "count", "color": "#112233"}
+_COMPONENTS = [
+    _table(columns=_COLUMNS, **{"row-screen": "page:p", "sort-field": "title", "filter": "title != x"}),
+    {"type": "record-details", "attributes": {"id": "d", "data-source": "c-Book", "fields": [{"field": "title"}]}},
+    {"type": "card-list", "attributes": {"id": "l", "data-source": "c-Book", "title-field": "title", "layout": "list"}},
+    {"type": "bar-chart", "attributes": {"id": "c", "chart-title": "Books", "series": [_SERIES], "bar-width": 30}},
+    {"type": "metric-card", "attributes": {"id": "m", "metric-title": "Books", "data-source": "c-Book", "format": "number"}},
+    {"type": "gui-form", "attributes": {"id": "form", "data-source": "c-Book", "data-mode": "edit"}, "components": [_field("title")]},
+    {"type": "text", "tagName": "p", "content": "Hello", "classes": ["lead"], "attributes": {"id": "x"}},
+    _button(),
+]
+
+
+def _places(value, path=()):
+    """The path of everything inside a JSON value."""
+    for key, child in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        yield (*path, key)
+        yield from _places(child, (*path, key))
+
+
+@pytest.mark.parametrize("component", _COMPONENTS, ids=lambda component: component["type"])
+def test_a_null_anywhere_in_a_component_is_a_setting_that_is_not_set(component):
+    """One ``"columnType": null`` of an assistant or a script made the whole GUI fail to convert."""
+    for *parents, last in _places(component):
+        changed = copy.deepcopy(component)
+        holder = functools.reduce(operator.getitem, parents, changed)
+        holder[last] = None
+        assert len(_import([changed])) == 1, (*parents, last)
+
+
+def test_a_column_or_field_that_is_no_text_is_left_out_with_a_warning(caplog):
+    table = _table(columns=[{"field": 5, "columnType": "field"}, {"field": "title", "columnType": 5}, {"field": "title"}])
+    details = {"type": "record-details", "attributes": {"id": "d", "data-source": "c-Book", "fields": [["title"], "title"]}}
+    elements = {type(element).__name__: element for element in _import([table, details])}
+
+    assert [column.field.name for column in elements["Table"].columns] == ["title"]
+    assert [field.name for field in elements["RecordDetails"].fields] == ["title"]
+    assert sum("left out" in message for message in _warnings(caplog)) == 3
+
+
+def test_a_series_whose_name_was_cleared_gets_a_name():
+    (chart,) = _import([{"type": "bar-chart", "attributes": {"id": "c", "series": [{**_SERIES, "name": " "}]}}])
+
+    assert [series.name for series in chart.series] == ["Series"]

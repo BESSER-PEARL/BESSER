@@ -84,6 +84,7 @@ from .utils import (
     mixed_content,
     parse_bool,
     sanitize_name,
+    without_nulls,
 )
 from besser.generators.react.routes import page_route
 from besser.utilities.gui_forms import button_actions, submit_button
@@ -246,7 +247,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             "Class-based bindings and CRUD actions will not be resolved."
         )
 
-    gui_model_json = gui_diagram or {}
+    gui_diagram = gui_model_json = without_nulls(gui_diagram or {})
 
     # Build style map from GrapesJS styles
     style_map = build_style_map(gui_model_json.get("styles", []))

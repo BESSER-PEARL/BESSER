@@ -8,6 +8,15 @@ else:
 # This class defines a complete listener for a parse tree produced by BESSERActionLanguageParser.
 class BESSERActionLanguageListener(ParseTreeListener):
 
+    # Enter a parse tree produced by BESSERActionLanguageParser#method_code.
+    def enterMethod_code(self, ctx:BESSERActionLanguageParser.Method_codeContext):
+        pass
+
+    # Exit a parse tree produced by BESSERActionLanguageParser#method_code.
+    def exitMethod_code(self, ctx:BESSERActionLanguageParser.Method_codeContext):
+        pass
+
+
     # Enter a parse tree produced by BESSERActionLanguageParser#function_definition.
     def enterFunction_definition(self, ctx:BESSERActionLanguageParser.Function_definitionContext):
         pass
@@ -41,6 +50,15 @@ class BESSERActionLanguageListener(ParseTreeListener):
 
     # Exit a parse tree produced by BESSERActionLanguageParser#statements.
     def exitStatements(self, ctx:BESSERActionLanguageParser.StatementsContext):
+        pass
+
+
+    # Enter a parse tree produced by BESSERActionLanguageParser#simple_statement.
+    def enterSimple_statement(self, ctx:BESSERActionLanguageParser.Simple_statementContext):
+        pass
+
+    # Exit a parse tree produced by BESSERActionLanguageParser#simple_statement.
+    def exitSimple_statement(self, ctx:BESSERActionLanguageParser.Simple_statementContext):
         pass
 
 

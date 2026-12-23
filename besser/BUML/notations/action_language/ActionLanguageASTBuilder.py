@@ -6,7 +6,7 @@ from antlr4 import *
 
 
 from .BESSERActionLanguageLexer import BESSERActionLanguageLexer
-from .helpers import functions_for_sequence_type, base_classes, UnknownClassifier
+from .helpers import BALSyntaxError, SyntaxErrorListener, functions_for_sequence_type, base_classes, UnknownClassifier
 from ...metamodel.action_language.action_language import FunctionDefinition, Parameter, While, DoWhile, For, Iterator, \
     Statement, Block, Condition, AnyType, SequenceType, RealType, StringType, IntType, BoolType, Assignment, Ternary, \
     Or, And, Equal, LessEq, InstanceOf, Plus, Remain, Mult, Not, UnaryMinus, Cast, NullCoalessing, ArrayAccess, \
@@ -23,15 +23,23 @@ else:
 
 
 def parse_bal(domain_model: DomainModel, the_class: Class, code:str):
+    """The definition of the method of ``the_class`` that ``code`` writes; BALSyntaxError when it is no valid BAL."""
     if "." in __name__:
         from .BESSERActionLanguageParser import BESSERActionLanguageParser
     else:
         from BESSERActionLanguageParser import BESSERActionLanguageParser
     lexer = BESSERActionLanguageLexer(InputStream(code))
-    stream = CommonTokenStream(lexer)
-    parser = BESSERActionLanguageParser(stream)
+    parser = BESSERActionLanguageParser(CommonTokenStream(lexer))
+    listener = SyntaxErrorListener()
+    for recognizer in (lexer, parser):
+        recognizer.removeErrorListeners()
+        recognizer.addErrorListener(listener)
 
-    tree = parser.function_definition()
+    tree = parser.method_code().function_definition()
+    if listener.errors:
+        name = tree.name.text if tree is not None and tree.name is not None else "(unnamed)"
+        method = name if the_class is None else f"{the_class.name}.{name}"
+        raise BALSyntaxError(f"Method {method} has errors in its code:\n" + "\n".join(listener.errors))
 
     visitor = BESSERActionLanguageVisitor(domain_model, the_class)
     return visitor.visit(tree)
@@ -144,6 +152,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         children: list[Statement] = list()
         for elem in ctx.stmts:
             children.append(self.visit(elem))
+        if ctx.last is not None:
+            children.append(self.visit(ctx.last))
         self.__current_type = None
         return Block(children)
 

@@ -9,6 +9,11 @@ else:
 
 class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
+    # Visit a parse tree produced by BESSERActionLanguageParser#method_code.
+    def visitMethod_code(self, ctx:BESSERActionLanguageParser.Method_codeContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by BESSERActionLanguageParser#function_definition.
     def visitFunction_definition(self, ctx:BESSERActionLanguageParser.Function_definitionContext):
         return self.visitChildren(ctx)
@@ -26,6 +31,11 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#statements.
     def visitStatements(self, ctx:BESSERActionLanguageParser.StatementsContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BESSERActionLanguageParser#simple_statement.
+    def visitSimple_statement(self, ctx:BESSERActionLanguageParser.Simple_statementContext):
         return self.visitChildren(ctx)
 
 

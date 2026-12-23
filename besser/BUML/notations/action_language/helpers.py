@@ -1,5 +1,23 @@
+from antlr4.error.ErrorListener import ErrorListener
+
 from besser.BUML.metamodel.action_language.action_language import Type, FunctionType, IntType, StringType, RealType, \
     BoolType, SequenceType, ObjectType, AnyType, OptionalType, EnumType, TypeUnion, Nothing
+
+
+class BALSyntaxError(ValueError):
+    """The code of a method is not valid BAL."""
+
+
+class SyntaxErrorListener(ErrorListener):
+    """Collects the syntax errors ANTLR otherwise prints and recovers from."""
+
+    def __init__(self):
+        super().__init__()
+        self.errors: list[str] = []
+
+    def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
+        # the list of every token that could follow says little to the user
+        self.errors.append(f"line {line}, column {column + 1}: {msg.partition(' expecting {')[0]}")
 
 
 class UnknownClassifier(ObjectType, EnumType):

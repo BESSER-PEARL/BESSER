@@ -2894,6 +2894,9 @@ class SmartGenerationRunner:
                         f"The model provider rejected the API key after generating files "
                         f"({str(exc)[:300]}), so the output may be incomplete."
                     )
+                    # The key of a server-paid run is not the user's to change.
+                    if getattr(client.usage, "billed_to_user", True):
+                        self._late_internal_error += " Check the key or enter another one before the next run."
                 else:
                     worker_exception = exc
                     yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))

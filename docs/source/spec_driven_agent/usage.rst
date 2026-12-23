@@ -111,7 +111,7 @@ Troubleshooting a run
        provider (``anthropic`` / ``openai`` / ``mistral`` / ``nebius``).
        A key the provider starts to refuse in the middle of a run (expired, revoked,
        over a limit) gives an ``INCOMPLETE`` warning instead, and the files written
-       so far are delivered.
+       so far are delivered. Check the key or enter another one before the next run.
    * - ``COST_CAP`` warning
      - The run reached ``max_cost_usd`` and stopped early. Whatever it
        produced so far is still returned (a ``done`` event follows). Raise the

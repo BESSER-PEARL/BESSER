@@ -96,6 +96,22 @@ def test_a_key_refused_in_the_middle_of_a_run_keeps_what_it_wrote(monkeypatch):
     assert asyncio.run(current_runtime().registry.get(runner.run_id)) is not None
 
 
+@pytest.mark.parametrize("own_key", [True, False])
+def test_a_key_refused_in_the_middle_of_a_run_asks_for_another_key(monkeypatch, own_key):
+    """The message only said to run the generation again, which the same key refuses. The key
+    of a server-paid run is not the user's to check."""
+    class _Refused(_WroteThenKeyRefused):
+        def run(self, instructions):
+            self.client.usage.billed_to_user = own_key
+            return super().run(instructions)
+
+    _runner, parsed = _run(monkeypatch, _Refused)
+    message = next(p["message"] for p in parsed if p["event"] == "error")
+    reason = next(p["incompleteReason"] for p in parsed if p["event"] == "done")
+    assert ("Check the key or enter another one" in message) is own_key
+    assert ("Check the key or enter another one" in reason) is own_key
+
+
 def test_a_key_refused_on_the_first_call_is_still_an_invalid_key(monkeypatch):
     """The generated app alone is no reason to hide a mistyped key from the user."""
     _runner, parsed = _run(monkeypatch, _KeyRefusedOnTheFirstCall)

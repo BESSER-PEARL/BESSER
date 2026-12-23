@@ -16,6 +16,7 @@ from besser.generators.gui.gui_audio import ReadAloudBudget
 from besser.utilities.generation_trace import traced_environment
 
 from .api_client import API_CLIENT_TEMPLATES, api_client_context, register_api_client_filters
+from .element_styles import element_rule, embedded_fonts
 from .page_builder import PageBuilderMixin
 from .serialization import GuiSerializationMixin
 
@@ -97,6 +98,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         context.update(self._api_context)
         used_component_types = self._get_used_component_types()
 
+        # Files that depend on the styles of the elements the pages render: written after the pages.
+        style_files = ("index.css.j2", "design.css.j2", "index.tsx.j2")
+
         def generate_file_from_template(rel_template_path: str):
             if rel_template_path.endswith(".j2"):
                 rel_output_path = rel_template_path[:-3]
@@ -121,6 +125,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                 abs_template_path = os.path.join(root, file_name)
                 rel_template_path = os.path.relpath(abs_template_path, templates_path)
 
+                if file_name in style_files or os.path.basename(root) == "fonts":
+                    continue
+
                 if not self._should_generate_file(rel_template_path, used_component_types):
                     continue
 
@@ -133,6 +140,19 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                     _copy_template_file(abs_template_path, dest_path)
 
         self._generate_pages()
+
+        context["element_rules"] = [element_rule(*entry) for entry in self._element_styles.items()]
+        context["has_design"] = bool(self.gui_model.stylesheet or context["element_rules"])
+        context["embedded_fonts"] = embedded_fonts("\n".join([self.gui_model.stylesheet, *context["element_rules"]]))
+        for file_name in style_files:
+            if context["has_design"] or file_name != "design.css.j2":
+                generate_file_from_template(os.path.join("src", file_name))
+        if context["embedded_fonts"]:
+            fonts = os.path.join("src", "fonts")
+            os.makedirs(self.build_generation_path(file_name=fonts), exist_ok=True)
+            for font_file in ("OFL.txt", *(f"{family}-Variable.woff2" for family in context["embedded_fonts"])):
+                _copy_template_file(os.path.join(templates_path, fonts, font_file),
+                                    self.build_generation_path(file_name=os.path.join(fonts, font_file)))
 
     def generate_api_client(self) -> list:
         """Write only the typed API client (``src/api/generated/``), exactly as ``generate`` does.
@@ -162,10 +182,6 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         # The agent chat widget and its background image only ship with an agent component.
         if os.path.basename(rel_path) in ("AgentComponent.tsx.j2", "agent_back.png"):
             return "AgentComponent" in used_component_types
-
-        # design.css (and its import in index.tsx) only ship with a stylesheet.
-        if os.path.basename(rel_path) == "design.css.j2":
-            return bool(getattr(self.gui_model, "stylesheet", ""))
 
         if "charts" + os.sep not in rel_path and "table" + os.sep not in rel_path:
             return True

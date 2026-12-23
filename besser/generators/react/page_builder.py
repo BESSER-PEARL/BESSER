@@ -68,6 +68,9 @@ class PageBuilderMixin:
         pages = components_payload.get("pages", [])
         self._page_path_map = self._build_page_path_map(pages)
         selector_style_map = self._build_selector_style_map()
+        # Style of each rendered element by its id, written to src/design.css: a phone or hover rule of the
+        # design could not win over an inline style.
+        self._element_styles: Dict[str, Dict[str, Any]] = {}
 
         page_infos = self._write_page_components(pages, selector_style_map)
         self._write_app_tsx(page_infos, meta)
@@ -226,7 +229,6 @@ class PageBuilderMixin:
             component_id=page_id,
             class_list=[],
             selector_style_map=selector_style_map,
-            has_children=bool(components),
         )
 
         props = self._build_element_props(
@@ -293,7 +295,6 @@ class PageBuilderMixin:
             component_id=component_id,
             class_list=class_list,
             selector_style_map=selector_style_map,
-            has_children=bool(children),
         )
         if comp_type == "menu" or (node.get("tag") or "").lower() == "nav":
             style = self._nav_style(style)
@@ -445,6 +446,7 @@ class PageBuilderMixin:
                         "submitLabel": submit_label,
                         "submitClassName": node.get("submit_class"),
                     },
+                    style_as_rule=True,
                 )
                 return (
                     f"{indent_str}<FormBlock{props}>\n"
@@ -519,6 +521,7 @@ class PageBuilderMixin:
                 extra_props={
                     "dataSources": node.get("data_sources") or [],
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<DataListBlock{props} />"
 
@@ -1033,6 +1036,7 @@ class PageBuilderMixin:
                 class_list=[],
                 style=self._FORM_CONTROL_STYLE,
                 extra_props={"name": field_id, **lookup, "required": required or None},
+                style_as_rule=True,
             )
             input_jsx = f"{indent_str}<LookupSelect{props} />"
         else:
@@ -1074,6 +1078,7 @@ class PageBuilderMixin:
                     "targetPath": crud.get("targetPath"),
                     "confirmMessage": crud.get("confirmMessage"),
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<CrudButton{props} />"
 
@@ -1146,6 +1151,7 @@ class PageBuilderMixin:
                     "instanceKeyFields": attributes.get("instance-key-fields"),
                     "confirmMessage": attributes.get("confirm-message"),
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<MethodButton{props} />"
 
@@ -1185,8 +1191,10 @@ class PageBuilderMixin:
         if class_names:
             props.append(f" className={json.dumps(' '.join(class_names))}")
 
-        if style:
-            props.append(f" {self._format_prop('style', style)}")
+        if style and component_id:
+            self._element_styles[component_id] = style
+        elif style:
+            props.append(f" {self._format_prop('style', self._inline_style(style))}")
 
         if on_click_expr:
             props.append(" onClick={" + on_click_expr + "}")
@@ -1214,7 +1222,10 @@ class PageBuilderMixin:
         extra_props: Dict[str, Any],
         style_prop_name: str = "style",
         include_class_name: bool = True,
+        style_as_rule: bool = False,
     ) -> str:
+        """``style_as_rule``: the component puts its ``id`` and ``className`` on the element the style is for,
+        so the style is written as a rule of that id like any element's."""
         props: List[str] = []
         if component_id:
             props.append(f" id={json.dumps(component_id)}")
@@ -1224,8 +1235,10 @@ class PageBuilderMixin:
             if class_names:
                 props.append(f" className={json.dumps(' '.join(class_names))}")
 
-        if style:
-            props.append(f" {self._format_prop(style_prop_name, style)}")
+        if style and component_id and style_as_rule:
+            self._element_styles[component_id] = style
+        elif style:
+            props.append(f" {self._format_prop(style_prop_name, self._inline_style(style))}")
 
         for key, value in (extra_props or {}).items():
             if value is None or value == "":
@@ -1260,6 +1273,14 @@ class PageBuilderMixin:
     # Style helpers for page rendering
     # ------------------------------------------------------------------ #
     @staticmethod
+    def _inline_style(style: Dict[str, Any]) -> Dict[str, Any]:
+        """``style`` for a ``style`` or ``styles`` prop, where React drops a value marked ``!important``."""
+        return {
+            key: re.sub(r"\s*!important", "", value) if isinstance(value, str) else value
+            for key, value in style.items()
+        }
+
+    @staticmethod
     def _nav_style(style: Dict[str, Any]) -> Dict[str, Any]:
         """A navigation bar's fixed height becomes its minimum height, so the bar
         grows when its items wrap on a narrow screen (``src/index.css``) instead
@@ -1281,7 +1302,6 @@ class PageBuilderMixin:
         component_id: str,
         class_list: List[str],
         selector_style_map: Dict[str, Dict[str, Any]],
-        has_children: bool,
     ) -> Dict[str, Any]:
         style: Dict[str, Any] = {}
         if component_id:
@@ -1293,24 +1313,6 @@ class PageBuilderMixin:
             selector = cls if cls.startswith((".", "#")) else f".{cls}"
             if selector in selector_style_map:
                 style.update(selector_style_map[selector])
-
-        if "gjs-cell" in (class_list or []) and has_children:
-            if "height" in style:
-                style["height"] = "auto"
-
-        if "gjs-row" in (class_list or []):
-            if style.get("display") == "table":
-                style["display"] = "flex"
-                style.setdefault("flexWrap", "wrap")
-
-        if "gjs-cell" in (class_list or []):
-            if style.get("display") in ("table-cell", "block"):
-                style.pop("display", None)
-            width = style.get("width")
-            if isinstance(width, str) and width.strip().endswith("%"):
-                style.pop("width", None)
-            style.setdefault("flex", "1 1 calc(33.333% - 20px)")
-            style.setdefault("minWidth", "250px")
 
         return style
 

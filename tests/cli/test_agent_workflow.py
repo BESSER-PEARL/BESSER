@@ -7,6 +7,7 @@ import re
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -16,8 +17,9 @@ needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
                                   reason='regenerate merges with pygit2: pip install "besser[regen]"')
 
 # What 'apply' runs: a test command that passes, or fails after printing a line, without a shell.
-PASSING_TEST = f'test = "{sys.executable} -c \\"print(\'3 passed\')\\""\n'
-FAILING_TEST = f'test = "{sys.executable} -c \\"print(\'1 failed\'); raise SystemExit(3)\\""\n'
+_PYTHON = Path(sys.executable).as_posix()  # a backslash is an escape in TOML
+PASSING_TEST = f'test = "{_PYTHON} -c \\"print(\'3 passed\')\\""\n'
+FAILING_TEST = f'test = "{_PYTHON} -c \\"print(\'1 failed\'); raise SystemExit(3)\\""\n'
 
 
 @pytest.fixture
@@ -664,12 +666,17 @@ HANGING_TEST = """
 
 
 def _running(pid: int) -> bool:
-    """Whether the process ``pid`` runs: it exists and is not a zombie waiting to be reaped."""
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
-            return stat.read().rpartition(")")[2].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
+    """Whether the process ``pid`` still runs after the moment a kill takes: it exists and is not a zombie."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
+                if stat.read().rpartition(")")[2].split()[0] == "Z":
+                    return False
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+        time.sleep(0.1)
+    return True
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc to see the processes left")
@@ -831,7 +838,7 @@ def test_apply_shows_the_cause_of_a_pytest_collection_error(besser, model, write
 
 @needs_pygit2
 def test_apply_runs_the_tests_without_besser_s_standard_input(besser, model, write):
-    _config(write, f'test = "python -c \\"import sys; print(repr(sys.stdin.read()) + \' passed\')\\""\n')
+    _config(write, 'test = "python -c \\"import sys; print(repr(sys.stdin.read()) + \' passed\')\\""\n')
     run = besser("apply", output=None, stdin="secret")
 
     assert run.returncode == 0 and run.stdout.rstrip("\n").endswith("; tests: '' passed")

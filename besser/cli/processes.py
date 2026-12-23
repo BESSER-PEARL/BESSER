@@ -31,7 +31,7 @@ OWN_GROUP: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GRO
 
 def stop_process_tree(process: subprocess.Popen) -> None:
     """Kill ``process`` and every process it started: its process group on POSIX (it leads a session of
-    its own), its tree with ``taskkill`` on Windows."""
+    its own), its tree with ``taskkill`` on Windows, which finds what it started only while it runs itself."""
     if os.name == "nt":
         # A taskkill that is missing or hangs must not keep the process itself alive (below).
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):

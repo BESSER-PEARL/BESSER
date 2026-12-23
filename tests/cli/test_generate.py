@@ -11,6 +11,7 @@ import pytest
 
 from besser.cli import commands
 from besser.cli.main import main
+from besser.cli.processes import shell_quoted
 from tests.cli.conftest import (
     CLASS_DIAGRAM,
     INVALID_MODEL,
@@ -430,7 +431,7 @@ def test_the_regenerate_command_quotes_an_option_value_for_the_shell(besser, mod
     run = besser("generate", "rest_api", model, "-o", "out", "--option", "http_methods=GET, POST", "--json")
 
     [note] = run.json["notes"]
-    assert "\"besser regenerate rest_api library.py -o out --option 'http_methods=GET, POST'\"" in note
+    assert f"besser regenerate rest_api library.py -o out --option {shell_quoted('http_methods=GET, POST')}" in note
     assert _named_command(note)[-2:] == ["--option", "http_methods=GET, POST"]
 
 

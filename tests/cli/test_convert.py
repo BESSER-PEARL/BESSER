@@ -107,7 +107,7 @@ def test_json_to_buml_to_json_gives_the_same_file(besser_process, kind, tmp_path
     besser_process("new", "model.py", "--kind", kind)
     assert besser_process("convert", "model.py", "-o", "model.json").returncode == 0
     assert besser_process("convert", "model.json", "-o", "back.py").returncode == 0
-    (tmp_path / "back.py").rename(tmp_path / "model.py")  # the file name is the project's name
+    (tmp_path / "back.py").replace(tmp_path / "model.py")  # the file name is the project's name
 
     assert besser_process("convert", "model.py", "-o", "again.json").returncode == 0
     assert (tmp_path / "again.json").read_bytes() == (tmp_path / "model.json").read_bytes()

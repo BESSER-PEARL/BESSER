@@ -7,6 +7,7 @@ This module is the console-script entry point registered in ``setup.cfg``;
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import json
 import logging
@@ -1147,7 +1148,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         print_result(result, as_json)
         sys.stdout.flush()
-    except BrokenPipeError:
+    except OSError as exc:
+        # Windows says EINVAL for a closed pipe.
+        if not isinstance(exc, BrokenPipeError) and not (os.name == "nt" and exc.errno == errno.EINVAL):
+            raise
         # The reader closed the pipe early ('besser schema domain | head -1'): what it read is the
         # output, and the status stays the command's. Standard output goes to devnull so that the
         # interpreter's flush at exit does not raise again.

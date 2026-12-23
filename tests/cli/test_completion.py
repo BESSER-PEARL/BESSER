@@ -39,7 +39,7 @@ def test_bash_lists_exactly_the_options_of_each_command(besser):
 
 def _zsh_blocks(script: str) -> dict[str, list[str]]:
     """The option names in each command's ``_arguments`` block of the zsh script."""
-    blocks = re.findall(r"^ {16}([a-z]+)\)\n(.*?);;$", script, flags=re.MULTILINE | re.DOTALL)
+    blocks = re.findall(r"^ {16}([a-z-]+)\)\n(.*?);;$", script, flags=re.MULTILINE | re.DOTALL)
     return {name: re.findall(r"^ +'\*?(?:\([^)]*\))?(-[\w-]+)\[", body, flags=re.MULTILINE) for name, body in blocks}
 
 

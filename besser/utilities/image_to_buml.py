@@ -1,11 +1,15 @@
 import base64
-import os
+import tempfile
+from pathlib import Path
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.llm import DEFAULT_OPENAI_MODEL, LLMUpstreamError, post_openai_chat
 from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
 
 UNLIMITED_MULTIPLICITY = 9999
+
+# File suffix -> the media type the picture is sent as; any other is sent as JPEG.
+_MEDIA_TYPES = {".png": "image/png", ".webp": "image/webp"}
 
 
 def _describe_domain_model(dm: DomainModel) -> str:
@@ -54,24 +58,25 @@ def _describe_domain_model(dm: DomainModel) -> str:
     return "\n".join(sections) if sections else "(empty model)"
 
 
-def image_to_plantuml(image_path: str, openai_token: str, existing_model: DomainModel = None,
-                      openai_model: str = DEFAULT_OPENAI_MODEL):
-    """Transforms an image into a PlantUML model.
+def request_plantuml(image_path: str, openai_token: str, existing_model: DomainModel = None,
+                     openai_model: str = DEFAULT_OPENAI_MODEL, max_tokens: int = 500) -> str:
+    """Asks an OpenAI model for the PlantUML class diagram drawn in an image.
 
     Args:
         image_path (str): the path of the image to transform.
         openai_token (str): the OpenAI token.
-        existing_model (DomainModel, optional): an existing B-UML model to extend.
-            When provided, the LLM is instructed to produce a single merged PlantUML
-            diagram that preserves the existing classes/associations and adds what
-            the image introduces. Classes matched by name are kept; only new
-            attributes/methods/relationships are appended.
+        existing_model (DomainModel, optional): a model to extend (see ``image_to_plantuml``).
         openai_model (str, optional): the OpenAI model. Defaults to "gpt-4o".
+        max_tokens (int, optional): the longest answer to accept.
 
     Returns:
-        plant_uml_chunk (str): the PlantUML code.
+        str: the answer's text from ``@startuml`` to ``@enduml``.
+
+    Raises:
+        LLMUpstreamError: the request failed; the message holds neither the token nor the response.
+        ValueError: the answer is empty or holds no complete PlantUML diagram.
     """
-    base64_image = ""
+    media_type = _MEDIA_TYPES.get(Path(image_path).suffix.lower(), "image/jpeg")
     with open(image_path, "rb") as image_file:
         base64_image = base64.b64encode(image_file.read()).decode('utf-8')
     if existing_model is not None and existing_model.get_classes():
@@ -113,36 +118,51 @@ def image_to_plantuml(image_path: str, openai_token: str, existing_model: Domain
             {
                 "type": "image_url",
                 "image_url": {
-                "url": f"data:image/jpeg;base64,{base64_image}"
+                "url": f"data:{media_type};base64,{base64_image}"
                 }
             }
             ]
         }
         ],
-        "max_tokens": 500
+        "max_tokens": max_tokens
     }
 
+    message = post_openai_chat(openai_token, payload)
+    if not message:
+        raise ValueError("OpenAI returned an empty completion.")
+    start = message.find("@startuml")
+    if start == -1:
+        raise ValueError("The model's answer holds no PlantUML diagram.")
+    end = message.find("@enduml", start)
+    if end == -1:
+        raise ValueError(f"The model's answer was cut off before the end of the diagram (at most {max_tokens} tokens).")
+    return message[start:end + len("@enduml")]
+
+
+def image_to_plantuml(image_path: str, openai_token: str, existing_model: DomainModel = None,
+                      openai_model: str = DEFAULT_OPENAI_MODEL):
+    """Transforms an image into a PlantUML model.
+
+    Args:
+        image_path (str): the path of the image to transform.
+        openai_token (str): the OpenAI token.
+        existing_model (DomainModel, optional): an existing B-UML model to extend.
+            When provided, the LLM is instructed to produce a single merged PlantUML
+            diagram that preserves the existing classes/associations and adds what
+            the image introduces. Classes matched by name are kept; only new
+            attributes/methods/relationships are appended.
+        openai_model (str, optional): the OpenAI model. Defaults to "gpt-4o".
+
+    Returns:
+        plant_uml_chunk (str): the PlantUML code, or None (the reason is printed) when there is none.
+    """
     try:
-        message = post_openai_chat(openai_token, payload)
-    except LLMUpstreamError as exc:
-        # Keeps this function's contract (report and return None) while the shared
-        # transport adds what the inline request lacked: a timeout, and no
-        # provider response body in the message (it goes to the log instead).
+        return request_plantuml(image_path, openai_token, existing_model, openai_model)
+    except (LLMUpstreamError, ValueError) as exc:
+        # Keeps this function's contract: report and return None.
         print("An error took place during the request to transform your given image:")
         print(exc)
-        return
-    if not message:
-        print("An error took place during the request to transform your given image:")
-        print("OpenAI returned an empty completion.")
-        return
-    # Find the start and end positions of the desired chunk
-    start_position = message.find("@startuml")
-    end_position = message.find("@enduml", start_position)
-
-    # Extract the chunk
-    plant_uml_chunk = message[start_position:end_position + len("@enduml")]
-    #
-    return plant_uml_chunk
+        return None
 
 
 def image_to_buml(image_path: str, openai_token: str, existing_model: DomainModel = None,
@@ -160,16 +180,14 @@ def image_to_buml(image_path: str, openai_token: str, existing_model: DomainMode
 
     Returns:
         domain (DomainModel): the B-UML model object.
+
+    Raises:
+        LLMUpstreamError: the request to OpenAI failed.
+        ValueError: the answer holds no complete PlantUML diagram.
     """
-    plant_uml_chunk = image_to_plantuml(
-        image_path=image_path,
-        openai_token=openai_token,
-        existing_model=existing_model,
-        openai_model=openai_model,
-    )
-    # Create and write to the file
-    with open("image.txt", "w") as file:
-        file.write(plant_uml_chunk)
-    domain = plantuml_to_buml(plantUML_model_path="image.txt", buml_file_path="buml_model_from_image")
-    os.remove("image.txt")
-    return domain
+    plant_uml_chunk = request_plantuml(image_path, openai_token, existing_model, openai_model)
+    # The PlantUML reader takes a file and writes the model's code to one: neither is the caller's.
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder, "image.txt")
+        source.write_text(plant_uml_chunk, encoding="utf-8")
+        return plantuml_to_buml(plantUML_model_path=str(source), buml_file_path=str(Path(folder, "model")))

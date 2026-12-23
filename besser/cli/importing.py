@@ -1,7 +1,8 @@
 """Read what ``besser convert`` imports: files that are not B-UML and that BESSER turns into a model.
 
 Each format is read as data by the importer BESSER already has for it: nothing here is
-executed, and no importer calls a language model or the network.
+executed, and no importer calls a language model or the network (a picture is read by one, so it is not
+among these formats: see ``besser.cli.image_import``).
 """
 
 from __future__ import annotations
@@ -178,6 +179,10 @@ IMPORT_FORMATS: tuple[ImportFormat, ...] = (
                  f"a directory of Python code: its {_CODE_CLASSES}", _read_code,
                  directory=True),
 )
+
+
+# What ``convert --from image`` reads. Never a format by its suffix: reading a picture asks a language model.
+PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
 
 def import_format(name: str) -> ImportFormat | None:

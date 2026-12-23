@@ -66,6 +66,16 @@ def set_verbosity(verbosity: int) -> None:
     _verbosity = verbosity
 
 
+def prints_start() -> bool:
+    """Whether a command that spends money says so before it starts: always, except with ``--quiet``."""
+    return _verbosity != QUIET
+
+
+def prints_progress() -> bool:
+    """Whether a long command says what it is doing: to a person, not in terse output or with ``--quiet``."""
+    return _verbosity >= NORMAL
+
+
 @dataclass
 class Result:
     """The outcome of one command."""

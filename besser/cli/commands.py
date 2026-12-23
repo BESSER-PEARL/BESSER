@@ -35,7 +35,14 @@ from besser.cli.config import (
     load_generators,
     load_test_config,
 )
-from besser.cli.importing import IMPORT_FORMATS, ImportFormat, format_of, import_format, import_models
+from besser.cli.importing import (
+    IMPORT_FORMATS,
+    PICTURE_SUFFIXES,
+    ImportFormat,
+    format_of,
+    import_format,
+    import_models,
+)
 from besser.cli.discovery import SKIP_NO_MODEL, SKIP_PY, ModelFiles, SkippedFile, find_model_files
 from besser.cli.loading import (
     STDIN,
@@ -1746,12 +1753,14 @@ def _import_formats_text() -> str:
     return ", ".join(fmt.name for fmt in IMPORT_FORMATS)
 
 
-def _source_format(inputs: Sequence[str], source_format: str | None) -> ImportFormat | None:
+def _source_format(inputs: Sequence[str], source_format: str | ImportFormat | None) -> ImportFormat | None:
     """The import format to read ``inputs`` as; ``None`` for a model file (``.py``, ``.json``, standard input).
 
     Raises:
         ModelLoadError: The inputs are of no format ``convert`` reads, or of several.
     """
+    if isinstance(source_format, ImportFormat):
+        return source_format
     if source_format is not None:
         return import_format(source_format)
     formats = []
@@ -1764,6 +1773,9 @@ def _source_format(inputs: Sequence[str], source_format: str | None) -> ImportFo
                                  f"({', '.join(fmt.name for fmt in IMPORT_FORMATS if fmt.directory)})")
         elif not path.exists():
             raise ModelLoadError(f"{value}: no such file")
+        elif path.suffix.lower() in PICTURE_SUFFIXES:
+            raise ModelLoadError(f"{value} is a picture: reading one asks a language model and costs money, so it is "
+                                 "done only on the command line, with --from image")
         else:
             fmt = format_of(path)
             if fmt is None:
@@ -1819,10 +1831,10 @@ def _derive_class_diagrams(loaded: LoadedModels) -> tuple[LoadedModels, list[str
 
 
 def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False,
-            source_format: str | None = None, class_diagram: bool = False) -> Result:
+            source_format: str | ImportFormat | None = None, class_diagram: bool = False) -> Result:
     """Convert a model file to another format, or import a file of another notation as a model.
 
-    ``source_format`` names the import format of ``inputs`` (see ``besser.cli.importing``) when
+    ``source_format`` is or names the import format of ``inputs`` (see ``besser.cli.importing``) when
     their suffix does not; ``class_diagram`` writes the class diagram derived from each
     knowledge graph instead of the graph.
     """

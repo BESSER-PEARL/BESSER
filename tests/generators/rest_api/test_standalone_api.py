@@ -8,8 +8,9 @@ import textwrap
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, Generalization,
-    IntegerType, Multiplicity, Property, StringType,
+    AnyType, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel, Enumeration,
+    EnumerationLiteral, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType, TimeDeltaType,
+    TimeType,
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.rest_api import RESTAPIGenerator
@@ -76,6 +77,21 @@ def test_a_record_is_read_changed_and_deleted_by_its_key(tmp_path, name, key, fi
     """)
     record = {field: second, "label": "c"}
     assert seen == [[200, 200, 400], 200, 200, record, 200, [record]]
+
+
+@pytest.mark.parametrize("type_, value, text", [
+    (StringType, "a", "b"), (IntegerType, 1, "2"), (FloatType, 1.5, "2.5"), (BooleanType, False, "true"),
+    (DateType, "2026-01-01", "2026-01-02"), (DateTimeType, "2026-01-01T10:00:00", "2026-01-02T10:00:00"),
+    (TimeType, "10:00:00", "11:00:00"), (TimeDeltaType, "PT1M", "PT2M"), (AnyType, {"a": 1}, "b"),
+], ids=lambda value: getattr(value, "name", ""))
+def test_an_attribute_of_each_primitive_type_is_served(tmp_path, type_, value, text):
+    """``pydantic_classes.py`` did not import ``timedelta``, so an API with a duration did not start."""
+    model = DomainModel("Shifts", types={Class("Shift", attributes={Property("v", type_)})})
+    RESTAPIGenerator(model, output_dir=str(tmp_path)).generate()
+    assert _run(tmp_path, f"""
+        print(json.dumps([client.post("/shift/", json={{"id": 1, "v": {value!r}}}).status_code,
+                          client.patch("/shift/1/v", params={{"updated_data": {text!r}}}).status_code]))
+    """) == [200, 200]
 
 
 def test_a_patch_is_validated_like_a_create(company):

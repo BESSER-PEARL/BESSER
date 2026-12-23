@@ -228,12 +228,12 @@ class GitHubSessionResponse(ResponseModel):
 
 @router.post("/auth/session")
 async def exchange_sign_in_code(
-    github_sessions: GitHubSessionsDep, body: SignInCodeRequest,
+    settings: SettingsDep, github_sessions: GitHubSessionsDep, body: SignInCodeRequest,
 ) -> GitHubSessionResponse:
     """Exchange the callback's one-time code for the session, in the browser that started the sign-in.
 
     ``verifier`` must hash to the ``challenge`` sent to ``/auth/login``. The first attempt uses the code up;
-    a wrong, used or expired one answers 400.
+    a wrong, used or expired one answers 400. A refused attempt ends the session as a logout does.
     """
     key = _code_key(body.code)
     pending = github_sessions.oauth_states.get(key)
@@ -249,6 +249,8 @@ async def exchange_sign_in_code(
     ):
         if pending:
             github_sessions.user_tokens.delete(pending["session_id"])
+        if session:
+            await _revoke_github_token(settings, session["access_token"])
         raise HTTPException(status_code=400, detail="This sign-in link is no longer valid. Please sign in again.")
 
     return GitHubSessionResponse(
@@ -324,7 +326,7 @@ async def _revoke_github_token(settings: BackendSettings, access_token: str) -> 
         if response.status_code not in (204, 404):
             logger.warning("GitHub token revocation returned HTTP %s", response.status_code)
     except httpx.HTTPError:
-        logger.warning("Could not revoke the GitHub token at logout", exc_info=True)
+        logger.warning("Could not revoke the GitHub token", exc_info=True)
 
 
 def get_user_token(github_sessions: GitHubSessions, session_id: str) -> Optional[str]:

@@ -131,6 +131,11 @@ def sign_in(monkeypatch, tmp_path, route_settings):
     def github(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/login/oauth/access_token":
             return httpx.Response(200, json={"access_token": "gho_new"})
+        if request.method == "DELETE":
+            run.revoked.append((request.url.path, json.loads(request.read())["access_token"]))
+            if run.github_is_down:
+                raise httpx.ConnectError("down")
+            return httpx.Response(204)
         return httpx.Response(200, json={"login": "octocat", "avatar_url": "https://avatars.test/1", "id": 7})
 
     real_client = httpx.AsyncClient
@@ -145,6 +150,7 @@ def sign_in(monkeypatch, tmp_path, route_settings):
         return client.get(f"/besser_api/github/auth/callback?code=c&state={state}",
                           follow_redirects=False).headers["location"]
 
+    run.revoked, run.github_is_down = [], False
     return run
 
 
@@ -167,6 +173,7 @@ def test_a_sign_in_with_a_challenge_returns_a_code_the_browser_exchanges(sign_in
     session_id = r.json()["session_id"]
     assert r.json() == {"session_id": session_id, "username": "octocat", "avatar_url": "https://avatars.test/1"}
     assert session_id not in landing_url and "octocat" not in landing_url
+    assert sign_in.revoked == []
     assert app.state.github_sessions.user_tokens.get(session_id)["access_token"] == "gho_new"
 
 
@@ -181,11 +188,22 @@ def test_a_code_opened_in_another_browser_gives_no_session(sign_in):
     assert app.state.github_sessions.user_tokens._load() == {}
 
 
+@pytest.mark.parametrize("github_is_down", [False, True])
+def test_a_refused_exchange_revokes_the_github_token(sign_in, github_is_down):
+    code = _code(sign_in(CHALLENGE))
+    sign_in.github_is_down = github_is_down
+
+    assert _exchange(code, verifier="w" * 43).status_code == 400
+    assert _exchange(code).status_code == 400
+    assert sign_in.revoked == [("/applications/client-id/token", "gho_new")]
+
+
 def test_a_code_works_once(sign_in):
     code = _code(sign_in(CHALLENGE))
 
     assert _exchange(code).status_code == 200
     assert _exchange(code).status_code == 400
+    assert sign_in.revoked == []
 
 
 def test_a_code_expires(sign_in, monkeypatch):

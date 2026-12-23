@@ -437,9 +437,9 @@ How the model shapes these endpoints:
   /{entity}/`` and no bulk create): records are created through the concrete
   subclasses. Its other endpoints read, change, link and delete the records of
   its subclasses. An abstract class without a parent or an association has no
-  table: each subclass numbers its own records, so one id can name several of
-  them. Unless the class declares an id attribute, it has only the endpoints
-  that list, count, page and search.
+  table: each subclass keeps its own records, so one id, also one the model
+  declares, can name several of them. With more than one subclass it has only
+  the endpoints that list, count, page and search.
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.

@@ -139,10 +139,10 @@ def ids_repeat_between_subclasses(cls: Class) -> bool:
     """Whether one id can belong to records of several subclasses of ``cls``.
 
     An abstract root without associations has no table: each direct subclass numbers its own records, so
-    ``/person/1/`` could be a student or a teacher. A key the model declares is not numbered by the server.
+    ``/person/1/`` could be a student or a teacher. Nothing keeps a key the model declares unique across
+    those tables either.
     """
-    return (is_tableless(cls) and len(cls.specializations()) > 1
-            and not any(attribute.is_id for attribute in cls.attributes))
+    return is_tableless(cls) and len(cls.specializations()) > 1
 
 
 def is_shadowed_by_association_end(attribute: Property) -> bool:

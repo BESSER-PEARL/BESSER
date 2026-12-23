@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BooleanType, Class, DomainModel, FloatType, IntegerType, Property, StringType,
+    BooleanType, Class, DomainModel, FloatType, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.action_language.PythonGenerator import bal_to_python
@@ -171,3 +171,15 @@ def test_a_loop_visits_its_sequences(body, value):
 def test_a_loop_over_a_number_is_refused():
     with pytest.raises(ValueError, match="Iterator over a non-sequence type"):
         run("for (x in this.n) { y = x; } return 0;")
+
+
+@pytest.mark.parametrize("body, reason", [
+    ("for (x in this.tags) { y = x; } return 0;", "Iterator over a non-sequence type"),
+    ("return this.tags.size();", "No method named size for instances of type str"),
+])
+def test_an_attribute_with_several_values_is_no_sequence(body, reason):
+    """The backend stores one value for it, so the loop visited the characters of that text."""
+    tagged = Class("Tagged", {Property("tags", StringType, multiplicity=Multiplicity(0, "*"))})
+    code = "def f() -> int { %s }" % body
+    with pytest.raises(ValueError, match=reason):
+        bal_to_rest(parse_bal(DomainModel("M", types={tagged}), tagged, code), "Tagged")

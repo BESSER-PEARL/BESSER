@@ -256,6 +256,9 @@ Model navigation, and more generally datastructures navigation, is done through 
     this.field      // Field access
     sequence[index] // Sequence access
 
+A field is a sequence when it is an association end that can hold several objects.
+An attribute is always a single value, also when its multiplicity is above 1, because the generated backend stores one value.
+
 Method execution can be done using a notation similar to field access with additional parentheses for argument passing.
 
 .. code-block::

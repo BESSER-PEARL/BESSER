@@ -11,7 +11,7 @@ import re
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property, StringType,
     UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.generators.supabase import SupabaseGenerator
@@ -124,3 +124,61 @@ def test_the_key_is_the_own_identifier_or_the_inherited_one(tmp_path):
     assert tables["machine"] == {"code": key}
     assert tables["vehicle"] == {"code": "UUID NOT NULL UNIQUE DEFAULT gen_random_uuid()", "plate": key}
     assert 'REFERENCES public."machine"("code")' in tables["trip"]["machine_id"]
+
+
+def test_an_association_class_below_a_class_gets_no_foreign_key(tmp_path):
+    """It has no table, so the ALTER TABLE for the foreign key it inherits stopped the file."""
+    record, city, student, course = (Class(name) for name in ("Record", "City", "Student", "Course"))
+    enrols = _association("enrols", ("students", student, MANY), ("courses", course, MANY))
+    enrolment = AssociationClass("Enrolment", attributes={_text("grade")}, association=enrols)
+    model = DomainModel("School", types={record, city, student, course, enrolment}, associations={
+        enrols, _association("where", ("city", city, ONE), ("records", record, MANY))},
+        generalizations={Generalization(record, enrolment)})
+
+    assert "city_id" in _tables(model, tmp_path)["record"]  # _tables fails on a table that is not created
+    assert "enrolment" not in next(tmp_path.glob("*.sql")).read_text(encoding="utf-8")
+
+
+def _noted(user_key, note_parent):
+    """User 1 -- * Note, and Note specializes ``note_parent``."""
+    user, note = Class("User", attributes={_text(user_key, is_id=True)}), Class("Note")
+    return DomainModel("Notes", types={user, note, note_parent}, associations={
+        _association("has", ("owner", user, ONE), ("notes", note, MANY))},
+        generalizations={Generalization(note_parent, note)})
+
+
+def test_an_attribute_named_user_id_is_the_owner(tmp_path):
+    """The file had the column twice, and PostgreSQL refused the table."""
+    user = Class("User", attributes={_text("user_id", is_id=True)})
+    admin = Class("Admin", attributes={_text("code", is_id=True)})
+    (tmp_path / "key").mkdir()
+    tables = _tables(DomainModel("Users", types={user, admin}, generalizations={Generalization(user, admin)}),
+                     tmp_path / "key")
+    owner = 'REFERENCES public."user"("user_id") ON DELETE CASCADE'
+    assert tables["admin"]["user_id"] == f"UUID NOT NULL UNIQUE {owner}"
+
+    audited = Class("Audited", is_abstract=True, attributes={_text("user_id")})
+    assert _tables(_noted("user_id", audited), tmp_path)["note"]["user_id"] == f"UUID NOT NULL {owner}"
+
+
+def test_an_attribute_named_user_id_that_is_no_owner_is_refused(tmp_path):
+    audited = Class("Audited", is_abstract=True, attributes={Property("user_id", IntegerType)})
+
+    with pytest.raises(ValueError, match="'user_id' of class 'Audited'.*table of 'Note'. Rename the attribute"):
+        SupabaseGenerator(_noted("id", audited), output_dir=str(tmp_path)).generate()
+
+
+def test_an_end_named_user_to_another_class_is_not_the_owner(tmp_path):
+    """``user_id`` referenced the admin and the policies compared it with the signed-in user."""
+    user = Class("User", attributes={_text("id", is_id=True)})
+    admin, group, event = Class("Admin"), Class("Group"), Class("Event")
+    model = DomainModel("Groups", types={user, admin, group, event}, associations={
+        _association("member", ("user", admin, MANY), ("groups", group, MANY)),
+        _association("hosts", ("user", admin, ONE), ("events", event, MANY))},
+        generalizations={Generalization(user, admin)})
+
+    tables = _tables(model, tmp_path)
+
+    for table in ("member", "event"):
+        assert 'REFERENCES public."admin"' in tables[table]["user_admin_id"]
+        assert 'REFERENCES public."user"' in tables[table]["user_id"]

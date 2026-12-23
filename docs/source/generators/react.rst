@@ -233,10 +233,22 @@ Visualization components including:
 - Data binding to backend entities
 - A series appears in the legend and tooltip under its ``label``; its ``name``
   is the key of its values in the chart data
-- Aggregation: a series with an ``aggregation`` groups the records by its
-  label field and shows one value per group (``count``, ``sum``, ``avg``,
-  ``min``, ``max``, ``median``, ``first``, ``last``); a bound series without a
-  value field counts the records per label
+- Aggregation: a series groups the records by its label field and shows one
+  value per group (``count``, ``sum``, ``avg``, ``min``, ``max``, ``median``,
+  ``first``, ``last``). Without an ``aggregation`` it sums its value field, or
+  counts the records when it has none. A path through a to-many relation
+  (``products.price``) reads every related record
+- Dates and numbers are drawn in order. ``group_by`` puts date labels together
+  per ``day``, ``week``, ``month`` or ``year``; dates whose records are counted
+  are grouped by day without it, and a line chart shows the periods in between
+- Labels are written as in a table: an enumeration literal ``in_progress`` as
+  "In progress", a date in the format of the browser
+- Pie and radial bar charts give each label its own colour, from the palette of
+  the first series (``Styling.color.color_palette``), else its colour followed by
+  the default ones
+- A chart without records shows "No data yet", one that could not load them
+  "Could not load data" with a *Retry* button, and one without a data source
+  "No data source connected"
 - Endpoint: a series (or the chart's own binding) whose binding has an
   ``endpoint`` fetches it instead of the class's CRUD list (``/<class>/``), as
   written: a relative path is resolved against ``VITE_API_URL``, and a filter
@@ -244,7 +256,9 @@ Visualization components including:
 
 Metric cards (``MetricCardBlock``) show their binding's ``aggregation`` over all
 records; without one, the sum of the bound field, or the number of records when
-no field is bound. No trend is computed: ``show_trend``, ``positive_color`` and
+no field is bound. A card without a value, such as the average of no records or
+one whose data could not be loaded, shows a dash. Numbers keep up to two decimals,
+and amounts are written in ``GUIModel.currency``. No trend is computed: ``show_trend``, ``positive_color`` and
 ``negative_color`` are carried in the page's metric data but draw nothing, and
 ``MetricCardComponent`` takes no trend properties. A card whose binding has an ``endpoint`` fetches it instead
 of the CRUD list, and applies the binding's filter to the rows it returns. The response contract (an array of rows, or an object holding

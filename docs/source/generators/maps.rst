@@ -157,6 +157,10 @@ All field setters validate that the assigned value is a ``Property`` instance (o
    * - ``zoom``
      - ``10``
      - Initial zoom level (1 = world, 18 = street).
+   * - ``fit_to_data``
+     - ``None``
+     - Open the map on the data of its layers instead of the centre and zoom.
+       ``None`` does so while centre and zoom have their default values.
    * - ``layers``
      - ``[]``
      - List of ``MapLayer`` instances rendered on this map.
@@ -302,6 +306,8 @@ In the BESSER Web Modeling Editor the Map block lives in the **Charts** palette.
 After dropping a ``Map`` onto a screen, the right-hand sidebar shows:
 
 - **Title**, **Latitude**, **Longitude**, **Zoom** — static display settings.
+- **Zoom to the data** — open the map on its layers' data; on until a centre or zoom
+  is chosen.
 - **Layers** — a repeatable panel (one row per layer) with:
 
   - A name field.

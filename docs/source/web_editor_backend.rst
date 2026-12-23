@@ -801,6 +801,12 @@ and return a structured agent configuration.
   ``Cache-Control: no-store`` and nothing is stored on the server. A provider
   failure is a 500.
 
+**API tests with the generated app.** The ``config`` of a ``backend`` or ``web_app``
+generation (the project's ``settings.config`` in ``/generate-output-from-project``) accepts
+``tests``: ``true`` also generates the backend's API tests (``tests/`` next to the backend, see
+:doc:`generators/backend`), in every personalization version of a web app. Off by default; a value
+that is not a boolean is a 400.
+
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked
 ``data-besser-read-aloud`` while it generates, into the app's ``public/audio``

@@ -93,7 +93,8 @@ Options
 ``--say MESSAGE``
    With ``--check``, to an agent: once it has started, say this message and print the replies. Repeat the option
    for the next messages of the same conversation. A message that gets no reply within 20 seconds is marked
-   ``(no reply)``; whether the replies are the right ones is for you to judge.
+   ``(no reply)``, and what the agent logs as an error meanwhile is a warning; whether the replies are the right
+   ones is for you to judge.
 
    .. code-block:: console
 

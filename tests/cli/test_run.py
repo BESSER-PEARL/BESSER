@@ -484,6 +484,13 @@ def talk(chat):
                 reply("again")
         if said == "hang up":
             return
+        if said == "break":
+            print("2026 - BESSER Agentic Framework - ERROR - Could not connect to database 'db1': no such host", flush=True)
+            print("2026 - BESSER Agentic Framework - ERROR - An error occurred. See the attached exception:", flush=True)
+            print("Traceback (most recent call last):\\n  File 'x', line 1, in y\\nKeyError: 'en'", flush=True)
+            reply({"answer": "Ten cents", "docs": []}, "rag")
+            reply({"audio_data_base64": "AAAA"}, "audio")
+            continue
         reply({"step": 1}, "reasoning_step")
         reply(f"You said: {said}")
         reply(["Yes", "No"], "options")
@@ -521,6 +528,15 @@ def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, proje
     talk = run_json(capsys, "bot", "--check", "--say", "Hello")["conversation"]
     assert talk == [{"say": None, "replies": ["Welcome!"]},
                     {"say": "Hello", "replies": ["You said: Hello", '["Yes", "No"]']}]
+
+
+def test_errors_an_agent_logs_as_it_answers_are_warnings(chatbot, capsys):
+    """BAF logs them and goes on: "(no reply)" was all there was to see."""
+    result = run_json(capsys, "bot", "--check", "--say", "break")
+    assert result["exit_code"] == 0 and result["warnings"] == [
+        "the agent logged, as it answered: Could not connect to database 'db1': no such host",
+        "the agent logged, as it answered: KeyError: 'en'"]
+    assert result["conversation"][1]["replies"] == ["Ten cents", "(speech)"]
 
 
 def test_an_agent_that_never_stops_replying_does_not_hold_the_check(chatbot, capsys):

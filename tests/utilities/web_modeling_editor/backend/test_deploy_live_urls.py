@@ -124,6 +124,8 @@ def test_a_web_app_deploy_fixes_no_localhost_address(github, monkeypatch):  # no
 
 def test_the_local_settings_of_a_deployed_web_app_hold_no_address():
     assert [line for line in github_deploy_api._LOCAL_ENV.splitlines() if not line.startswith("#")] == []
+    # Docker Compose does not use an address set in this file.
+    assert "To use another backend with `npm run dev`:\n" in github_deploy_api._LOCAL_ENV
 
 
 def test_a_web_app_deploy_keeps_the_ignore_files_of_the_repo(github, monkeypatch):  # noqa: F811

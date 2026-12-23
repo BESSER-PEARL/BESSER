@@ -1068,7 +1068,7 @@ async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: s
 # it was opened on, and a ``localhost`` here would send a phone to itself. Still written, because a push to a repo
 # keeps the files it does not replace, and an earlier deploy put localhost addresses in this one.
 _LOCAL_ENV = """# Local development needs no address here. The app calls port 8000 of the host it was opened on, and each
-# chat its agent's port there, from docker-compose.yml. To use another backend:
+# chat its agent's port there, from docker-compose.yml. To use another backend with `npm run dev`:
 # VITE_API_URL=https://api.example.com
 """
 

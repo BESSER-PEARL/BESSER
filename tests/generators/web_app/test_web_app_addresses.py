@@ -193,6 +193,28 @@ def test_the_frontend_readme_says_where_each_chat_connects(app):
     assert "port 8765 for its agent" not in readme
 
 
+def test_the_frontend_readme_gives_docker_its_addresses_where_docker_reads_them(app, tmp_path):
+    """It named frontend/.env only, and the image hides an address set there: its Dockerfile sets each of these
+    variables, empty when Docker Compose passes none, and Vite takes a variable that is set over the file's."""
+    file_part, _, docker_part = _read(app, "frontend", "README.md").partition("Docker Compose does not use")
+    in_the_file = set(re.findall(r"\bVITE_\w+(?==)", file_part))
+    set_by_the_image = set(re.findall(r"^ENV (VITE_\w+)=", _read(app, "frontend", "Dockerfile"), re.MULTILINE))
+
+    assert "`npm run dev` and `npm run build`" in file_part
+    assert in_the_file == set_by_the_image == {"VITE_API_URL", "VITE_AGENT_URL", "VITE_AGENT_URLS"}
+
+    # The API's address: in the shell, which Compose passes on for an argument without a value.
+    assert "```bash\nVITE_API_URL=https://api.example.com docker compose up --build\n```" in docker_part
+    assert _compose_arguments(app)["VITE_API_URL"] == ""
+
+    # An agent's: in docker-compose.yml, in place of its port.
+    address = re.search(r'`("wss://[^`]+")` in place of its port', " ".join(docker_part.split())).group(1)
+    agent_urls = _compose_arguments(app)["VITE_AGENT_URLS"].replace("8766", address)
+    env = {"VITE_AGENT_URLS": agent_urls, "VITE_AGENT_URL": ""}
+    assert _chat_address(app, tmp_path, "Beta", env) == json.loads(address)
+    assert _chat_address(app, tmp_path, "Alpha", env) == f"ws://{PHONE}:8765"
+
+
 def test_a_chat_uses_a_full_address_as_it_is(app, tmp_path):
     """What the Render deployment writes."""
     env = {"VITE_AGENT_URLS": '{"Beta": "wss://beta.example.com"}', "VITE_AGENT_URL": "wss://alpha.example.com"}

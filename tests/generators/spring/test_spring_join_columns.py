@@ -104,3 +104,17 @@ def test_the_columns_of_an_abstract_class_are_in_every_subclass_table(tmp_path):
         _association("Any", ("source", account, 1, True), ("payments", payment, "*", False))],
         [Generalization(general=payment, specific=cls) for cls in (by_bank, by_card)])
     assert columns["Payment"] == ["source_id_fk"]
+
+
+def test_only_the_root_entity_names_the_table(tmp_path):
+    """Hibernate 6.6, which Spring Boot 3.4 uses, stops at start-up on ``@Table`` on the subclass of an entity."""
+    named, payment = Class("Named", is_abstract=True), _class("Payment")
+    middle, by_card = Class("Middle", is_abstract=True), Class("CardPayment")
+    line = [named, payment, middle, by_card]
+    SpringBackendGenerator(DomainModel("Shop", types=set(line), generalizations={
+        Generalization(general=general, specific=specific) for general, specific in zip(line, line[1:])}),
+        output_dir=str(tmp_path)).generate()
+    tables = {cls.name: re.findall(r"persistence\.Table;|@Table.*", next(
+        tmp_path.rglob(f"{cls.name}.java")).read_text(encoding="utf-8")) for cls in line}
+    assert tables == {"Named": [], "Payment": ["persistence.Table;", '@Table(name = "payments")'], "Middle": [],
+                      "CardPayment": []}

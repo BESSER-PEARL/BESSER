@@ -136,6 +136,10 @@ class SpringEntityGenerator(SpringSubGenerator):
                 self._tables[member.name].add(table)
                 self._columns[table].update(to_snake_case(attr.name) for attr in member.attributes)
 
+    def _has_table(self, cls: Class) -> bool:
+        """Whether the entity ``cls`` names its table: Hibernate 6.6 refuses ``@Table`` on the subclass of an entity."""
+        return cls.name in self._tables[cls.name]
+
     def _foreign_key_column(self, holder: Class, role: Property) -> str:
         """The column of the table of ``holder`` that stores the end ``role``.
 
@@ -247,7 +251,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             "package_name": self.package_name,
             "imports": sorted(imports),
             "is_abstract": cls.is_abstract,
-            "table_name": pluralize(to_snake_case(cls.name)),
+            "table_name": pluralize(to_snake_case(cls.name)) if self._has_table(cls) else None,
             "parent": to_java_class_name(parents[0].name) if parents else None,
             "attributes": attributes,
             "methods": methods,
@@ -368,13 +372,14 @@ class SpringEntityGenerator(SpringSubGenerator):
     # Imports
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _get_mapping_imports(cls: Class, attributes: List[dict]) -> set[str]:
+    def _get_mapping_imports(self, cls: Class, attributes: List[dict]) -> set[str]:
         """The ``jakarta.persistence`` imports the class mapping actually uses."""
         if cls.is_abstract:
             imports = {"jakarta.persistence.MappedSuperclass"}
         else:
-            imports = {"jakarta.persistence.Entity", "jakarta.persistence.Table"}
+            imports = {"jakarta.persistence.Entity"}
+            if self._has_table(cls):
+                imports.add("jakarta.persistence.Table")
 
         if any(attr["is_id"] for attr in attributes):
             imports.add("jakarta.persistence.Id")

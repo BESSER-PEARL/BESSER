@@ -9,7 +9,7 @@ from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
 from besser.generators.python_names import (
-    discriminator_name, free_name, python_safe_model, register_table_names,
+    discriminator_name, free_name, python_safe_model, register_table_names, require_mappable_inheritance,
 )
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
@@ -375,6 +375,10 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         Returns:
             None, but stores the generated code as a file named sql_alchemy.py
+
+        Raises:
+            UnusableModelError: If the table of a class cannot extend that of its parents, as with two parents
+                that both have a table.
         """
         require_valid_identifiers(self.model)
         dbms = self.dbms if dbms is None else dbms
@@ -388,6 +392,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         # Validate that every attribute type can be mapped to a SQLAlchemy type
         self.validate_attribute_types()
+        require_mappable_inheritance(self.model)
 
         # Read from the model itself: a constraint names columns, which keep the model's names.
         check_constraints = {}

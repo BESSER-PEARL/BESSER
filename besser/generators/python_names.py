@@ -407,6 +407,17 @@ def require_usable_model(model: DomainModel) -> None:
         raise UnusableModelError("Cannot generate a backend that starts from this model:\n" + "\n".join(problems))
 
 
+def require_mappable_inheritance(model: DomainModel) -> None:
+    """Refuse to generate tables for a class whose table cannot extend that of its parents.
+
+    Raises:
+        UnusableModelError: With every such class and what to change, one per line.
+    """
+    problems = _unusable_inheritance(model)
+    if problems:
+        raise UnusableModelError("Cannot generate tables for this model:\n" + "\n".join(problems))
+
+
 def _unusable_type_names(model: DomainModel) -> list[str]:
     problems = []
     types = {type_.name for type_ in model.types}

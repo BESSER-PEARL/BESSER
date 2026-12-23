@@ -682,6 +682,15 @@ def test_render_does_not_replace_a_blueprint_of_the_repository(github, backend, 
     assert texts(github, repo) == {"render.yaml": "services: []\n"}
 
 
+def test_render_does_not_take_a_service_called_chatbot_for_its_own(github, backend, push):
+    """The year of the name read as the suffix BESSER gives a chatbot's service, and the file was replaced."""
+    mine = "services:\n  - type: web\n    name: acme-chatbot-2024\n    startCommand: ./mine.sh\n"
+    (backend / "render.yaml").write_text(mine, encoding="utf-8")
+    result = push("ana/shop", "--create", "--render")
+    assert result.status == 2 and "a render.yaml that BESSER did not write" in result.error
+    assert not github.repos
+
+
 def test_render_names_what_it_supports(github, project, push):
     result = push("ana/shop", "--create", "--render")
     assert result.status == 2 and not github.repos
@@ -694,14 +703,16 @@ def test_render_refuses_a_folder_name_a_shell_would_read(github, backend, push):
     assert result.status == 2 and "rename the folder" in result.error
 
 
-def test_render_deploys_an_agent_pushed_as_its_own_repository(github, project, push):
+@pytest.mark.parametrize("repo, service", [("bot", "-chatbot-"), ("library-opening-hours-assistant", "name: besser-")])
+def test_render_deploys_an_agent_pushed_as_its_own_repository(github, project, push, repo, service):
     assert push("bot.py", "--kind", "agent", command="new").status == 0
     assert push("agent", "bot.py", "-o", "bot", command="generate").status == 0
-    result = push("ana/bot", "bot", "--model", "bot.py", "--create", "--render")
+    result = push(f"ana/{repo}", "bot", "--model", "bot.py", "--create", "--render")
     assert result.status == 0, result.error
-    blueprint = texts(github, github.repos["ana/bot"])["render.yaml"]
-    assert push("ana/bot", "bot", "--model", "bot.py", "--render").json["status"] == "unchanged"
-    assert "-chatbot-" in blueprint and 'python -u "LibraryAgent.py"' in blueprint
+    blueprint = texts(github, github.repos[f"ana/{repo}"])["render.yaml"]
+    again = push(f"ana/{repo}", "bot", "--model", "bot.py", "--render")
+    assert again.json.get("status") == "unchanged", again.error
+    assert service in blueprint and 'python -u "LibraryAgent.py"' in blueprint
 
 
 # ── the command among the others ────────────────────────────────────────────

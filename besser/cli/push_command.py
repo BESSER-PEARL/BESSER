@@ -485,15 +485,14 @@ def _add_render(package: _Package, repo: str, in_repository: str | None) -> list
     from besser.utilities.web_modeling_editor.backend.services.deployment import chatbot_blueprint, render_blueprint
 
     present = [text for text in (in_repository, package.text("render.yaml")) if text]
-    chatbots = [chatbot_blueprint.CHATBOT_NAME_RE.search(text) for text in present]
-    if not all(render_blueprint.is_managed(text) or chatbot for text, chatbot in zip(present, chatbots)):
+    if not all(render_blueprint.is_managed(text) or chatbot_blueprint.is_chatbot_blueprint(text) for text in present):
         raise _Refused("--render: there is already a render.yaml that BESSER did not write, and it is not replaced: "
                        "push without --render, or remove that file first")
 
     agents = package.models.of_kind("agent") if package.models else []
     if len(agents) == 1 and os.path.isfile(package.path(f"{safe_var_name(agents[0].model.name, lowercase=False)}.py")) \
             and os.path.isfile(package.path("config.yaml")):
-        suffix = next((match[1] for match in chatbots if match), None)
+        suffix = next((match[1] for match in map(chatbot_blueprint.CHATBOT_NAME_RE.search, present) if match), None)
         chatbot_blueprint.add_chatbot_deployment_configs(package.staged, repo, agents[0].model, service_suffix=suffix)
         return ["render.yaml"]
     try:

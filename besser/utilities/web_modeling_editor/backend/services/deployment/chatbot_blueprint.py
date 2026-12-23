@@ -27,6 +27,13 @@ CHATBOT_NAME_RE = re.compile(
     r"^\s*name:\s*\S+-chatbot-([a-f0-9]{4,16})\s*$",
     re.MULTILINE,
 )
+# In every render.yaml this module writes, and in nobody else's.
+_CHATBOT_COMMENT = "# Standalone chatbot service (WebSocket + Streamlit UI)"
+
+
+def is_chatbot_blueprint(render_yaml: str) -> bool:
+    """Whether BESSER wrote this render.yaml for a standalone chatbot."""
+    return _CHATBOT_COMMENT in render_yaml
 
 
 def agent_needs_torch(base_dir: str, agent_file: str, ic_tech: str) -> bool:
@@ -198,7 +205,7 @@ def add_chatbot_deployment_configs(
     render_config = (
         f"{databases_block}"
         "services:\n"
-        "  # Standalone chatbot service (WebSocket + Streamlit UI)\n"
+        f"  {_CHATBOT_COMMENT}\n"
         "  - type: web\n"
         f"    name: {chatbot_service_name}\n"
         "    runtime: python\n"

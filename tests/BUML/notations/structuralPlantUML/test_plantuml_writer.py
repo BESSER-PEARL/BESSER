@@ -129,6 +129,13 @@ def test_a_name_that_is_not_an_identifier_is_refused(name):
         domain_model_to_plantuml(DomainModel("M", types={Class(name)}))
 
 
+def test_a_type_that_is_not_in_the_model_is_refused():
+    broken = Class("A", attributes={Property("x", "int\n}\nclass Evil")})
+
+    with pytest.raises(ValueError, match="'x' cannot be written to PlantUML: its type .* is not in the model"):
+        domain_model_to_plantuml(DomainModel("M", types={broken}))
+
+
 def test_the_text_depends_on_the_model_alone(tmp_path):
     model_file = tmp_path / "shop.py"
     domain_model_to_code(_shop(), str(model_file))

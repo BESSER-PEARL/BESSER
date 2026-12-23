@@ -298,6 +298,7 @@ def test_what_is_not_read_is_an_error_with_its_line(read, body, message):
 
 @pytest.mark.parametrize("text, message", [
     ("class A\n", "line 1: no diagram found"), ("@startuml\nclass A\n", "line 3: the diagram is not closed"),
+    ("@startuml\nclass A {\n  a b c\n", r"^line 3, column 5: 'a b c' is not read \([^;]*\)$"),
 ])
 def test_a_file_without_a_whole_diagram(tmp_path, text, message):
     path = tmp_path / "model.puml"

@@ -119,8 +119,10 @@ def _method_line(method: Method) -> str:
 
 
 def _type_name(element: Property | Method | Parameter) -> str:
-    # ``TypedElement`` keeps the name of a type it cannot resolve as a string.
-    return _name(element.type) if isinstance(element.type, NamedElement) else str(element.type)
+    if not isinstance(element.type, NamedElement):  # TypedElement keeps the name of a type it cannot resolve
+        raise ValueError(f"{type(element).__name__} {element.name!r} cannot be written to PlantUML: its type "
+                         f"{element.type!r} is not in the model")
+    return _name(element.type)
 
 
 def _default(element: Property | Parameter) -> str:

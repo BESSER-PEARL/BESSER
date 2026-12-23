@@ -21,11 +21,14 @@ class _SyntaxErrors(ErrorListener):
         super().__init__()
         self.__lines = source.lines
         self.__text = source.text.split("\n")
+        self.__unknown = source.unknown
         self.__found: dict[int, str] = {}
 
     @property
     def messages(self) -> list[str]:
-        return list(self.__found.values())
+        """The errors of the lines the reader does not know; the others follow from those."""
+        causes = [line for line in self.__found if line in self.__unknown]
+        return [self.__found[line] for line in causes or self.__found]
 
     def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):  # noqa: N802 (ANTLR's name)
         self.__found.setdefault(line, f"line {self.__lines[line - 1]}, column {column + 1}: "
@@ -58,6 +61,8 @@ def read_plantuml(plantUML_model_path: str) -> tuple[DomainModel, list[str]]:
         more = len(errors.messages) - _MAX_SYNTAX_ERRORS_SHOWN
         raise PlantUMLError("; ".join(errors.messages[:_MAX_SYNTAX_ERRORS_SHOWN])
                             + (f" (and {more} more)" if more > 0 else ""))
+    if source.unclosed:
+        raise source.unclosed
     listener = BUMLGenerationListener(source)
     try:
         ParseTreeWalker().walk(listener, parse_tree)

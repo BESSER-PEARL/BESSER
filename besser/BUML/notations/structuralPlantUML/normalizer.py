@@ -142,6 +142,8 @@ class Normalized:
     text: str = ""
     # The line of the diagram each line of ``text`` comes from.
     lines: list[int] = field(default_factory=list)
+    # The lines of ``text`` that went through as they were, for the parser to report.
+    unknown: set[int] = field(default_factory=set)
     names: dict[str, str] = field(default_factory=dict)
     # Line of ``text`` -> what is beside it: attribute, parameters of a method, (left, right) ends.
     attributes: dict[int, AttributeDetails] = field(default_factory=dict)
@@ -149,6 +151,8 @@ class Normalized:
     ends: dict[int, tuple[EndDetails, EndDetails]] = field(default_factory=dict)
     association_classes: list[AssociationClassLink] = field(default_factory=list)
     model_name: str | None = None
+    # What is still open where the diagram ends. A line the parser stops at comes first: it may be the cause.
+    unclosed: PlantUMLError | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -216,9 +220,10 @@ class _Normalizer:
             else:
                 self._read_statement(line, numbered)
         if self._body:
-            raise self._error(f"'{self._body_name}' is not closed: '}}' is missing", self._body_line)
-        if self._containers:
-            raise self._error("this '{' is not closed: '}' is missing", self._containers[-1])
+            self._set_unclosed(f"'{self._body_name}' is not closed: '}}' is missing", self._body_line)
+            self._write("}")
+        elif self._containers:
+            self._set_unclosed("this '{' is not closed: '}' is missing", self._containers[-1])
         self._write_held()
         self._write("@enduml")
         self._out.text = "\n".join(self._output)
@@ -258,7 +263,7 @@ class _Normalizer:
         if comment:
             raise self._error("this comment is not closed: '/ is missing", comment)
         if not ended:
-            raise self._error("the diagram is not closed: @enduml is missing", len(self._source))
+            self._set_unclosed("the diagram is not closed: @enduml is missing", len(self._source))
 
     def _read_start(self, name: str) -> None:
         self._write("@startuml")
@@ -610,11 +615,15 @@ class _Normalizer:
         """Pass a line on as it is, indentation included, for the parser to say what it stops at."""
         original = self._source[self._line - 1]
         self._write(original if line in original else line)
+        self._out.unknown.add(len(self._output))
 
     def _report(self, what: str, where: str, line: int | None = None) -> None:
         entry = f"{where} (line {line or self._line})"
         if entry not in self._reports.setdefault(what, []):
             self._reports[what].append(entry)
+
+    def _set_unclosed(self, message: str, line: int) -> None:
+        self._out.unclosed = self._out.unclosed or self._error(message, line)
 
     def _error(self, message: str, line: int | None = None) -> PlantUMLError:
         return PlantUMLError(f"line {line or self._line}: {message}")

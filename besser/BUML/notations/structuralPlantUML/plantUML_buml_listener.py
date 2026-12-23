@@ -1,3 +1,4 @@
+import re
 import warnings
 from besser.BUML.metamodel.structural import DomainModel, Class, Multiplicity, Property, \
     BinaryAssociation, Generalization, Enumeration, EnumerationLiteral, Method, Parameter
@@ -12,9 +13,13 @@ class BUMLGenerationListener(PlantUMLListener):
 
     VISIBILITY = {"+": "public", "-": "private", "#": "protected", "~": "package"}
     TYPE_ALIASES = {"string": "str", "integer": "int", "boolean": "bool"}
+    #: ``1``, ``*``, ``n``, ``0..1`` or ``1..*``, standing apart from the words of an end label.
+    MULTIPLICITY = re.compile(r"(?<![\w.])(\d+|[*nNmM])(?:\s*\.{2,}\s*(\d+|[*nNmM]))?(?![\w.])")
 
     def __init__(self):
         self.__buml_model = None
+        #: The class or enumeration whose body is being walked.
+        self.__owner = None
         #: What was not imported, as ``(line, text)``.
         self.unread: list[tuple[int, str]] = []
 
@@ -24,26 +29,29 @@ class BUMLGenerationListener(PlantUMLListener):
 
     def enterDomainModel(self, ctx: PlantUMLParser.DomainModelContext):
         self.__buml_model = DomainModel(name="DomainModel")
+        if ctx.stop.type != PlantUMLParser.End:
+            self.unread.append((ctx.stop.line, "the closing @enduml is missing"))
         classes = self.find_descendant_nodes_by_type(node=ctx,
-                                                target_type=PlantUMLParser.ClassContext)
+                                                target_type=PlantUMLParser.ClassHeaderContext)
         for cl in classes:
             abstract = True if cl.abstract() else False
-            new_class: Class = Class(name=cl.ID().getText(), is_abstract=abstract)
+            new_class: Class = Class(name=cl.typeName().ID().getText(), is_abstract=abstract)
             self.__buml_model.add_type(new_class)
 
         enums = self.find_descendant_nodes_by_type(node=ctx,
-                                                target_type=PlantUMLParser.EnumerationContext)
+                                                target_type=PlantUMLParser.EnumHeaderContext)
         for enum in enums:
-            new_enum: Enumeration = Enumeration(name=enum.ID().getText())
+            new_enum: Enumeration = Enumeration(name=enum.typeName().ID().getText())
             self.__buml_model.add_type(new_enum)
 
         # Generalizations need every class, and the names of association ends need every generalization.
         for cl in classes:
             if cl.extends():
-                self.__add_generalization(general=cl.extends().ID().getText(), specific=cl.ID().getText())
+                self.__add_generalization(general=cl.extends().typeName().ID().getText(),
+                                          specific=cl.typeName().ID().getText())
         for inheritance in self.find_descendant_nodes_by_type(node=ctx,
                                                 target_type=PlantUMLParser.InheritanceContext):
-            left, right = (class_id.getText() for class_id in inheritance.ID())
+            left, right = (name.ID().getText() for name in inheritance.typeName())
             general, specific = (left, right) if inheritance.inh_left else (right, left)
             if self.__joins_an_enumeration(inheritance):
                 continue
@@ -52,7 +60,7 @@ class BUMLGenerationListener(PlantUMLListener):
     def __joins_an_enumeration(self, ctx) -> bool:
         """Whether an end of the relationship is an enumeration, which B-UML cannot relate; reports it if so."""
         enumerations = {enum.name for enum in self.__buml_model.get_enumerations()}
-        if enumerations.isdisjoint(class_id.getText() for class_id in ctx.ID()):
+        if enumerations.isdisjoint(name.ID().getText() for name in ctx.typeName()):
             return False
         self.__report_unread(ctx)
         return True
@@ -88,13 +96,31 @@ class BUMLGenerationListener(PlantUMLListener):
 
     def __report_unread(self, ctx):
         text = ctx.start.getInputStream().getText(ctx.start.start, ctx.stop.stop)
-        self.unread.append((ctx.start.line, text.strip()))
+        self.unread.append((ctx.start.line, re.sub(r"\s*\n\s*", " ", text.strip())))
 
     def enterUnreadText(self, ctx: PlantUMLParser.UnreadTextContext):
         self.__report_unread(ctx)
 
+    def enterUnclosed(self, ctx: PlantUMLParser.UnclosedContext):
+        header = ctx.classHeader() or ctx.enumHeader()
+        self.unread.append((ctx.start.line, f"{header.typeName().getText()} has no closing brace"))
+
+    def enterCodeBlock(self, ctx: PlantUMLParser.CodeBlockContext):
+        if isinstance(ctx.parentCtx, PlantUMLParser.MethodContext):
+            self.__report_unread(ctx)
+
     def enterUnreadHeader(self, ctx: PlantUMLParser.UnreadHeaderContext):
         self.__report_unread(ctx)
+
+    def enterUnreadTail(self, ctx: PlantUMLParser.UnreadTailContext):
+        self.__report_unread(ctx)
+
+    def enterUnreadWord(self, ctx: PlantUMLParser.UnreadWordContext):
+        self.__report_unread(ctx)
+
+    def enterBraceLine(self, ctx: PlantUMLParser.BraceLineContext):
+        if isinstance(ctx.parentCtx, PlantUMLParser.DomainModelContext):
+            self.__report_unread(ctx)
 
     def enterUnreadLine(self, ctx: PlantUMLParser.UnreadLineContext):
         self.__report_unread(ctx)
@@ -123,8 +149,13 @@ class BUMLGenerationListener(PlantUMLListener):
 
         return matching_nodes
 
+    def enterClassHeader(self, ctx: PlantUMLParser.ClassHeaderContext):
+        self.__owner = self.__buml_model.get_class_by_name(class_name=ctx.typeName().ID().getText())
+
+    def enterEnumHeader(self, ctx: PlantUMLParser.EnumHeaderContext):
+        self.__owner = self.__buml_model.get_type_by_name(ctx.typeName().ID().getText())
+
     def enterAttribute(self, ctx: PlantUMLParser.AttributeContext):
-        cl_name = ctx.parentCtx.parentCtx.ID().getText()
         attr_name = ctx.memberName().getText()
 
         visibility = self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() \
@@ -136,12 +167,10 @@ class BUMLGenerationListener(PlantUMLListener):
 
         new_attr: Property = Property(name=attr_name, type=attr_type, visibility=visibility,
                                       default_value=self.__get_value(ctx.value()) if ctx.value() else None)
-        cl = self.__buml_model.get_class_by_name(class_name=cl_name)
-        cl.add_attribute(attribute=new_attr)
+        self.__owner.add_attribute(attribute=new_attr)
 
 
     def enterMethod(self, ctx: PlantUMLParser.MethodContext):
-        cl_name = ctx.parentCtx.parentCtx.ID().getText()
         method_name = ctx.memberName().getText()
 
         visibility = self.VISIBILITY[ctx.visibility().getText()] if ctx.visibility() \
@@ -161,11 +190,9 @@ class BUMLGenerationListener(PlantUMLListener):
                                     is_abstract=abstract,
                                     type=method_type)
 
-        cl = self.__buml_model.get_class_by_name(class_name=cl_name)
-        cl.add_method(method=new_method)
+        self.__owner.add_method(method=new_method)
 
     def enterParameter(self, ctx: PlantUMLParser.ParameterContext):
-        cl_name = ctx.parentCtx.parentCtx.parentCtx.ID().getText()
         method_name = ctx.parentCtx.memberName().getText()
         param_name = ctx.memberName().getText()
 
@@ -178,8 +205,7 @@ class BUMLGenerationListener(PlantUMLListener):
         new_param: Parameter = Parameter(name=param_name,
                                         type= param_type,
                                         default_value=default_value)
-        methods = self.__buml_model.get_class_by_name(class_name=cl_name).methods
-        for method in methods:
+        for method in self.__owner.methods:
             if method.name == method_name:
                 method.add_parameter(new_param)
 
@@ -200,8 +226,8 @@ class BUMLGenerationListener(PlantUMLListener):
     def enterAssociation(self, ctx: PlantUMLParser.AssociationContext):
         if self.__joins_an_enumeration(ctx):
             return
-        cl_left = self.__get_or_add_class(ctx.ID(0).getText())
-        cl_right = self.__get_or_add_class(ctx.ID(1).getText())
+        cl_left = self.__get_or_add_class(ctx.typeName(0).ID().getText())
+        cl_right = self.__get_or_add_class(ctx.typeName(1).ID().getText())
         navigation = [True, True]
         mult_left: Multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=1)
         mult_right: Multiplicity = Multiplicity(min_multiplicity=1, max_multiplicity=1)
@@ -241,8 +267,8 @@ class BUMLGenerationListener(PlantUMLListener):
         if ctx.c_right:
             mult_right = self.get_cardinality(ctx.c_right)
 
-        left_name = ctx.ID(0).getText()
-        right_name = ctx.ID(1).getText()
+        left_name = ctx.typeName(0).ID().getText()
+        right_name = ctx.typeName(1).ID().getText()
 
         if left_name == right_name:
             # Avoid duplicate end names in self-associations
@@ -278,27 +304,24 @@ class BUMLGenerationListener(PlantUMLListener):
             Multiplicity: An B-UML Multiplicity object representing the minimum
             and maximum cardinality derived from the context.
         """
-        if ctx.cardinalityVal(0).INT():
-            min_cardinality = max_cardinality = int(ctx.cardinalityVal(0).INT().getText())
-        else:
-            min_cardinality = 0
-            max_cardinality = "*"
-
-        if ctx.cardinalityVal(1):
-            if ctx.cardinalityVal(1).INT():
-                max_cardinality = int(ctx.cardinalityVal(1).INT().getText())
-            else:
-                max_cardinality = "*"
+        text = ctx.start.getInputStream().getText(ctx.start.start, ctx.stop.stop)[1:-1]
+        found = self.MULTIPLICITY.search(text)
+        words = text[:found.start()] + text[found.end():] if found else text
+        if words.strip():
+            self.unread.append((ctx.start.line, " ".join(words.split())))
+        lower, upper = found.groups() if found else ("*", None)
+        min_cardinality = int(lower) if lower.isdigit() else 0
+        if upper is None:
+            upper = lower
+        max_cardinality = int(upper) if upper.isdigit() else "*"
 
         multiplicity: Multiplicity = Multiplicity(min_multiplicity=min_cardinality,
                                                   max_multiplicity=max_cardinality)
         return multiplicity
 
-    def enterCardinalityVal(self, ctx: PlantUMLParser.CardinalityValContext):
-        if ctx.ID() and ctx.getText().lower() not in ("n", "m"):
-            self.__report_unread(ctx)
-
     def enterEnumLiteral(self, ctx: PlantUMLParser.EnumLiteralContext):
-        new_literal: EnumerationLiteral = EnumerationLiteral(name=ctx.memberName().getText())
-        enum = self.__buml_model.get_type_by_name(ctx.parentCtx.parentCtx.ID().getText())
-        enum.add_literal(literal=new_literal)
+        name = (ctx.plainName() or ctx.memberName()).getText()
+        self.__owner.add_literal(literal=EnumerationLiteral(name=name))
+
+    def enterEnumKeyword(self, ctx: PlantUMLParser.EnumKeywordContext):
+        self.__owner.add_literal(literal=EnumerationLiteral(name=ctx.getText()))

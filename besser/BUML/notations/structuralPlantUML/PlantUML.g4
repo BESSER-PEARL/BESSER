@@ -1,17 +1,28 @@
 grammar PlantUML;
 
 // Parser rules
-domainModel         : NL? Start ~NL* NL
-                      element*
-                      End
+domainModel         : NL? Start ~NL* (NL braceLine)* NL
+                      ((class | enumeration) (NL? braceLine)*
+                      | (unclosed (relationship stop)*)+
+                        (class | enumeration | (classHeader | enumHeader) stop | End | EOF)
+                      | statement stop | unreadLine stop | NL | ';' | End)* EOF
                       ;
 
-element             : (skinParam | class | relationship | enumeration | unreadLine) NL+ ;
+stop                : NL | ';' | End | EOF ;
+
+statement           : skinParam | classHeader | enumHeader | relationship ;
 
 skinParam           : 'skinparam' 'groupInheritance' INT ;
 
-class               : (abstract | 'class') ID extends? unreadHeader?
-                      ('{' NL* (classMember (NL+ classMember)* NL*)? '}')? ;
+class               : (visibility | unreadWord)* classHeader NL? '{' (NL | ';' | ',' | classMember)* '}' ;
+
+classHeader         : (abstract | 'class') typeName extends? unreadHeader? ;
+
+// A body without its closing brace ends where the next element starts, or with the file.
+unclosed            : classHeader NL? '{' (NL | ';' | ',' | classMember)*?
+                    | enumHeader NL? '{' enumMark? enumPart*? ;
+
+typeName            : ID | D_QUOTE ID D_QUOTE ;
 
 classMember         : attribute | method | unreadText ;
 
@@ -19,9 +30,9 @@ abstract            : 'abstract' 'class'? ;
 
 relationship        : association | inheritance ;
 
-association         : ID c_left=cardinality?
+association         : typeName c_left=cardinality?
                       (bidirectional | unidirectional | aggregation | composition)
-                      c_right=cardinality? ID (':' label? unreadText?)?
+                      c_right=cardinality? typeName (':' label? unreadTail?)?
                       ;
 
 label               : ('<' | '>')? (memberName+ | D_QUOTE memberName+ D_QUOTE) ('<' | '>')? ;
@@ -34,19 +45,23 @@ aggregation         : (aggr_l='o'? | '<'?) ('--' | '-') ('>'? | aggr_r='o'?) ;
 
 composition         : (comp_l='*'? | '<'?) ('--' | '-') ('>'? | comp_r='*'?) ;
 
-inheritance         : ID (inh_left='<|--' | '--|>') ID unreadText? ;
+inheritance         : typeName (inh_left='<|--' | '--|>') typeName unreadTail? ;
 
-extends             : 'extends' ID ;
+extends             : 'extends' typeName ;
 
-cardinality         : D_QUOTE min=cardinalityVal ('..' max=cardinalityVal)? D_QUOTE ;
+// The listener finds the multiplicity among the words of the label.
+cardinality         : D_QUOTE ~(D_QUOTE | NL | End)* D_QUOTE ;
 
-cardinalityVal      : INT | ASTK | ID ;
+attribute           : otherMark? (visibility? '{static}'? | '{static}' visibility) memberName ':' dType ('=' value)? ;
 
-attribute           : (visibility? '{static}'? | '{static}' visibility) memberName ':' dType ('=' value)? unreadText? ;
-
-method              : (visibility? modifier? | modifier visibility) memberName '('
+method              : otherMark? (visibility? modifier? | modifier visibility) memberName '('
                       (parameter (',' parameter)*)?
-                      ')' (':' dType)? unreadText? ;
+                      ')' (':' dType)? (NL? codeBlock)? ;
+
+// A list bullet, or the mark of a derived member.
+otherMark           : ASTK | '/' ;
+
+codeBlock           : '{' (~('{' | '}' | End) | codeBlock)* '}' ;
 
 parameter           : memberName ':' dType ('=' value)? ;
 
@@ -55,24 +70,53 @@ value               : D_QUOTE ~(D_QUOTE | NL)* D_QUOTE
                     | memberName ('.' memberName)? ;
 
 // The keywords of this grammar are ordinary names inside a class, an enumeration or a label.
-memberName          : ID | primitiveData | 'o' | 'class' | 'abstract' | 'extends' | 'enum'
-                    | 'skinparam' | 'groupInheritance' ;
+memberName          : plainName | elementKeyword ;
 
-// What the grammar does not know. The listener reports it; it never spans more than one line.
-unreadText          : (~('{' | '}' | NL | End) | '{' ~('{' | '}' | NL | End)* '}')+ ;
+plainName           : ID | primitiveData | 'o' | 'extends' | 'skinparam' | 'groupInheritance' ;
+
+elementKeyword      : 'class' | 'abstract' | 'enum' ;
+
+// What the grammar does not know. The listener reports it. It ends with its line, or at a separator
+// outside braces, parentheses, quotes and comments. It does not start like a class or an enumeration.
+unreadText          : (unreadGroup | 'abstract' ~('class' | '{' | '}' | ',' | ';' | NL | End)
+                      | ~('class' | 'enum' | 'abstract' | '{' | '}' | ',' | ';' | NL | End)) unreadPart* ;
+
+unreadPart          : unreadGroup | ~('{' | '}' | ',' | ';' | NL | End) ;
+
+unreadGroup         : '(' ~(')' | NL | End)* ')'
+                    | codeBlock
+                    | D_QUOTE ~(D_QUOTE | NL | End)* D_QUOTE
+                    | ('\'' | '//') ~('{' | '}' | NL | End)* ;
+
+unreadTail          : ~(';' | NL | End)+ ;
 
 unreadHeader        : ~('{' | NL | End)+ ;
 
-unreadLine          : ~(NL | End)+ ;
+// Before a class or an enumeration, such as 'public'.
+unreadWord          : ID ;
+
+// A line that starts with a brace belongs to the line before it. A free one would make the header of
+// a class whose brace is on the next line ambiguous.
+unreadLine          : ~('{' | NL | End) ~(NL | End)* (NL braceLine)* ;
+
+braceLine           : '{' ~(NL | End)* ;
 
 dType               : primitiveData | ID ;
 
-enumeration         : 'enum' ID unreadHeader?
-                      '{' NL* (enumMember (NL+ enumMember)* NL*)? '}' ;
+enumeration         : (visibility | unreadWord)* enumHeader NL? '{' enumMark? enumPart* enumKeyword? '}' ;
 
-enumMember          : enumLiteral | unreadText ;
+enumHeader          : 'enum' typeName unreadHeader? ;
 
-enumLiteral         : memberName unreadText? ;
+enumPart            : enumLiteral | enumKeyword enumSeparator | enumSeparator | unreadText ;
+
+enumSeparator       : (NL | ',' | ';') enumMark? ;
+
+// A list bullet, or a visibility, which a literal does not have.
+enumMark            : visibility | ASTK ;
+
+enumLiteral         : ('/' | '|')? (plainName | D_QUOTE memberName D_QUOTE) ;
+
+enumKeyword         : elementKeyword ;
 
 visibility          : '#' | '-' | '~' | '+' ;
 
@@ -82,7 +126,8 @@ modifier            : '{static}' | '{abstract}' ;
 
 Start               : '@startuml' ;
 
-End                 : '@enduml' ;
+// With all that follows it, which is not part of the diagram.
+End                 : '@enduml' ~[\u0000]* ;
 
 // Lexer rules
 ID              : [\p{L}_][\p{L}\p{Nd}_]* ;

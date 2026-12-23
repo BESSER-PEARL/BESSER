@@ -10,12 +10,13 @@ import warnings
 import pytest
 
 from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
+from besser.BUML.notations.structuralPlantUML.PlantUMLParser import PlantUMLParser
 
 
-def _import(tmp_path, body):
+def _import(tmp_path, body, end="\n@enduml\n"):
     """The model of ``body`` and the messages of the "skipped" warnings."""
     path = tmp_path / "model.plantuml"
-    path.write_text("@startuml\n" + textwrap.dedent(body) + "\n@enduml\n", encoding="utf-8")
+    path.write_text("@startuml\n" + textwrap.dedent(body) + end, encoding="utf-8", newline="")
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         model = plantuml_to_buml(str(path))
@@ -222,3 +223,211 @@ def test_relationship_with_an_enumeration_is_skipped_and_reported(tmp_path):
     assert not model.associations and not model.generalizations
     (message,) = skipped
     assert "line 8: A -- Color : has" in message and "line 9: A <|-- Color" in message
+
+
+def _multiplicities(model):
+    (association,) = model.associations
+    return {end.type.name: (end.multiplicity.min, end.multiplicity.max) for end in association.ends}
+
+
+@pytest.mark.parametrize("arrow", ["--", "*--", "o--", "-->"])
+@pytest.mark.parametrize("left, right, order, words", [
+    ("1 customer", "0..* orders", (0, 9999), ["customer", "orders"]),
+    ("customer 1", "+orders 0..*", (0, 9999), ["customer", "+orders"]),
+    ("1 date o class", "0..N {ordered}", (0, 9999), ["date o class", "{ordered}"]),
+    ("1, unique", "2 wheels", (2, 2), [", unique", "wheels"]),
+])
+def test_end_label_with_a_multiplicity_and_other_words(tmp_path, arrow, left, right, order, words):
+    """The whole association was dropped, because only a bare multiplicity could stand between the quotes."""
+    model, (message,) = _import(tmp_path, f"""\
+        class Customer {{
+        }}
+        class Order {{
+        }}
+        Customer "{left}" {arrow} "{right}" Order : places
+        """)
+    assert [a.name for a in model.associations] == ["places"]
+    assert _multiplicities(model) == {"Customer": (1, 1), "Order": order}
+    for word in words:
+        assert f"line 6: {word}" in message
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_opening_brace_on_the_next_line(tmp_path, newline):
+    """The body was lost, and an attribute typed by such an enumeration stopped the
+    import: "Use a valid type for the "x" attribute"."""
+    body = "enum Color\n{\n RED\n}\nclass B <<Entity>>\n\n' note\n{\n y : int\n}\nclass A extends B\n{\n x : Color\n}"
+    model, (message,) = _import(tmp_path, body.replace("\n", newline))
+    assert _attributes(model) == {"x": ("Color", None)}
+    assert _attributes(model, "B") == {"y": ("int", None)}
+    assert _literals(model, "Color") == {"RED"}
+    assert message.endswith(": line 6: <<Entity>>")
+
+
+def _literals(model, name="E"):
+    return {literal.name for literal in model.get_type_by_name(name).literals}
+
+
+@pytest.mark.parametrize("body, skipped", [
+    (" OPEN, CLOSED, PAID\n", []),
+    (" OPEN, CLOSED,\n PAID\n", []),
+    (" OPEN; CLOSED; PAID;\n", []),
+    (" OPEN CLOSED PAID ", []),
+    (" OPEN | CLOSED / PAID\n", []),
+    (" - OPEN\n + CLOSED\n * PAID\n", []),
+    (' "OPEN"\n "CLOSED", "PAID"\n', []),
+    (" OPEN = 1, CLOSED = 2\n PAID : it is paid\n", ["line 3: = 1", "line 3: = 2", "line 4: : it is paid"]),
+    (' OPEN("a, b"), CLOSED(1, 2)\n PAID // the end, really\n',
+     ['line 3: ("a, b")', "line 3: (1, 2)", "line 4: // the end, really"]),
+])
+def test_enumeration_literals_in_other_layouts(tmp_path, body, skipped):
+    """Only the first literal of a line was read, and none of a line that starts with a bullet or a quote."""
+    model, messages = _import(tmp_path, "enum E {\n" + body + "}")
+    assert _literals(model) == {"OPEN", "CLOSED", "PAID"}
+    assert len(messages) == bool(skipped)
+    for part in skipped:
+        assert part in messages[0]
+
+
+def test_enumeration_literals_called_like_an_element(tmp_path):
+    """``class`` starts a new element only when a name follows it; before a separator it is a literal."""
+    model, skipped = _import(tmp_path, "enum E {\n class, enum\n abstract\n}\nenum F { class }")
+    assert _literals(model) == {"class", "enum", "abstract"}
+    assert _literals(model, "F") == {"class"}
+    assert not skipped
+
+
+@pytest.mark.parametrize("body", [
+    "x : int; y : int; f(); g() : int",
+    "x : int, y : int, f(), g() : int,",
+    "x : int +y : int -f() g() : int",
+    "\n * x : int\n / y : int\n * f()\n - g() : int;\n",
+])
+def test_several_members_on_a_line(tmp_path, body):
+    """The members after the first were lost, and so was a member with a bullet before it."""
+    model, skipped = _import(tmp_path, "class A {" + body + "}")
+    assert set(_attributes(model)) == {"x", "y"}
+    assert {m.name for m in model.get_class_by_name("A").methods} == {"f", "g"}
+    assert not skipped
+
+
+def test_a_separator_inside_skipped_text_starts_no_member(tmp_path):
+    """The comma of a parameter list or of a comment must not turn the words after it into members."""
+    model, (message,) = _import(tmp_path, """\
+        class A {
+            f(a, b : int)
+            x : str = "a; b : int"
+            y : int // the key, c : int
+            z : int ' the key; d : int
+        }
+        """)
+    assert set(_attributes(model)) == {"x", "y", "z"}
+    assert not model.get_class_by_name("A").methods
+    for part in ("line 3: f(a, b : int)", "line 5: // the key, c : int", "line 6: ' the key; d : int"):
+        assert part in message
+
+
+@pytest.mark.parametrize("body, text", [
+    ("f() : int {\n }", "{ }"),
+    ("f() : int {\n if (a) { return 1; }\n return 2;\n }", "{ if (a) { return 1; } return 2; }"),
+    ("f() : int\n {\n return 1;\n }", "{ return 1; }"),
+])
+def test_method_with_a_body(tmp_path, body, text):
+    """The braces of a method body on several lines made the whole class unreadable."""
+    model, (message,) = _import(tmp_path, "class A {\n x : int\n " + body + "\n y : int\n}")
+    assert set(_attributes(model)) == {"x", "y"}
+    assert [m.name for m in model.get_class_by_name("A").methods] == ["f"]
+    assert message.endswith(text)
+
+
+@pytest.mark.parametrize("body, end", [
+    ("class A {\n x : int\n}\nclass B {\n}\nA -- B : k\nenum E {\n R\n}", "@enduml"),
+    ("class A {\n x : int\n} class B {\n} A -- B : k\nenum E { R }", "@enduml\n```\nclass C {\n}"),
+    ("class A {\n x : int\n}\nclass B\nenum E {\n R\n}\nA -- B : k", "@enduml"),
+])
+def test_elements_that_do_not_end_with_their_line(tmp_path, body, end):
+    """``}@enduml`` lost the class it closes, and ``} class B {`` both classes."""
+    model, skipped = _import(tmp_path, body, end)
+    assert {c.name for c in model.get_classes()} == {"A", "B"}
+    assert set(_attributes(model)) == {"x"}
+    assert [a.name for a in model.associations] == ["k"]
+    assert _literals(model) == {"R"}
+    assert not skipped
+
+
+def test_missing_closing_brace(tmp_path):
+    """Every member of a class or an enumeration without its closing brace was lost."""
+    model, (message,) = _import(tmp_path, """\
+        class A {
+            x : int
+        enum E {
+            R
+        abstract class B
+        {
+            y : int
+        A -- B : k
+        class C {
+            z : int
+        """)
+    assert [set(_attributes(model, name)) for name in "ABC"] == [{"x"}, {"y"}, {"z"}]
+    assert _literals(model) == {"R"}
+    assert [a.name for a in model.associations] == ["k"]
+    for part in ("line 2: A has", "line 4: E has", "line 6: B has", "line 10: C has"):
+        assert f"{part} no closing brace" in message
+
+
+@pytest.mark.parametrize("header", ["class A {", "class A\n{"])
+@pytest.mark.parametrize("following", ["class B", "class B {\n}", "class B\n{\n}"])
+def test_missing_closing_brace_before_a_relationship(tmp_path, header, following):
+    """The members of the open class were lost; the elements after the relationship must be read as well."""
+    model, (message,) = _import(tmp_path, f"{header}\n x : int\nA -- B : k\n{following}\nenum E {{\n R\n}}\nA -- B : l")
+    assert set(_attributes(model)) == {"x"}
+    assert {c.name for c in model.get_classes()} == {"A", "B"}
+    assert {a.name for a in model.associations} == {"k", "l"}
+    assert _literals(model) == {"R"}
+    assert message.endswith(": line 2: A has no closing brace")
+
+
+def test_enumeration_without_a_body(tmp_path):
+    """An attribute typed by it stopped the import: "Use a valid type for the "x" attribute"."""
+    model, skipped = _import(tmp_path, "enum Color\nclass A {\n x : Color\n}")
+    assert _attributes(model) == {"x": ("Color", None)}
+    assert _literals(model, "Color") == set()
+    assert not skipped
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_missing_enduml_is_reported_and_not_parsed_twice(tmp_path, monkeypatch, end):
+    """It was a syntax error: the file was parsed again in ANTLR's full mode, ten times slower."""
+    runs = []
+    rule = PlantUMLParser.domainModel
+    monkeypatch.setattr(PlantUMLParser, "domainModel", lambda self: runs.append(1) or rule(self))
+    model, (message,) = _import(tmp_path, "class A {\n x : int\n}", end)
+    assert set(_attributes(model)) == {"x"}
+    assert message.endswith("the closing @enduml is missing")
+    assert len(runs) == 1
+
+
+def test_quoted_names_and_words_before_a_class(tmp_path):
+    """``class "A" {`` and ``public class B {`` lost the class. A directive about classes declares none."""
+    model, (message,) = _import(tmp_path, """\
+        class "A" {
+            x : int
+        }
+        public class B extends "A" {
+            y : int
+        }
+        "A" "1" -- "*" B : k
+        hide class circle
+        """)
+    assert {c.name for c in model.get_classes()} == {"A", "B"}
+    assert (set(_attributes(model)), set(_attributes(model, "B"))) == ({"x"}, {"y"})
+    assert _multiplicities(model) == {"A": (1, 1), "B": (0, 9999)}
+    assert "line 5: public" in message and "line 9: hide class circle" in message
+
+
+def test_an_arrow_that_is_not_supported_adds_no_class(tmp_path):
+    """The first half of ``A -right-> B`` reads like an association with a class ``right``."""
+    model, (message,) = _import(tmp_path, "class A\nclass B\nA -right-> B : k")
+    assert {c.name for c in model.get_classes()} == {"A", "B"}
+    assert "line 4: A -right-> B : k" in message

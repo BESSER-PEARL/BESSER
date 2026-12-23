@@ -35,17 +35,13 @@ def plantuml_to_buml(plantUML_model_path:str, buml_file_path:str = None):
             grammar does not support them.
     """
     source = FileStream(plantUML_model_path, encoding="utf-8-sig")
-    # ANTLR's fast mode reads a valid file the same way; only an error needs the full one.
-    for mode in (PredictionMode.SLL, PredictionMode.LL):
-        syntax_errors = _SyntaxErrors()
-        source.seek(0)
-        parser = PlantUMLParser(CommonTokenStream(PlantUMLLexer(source)))
-        parser._interp.predictionMode = mode
-        parser.removeErrorListeners()
-        parser.addErrorListener(syntax_errors)
-        parse_tree = parser.domainModel()
-        if not syntax_errors.errors:
-            break
+    syntax_errors = _SyntaxErrors()
+    parser = PlantUMLParser(CommonTokenStream(PlantUMLLexer(source)))
+    # ANTLR's full mode takes half a minute on a large file with a syntax error.
+    parser._interp.predictionMode = PredictionMode.SLL
+    parser.removeErrorListeners()
+    parser.addErrorListener(syntax_errors)
+    parse_tree = parser.domainModel()
     listen = BUMLGenerationListener()
     walker = ParseTreeWalker()
     walker.walk(listen, parse_tree)

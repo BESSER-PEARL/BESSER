@@ -160,9 +160,12 @@ async def {{ class.name | lower }}_{{ clean_name }}(
             detail="Method '{{ clean_name }}' of {{ class.name }} is modeled but has no implementation - 501, never a fake success",
         )
         {% endif %}
-    except (HTTPException, ValueError):  # main_api answers 400 for a ValueError, as in every other route
+    except HTTPException:
         sys.stdout = sys.__stdout__
         raise
+    except ValueError as e:  # a refusal: the frontend shows its text, which it reads from `detail`
+        sys.stdout = sys.__stdout__
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         sys.stdout = sys.__stdout__
         raise HTTPException(status_code=500, detail=f"{{ class.name }}.{{ clean_name }} failed: {str(e)}")
@@ -268,9 +271,12 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
             detail="Method '{{ clean_name }}' of {{ class.name }} is modeled but has no implementation - 501, never a fake success",
         )
         {% endif %}
-    except (HTTPException, ValueError):  # main_api answers 400 for a ValueError, as in every other route
+    except HTTPException:
         sys.stdout = sys.__stdout__
         raise
+    except ValueError as e:  # a refusal: the frontend shows its text, which it reads from `detail`
+        sys.stdout = sys.__stdout__
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         sys.stdout = sys.__stdout__
         raise HTTPException(status_code=500, detail=f"{{ class.name }}.{{ clean_name }} failed: {str(e)}")

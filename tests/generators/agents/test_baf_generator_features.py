@@ -684,6 +684,47 @@ def test_a_name_that_code_binds_is_told_from_the_state(body, runs):
     assert problems == [] if runs else "the state 'error' has the name of something else" in problems[0]
 
 
+@pytest.mark.parametrize("name", ["greeting", "hello"])
+@pytest.mark.parametrize("used_after", [False, True])
+def test_a_function_named_like_a_state_or_intent_the_module_is_done_with(tmp_path, name, used_after):
+    """The name is the function's from its definition on: it clashes only when the state or intent is used after it."""
+    from besser.BUML.metamodel.state_machine.agent import Intent
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("named")
+    hello = Intent("hello", ["hi"])
+    agent.intents.append(hello)
+    greeting, menu = agent.new_state("greeting", initial=True), agent.new_state("menu")
+    greeting.when_intent_matched(hello).go_to(menu)
+    menu.set_body(Body("b", actions=[CustomCodeAction(
+        source=f"def {name}(session):\n    session.reply({name}.__name__)\n")]))
+    if used_after:
+        menu.when_intent_matched(hello).go_to(greeting)
+        with pytest.raises(ValueError, match=f"'{name}' has the name of something else"):
+            BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+        return
+    menu.when_no_intent_matched().go_to(menu)
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "named.py").read_text(encoding="utf-8")
+    assert code.index("greeting.when_intent_matched(hello).go_to(menu)") < code.index(f"def {name}(session")
+    assert f"menu.set_body({name})" in code
+
+
+@pytest.mark.parametrize("statement", [
+    "for error in ['a']:\n    error.upper()", "error, other = 'a', 'b'\nerror.upper()",
+    "try:\n    int('x')\nexcept ValueError as error:\n    error.args", "[error.upper() for error in ['a']]",
+    "shout = lambda error: error.upper()",
+])
+def test_code_beside_the_functions_binds_names_too(statement):
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state("error", initial=True)
+    code = "error = agent.new_state('error', initial=True)\n" + statement + "\n"
+    exec(code, {"agent": Agent("run")})
+    assert module_problems(code, agent) == []
+
+
 def test_a_global_the_code_assigns_is_not_the_state():
     """One function gives the name its own value, another uses it."""
     from besser.generators.agents.module_names import module_problems

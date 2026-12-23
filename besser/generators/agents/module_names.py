@@ -13,14 +13,19 @@ from besser.utilities.buml_code_builder.common import safe_var_name
 
 # Variables the template itself defines.
 _TEMPLATE_VARIABLES = frozenset({"agent", "platform", "default_llm", "ic_config", "operator", "json", "logging", "os"})
-# The public attributes of BAF's State and Intent, which code may read: any other is of something else with the name.
-_ELEMENT_ATTRIBUTES = frozenset({
-    "agent", "name", "initial", "ic_config", "intents", "transitions", "body", "set_body", "set_fallback_body",
-    "set_global", "go_to", "when_event", "when_condition", "when_intent_matched", "when_no_intent_matched",
-    "when_variable_matches_operation", "when_file_received", "when_form_submitted", "check_transitions", "run",
-    "description", "training_sentences", "processed_training_sentences", "parameters", "parameter",
-    "process_training_sentences", "to_json",
+# What the module uses of a state or an intent, and the calls it passes one to.
+_SETUP_ATTRIBUTES = frozenset({
+    "set_body", "set_fallback_body", "set_global", "go_to", "parameter", "when_intent_matched", "when_no_intent_matched",
+    "when_variable_matches_operation", "when_file_received", "when_form_submitted", "when_event", "when_condition",
+    "transitions",
 })
+_SETUP_CALLS = frozenset({"go_to", "when_intent_matched", "set_global"})
+# With the other public attributes of BAF's State and Intent, which code may read: any other is of something else with
+# the name.
+_ELEMENT_ATTRIBUTES = _SETUP_ATTRIBUTES | {
+    "agent", "name", "initial", "ic_config", "intents", "body", "check_transitions", "run", "description",
+    "training_sentences", "processed_training_sentences", "parameters", "process_training_sentences", "to_json",
+}
 _ELEMENT_CALLS = frozenset({"new_state", "new_reasoning_state", "new_intent"})
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -159,16 +164,37 @@ def _clashes(tree: ast.Module, names: Iterable[str]) -> Dict[str, int]:
     """Each of ``names`` the module also uses for something else -> the first line that does."""
     defined: Dict[str, int] = {}
     clashes: Dict[str, int] = {}
+    rebound: Dict[str, int] = {}
     names = set(names)
-    for statement in tree.body:
-        for name in _bound(statement) & names:
+    for position, statement in enumerate(tree.body):
+        for name in _scope_names(ast.Module([statement], []))[0] & names:
             if _creates_element(statement):
                 defined[name] = statement.lineno
             elif name in defined:
-                clashes.setdefault(name, statement.lineno)
+                rebound.setdefault(name, position)
+    for name, position in rebound.items():
+        if name in _bound(tree.body[position]) and _set_up(name, tree.body[position + 1:]):
+            clashes[name] = tree.body[position].lineno
+        else:
+            del defined[name]  # the module is done with the element: from here on the name is the code's
     visitor = _Uses(defined, clashes)
     visitor.visit(tree)
     return {name: clashes[name] for name in sorted(clashes)}
+
+
+def _set_up(name: str, statements: Iterable[ast.stmt]) -> bool:
+    """Whether ``statements`` of the module, its functions left out, still use ``name`` as a state or an intent."""
+    for statement in statements:
+        for node in ast.walk(statement) if not isinstance(statement, (*_FUNCTIONS, ast.ClassDef)) else ():
+            if isinstance(node, ast.Attribute) and node.attr in _SETUP_ATTRIBUTES:
+                used = [node.value]
+            elif isinstance(node, ast.Call) and getattr(node.func, "attr", None) in _SETUP_CALLS:
+                used = node.args
+            else:
+                continue
+            if any(isinstance(value, ast.Name) and value.id == name for value in used):
+                return True
+    return False
 
 
 def _bound(statement: ast.stmt) -> Set[str]:

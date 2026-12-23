@@ -68,21 +68,23 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
         "const tableContext = { getSelectedRow: () => selectedRow };",
         'const confirmMessage = ""; const isInstanceMethod = true; const instanceSourceTableId = "products";',
         "const isClassMethod = false; const paramValues = {}; const parameters: any[] = [{}];",
-        'const entityType = ""; const entityId = ""; const methodName = ""; const label = "";',
+        'const entityType = "product"; const entityId = "A#1"; const methodName = "attach"; const label = "";',
         "const onSuccess: any = undefined; const onError: any = undefined; const formatMethodResult = () => '';",
-        'const backendUrl = "http://api"; const endpointProp = "/product/{product_id}/methods/attach/";',
+        'const backendUrl = "http://api"; let endpointProp = "/product/{product_id}/methods/attach/";',
         'let instanceKeyFields: string[] | undefined = ["sku"];',
         "console.log = () => {}; console.error = () => {};",
         function_source(component, "  const handleExecute = async () => {"),
         'for (selectedRow of [{ sku: "P1" }, { sku: "P#$&" }]) await handleExecute();',
         "instanceKeyFields = undefined;",
         "for (selectedRow of [{ id: 0 }, { title: 'x' }]) await handleExecute();",
+        # A button configured by class and id, without an endpoint.
+        'endpointProp = ""; await handleExecute();',
         "process.stdout.write(JSON.stringify({ sent, errors }));",
     ]), name="snippet.mts")
 
     assert urls == {
         "sent": ["http://api/product/P1/methods/attach/", "http://api/product/P%23%24%26/methods/attach/",
-                 "http://api/product/0/methods/attach/"],
+                 "http://api/product/0/methods/attach/", "http://api/product/A%231/methods/attach/"],
         "errors": ["Selected row does not have an ID"],
     }
 

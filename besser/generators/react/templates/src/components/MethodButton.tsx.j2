@@ -276,10 +276,11 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           finalEndpoint = `${backendUrl}/${entityType}/methods/${methodName}/`;
         } else {
           // Instance method: /entity/{id}/methods/method_name/
-          if (!entityId) {
+          const entityPath = recordPath({ id: entityId });
+          if (!entityPath) {
             throw new Error("Entity ID is required for instance methods");
           }
-          finalEndpoint = `${backendUrl}/${entityType}/${entityId}/methods/${methodName}/`;
+          finalEndpoint = `${backendUrl}/${entityType}/${entityPath}/methods/${methodName}/`;
         }
       }
 

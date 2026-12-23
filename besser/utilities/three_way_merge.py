@@ -12,12 +12,6 @@ from typing import NamedTuple
 
 from besser.utilities.workspace_fs import is_text
 
-try:
-    import pygit2
-    from pygit2.enums import FileMode, MergeFlag
-except ImportError:
-    pygit2 = None
-
 
 class TreeMerge(NamedTuple):
     """A merge of ``{path: content}`` trees."""
@@ -37,9 +31,19 @@ class MergeUnavailableError(RuntimeError):
         self.files = files
 
 
+def _load_pygit2():
+    """``pygit2``, or ``None`` when it is not installed. Loaded by the first merge: the ``besser`` command imports
+    this module on every run, and hardly any of them merges."""
+    try:
+        import pygit2
+    except ImportError:
+        return None
+    return pygit2
+
+
 def merge_available() -> bool:
     """Whether ``pygit2`` is installed."""
-    return pygit2 is not None
+    return _load_pygit2() is not None
 
 
 def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str, bytes]) -> TreeMerge:
@@ -56,6 +60,7 @@ def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str
     both_changed = _changed_on_both_sides(base, ours, theirs)
     if not both_changed:
         return TreeMerge(_one_sided_merge(base, ours, theirs), {})
+    pygit2 = _load_pygit2()
     if pygit2 is None:
         raise MergeUnavailableError(both_changed)
     # TemporaryDirectory, as libgit2's objects are read-only: on Windows rmtree cannot remove them.
@@ -65,10 +70,10 @@ def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str
         def tree(files: dict[str, bytes]):
             index = pygit2.Index()
             for path, content in files.items():
-                index.add(pygit2.IndexEntry(path, repo.create_blob(content), FileMode.BLOB))
+                index.add(pygit2.IndexEntry(path, repo.create_blob(content), pygit2.enums.FileMode.BLOB))
             return index.write_tree(repo)
 
-        index = repo.merge_trees(tree(base), tree(ours), tree(theirs), flags=MergeFlag(0))
+        index = repo.merge_trees(tree(base), tree(ours), tree(theirs), flags=pygit2.enums.MergeFlag(0))
         conflicts = {}
         for ancestor, mine, their in index.conflicts or ():
             path = (mine or their or ancestor).path

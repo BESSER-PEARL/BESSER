@@ -4,6 +4,7 @@ Project Builder
 This module generates Python code for complete BUML projects including all models.
 """
 
+import functools
 import json
 import logging
 import os
@@ -45,12 +46,16 @@ from besser.utilities.buml_code_builder.trace_model_builder import structural_va
 
 logger = logging.getLogger(__name__)
 
-try:
-    from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
-        domain_model as reference_user_domain_model,
-    )
-except ImportError:
-    reference_user_domain_model = None
+
+@functools.lru_cache(maxsize=None)
+def _reference_user_domain_model() -> Optional[DomainModel]:
+    """The user reference domain model shipped with the editor backend, or ``None`` when it is unavailable.
+    Imported when a project is written: the generators import this package, and the backend's is slow to load."""
+    try:
+        from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import domain_model
+    except ImportError:
+        return None
+    return domain_model
 
 
 def is_user_reference_domain_model(model: DomainModel) -> bool:
@@ -61,11 +66,12 @@ def is_user_reference_domain_model(model: DomainModel) -> bool:
     that merely has a class named ``User`` is an ordinary domain model. When
     the reference model is unavailable, any model with a ``User`` class counts.
     """
-    if reference_user_domain_model is None:
+    reference = _reference_user_domain_model()
+    if reference is None:
         return contains_user_class(model)
-    if model is reference_user_domain_model:
+    if model is reference:
         return True
-    reference_names = {cls.name for cls in reference_user_domain_model.get_classes()}
+    reference_names = {cls.name for cls in reference.get_classes()}
     return {cls.name for cls in model.get_classes()} == reference_names
 
 
@@ -76,7 +82,7 @@ def _is_user_reference_object_model(model: ObjectModel, user_classes: set) -> bo
     When the reference model is unavailable, falls back to the name-based
     ``is_user_object_model`` heuristic.
     """
-    if reference_user_domain_model is None:
+    if _reference_user_domain_model() is None:
         return is_user_object_model(model)
     objects = model.objects or set()
     return bool(objects) and all(obj.classifier in user_classes for obj in objects)
@@ -213,8 +219,9 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
     # it is recognised by its objects' classes: those of the reference model
     # itself or of a copy of it in the project.
     user_reference_classes = set()
-    if reference_user_domain_model is not None:
-        user_reference_classes.update(reference_user_domain_model.get_classes())
+    reference = _reference_user_domain_model()
+    if reference is not None:
+        user_reference_classes.update(reference.get_classes())
     for model in project.models:
         if isinstance(model, DomainModel) and is_user_reference_domain_model(model):
             user_reference_classes.update(model.get_classes())
@@ -251,8 +258,8 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
     # If we have user object models but no user domain model, use the
     # reference one shipped with the editor backend (when available).
-    if user_object_models and not user_domain_models and reference_user_domain_model:
-        user_domain_models.append(reference_user_domain_model)
+    if user_object_models and not user_domain_models and reference:
+        user_domain_models.append(reference)
 
     # ------------------------------------------------------------------ #
     # Pair regular domain models with their object models.                #

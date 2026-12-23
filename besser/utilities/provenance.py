@@ -12,7 +12,6 @@ import re
 import zipfile
 from datetime import datetime, timezone
 from functools import lru_cache
-from importlib import metadata
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 from urllib.parse import quote
@@ -55,6 +54,8 @@ def get_besser_version() -> str:
         version = parser.get("metadata", "version", fallback="").strip()
         if version and parser.get("metadata", "name", fallback="") == "besser":
             return version
+    from importlib import metadata  # slow to load, and the backend and the CLI import this module
+
     try:
         return metadata.version("besser")
     except metadata.PackageNotFoundError:

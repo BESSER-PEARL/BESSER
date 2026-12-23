@@ -245,6 +245,22 @@ def test_a_run_does_not_import_the_mcp_server():
     assert run.stdout.splitlines()[-1] == "False False"
 
 
+@pytest.mark.parametrize(("command", "unneeded"), [
+    ("validate", {"pygit2", "jinja2", "yaml", "requests", "importlib.metadata"}),
+    ("info", {"pygit2", "requests", "importlib.metadata"}),
+    ("generators", {"pygit2", "requests", "rdflib", "pydantic", "importlib.metadata"}),
+])
+def test_a_command_does_not_load_the_packages_it_has_no_use_for(command, unneeded, model, tmp_path):
+    """A coding agent runs dozens of commands a session, and each pays for what it imports."""
+    arguments = [command] if command == "generators" else [command, model]
+    probe = (f"import sys; from besser.cli.main import main; main({arguments!r}); "
+             f"print(sorted({unneeded!r} & (set(sys.modules) - before)))")
+    run = subprocess.run([sys.executable, "-c", f"import sys; before = set(sys.modules); {probe}"], cwd=tmp_path,
+                         capture_output=True, text=True, check=True, timeout=120)
+
+    assert run.stdout.splitlines()[-1] == "[]"
+
+
 def test_json_is_one_line_off_a_terminal_and_indented_on_one(besser, monkeypatch, capsys):
     piped = besser("--version", "--json")
     assert piped.stdout.count("\n") == 1 and '"ok":true' in piped.stdout

@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -281,7 +282,7 @@ def test_an_unusable_record_is_refused_not_overwritten(folder, content):
 
 
 def test_without_pygit2_it_refuses_and_writes_nothing(folder, monkeypatch):
-    monkeypatch.setattr(three_way_merge, "pygit2", None)
+    monkeypatch.setitem(sys.modules, "pygit2", None)
     edit(folder, b"return 1\n", b"return 1  # mine\n")
     with pytest.raises(RegenerationError, match=r"besser\[regen\]"):
         regen(folder, {"app.txt": APP.replace(b"return 3", b"return 33")})

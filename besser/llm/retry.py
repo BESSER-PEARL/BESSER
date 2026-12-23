@@ -39,22 +39,41 @@ _STATUS_IN_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The HTTP status each provider documents for the word its error body carries as ``code`` or
+# ``type``. ``insufficient_quota`` is left out: ``is_quota_exhausted`` reads it from the text.
+_STATUS_OF_ERROR_WORD = {
+    "invalid_request_error": 400, "context_length_exceeded": 400,
+    "authentication_error": 401, "invalid_api_key": 401,
+    "permission_error": 403,
+    "not_found_error": 404, "model_not_found": 404,
+    "request_too_large": 413,
+    "rate_limit_error": 429, "rate_limit_exceeded": 429,
+    "api_error": 500, "server_error": 500, "internal_error": 500,
+    "timeout_error": 504,
+    "overloaded_error": 529,
+}
+
 
 def status_code(error: Exception) -> int | None:
-    """HTTP status of a provider error: SDK attribute first, then the body's ``code``, then the text.
+    """HTTP status of a provider error: SDK attribute first, then the body's ``code`` and ``type``, then the text.
 
-    An error sent inside a stream after the 200 (``{"error": {"code": 502, ...}}``) has no
-    status on the SDK's error, only that code; a code outside 400-599 is a vendor's own.
+    An error sent inside a stream after the 200 (``{"error": {"code": 502, ...}}``) has no status
+    on the OpenAI SDK's error and the stream's own 200 on Anthropic's, so only the body tells it.
+    A number outside 400-599 or an unknown word is a vendor's own.
     """
     for source in (error, getattr(error, "response", None)):
-        code = getattr(source, "status_code", None)
-        if isinstance(code, int):
-            return code
+        status = getattr(source, "status_code", None)
+        if isinstance(status, int) and status >= 400:
+            return status
     body = getattr(error, "body", None)
     detail = body.get("error", body) if isinstance(body, dict) else None
-    code = detail.get("code") if isinstance(detail, dict) else None
-    if isinstance(code, (int, str)) and str(code).isdigit() and 400 <= int(code) <= 599:
-        return int(code)
+    if isinstance(detail, dict):
+        code = detail.get("code")
+        if isinstance(code, (int, str)) and str(code).isdigit() and 400 <= int(code) <= 599:
+            return int(code)
+        for word in (code, detail.get("type")):
+            if isinstance(word, str) and word in _STATUS_OF_ERROR_WORD:
+                return _STATUS_OF_ERROR_WORD[word]
     match = _STATUS_IN_TEXT_RE.search(str(error))
     return int(match.group(1)) if match else None
 

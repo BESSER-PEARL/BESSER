@@ -19,6 +19,7 @@ expression. A value that cannot be coerced raises at generation time.
 from __future__ import annotations
 
 import keyword
+from collections.abc import Iterable
 from typing import Any
 
 from jinja2 import Environment
@@ -96,7 +97,7 @@ def enum_default(raw: Any, enum_name: str, *, members: Any = None,
     prefix = f"{enum_name}."
     if member.startswith(prefix):
         member = member[len(prefix):].strip()
-    if not member.isidentifier() or keyword.iskeyword(member):
+    if not member.isidentifier():
         raise InvalidDefaultValueError(
             f"enum default {raw!r}{where} is not a valid member name"
         )
@@ -107,7 +108,18 @@ def enum_default(raw: Any, enum_name: str, *, members: Any = None,
                 f"enum default {member!r}{where} is not a member of "
                 f"{enum_name} (known: {', '.join(sorted(known))})"
             )
+    if keyword.iskeyword(member):
+        return f'{enum_name}["{member}"]'
     return f"{enum_name}.{member}"
+
+
+def locals_last(elements: Iterable[Any]) -> list[Any]:
+    """Enumerations, or the literals of one, in the given order but with the name ``locals`` last.
+
+    A keyword (``None``, ``class``) cannot be assigned to, so a template defines such a literal with
+    ``locals()["None"] = "None"``, which that name would hide.
+    """
+    return sorted(elements, key=lambda element: element.name == "locals")
 
 
 def docstring_default(raw: Any, type_name: str, *, owner: str = "") -> str:
@@ -137,5 +149,7 @@ def register_default_literals(env: Environment) -> None:
     """
     env.filters["python_default"] = python_default
     env.filters["docstring_default"] = docstring_default
+    env.filters["locals_last"] = locals_last
+    env.tests["python_keyword"] = keyword.iskeyword
     env.globals.update(python_default=python_default, enum_default=enum_default,
                        docstring_default=docstring_default)

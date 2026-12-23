@@ -7,9 +7,11 @@ from besser.BUML.metamodel.action_language.action_language import Condition, Blo
     Assignment, BoolType, EnumType, IntType, StringType, RealType, Type, FunctionType, SequenceType, ObjectType, \
     Multiplicity, AnyType, OptionalType, FunctionDefinition, Parameter, AssignTarget, NoType, Nothing, TypeUnion
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
-from besser.BUML.metamodel.structural import Class, Enumeration
+from besser.BUML.metamodel.structural import Class, Enumeration, Property
 from besser.BUML.notations.action_language.helpers import UnknownClassifier, base_classes, get_typename
 from besser.generators.action_language.PythonGenerator import BALPythonGenerator, PythonGenerationContext
+from besser.generators.structural_utils import is_server_owned_attribute
+from besser.utilities.utils import sort_by_timestamp
 
 
 
@@ -46,6 +48,24 @@ class TypeCheckingContext:
 
     def warnings(self) -> list[Warning]:
         return self.__warnings
+
+
+def _action_type(model_type) -> Type:
+    """The BAL type of a type of the structural model."""
+    if model_type.name in base_classes:
+        return base_classes[model_type.name]
+    if isinstance(model_type, Class):
+        return ObjectType(model_type)
+    if isinstance(model_type, Enumeration):
+        return EnumType(model_type)
+    return NoType()
+
+
+def constructor_attributes(clazz: Class) -> list[Property]:
+    """The attributes the arguments of ``new`` set, in order: the inherited ones, then its own,
+    as declared, without those only the server sets."""
+    attributes = sort_by_timestamp(clazz.inherited_attributes()) + sort_by_timestamp(clazz.attributes)
+    return [attribute for attribute in attributes if not is_server_owned_attribute(attribute)]
 
 
 def check_bal(method: FunctionDefinition) -> (list[Warning], list[Error]):
@@ -267,10 +287,29 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         pass
 
     def visit_New(self, node: New, context: TypeCheckingContext) -> Type:
-        args = []
-        for arg in node.arguments:
-            args.append(arg.accept(self, context)[0])
-        return [f"{node.clazz.clazz.name}({', '.join(args)})"]
+        clazz = node.clazz
+        args_types = [arg.accept(self, context) for arg in node.arguments]
+        if not isinstance(clazz, ObjectType) or clazz.clazz is None:
+            name = clazz.name() if isinstance(clazz, UnknownClassifier) else get_typename(clazz)
+            context.add_error(Error(f"\"{name}\" is not a class of the model, new cannot create it"))
+            return NoType()
+
+        attributes = constructor_attributes(clazz.clazz)
+        if len(args_types) > len(attributes):
+            repr = node.accept(self.__to_text_visitor, self.__to_text_context)
+            context.add_error(Error(
+                f"{clazz.clazz.name} has {len(attributes)} attributes to set, got {len(args_types)} values",
+                "\n".join(repr)
+            ))
+        for attribute, arg_type in zip(attributes, args_types):
+            expected = _action_type(attribute.type)
+            if not arg_type <= expected:
+                repr = node.accept(self.__to_text_visitor, self.__to_text_context)
+                context.add_error(Error(
+                    f"Value for attribute {attribute.name} is of type {get_typename(arg_type)}, {get_typename(expected)} expected",
+                    "\n".join(repr)
+                ))
+        return clazz
 
     def visit_MethodCall(self, node: MethodCall, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)
@@ -284,11 +323,8 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         for arg in node.arguments:
             args_types.append(arg.accept(self, context))
 
-        def struct_to_action_type(x):
-            return ObjectType(x.type) if isinstance(x.type, Class) else base_classes[x.type.name]
-
         parameters = list(node.method.parameters)
-        param_types = list(map(struct_to_action_type, parameters))
+        param_types = [_action_type(parameter.type) for parameter in parameters]
         shortest, longest = (args_types, param_types) \
             if len(args_types) <= len(param_types) \
             else (param_types, args_types)
@@ -309,8 +345,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
                     "\n".join(repr)
                 ))
 
-        # struct_to_action_type reads .type, so it takes the method itself; None means nothing
-        return Nothing() if node.method.type is None else struct_to_action_type(node.method)
+        return Nothing() if node.method.type is None else _action_type(node.method.type)
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)
@@ -348,9 +383,8 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         return node.function_type.return_type
 
     def visit_ProcedureCall(self, node: ProcedureCall, context: TypeCheckingContext) -> Type:
-        if node.function is None:
-            repr = node.accept(self.__to_text_visitor, self.__to_text_context)
-            context.add_error(Error("Function call on a non function object", "\n".join(repr)))
+        if isinstance(node.function, Reference):
+            context.add_error(Error(f"\"{node.function.symbol}\" is not a function"))
             return NoType()
 
         if node.function.parameters is None:
@@ -399,16 +433,10 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
             context.add_error(Error(f"Invalid field access on object of type \"{receiver.clazz.name}\"", "\n".join(repr)))
             return NoType()
 
-        if node.field.type.name in base_classes:
-            return base_classes[node.field.type.name]
-
-        if isinstance(node.field.type, Class):
-            return ObjectType(node.field.type)
-
-        if isinstance(node.field.type, Enumeration):
-            return EnumType(node.field.type)
-
-        return NoType()
+        field_type = _action_type(node.field.type)
+        # an attribute is stored as one value, whatever its multiplicity
+        many = isinstance(node.field.type, Class) and node.field.multiplicity.max > 1
+        return SequenceType(field_type) if many else field_type
 
     def visit_ArrayAccess(self, node: ArrayAccess, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)
@@ -437,7 +465,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         if nullable == Nothing():
             return elze
 
-        return nullable | elze
+        return (nullable | elze).supertype()
 
     def visit_Ternary(self, node: Ternary, context: TypeCheckingContext) -> Type:
         expr = node.expr.accept(self, context)
@@ -446,7 +474,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
             context.add_error(Error("Condition of a ternary expression is not a boolean", "\n".join(repr)))
         then = node.then.accept(self, context)
         elze = node.elze.accept(self, context)
-        return then | elze
+        return (then | elze).supertype()
 
     def visit_Arithmetic(self, node: Arithmetic, context: TypeCheckingContext) -> Type:
         pass
@@ -482,7 +510,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         if right != IntType() and right != RealType():
             context.add_error(Error("right-hand side of a reminder operation is not a number", "\n".join(repr)))
 
-        return IntType()
+        return RealType() if left == RealType() or right == RealType() else IntType()
 
     def visit_Mult(self, node: Mult, context: TypeCheckingContext) -> Type:
         left = node.left.accept(self, context)
@@ -588,8 +616,13 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         return SequenceType(IntType())
 
     def visit_Iterator(self, node: Iterator, context: TypeCheckingContext) -> Type:
-        sequence_type = node.sequence.accept(self, context)
-        if isinstance(sequence_type, SequenceType):
+        sequence_type = node.sequence.accept(self, context).supertype()
+        if isinstance(sequence_type, TypeUnion):  # T or nothing
+            sequence_type = sequence_type.b
+        if isinstance(sequence_type, OptionalType):
+            sequence_type = sequence_type.type
+        # NoType: the sequence itself is wrong and already reported
+        if not isinstance(sequence_type, (SequenceType, AnyType, NoType)):
             repr = node.accept(self.__to_text_visitor, self.__to_text_context)
             context.add_error(Error("Iterator over a non-sequence type", "\n".join(repr)))
         return NoType()

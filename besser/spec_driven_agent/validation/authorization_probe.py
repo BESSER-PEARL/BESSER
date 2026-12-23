@@ -312,17 +312,6 @@ _UNREADABLE = object()
 _LOCKED_OUT = object()
 
 
-def _record(body) -> dict | None:
-    """The record in a read response: the object carrying ``id``, bare or one level down."""
-    if isinstance(body, dict):
-        if isinstance(body.get("id"), (int, str)):
-            return body
-        for value in body.values():
-            if isinstance(value, dict) and isinstance(value.get("id"), (int, str)):
-                return value
-    return None
-
-
 def _norm(name: str) -> str:
     return "".join(_scenarios.name_words(name))
 
@@ -626,7 +615,7 @@ class _Check:
             nonlocal missing
             value = ids.get(_param_entity(match.group(1), entity, self.orm))
             missing |= value is None
-            return str(value)
+            return _scenarios.quote(str(value), safe="")
 
         url = re.sub(r"\{([^/{}]+)\}", fill, template)
         return None if missing else url
@@ -641,7 +630,7 @@ class _Check:
                 return None
             if status in _REFUSED:
                 return _LOCKED_OUT
-            record = _record(answer) if status == 200 else None
+            record = _probe._record(answer, entity)[0] if status == 200 else None
             if record is None:
                 return _UNREADABLE
             return {key: value for key, value in record.items() if not isinstance(value, (dict, list))}
@@ -709,7 +698,7 @@ class _Check:
             done.add(step)
             token = _probe._find_token(answer) or token
             if account.get("id") is None:
-                account["id"] = _probe._extract_id(answer)
+                account["id"] = _probe._extract_id(answer, self.account_entity)
             if step == "register":
                 account["email"] = next((v for k, v in body.items() if "email" in k.lower()), None)
                 account["phone"] = next((v for k, v in body.items() if "phone" in k.lower()), None)
@@ -727,8 +716,8 @@ class _Check:
             return account.get("id")
         status, answer = await self.api.call(actor, "GET", self.routes[self.account_entity]["collection"])
         rows = answer if status == 200 and isinstance(answer, list) else []
-        return next((row["id"] for row in rows if isinstance(row, dict)
-                     and account["identity"] in row.values() and isinstance(row.get("id"), (int, str))), None)
+        return next((_probe._extract_id(row, self.account_entity) for row in rows if isinstance(row, dict)
+                     and account["identity"] in row.values()), None)
 
     # -------------------------------------------------------------- phases
 
@@ -755,7 +744,7 @@ class _Check:
                         schema, self.schemas, self.orm[entity], self.subjects, self.subclasses, variant,
                         entity=entity, ordinal=self.ordinal, unique_fields=self.unique.get(entity, frozenset()))
                     status, answer = await self.api.call("a", "POST", path, json=body)
-                    new_id = _probe._extract_id(answer) if 200 <= status < 300 else None
+                    new_id = _probe._extract_id(answer, entity) if 200 <= status < 300 else None
                     if new_id is not None:
                         self.subjects[entity] = new_id
                         self.created.append(entity)
@@ -778,7 +767,7 @@ class _Check:
             path, schema_name = self.creates[entity]
             body = self.payload(entity, self.schemas[schema_name], self.as_b())
             status, answer = (0, None) if body is None else await self.api.call("b", "POST", path, json=body)
-            self.mine[entity] = _probe._extract_id(answer) if 200 <= status < 300 else None
+            self.mine[entity] = _probe._extract_id(answer, entity) if 200 <= status < 300 else None
         return self.mine.get(entity)
 
     async def exposures(self, account: dict) -> None:
@@ -881,12 +870,13 @@ class _Check:
         other = self.subjects.get(target)
         if other is None or "get" not in (self.paths.get(members) or {}):
             return
-        url = self.url(members, entity) + str(other) + ("/" if path.endswith("/") else "")
+        url = self.url(members, entity) + _scenarios.quote(str(other), safe="") + ("/" if path.endswith("/") else "")
         buildable, body = self.body(op, self.subjects)
 
         async def linked() -> set | None:
             status, answer = await self.api.call("a", "GET", self.url(members, entity))
-            return {str(record["id"]) for record in _scenarios._records(answer)} if status == 200 else None
+            keys = _scenarios.record_keys().get(target, ("id",))
+            return {str(record[key]) for record, key in _scenarios._records(answer, keys)} if status == 200 else None
 
         before = await linked()
         if before is None or not buildable or str(other) in before:
@@ -920,7 +910,7 @@ class _Check:
                 body = self.payload(holder, schema, ids, extra=field_name)
                 if body is not None:
                     seen = await _effect(self.api, read, "b", "POST", path, body)
-                    made = _probe._extract_id(seen["answer"]) if seen else None
+                    made = _probe._extract_id(seen["answer"], holder) if seen else None
                     self.note(seen, _judge(seen, linked=(made,), link_keys=tuple(keys)),
                               method="POST", path=path, **found_on)
                 # The update is tried on a record account B owns: its own account, or one it creates plain.
@@ -932,7 +922,7 @@ class _Check:
                     body = self.payload(holder, update, ids, extra=field_name)
                     if body is None:
                         continue
-                    url = re.sub(r"\{[^/{}]+\}", str(mine), self.routes[holder]["item"], count=1)
+                    url = _scenarios.item_url(self.routes[holder]["item"], mine)
                     seen = await _effect(self.api, read, "b", method.upper(), url, body)
                     self.note(seen, _judge(seen, linked=(mine,), link_keys=tuple(keys)),
                               method=method.upper(), path=self.routes[holder]["item"], **found_on)
@@ -995,9 +985,9 @@ class _Check:
         secrets = [name for name in login or {} if set(_scenarios.name_words(name)) & _PASSWORD_WORDS]
         if victim_id is None or kind is None or not secrets:
             return
-        url = re.sub(r"\{[^/{}]+\}", str(victim_id), route, count=1)
+        url = _scenarios.item_url(route, victim_id)
         status, answer = await self.api.call("victim", "GET", url)
-        record = (_record(answer) if status == 200 else None) or {}
+        record = (_probe._record(answer, entity)[0] if status == 200 else None) or {}
         kept = {key: value for key, value in record.items() if value is not None and not isinstance(value, (dict, list))}
         tries = [(actor, method, schema, field) for actor in ("anonymous", "b") for method, schema, field in updates]
         for number, (actor, method, schema, field) in enumerate(tries):
@@ -1031,7 +1021,7 @@ class _Check:
         account_id = None if "error" in account else await self.account_id("c", account)
         if account_id is None:
             return
-        status, _ = await self.api.call("c", "DELETE", re.sub(r"\{[^/{}]+\}", str(account_id), route["item"]))
+        status, _ = await self.api.call("c", "DELETE", _scenarios.item_url(route["item"], account_id))
         if not 200 <= status < 300:
             return
         path, op = self.auth_routes["login"]

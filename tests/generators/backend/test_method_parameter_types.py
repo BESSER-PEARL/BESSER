@@ -4,9 +4,17 @@ Any parameter type other than a plain one was read as the id of a record and loa
 ``routers.<type>.get_<type>``, a module an enumeration or a duration does not have, so the
 route answered 500.
 """
+import copy
+import json
+
+import pytest
+
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, Enumeration, EnumerationLiteral, Method, MethodImplementationType, Parameter,
     PrimitiveDataType, Property, StringType,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
+    process_class_diagram,
 )
 
 _SCRIPT = """
@@ -85,3 +93,39 @@ def test_a_class_parameter_is_the_record_and_a_missing_body_is_no_parameters(run
     assert served["unknown"] == [404, "Owner not found"]
     assert served["no_body"] == 200
     assert served["no_body_enum"] == "LOW"
+
+
+_CLASS_DIAGRAM = {"title": "Library", "model": {
+    "version": "4.0.0", "id": "d", "title": "", "type": "ClassDiagram", "edges": [], "assessments": {},
+    "nodes": [{"id": "book", "type": "class", "position": {"x": 0, "y": 0}, "width": 240, "height": 200, "data": {
+        "name": "Book",
+        "attributes": [{"id": "a1", "name": "title", "visibility": "public", "attributeType": "str"},
+                       {"id": "a2", "name": "price", "visibility": "public", "attributeType": "int"}],
+    }}],
+}}
+_DOCUMENTED_METHOD = {
+    "id": "m1", "name": "get_expensive_books", "visibility": "public", "implementationType": "code",
+    "code": "def get_expensive_books(database, min_price: int):\n"
+            "    return database.query(Book).filter(Book.price > min_price).all()\n"}
+
+
+@pytest.mark.parametrize("parameters", [
+    [{"id": "p0", "name": "database"}, {"id": "p1", "name": "min_price", "parameterType": "int"}],
+    [{"id": "p0", "name": "database", "parameterType": "any"},
+     {"id": "p1", "name": "min_price", "parameterType": "int"}],
+    [],
+], ids=["from-the-editor", "typed", "read-from-the-code"])
+def test_the_database_a_class_method_declares_is_the_session(run_generated_backend, tmp_path, parameters):
+    """The documented ``def get_expensive_books(database, min_price: int)``, as the editor stores it, first gave a
+    module with two arguments ``database``, which did not compile, then a method whose ``database`` was None."""
+    diagram = copy.deepcopy(_CLASS_DIAGRAM)
+    diagram["model"]["nodes"][0]["data"]["methods"] = [{**_DOCUMENTED_METHOD, "parameters": parameters}]
+    answer = run_generated_backend(process_class_diagram(diagram), """
+        for price in (10, 90):
+            client.post("/book/", json={"title": f"at {price}", "price": price})
+        print(json.dumps(client.post("/book/methods/get_expensive_books/", json={"params": {"min_price": 50}}).json()))
+    """)
+    assert [book["title"] for book in answer["result"]] == ["at 90"], answer
+    contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
+    route = next(route for route in contract["routes"] if route["op"] == "get_expensive_books")
+    assert [parameter["name"] for parameter in route["parameters"]] == ["min_price"]

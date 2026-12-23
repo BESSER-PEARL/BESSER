@@ -247,26 +247,20 @@ def test_reserved_name_validation_class():
     assert "cannot be used" in error_message.lower()
 
 
-def test_reserved_name_validation_attribute():
-    """Test that reserved attribute names raise a ValueError with a clear message."""
+def test_attribute_with_a_reserved_name_is_mapped_under_another_name(tmp_path):
+    """An attribute named like something the module defines keeps its column name."""
     from besser.BUML.metamodel.structural import DomainModel, Class, Property, PrimitiveDataType, Multiplicity
-    
-    # Create a model with a class containing a reserved attribute name
-    model = DomainModel(name="test_model")
-    base_class = Class(name="MyClass")
-    reserved_attr = Property(name="Base", type=PrimitiveDataType("str"), multiplicity=Multiplicity(1, 1))
-    base_class.attributes = {reserved_attr}
-    model.add_type(base_class)
-    
-    generator = SQLAlchemyGenerator(model=model)
-    
-    with pytest.raises(ValueError) as exc_info:
-        generator.generate(dbms="sqlite")
-    
-    error_message = str(exc_info.value)
-    assert "Base" in error_message
-    assert "MyClass" in error_message
-    assert "reserved" in error_message.lower()
+
+    base_class = Class(name="MyClass", attributes={
+        Property(name=name, type=PrimitiveDataType("str"), multiplicity=Multiplicity(1, 1))
+        for name in ("Base", "Text_", "mapped_column", "from")})
+    model = DomainModel(name="test_model", types={base_class})
+
+    SQLAlchemyGenerator(model=model, output_dir=str(tmp_path)).generate(dbms="sqlite")
+
+    module = _load_generated_module(str(tmp_path / "sql_alchemy.py"), "reserved_attribute_module")
+    assert set(module.MyClass.__table__.columns.keys()) == {"id", "Base", "Text_", "mapped_column", "from"}
+    assert {"Base_", "Text__", "mapped_column_", "from_"} <= set(module.MyClass.__mapper__.column_attrs.keys())
 
 
 def test_reserved_name_validation_enumeration():

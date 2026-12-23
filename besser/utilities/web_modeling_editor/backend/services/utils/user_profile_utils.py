@@ -187,6 +187,44 @@ def reinject_hidden_containers(payload: dict) -> dict:
     return {**payload, "model": new_model}
 
 
+def fold_hidden_containers(nodes: List[dict], edges: List[dict]) -> tuple[List[dict], List[dict]]:
+    """The inverse of ``reinject_hidden_containers``, for the nodes and edges of an imported UserDiagram.
+
+    A container box goes away, and its children link to the profile's User box again, only when it is
+    what ``reinject_hidden_containers`` adds: a generated name, no attributes, one User box and
+    otherwise boxes of classes it groups.
+    """
+    box_class = {node["id"]: _node_data(node).get("className") for node in nodes}
+    neighbours: Dict[str, set] = defaultdict(set)
+    for edge in edges:
+        neighbours[edge["source"]].add(edge["target"])
+        neighbours[edge["target"]].add(edge["source"])
+
+    user_box_of: Dict[str, str] = {}
+    for node in nodes:
+        box_id, container_class, data = node["id"], box_class[node["id"]], _node_data(node)
+        if container_class not in _HIDDEN_USER_CONTAINERS or data.get("attributes"):
+            continue
+        if not re.fullmatch(rf"{container_class[0].lower()}{container_class[1:]}_\d+", data.get("name") or ""):
+            continue
+        users = {other for other in neighbours[box_id] if box_class.get(other) == "User"}
+        children = neighbours[box_id] - users
+        if len(users) == 1 and children and all(
+            _HIDDEN_CONTAINER_PARENT.get(box_class.get(child)) == container_class for child in children
+        ):
+            [user_box_of[box_id]] = users
+
+    kept_edges = []
+    for edge in edges:
+        ends = edge["source"], edge["target"]
+        if not any(end in user_box_of for end in ends):
+            kept_edges.append(edge)
+        elif not any(box_class.get(end) == "User" for end in ends):
+            source, target = (user_box_of.get(end, end) for end in ends)
+            kept_edges.append({**edge, "source": source, "target": target, "data": {"name": "", "points": []}})
+    return [node for node in nodes if node["id"] not in user_box_of], kept_edges
+
+
 def _node_data(node: dict) -> dict:
     data = node.get("data")
     return data if isinstance(data, dict) else {}

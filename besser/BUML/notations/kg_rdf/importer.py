@@ -29,7 +29,7 @@ import os
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import rdflib
-from rdflib import RDF, RDFS, OWL, BNode, Literal, Namespace, URIRef
+from rdflib import RDF, RDFS, OWL, XSD, BNode, Literal, Namespace, URIRef
 
 from besser.BUML.metamodel.kg import (
     DisjointClassesAxiom,
@@ -353,6 +353,8 @@ def _decode_restrictions(
                     payload["restriction_type"] = label
                     if label == "hasSelf":
                         payload["value"] = bool(v) if isinstance(v, Literal) else True
+                    elif isinstance(v, Literal) and v.datatype not in (None, XSD.string):
+                        payload["value"] = {"value": str(v), "datatype": str(v.datatype)}
                     elif isinstance(v, Literal):
                         payload["value"] = str(v)
                     else:

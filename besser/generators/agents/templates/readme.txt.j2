@@ -16,8 +16,9 @@ extra installs it; for a smaller install use:
     pip install besser-agentic-framework[extras,llms,torch]=={{ baf_version }}
 {% endif %}
 
+{% set quote = '' if agent.name.isidentifier() else '"' %}
 To start the agent, run:
-    python {{agent.name}}.py
+    python {{ quote }}{{ agent.name }}.py{{ quote }}
 
 In case your agent uses an LLM, you will need to configure the LLM credentials in the config.yaml file.
 

@@ -83,6 +83,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         )
         register_api_client_filters(self.env)
         self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
+        self._api_context: Dict[str, Any] = {}
 
     def generate(self):
         """
@@ -91,8 +92,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         Generates all chart component files (ChartBlock imports them unconditionally).
         """
 
+        self._api_context = api_client_context(self.model)
         context = self._build_generation_context()
-        context.update(api_client_context(self.model))
+        context.update(self._api_context)
         used_component_types = self._get_used_component_types()
 
         def generate_file_from_template(rel_template_path: str):
@@ -153,6 +155,10 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         if os.path.basename(rel_path) == "MapBlock.tsx":
             return "Map" in used_component_types
 
+        # TableBlock imports the table components, which ship with a table (component_template_map below).
+        if os.path.basename(rel_path) == "TableBlock.tsx":
+            return "Table" in used_component_types
+
         # The agent chat widget and its background image only ship with an agent component.
         if os.path.basename(rel_path) in ("AgentComponent.tsx.j2", "agent_back.png"):
             return "AgentComponent" in used_component_types
@@ -178,6 +184,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                 "TableComponent.css.j2",
                 "ColumnFilter.tsx.j2",
                 "ColumnSort.tsx.j2",
+                "tableData.ts",
             ],
             "MetricCard": ["MetricCardComponent.tsx.j2"],
         }

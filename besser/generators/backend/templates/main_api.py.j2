@@ -12,10 +12,16 @@ from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from starlette.routing import compile_path
 from pydantic_classes import *
 from sql_alchemy import *
+{% if underscore_classes %}
+from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
+{% endif %}
+{% if underscore_types %}
+from sql_alchemy import {{ underscore_types | join(', ') }}
+{% endif %}
 import database as database_module
 from database import get_db, integrity_error_detail
 {% for class in classes %}
-from routers import {{ class.name | lower }} as {{ class.name | lower }}_router
+from routers import {{ class.name | router_module }} as {{ class.name | lower }}_router
 {% if class.methods %}from routers import {{ class.name | lower }}_methods as {{ class.name | lower }}_methods_router
 {% endif %}
 {% endfor %}
@@ -41,10 +47,18 @@ def _is_password_key(key) -> bool:
     return bool(words) and words[0] not in ("is", "has") and _PASSWORD_WORD.fullmatch(words[-1]) is not None
 
 
+{% if password_named %}
+def _is_record(key, item) -> bool:
+    """Whether the key names a class or an association end of the model, not a password: it holds records."""
+    return key in {{ password_named }} and (item is None or isinstance(item, (dict, list)))
+
+
+{% endif %}
 def _without_passwords(value):
     if isinstance(value, dict):
         return {key: _without_passwords(item) for key, item in value.items()
-                if isinstance(item, (bool, int, float)) or not _is_password_key(key)}
+                if isinstance(item, (bool, int, float)) or not _is_password_key(key)
+{%- if password_named %} or _is_record(key, item){% endif %}}
     if isinstance(value, list):
         return [_without_passwords(item) for item in value]
     return value

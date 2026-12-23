@@ -120,7 +120,8 @@ that opens room for the best design.
 
 ### Prerequisites
 
-- **Python 3.10, 3.11, or 3.12** (CI tests against all three).
+- **Python 3.11 or 3.12**, the versions CI tests (see
+  [DEVELOPMENT_SETUP.md](DEVELOPMENT_SETUP.md)).
 - **Git**, including submodule support.
 - **Node.js 20+** *(only if you plan to run the web modeling editor frontend
   locally — matches the frontend repo's CI)*.
@@ -206,7 +207,6 @@ testing.
 | `besser/utilities/web_modeling_editor/frontend/` | Frontend submodule (separate repo). |
 | `docs/` | Sphinx documentation published to [besser.readthedocs.io](https://besser.readthedocs.io/). |
 | `tests/` | Test suite mirroring the source layout. |
-| `start.sh` / `start.bat` | Helper scripts for local demos. |
 | `docker-compose.yml` | Full local stack. |
 
 For a deeper architectural overview, see the
@@ -248,8 +248,9 @@ Fix lint warnings before opening a PR. CI will fail on lint errors.
 - **Generators (`besser/generators/`)** — inherit from
   [`GeneratorInterface`](besser/generators/generator_interface.py); place
   Jinja2 templates in `generators/<name>/templates/`; register the generator
-  in `besser/utilities/web_modeling_editor/backend/config/generators.py` if it
-  should be exposed via the web editor.
+  with one `GeneratorSpec` entry in
+  [`besser/generators/registry.py`](besser/generators/registry.py), which the
+  web editor and the Spec-Driven Agent read.
 - **Metamodel (`besser/BUML/metamodel/`)** — keep changes backward-compatible
   where possible; mirror existing patterns (private fields with validating
   setters, `Element → NamedElement → …` hierarchy).
@@ -582,7 +583,7 @@ later. Linking a follow-up issue is even better.
 
 ### Review & merging
 
-- All PRs must pass automated checks (tests on Python 3.10/3.11/3.12, Ruff
+- All PRs must pass automated checks (tests on Python 3.11/3.12, Ruff
   lint, frontend lint+build, CodeQL).
 - At least one maintainer review is required, per the
   [governance rules](GOVERNANCE.md).

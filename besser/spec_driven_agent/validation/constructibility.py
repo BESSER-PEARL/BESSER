@@ -3,7 +3,7 @@
 The harness verifies the application rather than asking the model to: weaker
 models rarely call ``test_api`` or close their checklist on their own, however
 the prompt is worded. So this module drives the workflow itself: create each
-aggregate, call each modelled action on it with the literal ``{}`` the
+aggregate, call each modelled action on it with the body the
 generated button posts, and read the record back.
 
 A status code is not a result. A handler can answer
@@ -82,9 +82,9 @@ import sys
 import tempfile
 
 if __name__ == "__main__":  # the child, run by path beside api_probe.py and without ``besser``
-    from api_probe import name_words as _name_tokens
+    from api_probe import item_url, name_words as _name_tokens, record_keys
 else:
-    from besser.spec_driven_agent.validation.api_probe import name_words as _name_tokens
+    from besser.spec_driven_agent.validation.api_probe import item_url, name_words as _name_tokens, record_keys
 
 logger = logging.getLogger(__name__)
 
@@ -176,8 +176,31 @@ def abstract_entities(domain_model) -> list[str]:
         return []
 
 
+_PARAMETER_SCHEMAS = {
+    "str": {"type": "string"}, "int": {"type": "integer"}, "float": {"type": "number"}, "bool": {"type": "boolean"},
+    "date": {"type": "string", "format": "date"}, "datetime": {"type": "string", "format": "date-time"},
+    "time": {"type": "string", "format": "time"}, "timedelta": {"type": "integer"},  # sent as seconds
+}
+
+
+def _argument(parameter) -> dict:
+    """What the child needs to send a value for a method's parameter: a JSON ``schema`` to sample,
+    or the ``entity`` whose id it takes. Neither for a type no value can be chosen for (``any``)."""
+    from besser.BUML.metamodel.structural import Class, Enumeration
+
+    entry = {"name": parameter.name}
+    if isinstance(parameter.type, Class):
+        entry["entity"] = parameter.type.name
+    elif isinstance(parameter.type, Enumeration):
+        entry["schema"] = {"enum": sorted(literal.name for literal in parameter.type.literals)}
+    elif parameter.type.name in _PARAMETER_SCHEMAS:
+        entry["schema"] = _PARAMETER_SCHEMAS[parameter.type.name]
+    return entry
+
+
 def _model_actions(domain_model) -> dict:
-    """``entity -> [{"name", "parameters", "return_type"}]`` from the MODEL.
+    """``entity -> [{"name", "parameters", "arguments", "return_type"}]`` from the MODEL;
+    ``arguments`` are the parameters a caller must send, those without a default.
 
     Both keys are read defensively - an absent ``parameters`` means "this
     serializer does not say", which disables every finding that leans on the
@@ -213,6 +236,7 @@ def _model_actions(domain_model) -> dict:
                 "name": name,
                 # None (key absent) is "unstated", which is not "takes none".
                 "parameters": entry.get("parameters"),
+                "arguments": [_argument(p) for p in method.parameters if p.default_value is None],
                 "return_type": entry.get("return_type"),
             })
         if entries:
@@ -461,6 +485,9 @@ def _action_issue_text(entry: dict, rel: str) -> str:
     elif entry["verdict"] == "crashed":
         attempt = entry["attempt"]
         body = (attempt.get("body") or "")[:_BODY_CHARS]
+        params = (attempt.get("payload") or {}).get("params")
+        if params:
+            body += f"; sent {json.dumps(params, sort_keys=True)[:_PAYLOAD_CHARS]}"
         text = (
             f"{ACTION_PREFIX} {rel}: POST {entry['route']} - observed a server/persistence "
             f"failure calling {entry['action']} on a {entry['entity']} in state "
@@ -742,6 +769,8 @@ def _sample(field: str, schema: dict, day_offset: int, *,
         return []
     if kind == "object":
         return {}
+    if kind is None:  # an ``any`` attribute: it may be required, and null is no value for it
+        return f"p{ordinal}-{entity.lower()}-{field}"
     return None
 
 
@@ -866,14 +895,17 @@ def _variants(schema: dict, schemas: dict):
             yield ("bool", field, False)
 
 
-def _extract_id(body):
-    if isinstance(body, dict):
-        if isinstance(body.get("id"), (int, str)):
-            return body["id"]
-        for value in body.values():
-            if isinstance(value, dict) and isinstance(value.get("id"), (int, str)):
-                return value["id"]
-    return None
+def _record(body, entity: str | None = None) -> tuple:
+    """``(the entity record in a response, bare or one level down; its id)``, or ``(None, None)``."""
+    for key in record_keys().get(entity, ("id",)) if entity else ("id",):
+        for record in (body, *body.values()) if isinstance(body, dict) else ():
+            if isinstance(record, dict) and isinstance(record.get(key), (int, str)):
+                return record, record[key]
+    return None, None
+
+
+def _extract_id(body, entity: str | None = None):
+    return _record(body, entity)[1]
 
 
 def _outcome(status) -> str:
@@ -1097,7 +1129,7 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
         routes.append((item_route, True))
     unexpected, listed = [], False
     for route, item in routes:
-        url = re.sub(r"\{[^/{}]+\}", str(record_id), route, count=1)
+        url = item_url(route, record_id)
 
         async def get(url=url):
             try:
@@ -1112,7 +1144,7 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
         crashed = not isinstance(status, int) or status >= 500
         answered = not crashed and 200 <= status < 300
         if not item and answered:
-            listed = _lists_record(response, record_id)
+            listed = _lists_record(response, record_id, entity)
         if crashed or (item and not answered and not listed):
             read = {"route": route, "status": status, "body": text[:_BODY_CHARS]}
             if crashed:
@@ -1123,7 +1155,7 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
     return unexpected
 
 
-def _lists_record(response, record_id) -> bool:
+def _lists_record(response, record_id, entity: str | None = None) -> bool:
     """Whether a collection answer (a list, or an object holding one) has the record ``record_id``."""
     try:
         body = response.json()
@@ -1132,7 +1164,7 @@ def _lists_record(response, record_id) -> bool:
     rows = (body if isinstance(body, list) else
             [row for value in body.values() if isinstance(value, list) for row in value] if isinstance(body, dict)
             else [])
-    return any(str(_extract_id(row)) == str(record_id) for row in rows)
+    return any(str(_extract_id(row, entity)) == str(record_id) for row in rows)
 
 
 def _count_routes(spec: dict, creates: dict) -> dict:
@@ -1230,7 +1262,7 @@ async def _create_instance(request, schema, schemas, orm, subclasses, unique_fie
     if attempt["outcome"] != "created":
         return None, ordinal
     try:
-        return _extract_id(response.json()), ordinal
+        return _extract_id(response.json(), entity), ordinal
     except Exception:
         return None, ordinal
 
@@ -1312,6 +1344,21 @@ async def _probe_rules(request, read_state, spec, schemas, orm, subclasses, uniq
     return entries, ordinal
 
 
+def _action_body(arguments: list, ids: dict, subclasses: dict, entity: str, ordinal: int) -> tuple[dict, bool]:
+    """``(body, whether every argument got a value)`` for a call of a modelled action."""
+    params: dict = {}
+    for argument in arguments:
+        target = argument.get("entity")
+        if target:
+            value = next((ids[name] for name in (target, *subclasses.get(target, ())) if ids.get(name) is not None), None)
+        else:
+            schema = argument.get("schema")
+            value = schema and _sample(argument["name"], schema, 1, entity=entity, ordinal=ordinal)
+        if value is not None:
+            params[argument["name"]] = value
+    return ({"params": params} if params else {}), len(params) == len(arguments)
+
+
 async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasses,
                          unique_fields, creates, entities, ids, ordinal,
                          model_actions) -> tuple[list, list, int]:
@@ -1321,7 +1368,8 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
     action's side effects can never taint another's evidence:
 
     A. the aggregate's own first move - create it, read it, call the action
-       with the literal ``{}`` the generated button posts, read it again.
+       with a value for each parameter the model requires (``{}`` for none),
+       read it again.
        An action that reports a refusal and changes nothing did not run.
     B. the state sweep - vary a status-like create field
        and see whether the action ever succeeds in ANY state it can build.
@@ -1376,8 +1424,10 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 before = await read_state(read_route, new_id, count_routes)
                 if not spend():
                     break
-                call_path = re.sub(r"\{[^/{}]+\}", str(new_id), route, count=1)
-                _, attempt = await request(call_path, {}, ("action-fresh-call", action))
+                call_path = item_url(route, new_id)
+                body, complete = _action_body(
+                    (declared.get(action) or {}).get("arguments") or [], ids, subclasses, entity, ordinal)
+                _, attempt = await request(call_path, body, ("action-fresh-call", action))
                 if attempt.get("status") == 501:
                     if index == 0:
                         calls.append({"entity": entity, "action": action, "route": route,
@@ -1395,7 +1445,8 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                     "decisive": bool(marker and marker[1]),
                     # None where the serializer did not state the list at all.
                     "zero_param": None if parameters is None else not parameters,
-                    "verdict": "crashed" if attempt["outcome"] == "crashed"
+                    # Without a value for every argument a crash says nothing about the action.
+                    "verdict": ("crashed" if complete else "unknown") if attempt["outcome"] == "crashed"
                                else "effective" if changed is True and attempt["outcome"] == "created"
                                else "refused" if attempt["outcome"] not in ("created",)
                                else "inert" if changed is False else "unknown",
@@ -1404,7 +1455,7 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 if index == 0:
                     fresh.append(call)
                     calls.append(call)
-                if attempt["outcome"] == "crashed" and action not in crashed_actions:
+                if call["verdict"] == "crashed" and action not in crashed_actions:
                     crashed_actions.add(action)
                     reports.append({
                         "route": route, "action": action, "entity": entity, "verdict": "crashed",
@@ -1443,6 +1494,10 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 break
             if action in crashed_actions:
                 continue  # pass A already watched this handler raise
+            body, complete = _action_body(
+                (declared.get(action) or {}).get("arguments") or [], ids, subclasses, entity, ordinal)
+            if not complete:
+                continue
             samples: list[tuple[str, object]] = []
             for field, literals in status_fields:
                 for literal in literals:
@@ -1463,8 +1518,8 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
             for label, sample_id in samples:
                 if not spend():
                     break
-                call_path = re.sub(r"\{[^/{}]+\}", str(sample_id), call_path_template, count=1)
-                _, attempt = await request(call_path, {"params": {}}, ("action-call", action, label))
+                call_path = item_url(call_path_template, sample_id)
+                _, attempt = await request(call_path, body or {"params": {}}, ("action-call", action, label))
                 if attempt.get("status") == 501:
                     # The deterministic scaffold's own "no body in the model" marker
                     # (router_methods.py.j2) - action_inventory.py's static scan
@@ -1912,7 +1967,7 @@ async def _open_account_writes(app, spec: dict, schemas: dict, orm: dict, create
                 record_id, payload = fresh
                 kind, body_schema = _body_schema(op, schemas)
                 body = {} if kind is None else {kind: [record_id] if body_schema.get("type") == "array" else payload}
-                url = re.sub(r"\{[^/{}]+\}", str(record_id), path, count=1)
+                url = item_url(path, record_id)
                 try:
                     response = await anonymous.request(method.upper(), url, **body)
                 except Exception:
@@ -2139,7 +2194,7 @@ def _probe_cwd() -> dict:
                 back None, which makes the effect unknown, never a finding."""
                 snapshot: dict = {"entity": None, "counts": {}}
                 if read_path:
-                    url = re.sub(r"\{[^/{}]+\}", str(entity_id), read_path, count=1)
+                    url = item_url(read_path, entity_id)
                     try:
                         response = await client.get(url)
                         if response.status_code == 200:
@@ -2193,7 +2248,7 @@ def _probe_cwd() -> dict:
                                 # failures in the counterexample fixture itself.
                                 entities[target]["attempts"].append(leaf_attempt)
                                 try:
-                                    fresh_id = (_extract_id(leaf_response.json())
+                                    fresh_id = (_extract_id(leaf_response.json(), target)
                                                 if leaf_attempt["outcome"] == "created" else None)
                                 except Exception:
                                     fresh_id = None
@@ -2207,7 +2262,7 @@ def _probe_cwd() -> dict:
                                     attempts.append(attempt)
                         if attempt["outcome"] == "created":
                             try:
-                                ids[entity] = _extract_id(response.json())
+                                ids[entity] = _extract_id(response.json(), entity)
                             except Exception:
                                 ids[entity] = None
                             created_variants[entity] = variant

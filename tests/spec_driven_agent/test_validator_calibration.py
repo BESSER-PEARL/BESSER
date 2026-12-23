@@ -5,7 +5,8 @@ Step-up plan S14 (WS1 M1.3, evidence critique E5). The deterministic checks that
 runs it) measured three ways, offline and without a model call:
 
 1. Untouched ``generate_fastapi_backend`` output of the conftest models, Shelf (with and without a
-   modelled method, and with an invariant) and Clinic gets no blocker, on a tree the runtime probe booted.
+   modelled method, and with an invariant) and Clinic, and of ``generate_web_app`` with an agent, gets no
+   blocker, on a tree the runtime probe booted.
 2. The recorded ``web_app`` trees, backends real runs delivered, get the findings recorded in
    ``fixtures/calibration/corpus.json``; every blocker there names the evidence that it is real.
 3. One seeded defect per blocker kind reachable on that output yields its prefix as a blocker.
@@ -37,13 +38,25 @@ from types import SimpleNamespace
 import pytest
 
 import besser.spec_driven_agent.validation as validation_package
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen
+from besser.BUML.metamodel.gui.dashboard import AgentComponent, Table
+from besser.BUML.metamodel.gui.binding import DataBinding
+from besser.BUML.metamodel.state_machine.agent import Agent, AgentReply, WebSocketPlatform
+from besser.BUML.metamodel.state_machine.state_machine import Body
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Method, MethodImplementationType,
+    Multiplicity, Property, StringType,
+)
 from besser.spec_driven_agent.pipeline.constants import _RUNTIME_OK
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_change import compare_models, model_summary
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract, lint_file
 from besser.spec_driven_agent.validation.issues import _classify_issue
+from besser.spec_driven_agent.validation.python_imports import _unresolvable_local_imports
 from tests.spec_driven_agent.scripts.benchmark_clinic import clinic_model
+from tests.spec_driven_agent.test_action_probe import account_model
+from tests.spec_driven_agent.test_probes_natural_keys import natural_key_model
 from tests.spec_driven_agent.shelf_app import GENERATOR, shelf_model
 
 pytest.importorskip("fastapi")
@@ -76,12 +89,12 @@ def _orchestrator(workspace: Path, **models) -> LLMOrchestrator:
         **models)
 
 
-def _generated(workspace: Path, model) -> LLMOrchestrator:
-    """Phase 1 of a FastAPI run: the scaffold, and the generator recorded as used."""
-    orch = _orchestrator(workspace, domain_model=model)
-    result = json.loads(orch.executor.execute(GENERATOR, {}))
+def _generated(workspace: Path, model, generator: str = GENERATOR, **models) -> LLMOrchestrator:
+    """Phase 1 of a run: the scaffold, and the generator recorded as used."""
+    orch = _orchestrator(workspace, domain_model=model, **models)
+    result = json.loads(orch.executor.execute(generator, {}))
     assert result["status"] == "ok", result
-    orch._generator_used = GENERATOR
+    orch._generator_used = generator
     return orch
 
 
@@ -114,6 +127,8 @@ UNTOUCHED = {
     "shelf_with_method": lambda _request: shelf_model(library_method=True),
     "shelf_with_rule": lambda _request: shelf_model(pages_rule=True),
     "clinic": lambda _request: clinic_model(),
+    "natural_key": lambda _request: natural_key_model(),
+    "method_parameters": lambda _request: account_model(),
 }
 
 
@@ -126,6 +141,65 @@ def test_untouched_generator_output_gets_no_blocker(name, request, tmp_path):
         assert sorted(found[mode]) == expected[mode], (mode, found[mode])
     # The probe booted the backend and created a record of every class: no blocker is a verdict.
     assert orch._runtime_probe_verdict == _RUNTIME_OK
+
+
+@pytest.mark.parametrize("name", sorted(UNTOUCHED))
+def test_untouched_rest_api_output_gets_no_blocker(name, request, tmp_path):
+    """Every class was a blocker: its list and by-id routes were functions of one name (ruff F811)."""
+    orch = _generated(tmp_path, UNTOUCHED[name](request), "generate_rest_api")
+    for mode, found in _findings(orch).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
+
+
+MANY = Multiplicity(0, "*")
+
+
+def _accented_model(subject_name: str) -> DomainModel:
+    """Classes and association ends named outside ASCII, whose ids the handlers read through an alias."""
+    student = Class("Étudiant", attributes={Property("nom", StringType)}, methods={
+        Method("activer", implementation_type=MethodImplementationType.CODE, code="def activer(self):\n    return self.nom")})
+    group = Class("Équipe", attributes={Property("titre", StringType)})
+    subject = Class(subject_name, attributes={Property("code", StringType, is_id=True)})
+    member = BinaryAssociation("member", {Property("membres", student, multiplicity=MANY),
+                                          Property("équipes", group, multiplicity=MANY)})
+    enrolled = BinaryAssociation("enrolled", {Property("élève", student, multiplicity=MANY),
+                                              Property("matière", subject, multiplicity=MANY)})
+    grade = AssociationClass("Évaluation", {Property("note", IntegerType, is_optional=True)}, enrolled)
+    return DomainModel("Ecole", types={student, group, subject, grade}, associations={member, enrolled})
+
+
+@pytest.mark.parametrize("subject", ["Matière", "Annotated", "typing"])
+def test_untouched_output_of_names_outside_ascii_gets_no_blocker(subject, tmp_path):
+    """The id of ``Étudiant.activer`` (``étudiant_id``, read from ``{etudiant_id}``) was reported as a value the
+    caller must send; beside a class called Annotated, each alias was an undefined name as well."""
+    for mode, found in _findings(_generated(tmp_path, _accented_model(subject))).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
+
+
+def test_untouched_web_app_with_an_agent_gets_no_blocker(tmp_path):
+    """The agent's module imports ``baf``, which its own Dockerfile installs: every web app with an
+    agent started Phase 3 with a "missing module ... this app cannot start" blocker on correct code."""
+    agent = Agent("Helper")
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_state(name="initial", initial=True).set_body(Body("greet", actions=[AgentReply("Hi")]))
+    model = shelf_model()
+    books = Table(name="books", data_binding=DataBinding(domain_concept=model.get_class_by_name("Book")))
+    home = Screen(name="Home", description="Home", is_main_page=True,
+                  view_elements={AgentComponent(name="helper", agent_name="Helper"), books})
+    gui = GUIModel(name="Shelf", package="org.shelf", versionCode="1", versionName="1.0", description="Shelf",
+                   modules={Module(name="Main", screens={home})})
+    orch = _generated(tmp_path, model, "generate_web_app", gui_model=gui, agent_model=agent)
+    assert (tmp_path / "web_app/agents/helper/Helper.py").is_file()
+    for mode, found in _findings(orch).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
+    assert orch._runtime_probe_verdict == _RUNTIME_OK
+
+    # The backend's image does not install the framework, so there the import is a real blocker.
+    main_api = tmp_path / "web_app/backend/main_api.py"
+    main_api.write_text("import baf.core.agent\n" + main_api.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _unresolvable_local_imports(str(tmp_path)) == [
+        "missing module: web_app/backend/main_api.py imports 'baf', which the app does not provide where "
+        "it is used - this app cannot start"]
 
 
 def test_an_instance_method_that_runs_its_body_is_not_a_fake_success():

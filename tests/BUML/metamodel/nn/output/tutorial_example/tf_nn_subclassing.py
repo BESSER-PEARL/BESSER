@@ -154,5 +154,5 @@ if __name__ == "__main__":
 
     # Save the neural network
     print('##### Saving the model')
-    my_model.save(f"my_model_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    my_model.save(f"my_model_{datetime.now().strftime('%Y%m%d_%H%M%S')}.keras")
     print("The model is saved successfully")

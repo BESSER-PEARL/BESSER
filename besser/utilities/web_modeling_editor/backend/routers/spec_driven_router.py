@@ -32,6 +32,7 @@ import re
 import time
 import uuid
 from typing import AsyncGenerator, AsyncIterator, Awaitable, Callable, Optional
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, File, Header, HTTPException, Path, Query, Request, UploadFile
@@ -99,7 +100,7 @@ from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
 )
 from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import (
     _github_status_error,
-    _sanitize_repo_name,
+    _target_repo_name,
 )
 from besser.spec_driven_agent.providers.llm_client import DEFAULT_MODELS as _LLM_DEFAULT_MODELS
 from besser.spec_driven_agent.providers.llm_client import default_model as _llm_default_model
@@ -128,7 +129,8 @@ _SHUTDOWN_RETRY_AFTER_SECONDS = 30
 # interpolated (CR, LF, double quote, backslash, control chars) is
 # replaced with a single underscore. Since file names come from
 # LLM-generated output directories, we cannot trust them.
-_UNSAFE_FILENAME_RE = re.compile(r"[^\w\-. ()\[\]]+")
+# ASCII only: a header is latin-1, and a bare ``\w`` also keeps Chinese or Greek letters.
+_UNSAFE_FILENAME_RE = re.compile(r"[^\w\-. ()\[\]]+", re.ASCII)
 
 
 def _safe_attachment_filename(filename: str, fallback: str) -> str:
@@ -142,9 +144,10 @@ def _safe_attachment_filename(filename: str, fallback: str) -> str:
     """
     candidate = (filename or "").strip()
     candidate = _UNSAFE_FILENAME_RE.sub("_", candidate)
-    candidate = candidate.strip("._ ")
-    if not candidate:
+    # Nothing of the name itself left: a Chinese name with ".py" is "_.py" here.
+    if not re.search(r"[A-Za-z0-9]", os.path.splitext(candidate)[0]):
         return fallback
+    candidate = candidate.strip("._ ")
     # Cap the length so a ludicrously long LLM filename can't bloat the
     # header. 120 chars matches common filesystem limits.
     return candidate[:120]
@@ -1205,12 +1208,15 @@ async def download_smart(
         entry.file_name,
         fallback="besser_smart_output.zip" if entry.is_zip else "besser_smart_output.bin",
     )
+    disposition = f'attachment; filename="{safe_filename}"'
+    if not entry.file_name.isascii():
+        disposition += f"; filename*=UTF-8''{quote(entry.file_name, safe='')}"  # the real name (RFC 6266)
 
     return StreamingResponse(
         _iter_file(),
         media_type=media_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+            "Content-Disposition": disposition,
             "Cache-Control": "no-store",
         },
     )
@@ -1356,7 +1362,7 @@ async def push_spec_driven_to_github(
         raise HTTPException(status_code=404, detail="run_expired")
 
     deploy_config = req.deploy_config
-    repo_name = _sanitize_repo_name(deploy_config.repo_name)
+    repo_name = _target_repo_name(deploy_config.repo_name, deploy_config.use_existing)
 
     try:
         pushed = await push_run_to_github(entry, req, access_token, repo_name, runtime.registry)

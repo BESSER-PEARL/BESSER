@@ -11,12 +11,15 @@ The loader must:
 """
 
 import datetime as _real_datetime
+import itertools
+import types
 
 import pytest
 
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, Enumeration, PrimitiveDataType, Property,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json import _safe_buml_loader
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     SAFE_DATETIME_MODULE,
     SafeBumlLoaderError,
@@ -543,22 +546,27 @@ def _classes_source(count: int, with_ids: bool) -> str:
     )
 
 
-def test_element_ids_do_not_count_towards_the_node_cap(allowed_names):
+@pytest.fixture
+def small_node_cap(monkeypatch):
+    monkeypatch.setattr(_safe_buml_loader, "_MAX_AST_NODES", 20_000)
+
+
+def test_element_ids_do_not_count_towards_the_node_cap(allowed_names, small_node_cap):
     """A model that fits without ``id=`` keywords still loads with them (issue #659)."""
     # 8 nodes per line without an id, 10 with: 2,400 lines are 19,200 vs 24,000 nodes.
     loaded = safe_load_buml(_classes_source(2_400, with_ids=True), allowed_names)
     assert loaded["C2399"].id == "cls-2399"
 
 
-def test_only_one_id_keyword_per_call_is_exempt(allowed_names):
+def test_only_one_id_keyword_per_call_is_exempt(allowed_names, small_node_cap):
     """A repeated ``id=`` parses, so without this a short file could carry any number of nodes."""
     source = 'c = Class(name="A"' + ', id=""' * 10_100 + ")"
-    with pytest.raises(SafeBumlLoaderError, match="too complex"):
+    with pytest.raises(SafeBumlLoaderError, match="too large to import"):
         safe_load_buml(source, allowed_names)
 
 
-def test_the_node_cap_still_applies(allowed_names):
-    with pytest.raises(SafeBumlLoaderError, match="too complex"):
+def test_the_node_cap_still_applies(allowed_names, small_node_cap):
+    with pytest.raises(SafeBumlLoaderError, match="too large to import"):
         safe_load_buml(_classes_source(2_600, with_ids=False), allowed_names)
 
 
@@ -580,3 +588,96 @@ def test_a_taken_shadowable_name_never_reaches_the_shared_object(allowed_names):
         safe_load_buml('Person.name = "x"\nPerson = Class(name="P")', allowed_names,
                        shadowable_names={"Person": _Shared})
     assert not hasattr(_Shared, "name")
+
+
+# ---------------------------------------------------------------------------
+# Values that grow at run time
+# ---------------------------------------------------------------------------
+# The caps on the source do not bound what it builds: ``a = a + a`` doubles a value
+# per line, so a 400-byte upload made the backend allocate gigabytes. Each source
+# below stays under 100 MB on a loader without the guard.
+
+_GROWING = [
+    ("string doubling", 'a = "xxxxxxxx"\n' + "a = a + a\n" * 22),
+    ("nested string addition", 'a = "xxxxxxxx"\n' + "a = a + a + a + a\n" * 11),
+    ("list doubling", "a = [1]\n" + "a = a + a\n" * 22),
+    ("list extend", "a = [1]\n" + "a.extend(a)\n" * 22),
+    ("copies kept in many variables", "a = [1]\n" + "a = a + a\n" * 16
+     + "".join(f"b{i} = list(a)\n" for i in range(60))),
+    ("method results kept in many variables", 'a = "xxxxxxxx"\n' + "a = a + a\n" * 17
+     + "".join(f"b{i} = a.upper()\n" for i in range(40))),
+    ("characters of a string as items", 'a = "xxxxxxxx"\n' + "a = a + a\n" * 18 + "b = list(a)\n"),
+    # Small in memory, but its text (an error message that quotes it) is not.
+    ("shared nested list", "a = [1]\n" + "a = [a, a]\n" * 22),
+    ("shared nested list, appended", "a = [1]\n" + "".join(
+        f"b{i} = []\nb{i}.append(a)\nb{i}.append(a)\na = b{i}\n" for i in range(22))),
+    ("list in a class attribute", "a = [1]\n" + "a = a + a\n" * 16 + "c = Class(name='A')\n"
+     + "c.synonyms = a\n" * 60),
+    # 4096 * 8192 characters, in one call.
+    ("replace every character", 'a = "x"\n' + "a = a + a\n" * 12 + 'b = a.replace("x", a + a)\n'),
+    ("replace between the characters", 'a = "x"\n' + "a = a + a\n" * 12 + 'b = a.replace("", a + a)\n'),
+]
+
+
+@pytest.mark.parametrize("source", [s for _, s in _GROWING], ids=[name for name, _ in _GROWING])
+def test_a_small_file_cannot_build_a_huge_value(allowed_names, source):
+    with pytest.raises(SafeBumlLoaderError, match="too large"):
+        safe_load_buml(source, allowed_names)
+
+
+@pytest.mark.parametrize("line", [
+    "model.add_type(Class(name='C{i}'))",
+    # No call at all: an attribute write.
+    "book.synonyms = names",
+], ids=["method calls", "attribute writes"])
+def test_a_small_file_cannot_keep_the_server_busy(allowed_names, monkeypatch, line):
+    """``add_type`` copies all types on each call: a 0.5 MB file of 12,000 such lines took 20 s of CPU,
+    and one of 40,000 lines did not finish in 8 minutes."""
+    # A clock that moves one second each time it is read.
+    monkeypatch.setattr(_safe_buml_loader, "time", types.SimpleNamespace(thread_time=itertools.count().__next__),
+                        raising=False)
+    source = "model = DomainModel(name='D')\nbook = Class(name='Book')\nnames = ['a']\n" + "".join(
+        line.format(i=i) + "\n" for i in range(20))
+    with pytest.raises(SafeBumlLoaderError, match="seconds to build its model"):
+        safe_load_buml(source, allowed_names)
+
+
+@pytest.mark.parametrize("call", [
+    "a.ljust(100)", "a.center(100)", "a.zfill(100)", "a.join([a, a])",
+    "a.expandtabs(100)", "a.translate({120: a})", "m(100)",
+])
+def test_string_methods_that_can_return_any_size_are_refused(allowed_names, call):
+    """``b = a.ljust(400000000)`` allocated 400 MB in one line, so a check of the result comes too late."""
+    with pytest.raises(SafeBumlLoaderError, match="is not allowed"):
+        safe_load_buml(f'a = "x"\nm = a.ljust\nb = {call}\n', allowed_names)
+
+
+def test_a_name_can_be_cleaned_with_replace(allowed_names):
+    """``replace`` was refused with every method that can grow a text, and with it the whole file."""
+    source = 'n = "my class"\nx = Class(name=n.replace(" ", "_"))\ny = Class(name=n.replace(" ", "", 1))\n'
+    loaded = safe_load_buml(source, allowed_names)
+    assert (loaded["x"].name, loaded["y"].name) == ("my_class", "myclass")
+
+
+def test_the_ordinary_use_of_built_in_values_still_loads(allowed_names):
+    source = (
+        "prefix = 'my '\n"
+        "name = (prefix + 'book').strip().title()\n"
+        "Book = Class(name='Book')\n"
+        "Page = Class(name='Page')\n"
+        "types = {Book}\n"
+        "types.add(Page)\n"
+        "types.update([Book], {Page})\n"
+        "names = ['a'] + ['b']\n"
+        "names.extend(('c',))\n"
+        "first, second = names[0], names[1]\n"
+        "options = {'x': {'y': [1, 2]}}\n"
+        "options.update(z=3)\n"
+        "inner = options.get('x')\n"
+        "model = DomainModel(name='Library', types=types)\n"
+    )
+    loaded = safe_load_buml(source, allowed_names)
+    assert loaded["name"] == "My Book"
+    assert loaded["names"] == ["a", "b", "c"] and (loaded["first"], loaded["second"]) == ("a", "b")
+    assert loaded["options"] == {"x": {"y": [1, 2]}, "z": 3} and loaded["inner"] == {"y": [1, 2]}
+    assert {t.name for t in loaded["model"].types} >= {"Book", "Page"}

@@ -2413,6 +2413,26 @@ class TestFeedbackEndpoint:
         [line] = backup.read_text(encoding="utf-8").splitlines()
         assert json.loads(line) == payload
 
+    def test_feedback_is_sent_off_the_event_loop(self, monkeypatch):
+        """Sending the mail on the event loop froze every other request of the server
+        until the mail server answered."""
+        import asyncio
+        import threading
+
+        from besser.utilities.web_modeling_editor.backend.models import FeedbackSubmission
+        from besser.utilities.web_modeling_editor.backend.routers import deployment_router
+
+        threads = []
+
+        def record(feedback):
+            threads.append(threading.get_ident())
+            return {"status": "success", "message": "ok"}
+
+        monkeypatch.setattr(deployment_router, "submit_feedback", record)
+        asyncio.run(deployment_router.feedback_endpoint(FeedbackSubmission(
+            satisfaction="happy", feedback="x", timestamp="2025-01-01T00:00:00Z", user_agent="pytest")))
+        assert threads and threading.get_ident() not in threads
+
     def test_submit_feedback_invalid_satisfaction(self, client):
         """Invalid satisfaction value returns 422."""
         payload = {

@@ -32,6 +32,7 @@ real-PK routing, method-code normalization and the error-response shape
 monolith, just relocated.
 """
 
+import ast
 import logging
 import os
 import re
@@ -46,6 +47,9 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.python_names import (
+    generated_names, is_reserved_word, parameter_variables, python_safe_model, register_table_names, router_modules,
+)
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
@@ -55,11 +59,14 @@ from besser.generators.structural_utils import (
     PASSWORD_TRAILING_WORDS,
     PASSWORD_WORD_PATTERN,
     is_password_field,
+    is_password_name,
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
     normalize_method_code,
+    path_parameters,
 )
+from besser.generators.template_names import TemplateNames
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name
 from besser.utilities.utils import sort_by_timestamp
 
@@ -118,6 +125,40 @@ def method_route_code(model: DomainModel, cls, method, nn_modules) -> str:
     else:
         code = ""
     return normalize_method_code(code, method.name)
+
+
+def is_class_level(code: str) -> bool:
+    """Whether a method runs on its class, not on one record: only when its code has no ``self`` parameter.
+    A method without code is an instance method."""
+    return bool(code) and re.search(r"\(\s*self", code) is None
+
+
+def sent_parameters(method) -> list:
+    """The parameters a client sends to the method's route: all but the ``database`` of a class-level method,
+    which its code declares to get the database session."""
+    injected = {"database"} if method.implementation_type.name == "CODE" and is_class_level(method.code) else ()
+    return [parameter for parameter in method.parameters if parameter.name not in injected]
+
+
+def method_body(code: str) -> str:
+    """The lines of ``code``, a normalized method, after its signature, which can span several lines."""
+    first, _, rest = code.partition("\n")
+    try:
+        compile(f"{first}\n    pass", "<signature>", "exec")
+        return rest
+    except SyntaxError:
+        pass
+    function = next((node for node in ast.parse(code).body
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    if function is None:
+        return rest
+    lines = code.split("\n")
+    start = function.body[0]
+    before = lines[start.lineno - 1].encode()[:start.col_offset]
+    if not before.strip():
+        return "\n".join(lines[start.lineno - 1:])
+    # def total(self): return self.price
+    return "    " + lines[start.lineno - 1].encode()[start.col_offset:].decode()
 
 
 def get_pk_names(model: DomainModel) -> Dict[str, str]:
@@ -286,6 +327,8 @@ def generate_modular_api(
     keeps working unmodified; only its *contents* shrink to app setup plus
     ``include_router`` calls.
     """
+    given_model = model
+    model, renamed = python_safe_model(model)
     classes = model.classes_sorted_by_inheritance()
     class_names = [cls.name for cls in classes]
     fkeys: Dict[str, List[str]] = get_foreign_keys(model)
@@ -309,16 +352,41 @@ def generate_modular_api(
     orm_names = orm_attribute_names(model)
     pk_names = {name: orm_names.get(pk, pk) for name, pk in get_pk_names(model).items()}
 
+    modules = router_modules(model)
+    crud_modules = {name.lower(): module for name, module in modules.items()}
+
     env = _make_env()
+    # A class called Depends or query keeps its name; the templates' own gives way to it.
+    names = TemplateNames(env, generated_names(model))
+    # `import *` leaves out a name with a leading underscore.
+    env.globals['underscore_classes'] = sorted(name for name in class_names if name.startswith("_"))
+    env.globals['underscore_types'] = sorted(
+        type_.name for type_ in (*classes, *model.get_enumerations()) if type_.name.startswith("_"))
+    register_table_names(env, model)
+    # The name a client uses for a member the code has another name for.
+    env.globals['renames_members'] = bool(renamed)
+    env.globals['path_parameters'] = path_parameters
+    env.globals['aliases_paths'] = not all(name.isascii() for name in (
+        *class_names, *(end["name"] for info in assoc_classes.values() for end in info["ends"])))
+    env.filters['model_name'] = lambda name: renamed.get(name, name)
+    env.filters['router_module'] = modules.__getitem__
     env.filters['orm'] = lambda name: orm_names.get(name, name)
     env.globals['cross_router_calls'] = (
-        lambda method_code, current_class_name: cross_router_calls(method_code, current_class_name, class_names)
+        lambda method_code, current_class_name: [
+            (crud_modules.get(module, module), function)
+            for module, function in cross_router_calls(method_code, current_class_name, class_names)]
     )
     # `pk` returns the primary-key attribute name of a class, so routers query
     # and join by the real PK (e.g. Seat.code) instead of a hardcoded `.id`.
     env.filters['pk'] = lambda class_name: pk_names.get(str(class_name), "id")
     # NEURAL_NETWORK methods get a generated body calling nn_runtime.run_network.
     nn_modules = collect_nn_modules(model)
+    type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
+    env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
+    env.filters['method_body'] = method_body
+    env.filters['sent_parameters'] = sent_parameters
+    env.tests['class_level'] = is_class_level
+    env.tests['reserved_word'] = is_reserved_word
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
 
     routers_dir = os.path.join(output_dir, "routers")
@@ -327,10 +395,12 @@ def generate_modular_api(
         f.write("")
 
     # database.py: engine/session setup shared by main_api.py and every router.
-    database_template = env.get_template("database.py.j2")
+    database_template = _make_env().get_template("database.py.j2")
     # The OCL rules the schemas cannot check are checked by database.py before each commit.
+    # A refusal quotes the rule as the model has it.
+    expressions = {inv["name"]: inv["expression"] for inv in collect_invariants(given_model)}
     invariants = [
-        {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(inv["expression"])}
+        {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(expressions[inv["name"]])}
         for inv in collect_invariants(model)
     ]
     write("database.py", database_template.render(name=model.name, invariants=invariants))
@@ -338,13 +408,13 @@ def generate_modular_api(
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    write("bal_stdlib.py", bal_stdlib_template.render(link_routes=bool(assoc_classes)))
+    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(link_routes=bool(assoc_classes))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")
     methods_template = env.get_template("router_methods.py.j2")
     for cls in classes:
-        router_code = router_template.render(
+        router_code = names.resolve(router_template.render(
             **{
                 "class": cls,
                 "classes": classes,
@@ -358,15 +428,15 @@ def generate_modular_api(
                 "assoc_classes": assoc_classes,
                 "assoc_by_association": assoc_by_association,
             }
-        )
-        write(os.path.join("routers", f"{cls.name.lower()}.py"), router_code,
+        ))
+        write(os.path.join("routers", f"{modules[cls.name]}.py"), router_code,
               trace_source(cls, f"{router_template.name}#router"))
 
         # Modeled-method endpoints live in their own module: they are the
         # hand-written half of the generation gap, and keeping them out of
         # the CRUD file keeps the LLM's edit target small enough to read.
         if getattr(cls, "methods", None):
-            methods_code = methods_template.render(
+            methods_code = names.resolve(methods_template.render(
                 {
                     "class": cls,
                     "classes": classes,
@@ -379,7 +449,7 @@ def generate_modular_api(
                     "assoc_classes": assoc_classes,
                     "assoc_by_association": assoc_by_association,
                 }
-            )
+            ))
             write(os.path.join("routers", f"{cls.name.lower()}_methods.py"), methods_code)
 
     # main_api.py: slim app setup + router includes (keeps its historical
@@ -399,8 +469,11 @@ def generate_modular_api(
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
         # Answers carry the model's names: {mapped name: model name}.
-        model_names={mapped: name for name, mapped in orm_names.items()},
+        password_named=sorted({name for name in (*(cls.name.lower() for cls in classes),
+                                                 *(end.name for association in given_model.associations
+                                                   for end in association.ends)) if is_password_name(name)}),
+        model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
     )
-    write("main_api.py", main_api_code)
+    write("main_api.py", names.resolve(main_api_code))
 
     logger.info("Code generated in the location: %s", os.path.join(output_dir, "main_api.py"))

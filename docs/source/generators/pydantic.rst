@@ -45,6 +45,14 @@ whitespace-only value: each ``<Class>Create`` schema has a ``field_validator`` n
 not stripped. Optional ``str`` attributes accept any value, and the classes generated without
 ``backend`` are unchanged.
 
+With ``backend=True``, ``<AssociationClass>LinkCreate`` also has the defaults of the association class's attributes
+and the validators of its rules and value ranges, except a rule that reads an association end: a link payload
+carries the attributes and the id of the linked record.
+
+With ``backend=True``, ``nested_creations=True`` (off by default) lets the many-to-many association
+ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one. The generated backend does not store
+such an object in every request: see the known limits in :doc:`backend`.
+
 OCL Constraint Validation
 -------------------------
 
@@ -133,6 +141,9 @@ schemas, so its POST and PUT endpoints answer 422 for a value outside the range.
 
 A validator of one attribute, written as an invariant or derived from a range, lets ``None`` through:
 an optional attribute left empty has no value to check.
+In a rule over several attributes, an ordering comparison, a calculation or a ``matches`` that meets an
+empty value leaves the rule undefined, so it is not applied; ``=`` and ``<>`` treat an empty value as
+``null``.
 
 OCL constraint support details
 ------------------------------
@@ -143,7 +154,8 @@ OCL constraint support details
   ``self.check_in <= self.check_out``) become ``@model_validator(mode='after')``
   validators.
 - Constraints that involve collections or relationships (``->size()``,
-  ``->collect()``, ``->sum()``, …) cannot be enforced on a Create payload; the
+  ``->collect()``, ``->sum()``, an attribute of a linked record such as
+  ``self.parent.age``, …) cannot be enforced on a Create payload; the
   generator emits an explanatory ``# TODO:`` comment instead of broken code, and
   every emitted validator is syntax-checked before it is written. Under the
   :doc:`backend` generator, the ``database.py`` it generates checks many of these

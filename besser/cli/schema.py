@@ -235,7 +235,8 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
     },
     "generators": {
         "generators": {"type": "array", "description": "per generator: id, summary, category, models, options "
-                                                       "(JSON Schema properties), supports_regenerate"},
+                                                       "(JSON Schema properties), supports_regenerate "
+                                                       "(null: a generator of the project, whose class says it)"},
     },
     "generate": {
         "generator": {"type": "string"}, "model": {"type": "string"}, "output_dir": {"type": "string"},

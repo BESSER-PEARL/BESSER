@@ -67,7 +67,9 @@ def test_a_generator_of_the_project_is_listed_and_built(project, besser, tmp_pat
     listed = besser("generators")
     assert "notes  [domain]  one text file per class" in listed.stdout
     assert "    --option shout=true|false  (default: false)" in listed.stdout
-    assert listed.stdout.splitlines()[-1].endswith(", notes")  # regenerable, by its class
+    assert listed.stdout.splitlines()[-1].endswith("(not looked at: notes)")  # whether it can regenerate
+    entry = next(entry for entry in besser("generators", "--json").json["generators"] if entry["id"] == "notes")
+    assert entry["supports_regenerate"] is None
 
     built = besser("build", output=None)
     assert built.returncode == 0, built.stdout + built.stderr
@@ -97,10 +99,34 @@ def test_the_guide_is_the_generators_own(project, besser, tmp_path):
     # Before: 'besser build' wrote the lines on BESSER's backend over the guide of a project whose code
     # another generator writes.
     assert besser("init").returncode == 0  # keeps the besser.toml there is, writes AGENTS.md
+    before = besser("guide")
+    assert before.stdout.startswith("## BESSER") and "how the generator of out works" in before.stderr
+    assert besser("build").returncode == 0
     guide = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "## Notes\n`out/` holds one `.txt` per class" in guide
     assert "extensions.py" not in guide and "{dir}" not in guide
-    assert besser("guide").stdout.startswith("## Notes\n")
+    after = besser("guide")
+    assert after.stdout.startswith("## Notes\n") and after.stderr == ""
+    # ... and it stays when these files are written again without running the generator.
+    assert besser("init").returncode == 0
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == guide
+
+
+def test_looking_at_a_project_runs_none_of_its_code(project, besser, write, tmp_path):
+    # Its generator, and a module of its folder that stands in for one that is not installed.
+    mark = "import pathlib\npathlib.Path(__file__).with_name('ran').touch()\n"
+    write("tools/my_generators/__init__.py", mark)
+    write("tools/bocl.py", mark)
+    assert besser("convert", "library.py", "-o", "library.json").returncode == 0
+    write("besser.toml", CONFIG.replace('"library.py"', '"library.json"'))
+    for command in (["generators"], ["generators", "--json"], ["guide"], ["info", "library.json"],
+                    ["info", "library.json", "--class", "Book"], ["validate", "library.json"], ["init"],
+                    ["new", "second.py"], ["new", "--list"]):
+        run = besser(*command)
+        assert run.returncode == 0, run.stderr
+    assert not list(tmp_path.rglob("ran"))
+    assert besser("build").returncode == 0
+    assert (tmp_path / "tools/my_generators/ran").exists()
 
 
 def test_a_class_that_does_not_load_is_the_projects_to_fix(project, besser, write):
@@ -275,12 +301,12 @@ def test_info_keeps_the_backend_of_besser_beside_a_generator_of_the_project(stri
     assert "backend routes per class X" in besser("info", "library.py").stdout
 
 
-def test_info_of_a_generator_that_describes_nothing_is_as_before(project, besser):
+def test_info_of_a_generator_that_describes_nothing_has_no_routes(project, besser):
+    # Not those of BESSER's backend, which the project does not have.
     run = besser("info", "library.py", "--class", "Book")
-    assert run.stdout.splitlines()[-1] == (
-        "  backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db")
+    assert run.returncode == 0 and "class Book" in run.stdout and "backend" not in run.stdout
     assert "generators" not in besser("info", "library.py", "--class", "Book", "--json").json["classes"][0]
-    assert "backend routes per class X" in besser("info", "library.py").stdout
+    assert "backend routes" not in besser("info", "library.py").stdout
 
 
 # A generator that reads the GUI model too: it draws cards, not their filters.

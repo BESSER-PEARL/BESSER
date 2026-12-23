@@ -24,6 +24,7 @@ from besser.cli import loading
 from besser.cli import schema as schema_module
 from besser.cli.agent_text import lost_in
 from besser.cli.agent_files import (
+    AGENTS_FILENAME,
     GeneratedDir,
     guide_for,
     ignored_dirs,
@@ -32,6 +33,7 @@ from besser.cli.agent_files import (
     sync_ignore,
     update_file,
     write_agent_files,
+    written_guide,
 )
 from besser.cli.config import (
     CONFIG_EXAMPLE,
@@ -453,11 +455,11 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
         loaded = load_models(model_path)
     except ModelLoadError as exc:
         return failure("info", str(exc), data=data, cause=exc)
-    own = _own_generators()
-    # BESSER's backend is described unless every output is written by a generator that describes its own.
-    backend = not own or len(own) < _output_count()
+    # BESSER's backend is described unless the project's own generators write every output.
+    outputs = _outputs()
+    backend = not outputs or not all(map(_is_own, outputs))
     if class_name is not None:
-        return _class_info(loaded, class_name, data, own, backend)
+        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend)
 
     warnings = [*loaded.errors, *loaded.warnings]
     notes = [
@@ -582,33 +584,30 @@ def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str])
     return written
 
 
-def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
+def _generated_dirs(config_path: Path, built: bool = False) -> list[GeneratedDir]:
     """The output folders the configuration file at ``config_path`` lists, relative to its folder; none
-    when there is no such file or it does not load (``build`` reports that)."""
-    try:
-        outputs = load_config(str(config_path))
-    except ConfigError:
-        return []
+    when there is no such file or it does not load (``build`` reports that). The class of a project's own
+    generator is imported only when ``built``, after the build that ran it: else its folder is ``unknown``."""
     dirs = []
-    for output in outputs:
+    for output in _outputs(str(config_path)):
         try:
             path = Path(output.output_dir).relative_to(config_path.parent).as_posix()
         except ValueError:  # outside the project: nothing of the project to keep out of searches
             continue
         try:
             spec = get_generator(output.generator)
-            cls = spec.load_class()
-            extension_file, reads_gui = cls.extension_file, "gui" in spec.models
-            offered, guide = spec.options, getattr(cls, "agent_guide", None)
-            frontend_file = getattr(cls, "frontend_extension_file", None)
-            unknown = False
+            cls = spec.load_class() if built or spec.category != _PROJECT else None
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
-            extension_file, reads_gui, offered, guide, unknown, frontend_file = None, False, {}, None, True, None
-        on = {name: output.options.get(name) is True if name in offered else None
+            cls = None
+        if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
+            dirs.append(GeneratedDir(path, unknown=True))
+            continue
+        guide = getattr(cls, "agent_guide", None)
+        on = {name: output.options.get(name) is True if name in spec.options else None
               for name in ("tests", "uniform_responses")}
-        dirs.append(GeneratedDir(path, extension_file, reads_gui, on["tests"], on["uniform_responses"],
-                                 guide if isinstance(guide, str) and guide.strip() else None, unknown,
-                                 frontend_file))
+        dirs.append(GeneratedDir(path, cls.extension_file, "gui" in spec.models, on["tests"], on["uniform_responses"],
+                                 guide if isinstance(guide, str) and guide.strip() else None,
+                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None)))
     return dirs
 
 
@@ -901,8 +900,14 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
 def guide() -> Result:
     """The guide a coding agent needs to work in a BESSER project: what 'new' and 'init' write to AGENTS.md
     in the current folder (the lines on the GUI model when an output of its besser.toml reads one)."""
-    text = guide_for(_generated_dirs(Path(CONFIG_FILENAME)))
-    return Result(command="guide", data={"guide": text}, text=text.rstrip("\n"), text_is_result=True)
+    generated = _generated_dirs(Path(CONFIG_FILENAME))
+    not_read = [output.path for output in generated if output.unknown]
+    # What a generator of the project says of its output is in AGENTS.md since the last build, which ran it.
+    known = guide_for(generated)
+    text = not_read and written_guide(Path()) or known
+    notes = [f"the guide does not say how the generator of {', '.join(not_read)} works: 'besser build', which runs it, "
+             f"adds that to {AGENTS_FILENAME}"] if not_read and text == known else []
+    return Result(command="guide", notes=notes, data={"guide": text}, text=text.rstrip("\n"), text_is_result=True)
 
 
 # ── generators ──────────────────────────────────────────────────────────────
@@ -943,19 +948,28 @@ def _generator_text(spec: GeneratorSpec) -> list[str]:
     return lines
 
 
-def _regenerable(spec: GeneratorSpec) -> bool:
-    """Whether the generator takes part in ``regenerate``; False for a project's own (named in
-    ``besser.toml``) whose class does not import: the command that runs it says why."""
-    if spec.category != _PROJECT:
-        return spec.supports_regenerate
-    try:
-        return bool(spec.supports_regenerate)
-    except Exception:  # the import of a class BESSER did not write
-        return False
+def _regenerable(spec: GeneratorSpec) -> bool | None:
+    """Whether the generator takes part in ``regenerate``; None for a project's own (named in ``besser.toml``):
+    its class says it, and importing that runs the project's code."""
+    return None if spec.category == _PROJECT else spec.supports_regenerate
 
 
 # The category of a generator a besser.toml declares.
 _PROJECT = "project"
+
+
+@dataclasses.dataclass(frozen=True)
+class _ProjectGenerator(GeneratorSpec):
+    """A generator a ``besser.toml`` declares, imported from ``folder`` when it is given."""
+
+    folder: str | None = None
+
+    def load_class(self) -> type:
+        # After what is there: the folder is for the generator's modules, not to stand in for the standard
+        # library's or BESSER's. And only now: no other command may find a module of the project there.
+        if self.folder is not None and self.folder not in sys.path:
+            sys.path.append(self.folder)
+        return super().load_class()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -967,32 +981,40 @@ class _OwnGenerator:
     cls: type[GeneratorInterface]
 
 
-def _output_count(config_path: str = CONFIG_FILENAME) -> int:
-    """How many outputs the configuration file lists; 0 when there is no such file or it does not load."""
+def _outputs(config_path: str = CONFIG_FILENAME) -> list[OutputConfig]:
+    """The outputs the configuration file lists; none when there is no such file or it does not load."""
     try:
-        return len(load_config(config_path))
-    except ConfigError:
-        return 0
-
-
-def _own_generators(hook: str = "describe_class", config_path: str = CONFIG_FILENAME) -> list[_OwnGenerator]:
-    """The outputs of ``besser.toml`` whose generator is the project's own (``[generator.NAME]``) and
-    overrides the class method ``hook`` of ``GeneratorInterface``.
-
-    Only a registered generator of the project is imported: BESSER's own are not loaded to be asked, and
-    where none is registered (``besser mcp``) no code of the project runs. An output whose generator is
-    unknown or does not import is left out: ``build`` reports it.
-    """
-    try:
-        outputs = load_config(config_path)
+        return load_config(config_path)
     except ConfigError:
         return []
+
+
+def _is_own(output: OutputConfig) -> bool:
+    """Whether the generator of ``output`` is the project's own (``[generator.NAME]``)."""
+    try:
+        return get_generator(output.generator).category == _PROJECT
+    except KeyError:
+        return False
+
+
+def _own_generators(hook: str, model_path: Path) -> list[_OwnGenerator]:
+    """The outputs of ``besser.toml`` that a generator of the project writes from the file at ``model_path``, when
+    it overrides the class method ``hook`` of ``GeneratorInterface``.
+
+    That imports its class, so only for a ``.py`` model, which was executed as well to load it: a model that is
+    data runs no code of the project. Where no generator is registered (``besser mcp``) none is imported. One
+    that does not import is left out: ``build`` reports it.
+    """
+    if model_path.suffix.lower() != ".py":
+        return []
     found = []
-    for output in outputs:
+    for output in _outputs():
+        if not _is_own(output) or Path(output.model).resolve() != model_path.resolve():
+            continue
+        spec = get_generator(output.generator)
         try:
-            spec = get_generator(output.generator)
-            cls = spec.load_class() if spec.category == _PROJECT else None
-        except Exception:  # unknown, or its class does not import: build reports it
+            cls = spec.load_class()
+        except Exception:  # its class does not import: build reports it
             continue
         if isinstance(cls, type) and issubclass(cls, GeneratorInterface) \
                 and getattr(getattr(cls, hook), "__func__", None) is not getattr(GeneratorInterface, hook).__func__:
@@ -1000,17 +1022,14 @@ def _own_generators(hook: str = "describe_class", config_path: str = CONFIG_FILE
     return found
 
 
-def _generator_refusals(model_path: Path, loaded: LoadedModels, checked: Sequence[_OwnGenerator],
-                        warnings: list[str]) -> list[str]:
-    """What the project's generators say they cannot generate from the models of ``loaded``, the file at
-    ``model_path`` (``GeneratorInterface.check_model``), for the outputs that read that file. A check that
+def _generator_refusals(loaded: LoadedModels, checked: Sequence[_OwnGenerator], warnings: list[str]) -> list[str]:
+    """What the project's generators say they cannot generate from the models of ``loaded``
+    (``GeneratorInterface.check_model``). A check that
     cannot run (the file lacks a model the generator reads, or the check raises) refuses nothing: the
     second is a warning, the first is ``build``'s to report."""
     refusals = []
     for generator in checked:
         output, spec = generator.output, generator.spec
-        if Path(output.model).resolve() != model_path.resolve():
-            continue
         try:
             models, _ = _models_for(spec, loaded, output.use)
         except GeneratorInputError:
@@ -1049,17 +1068,12 @@ def register_project_generators(config_path: str = CONFIG_FILENAME) -> None:
         _project_generators_error = str(exc)
         return
     for generator in declared:
-        if generator.path is not None:
-            # After what is there: the folder is for the generator's modules, not to stand in for the
-            # standard library's or BESSER's.
-            folder = os.path.abspath(generator.path)
-            if folder not in sys.path:
-                sys.path.append(folder)
         try:
-            register_generator(GeneratorSpec(
+            register_generator(_ProjectGenerator(
                 id=generator.name, class_path=generator.class_path, category=_PROJECT, output_type="zip",
                 file_extension=".zip", models=generator.models, extra_options=generator.options,
                 label=generator.label or f"{generator.class_path} (this project's generator)",
+                folder=None if generator.path is None else os.path.abspath(generator.path),
             ))
         except ValueError:  # the name of one of BESSER's generators: build says so
             continue
@@ -1072,6 +1086,9 @@ def generators() -> Result:
         lines.extend(_generator_text(spec))
     regenerable = ", ".join(spec.id for spec in all_generators() if _regenerable(spec))
     lines.extend(["", f"'besser regenerate' keeps hand edits with: {regenerable}"])
+    own = ", ".join(spec.id for spec in all_generators() if spec.category == _PROJECT)
+    if own:
+        lines.append(f"and with a generator of this project whose class says 'regenerable = True' (not looked at: {own})")
     return Result(
         command="generators",
         data={"generators": [_generator_entry(spec) for spec in all_generators()]},
@@ -2366,7 +2383,7 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     lines.append(verdict)
     if not dry_run:
         config_file = Path(config_path)
-        generated = _generated_dirs(config_file)
+        generated = _generated_dirs(config_file, built=True)
         updated = sync_ignore(config_file.parent, generated, result.warnings)
         result.files.extend(updated)
         result.notes.extend(f"updated {path}: the generated folders of {config_path}" for path in updated)
@@ -2828,9 +2845,9 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
         return failure("model", f"{exc} ({path} not changed)", data=data, cause=exc)
     # The project's generators that check a model (GeneratorInterface.check_model): what one cannot
     # generate is refused here, with the command that adds it, instead of at the next build.
-    checked = _own_generators("check_model")
+    checked = _own_generators("check_model", path)
     check_warnings: list[str] = []
-    refused_before = _generator_refusals(path, loaded_before, checked, check_warnings) if checked else []
+    refused_before = _generator_refusals(loaded_before, checked, check_warnings) if checked else []
     edits: list[Edited] = []
     # The model of each kind the operations changed, as the last of them left it.
     changed: dict[str, LoadedModel] = {}
@@ -2869,7 +2886,7 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
     if new_errors:
         return Result(command="model", exit_code=EXIT_FAILED, data=data,
                       errors=[*new_errors, f"{path} not changed: the change makes the model invalid"])
-    refused = _generator_refusals(path, all_after, checked, check_warnings) if checked else []
+    refused = _generator_refusals(all_after, checked, check_warnings) if checked else []
     new_refusals = [refusal for refusal in refused if refusal not in refused_before]
     if new_refusals:
         return Result(command="model", exit_code=EXIT_FAILED, data=data, warnings=check_warnings,

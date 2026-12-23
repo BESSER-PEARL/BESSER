@@ -48,7 +48,8 @@ from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.python_names import (
-    generated_names, is_reserved_word, parameter_variables, python_safe_model, register_table_names, router_modules,
+    discriminator_name, generated_names, is_reserved_word, parameter_variables, python_safe_model, register_table_names,
+    router_modules,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
@@ -65,6 +66,7 @@ from besser.generators.structural_utils import (
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
+    is_tableless,
     normalize_method_code,
     path_parameters,
 )
@@ -376,6 +378,18 @@ def generate_modular_api(
     # `pk` returns the primary-key attribute name of a class, so routers query
     # and join by the real PK (e.g. Seat.code) instead of a hardcoded `.id`.
     env.filters['pk'] = lambda class_name: pk_names.get(str(class_name), "id")
+    # An abstract class whose records are in the tables of its direct subclasses: the name their class is answered and
+    # asked under ("" for any other class), and those subclasses.
+    spread = {cls.name: cls for cls in classes if is_tableless(cls) and cls.specializations()}
+    env.filters['kind_parameter'] = lambda class_name: (
+        discriminator_name(spread[class_name]) if class_name in spread else "")
+    env.filters['tables_of_records'] = lambda class_name: ", ".join(
+        sorted(child.name for child in spread[class_name].specializations()))
+    # The abstract class whose own identifier a class is created with, when others are created with it too.
+    env.filters['shares_key_of'] = lambda class_name: next(
+        (root.name for root in spread.values() if len(root.specializations()) > 1 and class_name in {
+            cls.name for cls in root.all_specializations()}
+         and any(attribute.is_id for attribute in root.attributes)), "")
     # NEURAL_NETWORK methods get a generated body calling nn_runtime.run_network.
     nn_modules = collect_nn_modules(model)
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
@@ -405,7 +419,8 @@ def generate_modular_api(
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(link_routes=bool(assoc_classes))))
+    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")

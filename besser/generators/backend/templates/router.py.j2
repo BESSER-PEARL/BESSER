@@ -82,6 +82,13 @@ router = APIRouter()
 {% set own_id = class.name | lower ~ '_id' %}
 {% set own_path = path_segment(path_parameters(own_id)[0]) %}
 {% set own_argument = path_argument(own_id, path_parameters(own_id)[0], pk_types.get(class.name, 'int')) %}
+{# An abstract class whose records are in the tables of its subclasses: they answer with their class, and an id that
+   several of them have needs it as the query parameter of that name. #}
+{% set kind = class.name | kind_parameter %}
+{% set kind_argument = ', ' ~ kind ~ ': str = None' if kind else '' %}
+{%- macro own_record(id) -%}{% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ id }}, "{{ kind }}", {{ kind }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ id }}).first(){% endif %}{%- endmacro -%}
+{%- macro key_holder(data) -%}{% set root = class.name | shares_key_of %}abstract_record(database, "{{ root }}", [{{ root | tables_of_records }}], "{{ root | pk }}", {{ data }}.{{ root | pk }}, "{{ root | kind_parameter }}"){%- endmacro -%}
+{%- macro own_records(records) -%}{% if kind %}[with_type(record, "{{ kind }}") for record in {{ records }}]{% else %}{{ records }}{% endif %}{%- endmacro -%}
 {% set is_assoc_class = class.name in assoc_classes %}
 {% set ns = namespace(end_name_one=[], end_name_multiple=[], one_to_many=[], assoc_links=[], lower_bound_guards=[], reverse_one=[], parts=[]) %}
 {% set all_parents = class.all_parents() | sort(attribute='name') %}
@@ -320,7 +327,7 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = 
         # Default: return flat entities (faster for charts/widgets without lookup columns)
         return database.query({{ class.name }}).all()
     {% else %}
-    return database.query({{ class.name }}).all()
+    return {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').all()') }}
     {% endif %}
 
 
@@ -335,7 +342,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detailed: bool = False, database: Session = Depends(get_db)) -> dict:
     """Get paginated list of {{ class.name }} entities"""
     total = database.query({{ class.name }}).count()
-    {{ class.name | lower}}_list = database.query({{ class.name }}).offset(skip).limit(limit).all()
+    {{ class.name | lower}}_list = {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').offset(' ~ ('skip' | own) ~ ').limit(' ~ ('limit' | own) ~ ').all()') }}
     {# uniform_responses: a detailed item is what GET /x/{x_id}/ answers (an association class answers its bare link there). #}
     {% if (uniform_responses and not is_assoc_class) or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # By default, return flat entities (for charts/widgets)
@@ -438,7 +445,7 @@ def search_{{ class.name | lower}}(
         {% endif %}
     {% endfor %}
 
-    results = query.all()
+    results = {{ own_records(('query' | own) ~ '.all()') }}
     return results
 {% endif %}
 
@@ -460,10 +467,13 @@ async def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', 
     return db_{{ class.name | lower}}
 {% else %}
 @router.get("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
-async def get_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
-    db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
+async def get_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+    db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
+    {% if kind %}
+    with_type(db_{{ class.name | lower}}, "{{ kind }}")
+    {% endif %}
 
     {% if ns.end_name_multiple  %}
     {% for x in ns.end_name_multiple %}
@@ -536,6 +546,11 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
 async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
 
+    {% if class.name | shares_key_of %}
+    # {{ class.name | shares_key_of }} declares the identifier, so none of its subclasses may repeat one
+    if {{ key_holder(class.name | lower ~ '_data') }} is not None:
+        raise HTTPException(status_code=409, detail="A {{ class.name | shares_key_of }} with this {{ class.name | shares_key_of | pk | model_name }} exists already")
+    {% endif %}
     {% if ns.end_name_one %}
     {% for x in ns.end_name_one %}
     {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
@@ -899,6 +914,10 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
     for idx, item_data in enumerate(items):
         try:
             # Basic validation for each item
+            {% if class.name | shares_key_of %}
+            if {{ key_holder('item_data' | own) }} is not None:
+                raise ValueError("A {{ class.name | shares_key_of }} with this {{ class.name | shares_key_of | pk | model_name }} exists already")
+            {% endif %}
             {% if ns.end_name_one %}
             {% for x in ns.end_name_one %}
             {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
@@ -1030,7 +1049,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 
 
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
-async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}], database: Session = Depends(get_db)) -> dict:
+async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
     """Delete multiple {{ class.name }} entities at once"""
     {% if ns.lower_bound_guards %}
     # Aggregate deletion must account for every related lower bound. Until it
@@ -1042,7 +1061,7 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.na
     not_found = []
 
     for item_id in ids:
-        db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == item_id).first()
+        db_{{ class.name | lower}} = {{ own_record('item_id') }}
         if db_{{ class.name | lower}}:
             conflict = {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}})
             if conflict:
@@ -1100,8 +1119,8 @@ async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_i
     return db_{{ class.name | lower }}
 {% else %}
 @router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
-    db_{{ class.name | lower }} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first()
+async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+    db_{{ class.name | lower }} = {{ own_record(own_id) }}
     if db_{{ class.name | lower }} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
@@ -1276,6 +1295,9 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% endif %}
     database.commit()
     database.refresh(db_{{ class.name | lower }})
+    {% if kind %}
+    with_type(db_{{ class.name | lower}}, "{{ kind }}")
+    {% endif %}
 
     {# uniform_responses: answer what GET /x/{x_id}/ answers whatever the class's ends;
        without it the wrapped shape only when there is a to-many end (the historical contract). #}
@@ -1394,8 +1416,8 @@ async def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id
     return deleted_{{ class.name | lower}}
 {% else %}
 @router.delete("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
-async def delete_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
-    db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
+async def delete_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, database: Session = Depends(get_db)):
+    db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
     conflict = {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}})
@@ -1408,6 +1430,9 @@ async def delete_{{ class.name | lower}}({{ own_argument }}, database: Session =
         attr.key: getattr(db_{{ class.name | lower}}, attr.key)
         for attr in db_{{ class.name | lower}}.__mapper__.column_attrs
     }
+    {% if kind %}
+    deleted_{{ class.name | lower}}["{{ kind }}"] = record_type(db_{{ class.name | lower}}, "{{ kind }}")
+    {% endif %}
     database.delete(db_{{ class.name | lower}})
     database.commit()
     return deleted_{{ class.name | lower}}

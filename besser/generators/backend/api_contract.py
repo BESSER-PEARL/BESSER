@@ -219,9 +219,9 @@ class _ContractBuilder:
             for column in self._own_columns(owner):
                 fields.setdefault(column["name"], column)
         if cls.name in self.concrete_parents:
-            # The discriminator of the polymorphic union mapped for an abstract root without a table.
+            # The class each record of an abstract root without a table belongs to.
             name = discriminator_name(cls)
-            fields.setdefault(name, _field(name, "str", nullable=True))
+            fields.setdefault(name, _field(name, "str"))
         return list(fields.values())
 
     # -- request bodies (the <Class>Create schema) ----------------------------------------------
@@ -361,6 +361,7 @@ class _ContractBuilder:
         flat = {"kind": "record", "entity": name}
         write_response = wrapped if relations.wraps_writes and not is_link else flat
         body = {"kind": "create", "entity": name}
+        kind = self._kind_query(cls)
         routes = []
 
         def add(op, method, path, response, *, path_params=(), query=(), request=None, group="crud", extra=None):
@@ -386,7 +387,7 @@ class _ContractBuilder:
                     query=[{"name": attribute.name, "type": _SEARCH_TYPES[attribute.type.name], "default": None,
                             "match": "contains" if _SEARCH_TYPES[attribute.type.name] == "str" else "equals"}
                            for attribute in search])
-            add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params)
+            add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params, query=kind)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
         if "POST" in self.http_methods and not is_link:
@@ -394,7 +395,7 @@ class _ContractBuilder:
                 add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
                     request={"kind": "create_list", "entity": name})
             add("bulkDelete", "DELETE", f"{base}bulk/", {"kind": "bulk_delete", "id_type": self.pk_type(name)},
-                request={"kind": "id_list", "type": self.pk_type(name)})
+                query=kind, request={"kind": "id_list", "type": self.pk_type(name)})
         if cls.is_read_only:
             return routes
         if "PUT" in self.http_methods:
@@ -402,9 +403,10 @@ class _ContractBuilder:
             unchanged = [field["name"] for field in self.write_fields(cls)
                          if is_password_field(field["name"], field["type"])]
             update_body = {"kind": "update", "entity": name, "unchanged": unchanged} if unchanged else body
-            add("update", "PUT", record_path, write_response, path_params=key_params, request=update_body)
+            add("update", "PUT", record_path, write_response, path_params=key_params, query=kind,
+                request=update_body)
         if "DELETE" in self.http_methods:
-            add("delete", "DELETE", record_path, flat, path_params=key_params)
+            add("delete", "DELETE", record_path, flat, path_params=key_params, query=kind)
         routes.extend(self.relationship_routes(cls, relations))
         return routes
 
@@ -452,6 +454,13 @@ class _ContractBuilder:
                 path_params=own_id, extra={"end": x[2], "target": x[0]})
         return routes
 
+    def _kind_query(self, cls: Class) -> List[dict]:
+        """The query parameter of the routes by id of an abstract class whose subclasses number their records
+        themselves: which of them is meant, as its records name it. Needed (409) when several have the id."""
+        if cls.name not in self.concrete_parents or not cls.specializations():
+            return []
+        return [{"name": discriminator_name(cls), "type": "str", "default": None, "match": "class"}]
+
     def _search_params(self, cls: Class) -> List[Property]:
         params = []
         for owner in sorted(cls.all_parents(), key=lambda c: c.name) + [cls]:
@@ -482,7 +491,7 @@ class _ContractBuilder:
             else:
                 own_id = self._path_params((f"{lower}_id", name))
                 route.update(path=f"/{lower}/{{{own_id[0]['name']}}}/methods/{method_name}/",
-                             path_params=own_id,
+                             path_params=own_id, query=self._kind_query(cls),
                              body={"kind": "method_params"},
                              response={"kind": "method_result", "result": "str", "owner_key": f"{lower}_id"})
             routes.append(route)
@@ -736,7 +745,8 @@ def _route_line(route: dict, contract: dict, entities: dict) -> str:
     parts = [f"- `{route['method']} {route['path']}`"]
     query = ", ".join(
         f"`{q['name']}` {q['type']}" + (f" = {_json_literal(q['default'])}" if q.get("default") is not None else "")
-        + (" (substring match)" if q.get("match") == "contains" else "")
+        + {"contains": " (substring match)",
+           "class": " (the record's class, needed when several have the id: 409)"}.get(q.get("match"), "")
         for q in route["query"]
     )
     if query:

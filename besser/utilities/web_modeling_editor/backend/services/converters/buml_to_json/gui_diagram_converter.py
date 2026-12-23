@@ -1023,6 +1023,7 @@ def _style_dict_from_layout(layout: Optional[Layout]) -> Dict[str, Any]:
         "grid_template_columns",
         "grid_template_rows",
         "grid_gap",
+        "justify_items",
         "gap",
     ):
         value = getattr(layout, attr, None)
@@ -1075,6 +1076,10 @@ def _styling_to_css(styling: Optional[Styling]) -> Dict[str, Any]:
             css["box-shadow"] = color.box_shadow
     layout = getattr(styling, "layout", None)
     css.update(_style_dict_from_layout(layout))
+    if getattr(position, "display", None):
+        # The element's own display is stronger than the one its layout stands for
+        css["display"] = position.display
+    css.update(styling.other_css)
     return {k: v for k, v in css.items() if v not in (None, "", "auto")}
 def _denormalize_styles(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Convert normalized style entries back into GrapesJS selector objects."""

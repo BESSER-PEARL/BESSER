@@ -415,6 +415,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 "tab-content": "div",
                 "tab": "button",
                 "comment": "div",
+                "svg": "svg",
             }
             meta["tagName"] = default_tags.get(comp_type)
 
@@ -679,6 +680,13 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     raw_title = title or gui_diagram.get("title", "GUI")
     gui_name = sanitize_name(raw_title) or "GUI"
 
+    # The app's page element has the page id, not the id of the page body in the editor.
+    body_page_ids = {
+        body_id: str(page["id"]) for page in gui_model_json.get("pages", []) if page.get("id")
+        for frame in page.get("frames", [])
+        if (body_id := ((frame.get("component") or {}).get("attributes") or {}).get("id"))
+    }
+
     # Create GUI model
     gui_model = GUIModel(
         name=gui_name,
@@ -687,7 +695,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         versionName="1.0",
         modules=set(),
         description=str(raw_title or "Generated GUI"),
-        stylesheet=build_stylesheet(gui_model_json.get("styles", [])),
+        stylesheet=build_stylesheet(gui_model_json.get("styles", []), body_page_ids),
     )
     if gui_model_json.get("currency"):
         try:

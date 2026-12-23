@@ -1781,13 +1781,32 @@ def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
             for model in loaded.models if model.kind != "kg"]
 
 
+def _write_plantuml(loaded: LoadedModels, output_path: Path) -> list[str]:
+    """Write the file's domain model as a PlantUML class diagram."""
+    from besser.BUML.notations.structuralPlantUML import domain_model_to_plantuml
+
+    domains = loaded.of_kind("domain")
+    if len(domains) != 1:
+        held = ", ".join(model.label for model in loaded.models)
+        raise _Stopped(failure(
+            "convert", f"{output_path.name} is a PlantUML class diagram, which is written from one domain model, and "
+                       f"{loaded.path} holds {len(domains) or 'none'} (it holds: {held})",
+        ))
+    text, warnings = domain_model_to_plantuml(domains[0].model)
+    output_path.write_text(text, encoding="utf-8", newline="\n")
+    return [*(f"{model.label} was left out: a PlantUML class diagram is written from the domain model"
+              for model in loaded.models if model.kind != "domain"), *warnings]
+
+
 # Output suffix of an RDF file -> its rdflib serialization.
 _RDF_SERIALIZATIONS = {".ttl": "turtle", ".owl": "xml", ".rdf": "xml"}
+_PLANTUML_SUFFIXES = import_format("plantuml").suffixes
 # Output suffix -> (the format written, the writer). A format is what ``LoadedModels.suffix`` names.
 _WRITERS: dict[str, tuple[str, Callable[[LoadedModels, Path], list[str]]]] = {
     ".json": (".json", write_editor_json),
     ".py": (".py", _write_buml),
     **{suffix: ("rdf", _write_rdf) for suffix in _RDF_SERIALIZATIONS},
+    **{suffix: ("plantuml", _write_plantuml) for suffix in _PLANTUML_SUFFIXES},
 }
 _SAME_FORMAT = (
     "convert turns a B-UML .py file into an editor .json project, or a .json export into "
@@ -1890,8 +1909,9 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
     written_format, write = _WRITERS.get(target.suffix.lower(), (None, None))
     if write is None:
         return failure(
-            "convert", f"convert writes a B-UML .py file, an editor .json project or, from a knowledge graph, "
-                       f"RDF ({', '.join(_RDF_SERIALIZATIONS)}); got {target.name}", data=data,
+            "convert", f"convert writes a B-UML .py file, an editor .json project, PlantUML from a domain model "
+                       f"({', '.join(_PLANTUML_SUFFIXES)}) or RDF from a knowledge graph "
+                       f"({', '.join(_RDF_SERIALIZATIONS)}); got {target.name}", data=data,
         )
     problem = _output_file_problem(target)
     if problem:
@@ -1903,6 +1923,8 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         # Refused before the file is loaded (a .py model is executed): there is nothing to convert.
         if fmt is None and not class_diagram and source.suffix.lower() == written_format:
             return failure("convert", _SAME_FORMAT.format(held=source.name, target=target.name), data=data)
+        if fmt is not None and fmt.name == written_format == "plantuml":
+            return failure("convert", f"{source.name} is PlantUML already: convert it to a .py or .json model", data=data)
         if fmt is None:
             loaded = load_models(inputs[0])
             warnings = list(loaded.warnings)

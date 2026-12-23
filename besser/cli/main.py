@@ -719,7 +719,8 @@ def build_parser() -> argparse.ArgumentParser:
         + f"\nwith a language model, only when asked for with --from {image_import.NAME}:\n"
         f"  {image_import.NAME:<9} {', '.join(PICTURE_SUFFIXES)}\n"
         f"            {image_import.SUMMARY}\n"
-        + "\nA knowledge graph is also written as RDF: -o graph.ttl (Turtle), .owl or .rdf (RDF/XML).\n\n"
+        + "\nA domain model is also written as a PlantUML class diagram: -o model.puml (.plantuml, .pu).\n"
+          "A knowledge graph is also written as RDF: -o graph.ttl (Turtle), .owl or .rdf (RDF/XML).\n\n"
         + _EXECUTES_PYTHON,
     )
     convert.add_argument(
@@ -728,7 +729,8 @@ def build_parser() -> argparse.ArgumentParser:
              "several files for --from csv",
     )
     convert.add_argument("-o", "--output", required=True, metavar="FILE",
-                         help="the file to write (.py, .json, or .ttl/.owl/.rdf for a knowledge graph); "
+                         help="the file to write (.py, .json, .puml/.plantuml/.pu for a domain model, or "
+                              ".ttl/.owl/.rdf for a knowledge graph); "
                               "overwritten if it exists")
     convert.add_argument("--from", dest="source_format", choices=[*(fmt.name for fmt in IMPORT_FORMATS), image_import.NAME],
                          help="the notation of the input, when its extension does not say")

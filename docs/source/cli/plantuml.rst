@@ -1,0 +1,105 @@
+:orphan:
+
+PlantUML: import and export
+===========================
+
+``besser convert`` reads a `PlantUML <https://plantuml.com/class-diagram>`_ class diagram as a domain
+model, and writes a domain model as one. The extension says which: ``.puml``, ``.plantuml`` or ``.pu``.
+
+.. code-block:: console
+
+   $ besser new library.py
+   $ besser convert library.py -o library.puml
+   Converted library.py (1 model) to library.puml
+   $ besser convert library.puml -o model.py
+   Converted library.puml (1 model) to model.py
+
+.. code-block:: text
+
+   @startuml Library
+   class Library {
+     + name : str
+     + address : str
+   }
+   class Book {
+     + title : str
+     + pages : int
+     + release : date
+   }
+   class Author {
+     + name : str
+     + email : str
+   }
+   Library "1 library" -- "0..* books" Book : library_books
+   Book "0..* books" -- "1..* authors" Author : book_authors
+   @enduml
+
+The text depends on the model alone, so it can be kept under version control beside the model.
+
+How each part is written
+------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - B-UML
+     - PlantUML
+   * - The model's name
+     - ``@startuml Library`` (``DomainModel`` when the file gives none)
+   * - Attribute
+     - ``- code : int [0..1] = 3 {readOnly, min=0, max=9}``; a derived one starts with ``/``. The
+       properties are ``id``, ``externalId``, ``readOnly``, ``min`` and ``max``.
+   * - Method
+     - ``+ {abstract} greet(name : str = "you") : str``
+   * - Association
+     - ``Order "1 order" -- "0..* lines" Line : order_lines``: at each end its multiplicity, then its role
+   * - Navigability
+     - ``-->`` when one end is navigable, ``--`` when both are
+   * - Composition
+     - ``Order "1 order" *-- "1..* lines" Line``, the diamond at the whole
+   * - Generalization
+     - ``Person <|-- Customer``
+   * - Association class
+     - ``(Student, Course) .. Enrollment``
+
+What PlantUML has no place for is a warning that names it: a method's code, metadata, packages, read-only
+classes. A constraint is written as a note, which PlantUML shows and an import leaves out.
+
+A file is written from one domain model: a model file with none or several is refused (exit status 2),
+and its models of other kinds are left out with a warning. Object diagrams are neither read nor written.
+
+What an import reads
+--------------------
+
+Besides the spelling above, what people usually write: classes without a body, ``interface`` and
+``entity``, ``extends`` and ``implements``, quoted names and ``as``, ``String name`` as well as
+``name : String``, ``List<Book>``, arrows with a direction or a colour, ``Book : title : str``, and
+classes that appear only in a relationship. ``"many"`` at an end is ``0..*``, as ``"*"`` is.
+
+What B-UML cannot hold is left out or read as something close, and a warning says which with its line:
+
+.. code-block:: console
+
+   $ besser convert shop.puml -o shop.py
+   warning: only about how the diagram is drawn, left out: skinparam (line 2)
+   warning: stereotypes were left out: <<entity>> of Order (line 3)
+   warning: aggregations were read as plain associations: Order and Customer (line 4)
+   warning: declared nowhere, added as classes with no attribute: Customer (line 4)
+   Converted shop.puml (1 model) to shop.py
+
+Packages are left out and their classes kept: two classes of one name in two packages are read as one class,
+with a warning. The file is UTF-8 text.
+
+Comments, colours and the direction of an arrow are left out without a warning. An end without a
+multiplicity is read as 1, and an end without a role is named after its class.
+
+Anything else is an error with its line, and nothing is written (exit status 2):
+
+.. code-block:: console
+
+   $ besser convert broken.puml -o broken.py
+   error: broken.puml: line 3: the type 'UUID' of 'Order.id' is neither a primitive type nor a class or enumeration of the diagram
+
+Not read: crow's foot ends (``}|--|{``), type parameters (``class Box<T>``) and PlantUML's preprocessor
+(``!define``, ``!if``). ``!include`` is a warning: the other file is not read.

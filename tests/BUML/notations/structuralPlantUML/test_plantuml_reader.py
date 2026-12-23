@@ -1,0 +1,389 @@
+"""What the PlantUML reader takes of a class diagram, and that nothing of one is dropped unsaid."""
+
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+from besser.BUML.metamodel.structural import AssociationClass
+from besser.BUML.notations.structuralPlantUML import PlantUMLError, plantuml_to_buml, read_plantuml
+
+
+@pytest.fixture
+def read(tmp_path):
+    """``read(body)``: the model and the messages of a diagram whose line 2 is the first line of ``body``."""
+    def read_diagram(body: str, start: str = "@startuml"):
+        path = tmp_path / "model.puml"
+        path.write_text(f"{start}\n{textwrap.dedent(body).strip()}\n@enduml\n", encoding="utf-8")
+        return read_plantuml(str(path))
+    return read_diagram
+
+
+def _attribute(model, cls, name):
+    return next(attribute for attribute in model.get_class_by_name(cls).attributes if attribute.name == name)
+
+
+def _ends(model, association):
+    found = next(candidate for candidate in model.associations if candidate.name == association)
+    return {end.name: end for end in found.ends}
+
+
+@pytest.mark.parametrize("line, abstract", [
+    ("class B", False), ("class B {}", False), ("class B { }", False), ("abstract class B", True), ("abstract B", True),
+    ('class "B"', False), ('class "B" as Alias', False), ('class Alias as "B"', False), ("class B #palegreen", False),
+])
+def test_a_class_without_a_body(read, line, abstract):
+    model, messages = read(line)
+
+    assert [(cls.name, cls.is_abstract) for cls in model.get_classes()] == [("B", abstract)]
+    assert messages == []
+
+
+def test_an_interface_and_a_stereotype_are_said_to_be_changed(read):
+    model, messages = read("interface Payable\nclass Order <<entity>> implements Payable")
+
+    assert model.get_class_by_name("Payable").is_abstract
+    assert [(g.general.name, g.specific.name) for g in model.generalizations] == [("Payable", "Order")]
+    assert messages == ["read as abstract classes: interface Payable (line 2)",
+                        "stereotypes were left out: <<entity>> of Order (line 3)"]
+
+
+def test_extends_a_class_declared_below(read):
+    model, _ = read("class A extends B, C\nclass B {\n  x : int\n}\nclass C")
+
+    assert {(g.general.name, g.specific.name) for g in model.generalizations} == {("B", "A"), ("C", "A")}
+    assert len(model.get_classes()) == 3
+
+
+def test_a_class_that_appears_only_in_a_relationship(read):
+    model, messages = read("Animal <|-- Dog\nDog -- Owner : has")
+
+    assert {cls.name for cls in model.get_classes()} == {"Animal", "Dog", "Owner"}
+    assert messages == ["declared nowhere, added as classes with no attribute: Animal (line 2), Dog (line 2), "
+                        "Owner (line 3)"]
+
+
+def test_what_only_draws_is_left_out_with_its_line(read):
+    model, messages = read("""\
+        ' a comment
+        /' a comment
+           class Hidden '/
+        title Shop
+        skinparam class {
+          BackgroundColor White
+        }
+        hide empty members
+        left to right direction
+        class A {
+          x : int
+          --
+          y : int
+        }
+        note right of A
+          class NotAClass
+        end note
+        note "text" as N
+        N .. A
+        legend
+          class NotAClass
+        end legend
+        """)
+
+    assert [cls.name for cls in model.get_classes()] == ["A"]
+    assert {attribute.name for attribute in model.get_class_by_name("A").attributes} == {"x", "y"}
+    assert messages == [
+        "only about how the diagram is drawn, left out: title (line 5), skinparam (line 6), hide (line 9), "
+        "left to right direction (line 10), a separator (line 13), legend (line 21)",
+        "notes were left out: a note (line 16), a note (line 19)",
+    ]
+
+
+def test_packages_are_flattened_with_a_warning(read):
+    model, messages = read('package "Core" {\n  class A\n  together {\n    class B\n  }\n}\nclass C')
+
+    assert {cls.name for cls in model.get_classes()} == {"A", "B", "C"}
+    assert 'left out, what they hold is in the model: package "Core" (line 2)' in messages
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("+ name : String", ("name", "str", "public", (1, 1), None)),
+    ("-String name", ("name", "str", "private", (1, 1), None)),
+    ("# count : Integer = 3", ("count", "int", "protected", (1, 1), 3)),
+    ("~ ratio : double = 0.5", ("ratio", "float", "package", (1, 1), 0.5)),
+    ("ok : boolean = true", ("ok", "bool", "public", (1, 1), True)),
+    ('note : str = "a, \\"b\\" (c) {d}"', ("note", "str", "public", (1, 1), 'a, "b" (c) {d}')),
+    ("nick : str [0..1]", ("nick", "str", "public", (0, 1), None)),
+    ("nick : str?", ("nick", "str", "public", (0, 1), None)),
+    ("tags : List<String>", ("tags", "str", "public", (0, 9999), None)),
+    ("tags : str[]", ("tags", "str", "public", (0, 9999), None)),
+    ("date : date", ("date", "date", "public", (1, 1), None)),
+    ("o : LocalDateTime", ("o", "datetime", "public", (1, 1), None)),
+    ("größe : any", ("größe", "any", "public", (1, 1), None)),
+])
+def test_attributes(read, line, expected):
+    model, messages = read(f"class A {{\n  {line}\n}}")
+    attribute = model.get_class_by_name("A").attributes.pop()
+
+    assert (attribute.name, attribute.type.name, attribute.visibility,
+            (attribute.multiplicity.min, attribute.multiplicity.max), attribute.default_value) == expected
+    assert messages == []
+
+
+def test_the_properties_of_an_attribute(read):
+    model, messages = read("class A {\n  code : int {id, readOnly, min=1, max=9, ordered}\n  /total : float\n}")
+    code = _attribute(model, "A", "code")
+
+    assert (code.is_id, code.is_read_only, code.min_value, code.max_value) == (True, True, 1, 9)
+    assert _attribute(model, "A", "total").is_derived
+    assert messages == ["properties B-UML does not have were left out: {ordered} of A.code (line 3)"]
+
+
+def test_an_attribute_without_a_type_is_a_str_and_said_so(read):
+    model, messages = read("class A {\n  title\n}")
+
+    assert _attribute(model, "A", "title").type.name == "str"
+    assert messages == ["written without a type, read as str: A.title (line 3)"]
+
+
+def test_a_default_of_another_type_is_left_out_and_said_so(read):
+    model, messages = read("class A {\n  size : int = MAX\n}")
+
+    assert _attribute(model, "A", "size").default_value is None
+    assert messages == ["a value of A.size was left out, 'MAX' is not of the type int (line 3)"]
+
+
+def test_a_class_named_like_a_type_alias_is_that_class(read):
+    model, _ = read("class A {\n  text : Text\n}\nclass Text")
+
+    assert _attribute(model, "A", "text").type is model.get_class_by_name("Text")
+
+
+def test_methods_with_any_number_of_parameters(read):
+    model, messages = read("""\
+        class A {
+          + {abstract} f(a : int, b : str = "x, y", c : A, d : bool = true) : Integer
+          - void g()
+          h() : boolean
+          {static} main(String name)
+        }
+        """)
+    methods = {method.name: method for method in model.get_class_by_name("A").methods}
+
+    assert [(p.name, p.type.name, p.default_value) for p in methods["f"].parameters] == [
+        ("a", "int", None), ("b", "str", "x, y"), ("c", "A", None), ("d", "bool", True)]
+    assert methods["f"].is_abstract and methods["f"].type.name == "int"
+    assert methods["g"].type is None and methods["g"].visibility == "private"
+    assert methods["h"].type.name == "bool"
+    assert messages == ["B-UML has no static members, read as ordinary ones: A.main (line 6)"]
+
+
+def test_a_member_written_outside_its_class(read):
+    model, _ = read("class A\nA : total : float\nA : pay(amount : float)")
+
+    assert _attribute(model, "A", "total").type.name == "float"
+    assert [method.name for method in model.get_class_by_name("A").methods] == ["pay"]
+
+
+@pytest.mark.parametrize("arrow, composite, navigable", [
+    ("--", set(), {"a", "b"}), ("-->", set(), {"b"}), ("<--", set(), {"a"}), ("<-->", set(), {"a", "b"}),
+    ("-", set(), {"a", "b"}), ("-down->", set(), {"b"}), ("-[#red,bold]right->", set(), {"b"}),
+    ("*--", {"a"}, {"a", "b"}), ("--*", {"b"}, {"a", "b"}), ("*-->", {"a"}, {"b"}), ("<--*", {"b"}, {"a"}),
+])
+def test_the_arrow_of_an_association(read, arrow, composite, navigable):
+    model, messages = read(f'class A\nclass B\nA "1 a" {arrow} "0..* b" B : link')
+    ends = _ends(model, "link")
+
+    assert {name for name, end in ends.items() if end.is_composite} == composite
+    assert {name for name, end in ends.items() if end.is_navigable} == navigable
+    assert (ends["a"].type.name, ends["b"].type.name) == ("A", "B")
+    assert (ends["b"].multiplicity.min, ends["b"].multiplicity.max) == (0, 9999)
+    assert messages == []
+
+
+@pytest.mark.parametrize("label, role, bounds", [
+    ("1..n books", "books", (1, 9999)), ("books 1..n", "books", (1, 9999)), ("-books", "books", (1, 1)),
+    ("+books\\n2", "books", (2, 2)), ("*", "B", (0, 9999)),
+    ("many", "B", (0, 9999)), ("1..many books", "books", (1, 9999)), ("1 many", "many", (1, 1)),
+])
+def test_the_label_of_an_end(read, label, role, bounds):
+    model, _ = read(f'class A\nclass B\nA -- "{label}" B : link')
+    end = _ends(model, "link")[role]
+
+    assert (end.multiplicity.min, end.multiplicity.max) == bounds
+
+
+def test_several_associations_between_two_classes_need_no_roles(read):
+    model, messages = read("class A\nclass B\nA -- B : reads\nA -- B : writes\nA -- B : reads\nA -- A : knows\nA -- A : likes")
+
+    assert {association.name for association in model.associations} == {"reads", "writes", "reads_2", "knows", "likes"}
+    assert messages == ["names of two associations were made unique: reads to reads_2 (line 6)"]
+    model.validate()
+
+
+def test_a_label_that_is_not_a_name(read):
+    model, messages = read('class "Order line" as L\nclass A\nA -- L : is part of >')
+
+    assert {cls.name for cls in model.get_classes()} == {"Order_line", "A"}
+    assert [association.name for association in model.associations] == ["is_part_of"]
+    assert messages == ["labels that are not a name were changed: 'Order line' to Order_line (line 2), "
+                        "'is part of' to is_part_of (line 4)"]
+
+
+def test_a_class_is_the_same_one_before_and_after_its_alias_is_declared(read):
+    model, _ = read("""\
+        L -- Order : in
+        Special --|> L
+        L : price : float
+        class "Order line" as L {
+          next : L
+        }
+        """)
+    line = model.get_class_by_name("Order_line")
+
+    assert {cls.name for cls in model.get_classes()} == {"Order_line", "Order", "Special"}
+    assert {(attribute.name, attribute.type.name) for attribute in line.attributes} == {
+        ("price", "float"), ("next", "Order_line")}
+    assert {end.type.name for end in _ends(model, "in").values()} == {"Order_line", "Order"}
+    assert [(g.general.name, g.specific.name) for g in model.generalizations] == [("Order_line", "Special")]
+
+
+def test_a_dotted_line_with_a_diamond_is_no_dependency(read):
+    model, messages = read("class A\nclass B\nA *.. B : holds")
+
+    assert _ends(model, "holds")["A"].is_composite
+    assert messages == []
+
+
+def test_what_a_declaration_or_an_inheritance_says_beside_is_reported(read):
+    _, messages = read("""\
+        -class A
+        package p {
+          class B
+        }
+        package q {
+          class B
+        }
+        A "1" <|-- B : kind
+        """)
+
+    assert "the visibility of classes was left out: - of A (line 2)" in messages
+    assert "declared in several packages, read as one class: B (line 7)" in messages
+    assert 'the text at an inheritance was left out: "1" kind (line 9)' in messages
+
+
+def test_a_long_run_of_blanks_takes_no_time():
+    """In a process of its own: without the fix it takes minutes."""
+    script = """if True:
+        from besser.BUML.notations.structuralPlantUML.normalizer import normalize
+        normalize("@startuml\\nA " + " " * 5000 + "-- " + " " * 5000 + "!\\n@enduml\\n")"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
+
+
+def test_an_association_class(read):
+    model, _ = read("class A\nclass B\nclass Link {\n  since : date\n}\nA -- B : links\n(A, B) .. Link")
+    link = model.get_class_by_name("Link")
+
+    assert isinstance(link, AssociationClass)
+    assert link.association.name == "links"
+
+
+def test_relationships_b_uml_does_not_have_are_said(read):
+    model, messages = read("class A\nclass B\nenum E {\n  X\n}\nA o-- B : has\nA ..> B : uses\nA --> E\nA -[hidden]- B")
+
+    assert [association.name for association in model.associations] == ["has"]
+    assert messages == [
+        "aggregations were read as plain associations: A and B (line 7)",
+        "dependencies were left out: A to B (line 8)",
+        "only about how the diagram is drawn, left out: a hidden line (line 10)",
+        "relationships with an enumeration were left out (an attribute of that type says it): A and E (line 9)",
+    ]
+
+
+def test_enumerations(read):
+    model, messages = read("enum Empty {}\nenum Color {\n  RED,\n\n  date\n  BLUE = 3\n}")
+    literals = {enum.name: {literal.name for literal in enum.literals} for enum in model.get_enumerations()}
+
+    assert literals == {"Empty": set(), "Color": {"RED", "date", "BLUE"}}
+    assert messages == ["the values of enumeration literals were left out: Color.BLUE (line 7)"]
+
+
+def test_the_name_after_startuml_names_the_model(read):
+    assert read("class A", "@startuml Shop")[0].name == "Shop"
+    assert read("class A")[0].name == "DomainModel"
+    model, messages = read("class A", "@startuml my shop")
+    assert model.name == "DomainModel"
+    assert messages == ["not a name a model can have, left out: 'my shop' (line 1)"]
+
+
+def test_a_file_that_is_included_is_not_read_and_said_so(read):
+    assert read("!include other.puml\nclass A")[1] == [
+        "not read, what these files declare is not in the model: '!include other.puml' (line 2)"]
+
+
+@pytest.mark.parametrize("body, message", [
+    ("class A\nclass {{{ nope", "line 3, column 7: "),
+    ("class A {\n  x : int\n  foo bar baz\n}", "line 4, column 7: 'foo bar baz' is not read ("),
+    ("class A\n\n' comment\nfoo bar", "line 5, column 5: 'foo bar' is not read ("),
+    ("class A\nA }|--|{ B", "line 3, column 4: 'A }|--|{ B' is not read ("),
+    ("class A {\n  x : UUID\n}", "line 3: the type 'UUID' of 'A.x' is neither a primitive type nor"),
+    ("class A {\n  x : Map<str>\n}", "line 3: the type 'Map<str>' of 'A.x' is not read"),
+    ("class A {\n  f() : Missing\n}", "line 3: the type 'Missing' of 'A.f'"),
+    ("class A {\n  f(a b c)\n}", "line 3: the parameter 'a b c' of 'A.f' is not read"),
+    ("class A {\n  x : int\n  x : str\n}", "line 4: "),
+    ('class A\nA "lots of" -- A', 'line 3: the end "lots of" is not read'),
+    ('class A\nA "0" -- A', "line 3: Invalid max multiplicity"),
+    ("class A {\n  x : int", "line 2: 'A' is not closed: '}' is missing"),
+    ("package P {\n  class A", "line 2: this '{' is not closed: '}' is missing"),
+    ("class A\nnote left of A\n  text", "line 3: this note is not closed"),
+    ("class A\n/' text", "line 3: this comment is not closed"),
+    ("!define X class\nclass A", "line 2: PlantUML's preprocessor is not supported"),
+    ("class A\nenum A {\n}", "line 3: 'A' is declared as a class and as an enumeration"),
+    ('class "A b"\nclass "A+b"', 'line 3: the classes "A b" and "A+b" would both be named A_b'),
+    ("class A\nenum int {\n  X\n}", "line 3: 'int' is the name of a primitive type"),
+    ("class A\nclass str", "line 3: 'str' is the name of a primitive type"),
+    ("enum E {\n}\nclass A\nA -- A : x\n(A, A) .. E", "line 6: 'E' is an enumeration"),
+    ("class A\nclass B\n(A, B) .. C", "line 4: the association class 'C' needs one association between 'A' and 'B'"),
+])
+def test_what_is_not_read_is_an_error_with_its_line(read, body, message):
+    with pytest.raises(PlantUMLError) as error:
+        read(body)
+
+    assert str(error.value).startswith(message)
+
+
+@pytest.mark.parametrize("text, message", [
+    ("class A\n", "line 1: no diagram found"), ("@startuml\nclass A\n", "line 3: the diagram is not closed"),
+    ("@startuml\nclass A {\n  a b c\n", r"^line 3, column 5: 'a b c' is not read \([^;]*\)$"),
+])
+def test_a_file_without_a_whole_diagram(tmp_path, text, message):
+    path = tmp_path / "model.puml"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(PlantUMLError, match=message):
+        read_plantuml(str(path))
+
+
+def test_a_file_of_another_encoding_is_refused(tmp_path):
+    path = tmp_path / "model.puml"
+    path.write_text("@startuml\nclass A\n@enduml\n", encoding="utf-16")
+
+    with pytest.raises(PlantUMLError, match="the file is not UTF-8 text"):
+        read_plantuml(str(path))
+
+
+def test_a_second_diagram_of_the_file_is_said_to_be_left_out(tmp_path):
+    path = tmp_path / "model.puml"
+    path.write_text("\ufeff@startuml\r\nclass A\r\n@enduml\r\n@startuml\r\nclass B\r\n@enduml\r\n", encoding="utf-8")
+    model, messages = read_plantuml(str(path))
+
+    assert [cls.name for cls in model.get_classes()] == ["A"]
+    assert messages == ["only the first diagram of the file was read, left out: the diagram (line 4)"]
+
+
+def test_the_library_function_warns(tmp_path):
+    path = tmp_path / "model.puml"
+    path.write_text("@startuml\nclass A\nclass B\nA -- B\n@enduml\n", encoding="utf-8")
+
+    with pytest.warns(UserWarning, match=r"associations without a name were named: A_B \(line 4\)"):
+        plantuml_to_buml(str(path))

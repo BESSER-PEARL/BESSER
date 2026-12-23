@@ -56,7 +56,19 @@ You should get output like this:
 .. warning::
 
     Although the PlantUML notation allows the definition of unnamed associations, for the BESSER platform it is necessary that all 
-    associations have a unique name.
+    associations have a unique name. An unnamed one is named after its two classes, with a warning.
+
+What the model cannot hold of the diagram is a Python warning (``UserWarning``), and a diagram that cannot be read is a
+``PlantUMLError`` that says the line. :doc:`PlantUML: import and export </cli/plantuml>` lists what is read.
+
+The other way, ``domain_model_to_plantuml`` returns the PlantUML text of a domain model and the list of what PlantUML
+has no place for:
+
+.. code-block:: python
+
+    from besser.BUML.notations.structuralPlantUML import domain_model_to_plantuml
+
+    text, left_out = domain_model_to_plantuml(library_buml)
 
 B-UML model source code
 -----------------------

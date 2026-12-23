@@ -7,15 +7,19 @@ Sessions are stored in the app's encrypted file-based stores
 fallback to in-memory storage when the cryptography package is absent.
 """
 
+import base64
+import hashlib
+import hmac
 import logging
 import secrets
-from typing import Optional
+import time
+from typing import Annotated, Optional
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 logger = logging.getLogger(__name__)
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
     GitHubSessions,
@@ -36,6 +40,9 @@ class GitHubOAuthResponse(ResponseModel):
     error: Optional[str] = None
 
 
+#: Seconds between GitHub's callback and the editor exchanging its one-time code.
+SIGN_IN_CODE_TTL = 120
+
 router = APIRouter(prefix="/github", tags=["GitHub OAuth"])
 
 
@@ -48,10 +55,17 @@ def github_session_id(
 
 
 @router.get("/auth/login")
-async def github_login(request: Request, settings: SettingsDep, github_sessions: GitHubSessionsDep):
+async def github_login(
+    request: Request,
+    settings: SettingsDep,
+    github_sessions: GitHubSessionsDep,
+    challenge: Annotated[Optional[str], Query(pattern=r"^[A-Za-z0-9_-]{43}$")] = None,
+):
     """
     Initiate GitHub OAuth flow.
 
+    ``challenge`` is the base64url SHA-256 of a random verifier the browser keeps:
+    only that browser can exchange the result (``POST /auth/session``).
     Returns redirect URL to GitHub authorization page.
     """
     if not settings.github_client_id:
@@ -65,7 +79,8 @@ async def github_login(request: Request, settings: SettingsDep, github_sessions:
 
     # Store state in session store
     github_sessions.oauth_states.set(state, {
-        "client_ip": request.client.host if request.client else "unknown"
+        "client_ip": request.client.host if request.client else "unknown",
+        "challenge": challenge,
     })
 
     # Build GitHub authorization URL
@@ -96,8 +111,9 @@ async def github_callback(
     ``error=access_denied`` when the user cancels) the user goes back to the editor
     with ``?error=access_denied``.
     """
-    # Verify state parameter
-    if state is None or github_sessions.oauth_states.get(state) is None:
+    # Verify state parameter (a stored sign-in code is no state)
+    pending = github_sessions.oauth_states.get(state) if state else None
+    if pending is None or "session_id" in pending:
         return RedirectResponse(
             url=f"{settings.deployment_url}?error=invalid_state",
             status_code=302
@@ -167,7 +183,20 @@ async def github_callback(
             "user_id": user_data.get("id"),
         })
 
-        # The session id rides in the fragment, which browsers never send to a server or proxy log.
+        challenge = pending.get("challenge")
+        if challenge:
+            sign_in_code = secrets.token_urlsafe(32)
+            github_sessions.oauth_states.set(_code_key(sign_in_code), {
+                "session_id": session_id,
+                "challenge": challenge,
+                "expires_at": time.time() + SIGN_IN_CODE_TTL,
+            })
+            return RedirectResponse(
+                url=f"{settings.deployment_url}#github_code={sign_in_code}",
+                status_code=302
+            )
+
+        # Only for an editor tab loaded before sign-in had a challenge; remove after one release.
         return RedirectResponse(
             url=f"{settings.deployment_url}#github_session={session_id}&username={username}",
             status_code=302
@@ -178,6 +207,53 @@ async def github_callback(
             url=f"{settings.deployment_url}?error=github_api_error",
             status_code=302
         )
+
+
+def _code_key(sign_in_code: str) -> str:
+    return f"code:{sign_in_code}"
+
+
+class SignInCodeRequest(BaseModel):
+    """Body of ``POST /auth/session``."""
+    code: str = Field(max_length=200)
+    verifier: str = Field(max_length=200)
+
+
+class GitHubSessionResponse(ResponseModel):
+    """The session a sign-in code was exchanged for."""
+    session_id: str
+    username: str
+    avatar_url: Optional[str] = None
+
+
+@router.post("/auth/session")
+async def exchange_sign_in_code(
+    github_sessions: GitHubSessionsDep, body: SignInCodeRequest,
+) -> GitHubSessionResponse:
+    """Exchange the callback's one-time code for the session, in the browser that started the sign-in.
+
+    ``verifier`` must hash to the ``challenge`` sent to ``/auth/login``. The first attempt uses the code up;
+    a wrong, used or expired one answers 400.
+    """
+    key = _code_key(body.code)
+    pending = github_sessions.oauth_states.get(key)
+    github_sessions.oauth_states.delete(key)
+    session = github_sessions.user_tokens.get(pending["session_id"]) if pending else None
+
+    digest = hashlib.sha256(body.verifier.encode()).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    if (
+        not session
+        or not hmac.compare_digest(challenge, pending["challenge"])
+        or time.time() >= pending["expires_at"]
+    ):
+        if pending:
+            github_sessions.user_tokens.delete(pending["session_id"])
+        raise HTTPException(status_code=400, detail="This sign-in link is no longer valid. Please sign in again.")
+
+    return GitHubSessionResponse(
+        session_id=pending["session_id"], username=session["username"], avatar_url=session.get("avatar_url"),
+    )
 
 
 @router.get("/auth/status")

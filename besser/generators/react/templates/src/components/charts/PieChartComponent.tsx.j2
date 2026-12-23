@@ -7,7 +7,7 @@ import {
 } from "recharts";
 import { chartColors, inkOn } from "./chartColors";
 import { ChartFrame, useChartBox } from "./ChartFrame";
-import { Label, textWidth, wrapLabel } from "./chartLabels";
+import { Label, labelsOutside } from "./chartLabels";
 import { SURFACE_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
 import { ChartRow, ChartSeries } from "../runtime/chartData";
 
@@ -41,15 +41,11 @@ export const PieChartComponent: React.FC<Props> = ({
   const { ref, width, theme } = useChartBox();
   const colors = chartColors(data.length, series[0].palette ?? [series[0].color], theme);
   const showLegend = options?.showLegend ?? true;
-  const labelsOutside = (options?.showLabels ?? true) && options?.labelPosition === "outside";
-  // Beside the pie there may be no room for the names, which the legend has too.
-  const widest = Math.max(0, ...data.map((row) => textWidth(row.name)));
-  const withNames = !showLegend || widest + 100 <= width / 2;
-  const nameWidth = Math.min(widest, width * 0.25);
-  const room = labelsOutside ? (withNames ? Math.max(32, nameWidth) : 32) + 26 : 0;
+  const outsideLabels = (options?.showLabels ?? true) && options?.labelPosition === "outside";
+  const outside = labelsOutside(data.map((row) => row.name), width, HEIGHT, showLegend);
   // 80%, the usual setting, fills the box: the legend is outside of it.
   const outer = Math.max(1, options?.outerRadius ?? 80);
-  const radius = Math.min(HEIGHT / 2 - (labelsOutside ? 24 : 8), width / 2 - room) * Math.min(1, outer / 80);
+  const radius = (outsideLabels ? outside.radius : Math.min(HEIGHT, width) / 2 - 8) * Math.min(1, outer / 80);
 
   const renderInsideLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent: share, index }: any) => {
     if (share < 0.04) return null;
@@ -60,7 +56,7 @@ export const PieChartComponent: React.FC<Props> = ({
     );
   };
   const renderOutsideLabel = ({ x, y, textAnchor, name, percent: share }: any) => (
-    <Label x={x} y={y} anchor={textAnchor} color={TEXT_COLOR} lines={[...(withNames ? wrapLabel(name, nameWidth) : []), percent(share)]} />
+    <Label x={x} y={y} anchor={textAnchor} color={TEXT_COLOR} lines={outside.linesOf(name, percent(share))} />
   );
 
   return (
@@ -86,8 +82,8 @@ export const PieChartComponent: React.FC<Props> = ({
             endAngle={options?.endAngle ?? 360}
             stroke={SURFACE_COLOR}
             strokeWidth={2}
-            label={labelsOutside ? renderOutsideLabel : (options?.showLabels ?? true) && renderInsideLabel}
-            labelLine={labelsOutside && { stroke: "var(--ds-muted, #666666)" }}
+            label={outsideLabels ? renderOutsideLabel : (options?.showLabels ?? true) && renderInsideLabel}
+            labelLine={outsideLabels && { stroke: "var(--ds-muted, #666666)" }}
           >
             {data.map((row, index) => (
               <Cell key={row.name} fill={colors[index]} />

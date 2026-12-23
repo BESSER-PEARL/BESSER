@@ -105,3 +105,17 @@ export const labelsAround = (labels: string[], width: number, height: number) =>
     ),
   };
 };
+
+/** The labels outside of a pie, at the end of a line of 20 pixels, and the largest radius that leaves room for them. */
+export const labelsOutside = (names: string[], width: number, height: number, inLegend: boolean) => {
+  const widest = Math.max(0, ...names.map(textWidth));
+  // Beside the pie there may be no room for the names, which the legend has too.
+  const withNames = !inLegend || widest + 100 <= width / 2;
+  const nameWidth = Math.min(widest, width * 0.28);
+  const linesOf = (name: string, share: string) => [...(withNames ? wrapLabel(name, nameWidth) : []), share];
+  const most = Math.max(1, ...names.map((name) => linesOf(name, "").length));
+  return {
+    linesOf,
+    radius: Math.min(height / 2 - 22 - (most * LINE) / 2, width / 2 - (withNames ? Math.max(32, nameWidth) : 32) - 26),
+  };
+};

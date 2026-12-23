@@ -81,9 +81,6 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     INPUT_TYPE_MAP,
 )
 
-# The editor's blocks that come with a look of their own.
-_STYLED_BLOCKS = ("action-button", "embedded-content")
-
 # Namespace root used to decide which objects a GUI BUML section may name.
 _METAMODEL_PREFIX = "besser.BUML.metamodel"
 # ---------------------------------------------------------------------------
@@ -451,7 +448,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         node["components"] = children
     node = _clean_dict(node)
     # Without the key the editor would draw the element like a new block of its type
-    if "style" not in node and node.get("type") in _STYLED_BLOCKS and (element.component_type or classes):
+    if "style" not in node and node.get("type") and (element.component_type or classes):
         node["style"] = {}
     return node
 def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
@@ -597,8 +594,9 @@ def _set_text(attrs: Dict[str, Any], key: str, value: Optional[str]) -> None:
     if value or attrs.get(key):
         _set_attribute(attrs, key, value or None)
 def _set_title(attrs: Dict[str, Any], key: str, component: Any) -> None:
-    """Write the title of a chart, table or map: its name where the model gives none."""
-    if component.title is None:
+    """Write the title of a chart, table or map: its name where the model gives none. An empty title stays when
+    the model has the "Barchart" the reader gives such a chart."""
+    if component.title is None or attrs.get(key) == "" and component.title == type(component).__name__.title():
         attrs.setdefault(key, component.name)
     else:
         attrs[key] = component.title
@@ -1079,7 +1077,10 @@ def _apply_image_attributes(image: Image, attrs: Dict[str, Any]) -> None:
     if image.description != "Image component":  # what parse_image writes without an alt text
         _set_text(attrs, "alt", image.description)
 def _apply_link_attributes(link: Link, attrs: Dict[str, Any]) -> None:
-    _set_text(attrs, "href", link.url)
+    if (link.url or "").startswith("/"):  # the editor may name the page in another way: "/", its id, data-navigate-to
+        attrs.setdefault("href", link.url)
+    else:
+        _set_text(attrs, "href", link.url)
     if getattr(link, "target", None):
         attrs.setdefault("target", link.target)
     if getattr(link, "rel", None):

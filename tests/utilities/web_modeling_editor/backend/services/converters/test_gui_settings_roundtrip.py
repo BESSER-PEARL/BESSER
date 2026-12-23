@@ -225,6 +225,8 @@ def test_a_button_names_its_method_by_name():
     {"type": "action-button", "attributes": {"id": "b"}, "style": ""},
     {"tagName": "button", "classes": ["shop-btn"], "attributes": {"id": "b"}},
     {"type": "embedded-content", "attributes": {"id": "e", "src": "https://example.org/"}, "style": {}},
+    {"type": "table", "classes": ["shop-table"], "attributes": {"id": "t", "data-source": "cls-Book"}, "style": {}},
+    {"type": "bar-chart", "attributes": {"id": "c", "data-source": "cls-Book"}, "style": {}},
 ])
 def test_a_component_without_a_style_does_not_get_the_look_of_its_block(component):
     """The editor gives a component without the key ``style`` the look of a new block."""
@@ -342,6 +344,20 @@ def test_a_text_or_address_changed_in_the_file_is_imported(component, old, new, 
     before, after = (_components(_import(text))[0]["attributes"] for text in (code, code.replace(old, new)))
     assert before == {**before, **component["attributes"]}
     assert after == {**before, attribute: before[attribute].replace("Old", "New").replace("50", "70")}
+
+
+@pytest.mark.parametrize("component", [
+    {"type": "link", "attributes": {"href": "/"}, "content": "Home"},
+    {"type": "link", "attributes": {"href": "#", "data-navigate-to": "q"}, "content": "Other"},
+    {"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-label": "", "data-field-name": "title"}},
+    {"type": "bar-chart", "attributes": {"chart-title": "", "data-source": "cls-Book"}},
+    {"type": "metric-card", "attributes": {"metric-title": "", "data-source": "cls-Book"}},
+    {"type": "gui-input-slider", "attributes": {"data-gui-type": "Slider", "data-min": "0.50", "data-max": "1e3"}},
+])
+def test_a_setting_nobody_changed_stays_as_it_is_stored(component):
+    component["attributes"]["id"] = "c"
+    attributes = _components(_trip(_project(("p", "P", [component]), ("q", "Q", []))))[0]["attributes"]
+    assert attributes == {**attributes, **component["attributes"]}
 
 
 def test_an_alert_with_only_a_text_on_the_canvas_has_no_icon_in_its_message():

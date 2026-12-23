@@ -658,6 +658,26 @@ def domain_model_to_code(
     logger.info("BUML model saved to %s", file_path)
 
 
+def _end_to_set(links: list):
+    """The association end at which ``obj.end = {...}`` gives all of ``links``, which are of one association; None
+    when neither end does. The end the links are drawn to is preferred.
+
+    An object set at an end is taken from the object that had it when the opposite end holds one object, so a model
+    that breaks that maximum loses links. Setting an end links the same two objects once.
+    """
+    drawn_to = {link.connections[1].association_end for link in links}
+    ends = {connection.association_end for link in links for connection in link.connections}
+    for end in sorted(ends, key=lambda end: (end in drawn_to, end.name), reverse=True):
+        pairs = []
+        for link in links:
+            source, target = sorted(link.connections, key=lambda connection: connection.association_end is end)
+            holder = None if source.association_end.multiplicity.max == 1 else id(source.object)
+            pairs.append((holder, id(target.object)))
+        if len(set(pairs)) == len(pairs):
+            return end
+    return None
+
+
 def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_name: str = "object_model",
                                 header_label: str = None):
     """Write the object-model portion of the builder output to an open file handle.
@@ -729,17 +749,28 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
     # Add links after objects are created (avoiding forward reference issues)
     if hasattr(objectmodel, 'links') and objectmodel.links:
 
-        # Group links by (source_obj_var, end_name)
-        grouped_links = {}
+        links_of = {}  # association -> its links
         for link in objectmodel.links:
             if len(link.connections) == 2:
+                links_of.setdefault(link.association, []).append(link)
+
+        # Group links by (source_obj_var, end_name)
+        grouped_links = {}
+        added_links = []
+        for links in links_of.values():
+            set_end = _end_to_set(links)
+            for link in links:
                 end1, end2 = link.connections
+                if end1.association_end is set_end:
+                    end1, end2 = end2, end1
                 obj1_var = _object_var_name(end1.object)
                 obj2_var = _object_var_name(end2.object)
                 end2_name = _require_identifier(end2.association_end.name, "Association end")
 
-                key = (obj1_var, end2_name)
-                grouped_links.setdefault(key, set()).add(obj2_var)
+                if set_end is None:
+                    added_links.append((obj1_var, end2_name, obj2_var))
+                else:
+                    grouped_links.setdefault((obj1_var, end2_name), set()).add(obj2_var)
 
         # Write assignments for each group
         # Links are a set: write them sorted, so the same model always gives the same file.
@@ -750,6 +781,8 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
             else:
                 target_str = ", ".join(sorted(targets))  # sorted for consistency
                 f.write(f"{obj_var}.{end_name} = {{{target_str}}}\n")
+        for obj_var, end_name, target in sorted(added_links):
+            f.write(f'{obj_var}.add_link({target}, "{end_name}")\n')
 
         f.write("\n")
 

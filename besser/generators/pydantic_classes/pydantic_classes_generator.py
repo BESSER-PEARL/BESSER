@@ -1,6 +1,7 @@
 import logging
 import os
 from besser.BUML.metamodel.structural import DomainModel, AssociationClass
+from besser.generators.association_classes import with_association_class_links
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
@@ -92,6 +93,8 @@ class PydanticGenerator(GeneratorInterface):
         require_valid_identifiers(self.model)
         model = self.model
         self.model, model_names = python_safe_model(model)
+        if not self.backend:  # the schemas of a backend carry the links as ids and <AssocClass>LinkCreate
+            self.model = with_association_class_links(self.model, keep_direct=True)
         try:
             self._render(model_names)
         finally:

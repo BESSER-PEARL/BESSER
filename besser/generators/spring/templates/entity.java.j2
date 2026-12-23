@@ -9,7 +9,11 @@ import {{ import }};
 {% else %}
 @Entity
 {% if table_name %}
-@Table(name = "{{ table_name }}")
+@Table(name = "{{ table_name }}"{% if unique_keys %}, uniqueConstraints = {
+{% for key in unique_keys %}
+    @UniqueConstraint(columnNames = {"{{ key | join('", "') }}"}){{ "," if not loop.last }}
+{% endfor %}
+}{% endif %})
 {% endif %}
 {% endif %}
 public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if parent %} extends {{ parent }}{% endif %} {
@@ -146,6 +150,22 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
     public void set{{ rel.accessor }}({{ rel.type }} {{ rel.target_property }}) {
         this.{{ rel.target_property }} = {{ rel.target_property }};
     }
+{% endtrace %}
+
+{% endfor %}
+{% for end in linked %}
+{% trace end.element, "accessors" %}
+    /** Read from {{ end.rows }}: save a {{ end.link_type }} to link another object. */
+    @JsonIgnore
+{% if end.is_list %}
+    public List<{{ end.type }}> get{{ end.accessor }}() {
+        return this.{{ end.rows }}.stream().map({{ end.link_type }}::get{{ end.link_accessor }}).toList();
+    }
+{% else %}
+    public {{ end.type }} get{{ end.accessor }}() {
+        return this.{{ end.rows }}.isEmpty() ? null : this.{{ end.rows }}.get(0).get{{ end.link_accessor }}();
+    }
+{% endif %}
 {% endtrace %}
 
 {% endfor %}

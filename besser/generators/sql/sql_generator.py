@@ -79,6 +79,7 @@ class SQLGenerator(GeneratorInterface):
 
         Raises:
             ValueError: If the dialect is not supported.
+            UnusableModelError: If the table of a class cannot extend that of its parents.
             RuntimeError: If the DDL could not be produced.
         """
         require_valid_identifiers(self.model)

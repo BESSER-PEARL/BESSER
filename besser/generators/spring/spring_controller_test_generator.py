@@ -1,6 +1,7 @@
 """Writes the JUnit 5 + MockMvc tests of the REST controllers of a generated Spring Boot project."""
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration
+from besser.generators.association_classes import class_links
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
 from besser.generators.spring.spring_entity_generator import GENERATED_ID_TYPES
@@ -52,6 +53,7 @@ class SpringControllerTestGenerator(SpringSubGenerator):
 
         imports: set[str] = {*TEST_IMPORTS, f"{self.entity_package_name}.{class_name}"}
         values = self._sample_values(cls, imports)
+        linked = self._linked_samples(cls, imports)
         id_attr = get_id_attribute(cls)
         id_type: str = java_type_for(id_attr.type, self.model_type_names)
         # The update round trip changes a String attribute other than the key, when there is one.
@@ -64,6 +66,8 @@ class SpringControllerTestGenerator(SpringSubGenerator):
             "cls": class_name,
             "route": class_name[0].lower() + class_name[1:],
             "values": values,
+            "links": self._sample_links(cls),
+            "linked": linked,
             "id_type": id_type,
             "id_accessor": to_java_accessor_suffix(id_attr.name),
             "updated": updated,
@@ -71,6 +75,40 @@ class SpringControllerTestGenerator(SpringSubGenerator):
 
         self.write(f"{class_name}ControllerTests.java", template.render(**context),
                    trace_source(cls, "controller_test.java.j2#class"))
+
+    def _sample_links(self, cls: Class) -> list[dict]:
+        """The setter calls that link a sample association class: it is refused without the objects it links."""
+        return [{"accessor": to_java_accessor_suffix(link.role.name), "cls": to_java_class_name(linked.name)}
+                for link in class_links(cls, inherited=True) if (linked := self._concrete(link.role.type))]
+
+    def _linked_samples(self, cls: Class, imports: set[str]) -> list[dict]:
+        """The classes a sample of ``cls`` is linked to, directly or through another association class."""
+        found: list[Class] = []
+        pending = [cls]
+        while pending:
+            for link in class_links(pending.pop(), inherited=True):
+                linked = self._concrete(link.role.type)
+                if linked and linked not in found:
+                    found.append(linked)
+                    pending.append(linked)
+        samples = []
+        for linked in sorted(found, key=lambda c: c.name):
+            name = to_java_class_name(linked.name)
+            imports.add(f"{self.entity_package_name}.{name}")
+            values = self._sample_values(linked, imports)
+            for value in values:
+                # Each call saves a new object: saving the same two twice would link the same pair twice.
+                if value["is_id"] and value["type"] == "String":
+                    value["literal"] = "java.util.UUID.randomUUID().toString()"
+            samples.append({"cls": name, "route": name[0].lower() + name[1:],
+                            "values": values, "links": self._sample_links(linked)})
+        return samples
+
+    @staticmethod
+    def _concrete(cls: Class) -> Class | None:
+        """``cls``, or for an abstract class the first of its subclasses that has objects."""
+        candidates = [cls, *sorted(cls.all_specializations(), key=lambda c: c.name)]
+        return next((candidate for candidate in candidates if not candidate.is_abstract), None)
 
     def _sample_values(self, cls: Class, imports: set[str]) -> list[dict]:
         """The setter calls that fill a sample entity: every single-valued attribute, inherited ones included,

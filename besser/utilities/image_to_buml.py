@@ -8,6 +8,9 @@ from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
 
 UNLIMITED_MULTIPLICITY = 9999
 
+# The longest answer to accept: a diagram of about a hundred classes.
+_MAX_ANSWER_TOKENS = 8000
+
 # File suffix -> the media type the picture is sent as; any other is sent as JPEG.
 _MEDIA_TYPES = {".png": "image/png", ".webp": "image/webp"}
 
@@ -59,7 +62,7 @@ def _describe_domain_model(dm: DomainModel) -> str:
 
 
 def request_plantuml(image_path: str, openai_token: str, existing_model: DomainModel = None,
-                     openai_model: str = DEFAULT_OPENAI_MODEL, max_tokens: int = 500) -> str:
+                     openai_model: str = DEFAULT_OPENAI_MODEL) -> str:
     """Asks an OpenAI model for the PlantUML class diagram drawn in an image.
 
     Args:
@@ -67,7 +70,6 @@ def request_plantuml(image_path: str, openai_token: str, existing_model: DomainM
         openai_token (str): the OpenAI token.
         existing_model (DomainModel, optional): a model to extend (see ``image_to_plantuml``).
         openai_model (str, optional): the OpenAI model. Defaults to "gpt-4o".
-        max_tokens (int, optional): the longest answer to accept.
 
     Returns:
         str: the answer's text from ``@startuml`` to ``@enduml``.
@@ -124,7 +126,7 @@ def request_plantuml(image_path: str, openai_token: str, existing_model: DomainM
             ]
         }
         ],
-        "max_tokens": max_tokens
+        "max_tokens": _MAX_ANSWER_TOKENS
     }
 
     message = post_openai_chat(openai_token, payload)
@@ -135,7 +137,8 @@ def request_plantuml(image_path: str, openai_token: str, existing_model: DomainM
         raise ValueError("The model's answer holds no PlantUML diagram.")
     end = message.find("@enduml", start)
     if end == -1:
-        raise ValueError(f"The model's answer was cut off before the end of the diagram (at most {max_tokens} tokens).")
+        raise ValueError("The model's answer was cut off before the end of the diagram "
+                         f"(at most {_MAX_ANSWER_TOKENS} tokens).")
     return message[start:end + len("@enduml")]
 
 

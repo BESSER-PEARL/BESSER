@@ -31,7 +31,7 @@ The function ``image_to_buml()`` has as parameters the image path and the OpenAI
 .. note::
 
     By default, the ``gpt-4o`` model is used. If you wish to use another version of the GPT model, you can specify it using the ``openai_model`` 
-    parameter in the ``image_to_buml()`` function. More details of the function in the :doc:`API documentation <../../api/BUML/notations/image2buml/image>`
+    parameter in the ``image_to_buml()`` function; it must allow answers of 8000 tokens. More details of the function in the :doc:`API documentation <../../api/BUML/notations/image2buml/image>`
 
 The function writes no file and raises an error when the answer holds no complete diagram. To keep the model as Python code,
 write it with ``domain_model_to_code``:

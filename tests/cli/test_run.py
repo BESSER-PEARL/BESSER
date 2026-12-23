@@ -644,6 +644,7 @@ class Terminal:
 
         def control() -> None:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            signal.signal(signal.SIGINT, signal.default_int_handler)  # as in start()
 
         script = "trap : INT HUP; python=$1; shift; \"$python\" -m besser run bot --chat; echo \"status $?\"; stty -a"
         self.process = subprocess.Popen(

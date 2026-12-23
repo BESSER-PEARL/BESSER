@@ -786,8 +786,9 @@ def test_a_method_that_declines_is_not_reported_as_a_success():
         code = f.read()
 
     assert "const wasDeclined = /^false$/i.test(String(formattedResult).trim());" in code
-    assert "if (!wasDeclined) {" in code
-    assert 'declined ? "Not applied" : "Method Result"' in code
+    # A result, a refusal included, is told by its dialog; the confirmation is for a method without one
+    assert "if (!formattedResult) {" in code
+    assert 'declined ? "Not applied" : [label || methodName, recordName]' in code
 
 
 def test_generated_files_use_lf_line_endings(domain_model, gui_model, tmp_path):

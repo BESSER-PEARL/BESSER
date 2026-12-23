@@ -1,0 +1,12 @@
+/* Several buttons beside each other wait for the same table: one hint, after the last of them. */
+.method-button-hint {
+  order: 1;
+  align-self: center;
+  margin-left: 8px;
+  color: var(--ds-muted, #64748b);
+  font-size: 13px;
+}
+
+.method-button-hint ~ .method-button-hint {
+  display: none;
+}

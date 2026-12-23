@@ -299,8 +299,12 @@ class GuiSerializationMixin:
 
                     # An association class has two key fields but one id in its method routes
                     key_fields = self._row_key_fields(method_class)
-                    if is_instance and len(key_fields) == 1 and key_fields != ["id"]:
+                    if not class_level and len(key_fields) == 1 and key_fields != ["id"]:
                         attributes['instance-key-fields'] = key_fields
+                    if not class_level:
+                        attributes['instance-entity'] = class_name
+                        attributes['instance-display-field'] = self._select_display_field(
+                            sort_by_timestamp(list(method_class.all_attributes())))
 
                     # Same default message as a CRUD button's confirmation
                     if getattr(element, "confirmation_required", False):

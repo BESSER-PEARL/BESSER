@@ -1,0 +1,99 @@
+// The records a table or a list shows: those of its class or, on a record page, those related to the open record.
+import { useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
+import { apiRequest } from "../../api/generated/client";
+import { extractRows } from "./bindingData";
+import { useDataVersion } from "./dataVersion";
+
+/** How the records relate to the open record (`data_binding.context`). */
+export interface RecordContext {
+  // GET: the records of a to-many end
+  list?: string;
+  // DELETE plus a record's key: takes a record off a many-to-many end, the record itself is kept
+  remove?: string;
+  // The end that leads back from a record to the open one, and the key attribute of the latter
+  end?: string;
+  key?: string;
+}
+
+/** The key of the record a record page shows, from its address; undefined on any other page. */
+export const useOpenRecordKey = (): string | undefined => {
+  const parts = Object.values(useParams()).filter((part): part is string => Boolean(part));
+  return parts.length > 0 ? parts.join("/") : undefined;
+};
+
+/** A path of `RecordContext` for one open record: "/author/{author_id}/books/" -> "/author/7/books/". */
+export const contextPath = (template: string, recordKey: string): string =>
+  template.replace(/\{[^}]+\}/, () => encodeURIComponent(recordKey));
+
+/** Whether a record leads to the open one: through its foreign key, or through the related record(s) it carries. */
+export const isRelatedTo = (record: any, context: RecordContext, recordKey: string): boolean => {
+  const related = record?.[context.end ?? ""];
+  const keys = related && typeof related === "object"
+    ? (Array.isArray(related) ? related : [related]).map((item: any) => item?.[context.key ?? "id"])
+    : [record?.[`${context.end}_id`]];
+  return keys.some((key: any) => key !== undefined && key !== null && String(key) === recordKey);
+};
+
+const loadRecords = async (endpoint: string, detailed: boolean, context: RecordContext | undefined,
+                           recordKey: string | undefined, keyFields: string[]): Promise<any[]> => {
+  const query = detailed ? { detailed: true } : undefined;
+  if (!context) {
+    return extractRows(await apiRequest<unknown>("GET", endpoint, { query }));
+  }
+  if (recordKey === undefined) return [];
+  const rows = extractRows(await apiRequest<unknown>("GET", endpoint, { query: { detailed: true } }));
+  if (!context.list) {
+    return rows.filter((row) => isRelatedTo(row, context, recordKey));
+  }
+  // That route carries no related records, which a relation column needs: it only says which rows to keep.
+  const related = extractRows(await apiRequest<unknown>("GET", contextPath(context.list, recordKey)));
+  const keyOf = (row: any) => JSON.stringify(keyFields.map((field) => row?.[field]));
+  const keys = new Set(related.map(keyOf));
+  return rows.filter((row) => keys.has(keyOf(row)));
+};
+
+interface Loaded {
+  source: string;
+  rows?: any[];
+  failed?: boolean;
+}
+
+/**
+ * The records behind a data binding, loaded again after every write in the app. `rows` stay while they are
+ * loaded again and are undefined until the first answer; `failed` tells that the last request got none.
+ */
+export const useRecords = (dataBinding: Record<string, any> | undefined, detailed: boolean) => {
+  const endpoint: string | undefined = dataBinding?.endpoint;
+  const context: RecordContext | undefined = dataBinding?.context;
+  const keyFields: string[] = dataBinding?.row_key_fields ?? ["id"];
+  const openRecord = useOpenRecordKey();
+  const recordKey = context ? openRecord : undefined;
+  const dataVersion = useDataVersion();
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState<Loaded>({ source: "" });
+  const source = JSON.stringify([endpoint, detailed, context, recordKey]);
+
+  useEffect(() => {
+    if (!endpoint) return;
+    let current = true;
+    loadRecords(endpoint, detailed, context, recordKey, keyFields)
+      .then((rows) => current && setLoaded({ source, rows }))
+      .catch((error) => {
+        console.error(`Could not load ${endpoint}:`, error);
+        if (current) setLoaded({ source, failed: true });
+      });
+    return () => {
+      current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, dataVersion, attempt]);
+
+  const own = loaded.source === source ? loaded : undefined;
+  return {
+    rows: endpoint ? own?.rows : [],
+    failed: Boolean(own?.failed),
+    retry: () => setAttempt((count) => count + 1),
+    recordKey,
+  };
+};

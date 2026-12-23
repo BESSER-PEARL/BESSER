@@ -55,6 +55,8 @@ class _PageRenderContext:
     def __init__(self) -> None:
         self.imports: Set[str] = set()
         self.needs_navigate: bool = False
+        # The class whose record the page shows, and its parents
+        self.record_classes: Set[str] = set()
         # Named input components imported from InputComponents
         self.input_components: Set[str] = set()
         # Alert component
@@ -118,6 +120,9 @@ class PageBuilderMixin:
             used_names.add(component_name)
 
             context = _PageRenderContext()
+            record_class = self.model.get_class_by_name(page["record_class"]) if page.get("record_class") else None
+            if record_class is not None:
+                context.record_classes = {cls.name for cls in (record_class, *record_class.all_parents())}
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
@@ -1161,6 +1166,9 @@ class PageBuilderMixin:
             logger.warning(
                 "Button %r (%s) has no action, method or target page: it is generated as a button "
                 "that does nothing.", label, component_id,
+                    "instanceEntity": attributes.get("instance-entity"),
+                    "instanceDisplayField": attributes.get("instance-display-field") or None,
+                    "usesOpenRecord": attributes.get("instance-entity") in context.record_classes or None,
             )
         content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         return f"{indent_str}<button{props}>{content_expr}</button>"

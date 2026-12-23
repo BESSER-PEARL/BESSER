@@ -1,4 +1,4 @@
-"""A starter B-UML model: a library, its books and their authors.
+"""The domain model of the application, in B-UML.
 
     besser validate MODEL_FILE                    check the model
     besser info MODEL_FILE                        what it holds, and the generators that read it

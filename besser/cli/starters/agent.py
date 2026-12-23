@@ -1,4 +1,4 @@
-"""A starter B-UML agent: a library assistant that greets the user and answers two kinds of question.
+"""The conversational agent, in B-UML.
 
     besser validate MODEL_FILE                    check the model
     besser info MODEL_FILE                        what it holds, and the generators that read it

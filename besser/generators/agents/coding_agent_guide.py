@@ -31,7 +31,7 @@ back says what changed, and it writes only a valid model.
 - An LLM that plans and calls functions: `add-reasoning-state helper --prompt "..."`, `add-tool --code "def
   find_book(title: str): ..."` (the docstring says when to call it), `add-skill NAME "instructions"`,
   `add-workspace NAME PATH`. `set-option helper max_steps=12` changes one in place.
-- `rename hours opening`, `remove hours` (a state or an intent goes with its transitions), `set-initial welcome`.
+- `rename LibraryAgent MuseumAgent` (the agent itself), `rename hours opening`, `remove hours` (a state or an intent goes with its transitions), `set-initial welcome`.
 - Several changes in one call: `besser model batch - <<'EOF'` with one change per line.
 
 Then `besser apply`: it validates the model and brings `{dir}/` up to it, keeping your edits. Never `--force`

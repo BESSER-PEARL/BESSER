@@ -259,6 +259,19 @@ def test_init_refuses_a_kind_the_model_does_not_hold(besser, write, tmp_path):
     assert sorted(path.name for path in tmp_path.iterdir()) == ["model.py"]
 
 
+@pytest.mark.parametrize("kind, example", [("domain", ["remove Library", "remove Book", "remove Author", "rename Library Shop"]),
+                                           ("gui", ["remove Book", "remove Author", "rename Library Shop", "rename LibraryApp ShopApp"])])
+def test_nothing_of_the_example_stays_in_a_model_that_replaced_it(besser, tmp_path, kind, example):
+    """Before: its texts ("Browse the books and the authors of a library") stayed, and sessions removed them by hand."""
+    assert besser("init", "--kind", kind).returncode == 0
+    for change in ["add-class Item name:str", *(["add-screen Item"] if kind == "gui" else []), *example]:
+        run = besser("model", *change.split())
+        assert run.returncode == 0, run.stderr
+    said = [line for line in (tmp_path / "model.py").read_text().lower().splitlines()
+            if any(word in line for word in ("library", "book", "author"))]
+    assert not [line for line in said if "library_" not in line], said
+
+
 def test_init_makes_a_web_app_project_of_a_class_diagram(besser, tmp_path):
     """Before: it refused ("holds no model for --kind gui"), and a session with an imported diagram set up a
     backend project, then rewrote its besser.toml by hand."""

@@ -811,7 +811,7 @@ def parse_metric_card(view_comp: Dict[str, Any], class_model, domain_model) -> M
 
     # Create metric card
     metric_card = MetricCard(
-        name=sanitize_name(metric_title),
+        name=sanitize_name(metric_title) or "MetricCard",
         metric_title=metric_title,
         format=format_value,
         value_color=value_color,

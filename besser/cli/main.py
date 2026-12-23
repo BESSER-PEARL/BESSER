@@ -7,6 +7,7 @@ This module is the console-script entry point registered in ``setup.cfg``;
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -14,7 +15,7 @@ import shlex
 import sys
 import traceback
 from types import ModuleType
-from typing import Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from besser.cli import (
     commands,
@@ -323,8 +324,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("class_name",), {"metavar": "CLASS", "help": "a class of the metamodel ('besser schema KIND' lists them); "
                                                        "in an object model, a class of the domain model"}),
         (("words",), {"nargs": "*", "metavar": "NAME OPTION=VALUE",
-                      "help": "its name, when the class has one, then arguments of its constructor (a.b=VALUE for a "
-                              "part, a,b for several)"}),
+                      "help": "its name, when the class has one (the names of all, for a new group of features), then "
+                              "arguments of its constructor (a.b=VALUE for a part, a,b for several)"}),
         (("--in",), {"dest": "within", "metavar": "ELEMENT", "help": "what holds it (default: the model)"}),
         (("--as",), {"dest": "role", "metavar": "ROLE",
                      "help": "what it is to its owner, when there are several (train_data; mandatory, optional, or, "
@@ -338,7 +339,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "connect": [
         (("source",), {"metavar": "FROM", "help": "an element; for features, the parent"}),
         (("target",), {"metavar": "TO", "help": "an element; for features, the child"}),
-        (("options",), {"nargs": "*", "metavar": "OPTION=VALUE", "help": "arguments of the edge's constructor"}),
+        (("options",), {"nargs": "*", "metavar": "OPTION=VALUE",
+                        "help": "arguments of the edge's constructor; for features, more children of a group"}),
         (("--as",), {"dest": "role", "metavar": "KIND",
                      "help": "the class of the edge, the association end of a link, or mandatory, optional, or, "
                              "alternative for a feature"}),
@@ -671,7 +673,8 @@ def build_parser() -> argparse.ArgumentParser:
                            "constraints, the backend's routes and code names for it, and its page")
     info.add_argument("--all", dest="everything", action="store_true",
                       help="print a large model in full (by default one with more than 20 classes is "
-                           "summarised by its names, and the long texts of an agent are cut)")
+                           "summarised by its names, a collection of over 50 elements of another kind of "
+                           "model is counted, and the long texts of an agent are cut)")
 
     add_command(
         "generators", "list the generators and their options",
@@ -970,7 +973,26 @@ def _model_operation(args: argparse.Namespace) -> Operation:
     for name in ("route", "screen"):  # a screen is named by its route too
         if name in values:
             values[name] = _route_argument(values[name])
-    return Operation(args.operation, values)
+    return Operation(args.operation, values, _operation_line(args.operation, values))
+
+
+def _operation_line(operation: str, values: Mapping[str, Any]) -> str:
+    """The operation as it is typed, without the options left at their default."""
+    words = [operation]
+    for (flag, *_), options in _MODEL_OPERATION_ARGUMENTS[operation]:
+        value = values[options.get("dest") or flag.lstrip("-").replace("-", "_")]
+        if not flag.startswith("-"):
+            words += value if isinstance(value, list) else [] if value is None else [str(value)]
+        elif value is None or value == options.get("default", False if options.get("action") == "store_true" else None):
+            continue
+        elif isinstance(value, bool):
+            words.append(flag if value else f"--no-{flag[2:]}")
+        elif options.get("action") == "append":
+            words += [word for item in value for word in (flag, item)]
+        else:
+            words += [flag, *value] if isinstance(value, list) else [flag, str(value)]
+    return " ".join(json.dumps(word, ensure_ascii=False) if not word or re.search(r"\s", word) else word
+                    for word in words)
 
 
 # The options of an operation's parser that are the whole batch's (an operation line's would be ignored).

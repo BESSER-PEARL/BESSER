@@ -42,6 +42,27 @@ Naming an element
 - ``CLASS`` for an element without a name, ``CLASS.2`` for the second one: ``Configuration``, ``Measurement.1``;
 - ``CLASS.NAME`` or ``OWNER.NAME`` when several elements have the name. The error lists what to write.
 
+``besser info`` lists the elements under these names, with their class and what holds them:
+
+.. code-block:: console
+
+    $ besser info circuit.py
+    circuit.py: 1 model
+      bell_state (QuantumCircuit 'BellState'): 1 creg, 4 operations, 1 qreg
+        cregs (ClassicalRegister): c
+        operations: HadamardGate, PauliXGate, Measurement.1, Measurement.2
+        qregs (QuantumRegister): q
+    $ besser info features.py
+    features.py: 1 model
+      e_reader_features (FeatureModel 'EReaderFeatures'): 3 mandatory, 2 optional, 2 or, 2 alternative
+        root feature (Feature): EReader
+        mandatory of EReader (Feature): Screen, Storage, UserProfile
+        optional of EReader (Feature): Connectivity, FrontLight
+        alternative of Screen (Feature): EInk, LCD
+        or of Connectivity (Feature): WiFi, Cellular
+
+Of a collection of more than 50 elements it gives the number; ``--all`` lists them (with ``--json`` too).
+
 Values
 ------
 
@@ -71,13 +92,15 @@ model of the project's ``besser.toml``.
     $ besser model connect jane_austen Person label=type
     $ besser model add-element Feature Audio --in EReader --as mandatory
     $ besser model connect Screen Storage --as alternative
+    $ besser model add-element Feature MP3 FLAC --in Audio --as or
     $ besser model add-element Book persuasion title=Persuasion pages=249 release=1817-12-20 library=city_library
 
 - ``bpmn``: a flow between two processes is a message flow and needs a collaboration. A node added ``--in`` a lane is
   a node of the process too.
 - ``feature``: ``connect PARENT CHILD`` moves a feature; ``--as`` is ``mandatory``, ``optional`` (the default), ``or``
-  or ``alternative``. A first ``or`` or ``alternative`` group of a feature is written in the file, as it needs two
-  children.
+  or ``alternative``. A group has two features or more, so the first operation on one names them together:
+  ``add-element Feature MP3 FLAC --in Audio --as or`` for new features, ``connect Audio FrontLight WiFi --as or`` for
+  features the model has. Later ones join the group.
 - ``object``: ``CLASS`` is a class of the domain model, the options are its attributes and association ends. A link
   the class requires is given with ``add-element``.
 - ``deployment``, ``nn`` and ``quantum`` have no edges: an option refers to the other element

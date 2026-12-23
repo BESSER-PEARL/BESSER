@@ -1216,7 +1216,7 @@ def test_add_page_main_on_a_route_that_a_screen_has_names_set_main(starter, bess
             "main page)") in refused("add-page", "Books", "--main")
     # Not for the screen that is the main page, nor without --main.
     assert refused("add-page", "Writers", "--route", "/Authors", "--main").startswith(
-        "error: add-page Writers /Authors --main: screen Authors of LibraryApp is at /Authors already: give "
+        "error: add-page Writers --route /Authors --main: screen Authors of LibraryApp is at /Authors already: give "
         "another --route (set-title /Authors 'Writers' changes its title) (")
     assert "set-main" not in refused("add-page", "Catalogue", "--route", "/Books")
     assert starter.read_text(encoding="utf-8") == before

@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, Sequence
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, DomainModel
 from besser.cli.agent_text import agent_lines, describe_agent, describe_state_machine, state_lines
+from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import LoadedModel
 from besser.utilities import sort_by_timestamp
 from besser.utilities.utils import display_order_key
@@ -27,23 +28,12 @@ def _domain_counts(model: DomainModel) -> dict[str, int]:
     }
 
 
-# Model kind -> the collections of a model of that kind that are counted, and listed by name
-# (a feature model is a tree: nothing to count).
-_COLLECTIONS: dict[str, tuple[str, ...]] = {
-    "object": ("objects", "links"),
-    "agent": ("states", "intents"),
-    "state_machine": ("states",),
-    "quantum": ("qregs", "cregs", "operations"),
-    "nn": ("layers", "sub_nns", "tensor_ops"),
-    "bpmn": ("processes",),
-    "deployment": ("clusters",),
-    "uml_deployment": ("nodes", "artifacts"),
-    "component": ("components", "interfaces"),
-    "kg": ("nodes", "edges"),
-}
+# Model kind -> the collections of a model of that kind that are counted, and listed by name. Those of the kinds
+# 'besser model add-element' edits are read from what the elements hold (``_held_elements``).
+_COLLECTIONS: dict[str, tuple[str, ...]] = {"agent": ("states", "intents"), "state_machine": ("states",)}
 # Model kind -> what is counted when it is not the collections above.
 _COUNTS: dict[str, Callable[[Any], dict[str, int]]] = {"domain": _domain_counts, "gui": _gui_counts}
-# A collection longer than this is counted and not listed: a knowledge graph has thousands of nodes.
+# A collection longer than this is counted and not listed (but with --all): a knowledge graph has thousands of nodes.
 _MAX_ELEMENTS_LISTED = 50
 
 
@@ -69,8 +59,50 @@ def _elements(kind: str, model: Any) -> dict[str, list[str]]:
     return elements
 
 
+def _held_elements(kind: str, model: Any, everything: bool) -> tuple[dict[str, int], dict[str, list[dict[str, Any]]]]:
+    """The counts and the elements of a model ``besser model add-element`` edits, per collection of the model or of
+    one of its elements: the path the operations take, the class, and the element that holds it."""
+    inventory = Inventory(model, kind)
+    held: dict[str, list[tuple[Any, list[Any]]]] = {}
+    counts: dict[str, int] = {}
+    for owner, slot, items in inventory.holdings():
+        # A part without a name that an element holds alone (its resources) is an option of it: resources_limit.cpu.
+        if items and (slot.many or owner is model or getattr(items[0], "name", None)):
+            held.setdefault(slot.attribute, []).append((owner, items))
+        if slot.many:
+            counts.setdefault(slot.attribute, 0)
+    elements = {}
+    for collection, places in held.items():
+        count = len({id(item) for _, items in places for item in items})
+        if collection in counts or count > _MAX_ELEMENTS_LISTED:
+            counts[collection] = count
+        if everything or count <= _MAX_ELEMENTS_LISTED:
+            elements[collection] = [
+                {"path": inventory.listed_path(item), "class": class_name_of(item), "in": holder}
+                for owner, items in places
+                for holder in [None if owner is model else inventory.path_of(owner)] for item in items]
+    return counts, elements
+
+
+def _held_lines(entry: dict[str, Any]) -> list[str]:
+    """The elements of such a model, a line per collection and holder; the class once when they share it."""
+    lines = []
+    for collection, items in entry["elements"].items():
+        for holder in dict.fromkeys(item["in"] for item in items):
+            held = [item for item in items if item["in"] == holder]
+            classes = {item["class"] for item in held}
+            names = [item["path"] if len(classes) == 1 or item["path"].startswith(item["class"])
+                     else f"{item['path']} ({item['class']})" for item in held]
+            shared = f" ({classes.pop()})" if len(classes) == 1 else ""
+            lines.append(f"{collection.replace('_', ' ')}{f' of {holder}' if holder else ''}{shared}: "
+                         f"{', '.join(names)}")
+    lines += [f"{collection.replace('_', ' ')}: {count}, not listed (--all lists them)"
+              for collection, count in entry["counts"].items() if count and collection not in entry["elements"]]
+    return lines
+
+
 # The singular of each counted name that is not the name without its "s".
-_SINGULAR = {"classes": "class", "processes": "process"}
+_SINGULAR = {"classes": "class", "processes": "process", "children": "child"}
 
 
 def _name(element: Any) -> str:
@@ -207,24 +239,26 @@ def _gui_screens(model: Any) -> list[dict[str, Any]]:
     return screens
 
 
-def describe_model(loaded: LoadedModel, current: bool = False) -> dict[str, Any]:
+def describe_model(loaded: LoadedModel, current: bool = False, everything: bool = False) -> dict[str, Any]:
     """One model as ``besser info --json`` shows it: what it is, what it holds, and a domain model's content.
 
     ``current``: the model is that of the diagram the editor project marks as current, among
-    several of its kind; generators read it when ``--use`` names none.
+    several of its kind; generators read it when ``--use`` names none. ``everything``: the long collections
+    of a model ``besser model add-element`` edits are listed too.
     """
+    held = _held_elements(loaded.kind, loaded.model, everything) if loaded.kind in ELEMENT_KINDS else None
     entry = {
         "name": loaded.name,
         "kind": loaded.kind,
         "type": type(loaded.model).__name__,
         "model_name": getattr(loaded.model, "name", None),
         "current": current,
-        "counts": _counts(loaded.kind, loaded.model),
+        "counts": held[0] if held else _counts(loaded.kind, loaded.model),
     }
     if loaded.kind == "domain":
         entry.update(_domain_details(loaded.model))
     else:
-        entry["elements"] = _elements(loaded.kind, loaded.model)
+        entry["elements"] = held[1] if held else _elements(loaded.kind, loaded.model)
     if loaded.kind == "gui":
         entry["screens"] = _gui_screens(loaded.model)
     if loaded.kind == "agent":
@@ -296,7 +330,7 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
     classes and enumerations of a domain model, the screens of a GUI model with their routes).
     ``full``: the long texts of an agent whole."""
     counts = ", ".join(
-        f"{count} {_SINGULAR.get(noun, noun[:-1]) if count == 1 else noun}".replace("_", " ")
+        f"{count} {_SINGULAR.get(noun, noun.removesuffix('s')) if count == 1 else noun}".replace("_", " ")
         for noun, count in entry["counts"].items() if count
     )
     title = f"{entry['name']} ({entry['type']}"
@@ -315,6 +349,8 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
                 f"{screen['name']} {screen['route']}{' (main page)' if screen['main'] else ''}"
                 for screen in entry["screens"]))
         return lines
+    if entry.get("kind") in ELEMENT_KINDS and "elements" in entry:
+        return lines + [f"    {line}" for line in _held_lines(entry)]
     for collection, names in entry.get("elements", {}).items():
         if collection in entry or "agent" in entry or "state_machine" in entry:
             continue  # a line each, below

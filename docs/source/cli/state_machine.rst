@@ -81,7 +81,7 @@ option that only the other kind of model has is refused:
 .. code-block:: console
 
    $ besser model add-state x --reply Hello
-   error: add-state x Hello: --reply is for the agent of a file, not for its state machine (model.py not changed)
+   error: add-state x --reply Hello: --reply is for the agent of a file, not for its state machine (model.py not changed)
 
 In a file with both, ``--use NAME`` says which one to change when the command
 does not.

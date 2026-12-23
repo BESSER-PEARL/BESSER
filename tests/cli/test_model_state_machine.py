@@ -212,6 +212,26 @@ def test_another_state_becomes_the_initial_one(shell, source):
     assert "'paid' is the initial state: make another one initial first" in shell.edit("remove", "paid")[2]
 
 
+def test_states_out_of_reach_are_reported_by_the_one_to_lead_a_transition_to(shell):
+    """Another initial state gave a warning per state, also for those the file has a transition to."""
+    shell.path.write_text(STARTER, encoding="utf-8")
+    assert shell.edit("add-state", "draft")[0] == 0
+    _, _, err = shell.edit("set-initial", "draft")
+    assert err == ("warning: no transition leads to state 'created': besser model add-transition FROM created "
+                   "--event EVENT\n")
+    # Of states that lead to each other, one is enough; what it leads to is not named either.
+    assert shell.edit("add-transition", "shipped", "created", "--event", "lost")[0] == 0
+    assert shell.edit("add-transition", "draft", "cancelled", "--event", "dropped")[0] == 0
+    _, _, err = shell.edit("rename", "draft", "sketch")
+    assert err == ""
+    from besser.cli.state_machine_edit import loose_ends
+    from besser.cli.loading import load_models
+
+    assert loose_ends(load_models(shell.path).of_kind("state_machine")[0].model) == [
+        "state 'created' cannot be reached from the initial state: besser model add-transition FROM created "
+        "--event EVENT"]
+
+
 @BOTH
 def test_states_events_and_the_machine_are_renamed_where_they_are_used(shell, source):
     shell.path.write_text(source, encoding="utf-8")

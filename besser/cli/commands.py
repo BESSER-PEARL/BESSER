@@ -65,7 +65,7 @@ from besser.cli.output import (
 )
 from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
-from besser.cli.element_edit import ELEMENT_KINDS
+from besser.cli.element_edit import ELEMENT_KINDS, lost_elements
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
@@ -412,9 +412,12 @@ def _starter_hint(model_path: str, loaded: LoadedModels) -> str | None:
     if not classes:
         return None
     name = domains[0].model.name
+    # An object is an instance of one of the classes, so it goes first.
+    objects = [element.name_ for model in loaded.of_kind("object") for element in model.model.objects]
     named = "" if name in classes else f"; 'rename {name} NAME' names the model after your application"
     return (f"This is the starter of 'besser init': to replace it, start your 'besser model batch' with "
-            f"{', '.join(f'remove {cls}' for cls in classes)} (their associations and pages go with them){named}.")
+            f"{', '.join(f'remove {name}' for name in [*sorted(objects), *classes])} "
+            f"(their associations and pages go with them){named}.")
 
 
 def info(model_path: str, class_name: str | None = None, everything: bool = False) -> Result:
@@ -446,7 +449,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     for model in loaded.models:
         is_current = id(model) in current
         try:
-            entry = describe_model(model, current=is_current)
+            entry = describe_model(model, current=is_current, everything=everything)
             if not backend and "backend_endpoints" in entry:
                 entry["backend_endpoints"] = {}  # not this project's routes: --class X has its generator's
         except Exception as exc:  # a model too broken to walk: say so and keep its name and kind
@@ -1754,23 +1757,24 @@ def write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     export = {"project": project, "exportedAt": _EDITOR_JSON_TIMESTAMP, "version": API_VERSION}
     text = json.dumps(export, indent=2) + "\n"
     output_path.write_text(text, encoding="utf-8")
-    return warnings + _lost_state_parts(loaded, output_path, text)
+    return warnings + _lost_parts(loaded, output_path, text)
 
 
-def _lost_state_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
-    """A warning per agent or state machine whose states do something the editor's diagram does not hold, read back
-    from it."""
-    models = [model for kind in ("agent", "state_machine") for model in loaded.of_kind(kind)]
+def _lost_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
+    """A warning per model that holds what the editor's diagram does not, read back from it: what the states of an
+    agent or a state machine do, and the elements ``besser model add-element`` adds."""
+    lost_of = {"agent": lost_in, "state_machine": lost_in, **dict.fromkeys(ELEMENT_KINDS, lost_elements)}
+    models = [model for kind in lost_of for model in loaded.of_kind(kind)]
     if not models:
         return []
     try:
         read_back = loading.load_json_text(output_path, text)
-    except ModelLoadError as exc:  # a state machine without an initial state
+    except ModelLoadError as exc:  # e.g. a state machine without an initial state
         return [f"the file is written, but besser cannot read it back: {exc}"]
     written = {(model.kind, model.model.name): model.model for model in read_back.models}
     return [f"{output_path.name} does not hold all of {model.label}, the editor's diagram has no place for it: "
             + "; ".join(lost) for model in models if (model.kind, model.model.name) in written
-            for lost in [lost_in(model.model, written[model.kind, model.model.name])] if lost]
+            for lost in [lost_of[model.kind](model.model, written[model.kind, model.model.name])] if lost]
 
 
 #: The parts of a knowledge graph a warning names one by one.

@@ -384,11 +384,24 @@ def names_element(model: StateMachine, path: str, kinds: Kinds = _KINDS) -> bool
 
 
 def unreached(model: StateMachine, reached: list[Any], trigger: str) -> list[str]:
-    """A problem per state that no transition leads to from the states ``reached``."""
-    for state in reached:  # grows as it is read
-        reached += [transition.dest for transition in state.transitions if transition.dest not in reached]
-    return [f"no transition leads to state '{state.name}': besser model add-transition FROM {state.name} {trigger}"
-            for state in model.states if state not in reached]
+    """The states to lead a transition to so that every state can be reached from those in ``reached``, a problem
+    each: not the states that can be reached from one of them."""
+    def follow(states: list[Any]) -> list[Any]:
+        for state in states:  # grows as it is read
+            states += [transition.dest for transition in state.transitions if transition.dest not in states]
+        return states
+
+    reached = follow(reached)
+    entered = [transition.dest for state in model.states for transition in state.transitions]
+    problems = []
+    # The one that leads to the most states first: of a cycle nothing leads to, one state is enough.
+    for state in sorted(model.states, key=lambda state: -len(follow([state]))):
+        if state not in reached:
+            problems.append((f"state '{state.name}' cannot be reached from the initial state" if state in entered
+                             else f"no transition leads to state '{state.name}'")
+                            + f": besser model add-transition FROM {state.name} {trigger}")
+            reached = follow([*reached, state])
+    return problems
 
 
 def loose_ends(model: StateMachine) -> list[str]:

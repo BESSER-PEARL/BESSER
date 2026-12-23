@@ -24,8 +24,10 @@ import enum
 import functools
 import importlib
 import inspect
+import itertools
 import keyword
 import math
+import operator
 import re
 import types
 import typing
@@ -62,6 +64,8 @@ _HIDDEN = frozenset({"layout", "metadata", "timestamp"})
 _ATTRIBUTE_FORMS = ("{}", "{}s", "{}es", "nested_{}s", "{}ren")
 # Classes that group elements the element around them holds too: a lane's nodes are its process's.
 _GROUPS = ("Lane", "Subsystem", "SecurityGroup")
+# Classes that hold the edges, and are at the end of none: they are defined below them.
+_FRAMES = ("Process", "Collaboration")
 # The collections of a neural network that share one order: that of the calls that fill them.
 _SHARED_ORDER = ("layers", "tensor_ops", "sub_nns")
 # Arguments that name another element by its name, not by reference.
@@ -169,6 +173,11 @@ def _name(element: Any) -> str | None:
     return (getattr(element, identity, None) or None) if identity else None
 
 
+def class_name_of(element: Any) -> str:
+    """The class ``add-element`` makes the element with: for an object, a class of the domain model."""
+    return element.classifier.name if isinstance(element, Object) else type(element).__name__
+
+
 def _ends(element: Any) -> tuple[Any, Any] | None:
     """The two elements an edge connects."""
     if isinstance(element, Link):
@@ -257,6 +266,20 @@ class Inventory:
             return sorted(self.model.links, key=lambda link: link.name)
         return [element for element in self.elements if _ends(element)]
 
+    def holdings(self) -> Iterator[tuple[Any, _Slot, list[Any]]]:
+        """Each place of the model that holds elements: its owner, the place (``add-element --in OWNER --as
+        ATTRIBUTE``) and what is there."""
+        for owner in self.elements:
+            for slot in {slot.attribute: slot for slot in self.slots(owner)}.values():
+                if slot.attribute != "children_groups":
+                    yield owner, slot, self.held(owner, slot)
+                    continue
+                for kind in _FEATURE_CHILDREN:
+                    yield owner, _Slot(kind, Feature, True), [
+                        child for group in owner.children_groups if group.kind == kind for child in group.features]
+        if self.kind == "object":
+            yield self.model, _Slot("links", Link, True), self.edges()
+
     def everything(self) -> list[Any]:
         """The elements and, in an object model, the links between them."""
         return [*self.elements, *(self.edges() if self.kind == "object" else ())]
@@ -298,25 +321,39 @@ class Inventory:
         raise EditError(f"{self.model.name} has no {what} '{path}' (it has: {listed}{more})")
 
     def matches(self, path: str, cls: type = object) -> list[Any]:
-        pool = [element for element in self.everything() if isinstance(element, cls)]
         for names in (self._named, self._between, self._qualified, self._labelled):
-            found = names(path, pool)
+            found = [element for element in names(path, cls) if isinstance(element, cls)]
             if len(found) > 1:  # the model is asked for only when nothing in it has the name
                 found = [element for element in found if element is not self.model]
             if found:
                 return found
         return []
 
-    @staticmethod
-    def _named(path: str, pool: list[Any]) -> list[Any]:
-        return [element for element in pool if _name(element) == path]
+    @functools.cached_property
+    def _by_name(self) -> dict[str, list[Any]]:
+        """The elements by name, looked up for each element of a model that is listed."""
+        found: dict[str, list[Any]] = {}
+        for element in self.everything():
+            if _name(element) is not None:
+                found.setdefault(_name(element), []).append(element)
+        return found
 
-    @staticmethod
-    def _between(path: str, pool: list[Any]) -> list[Any]:
-        return [element for element in pool if ":" in path and (ends := _ends(element))
-                and f"{_name(ends[0])}:{_name(ends[1])}" == path]
+    @functools.cached_property
+    def _by_ends(self) -> dict[str, list[Any]]:
+        """The edges by ``FROM:TO``."""
+        found: dict[str, list[Any]] = {}
+        for edge in self.edges():
+            found.setdefault(":".join(str(_name(end)) for end in _ends(edge)), []).append(edge)
+        return found
 
-    def _qualified(self, path: str, pool: list[Any]) -> list[Any]:
+    def _named(self, path: str, cls: type) -> list[Any]:
+        return self._by_name.get(path, [])
+
+    def _between(self, path: str, cls: type) -> list[Any]:
+        return self._by_ends.get(path, [])
+
+    def _qualified(self, path: str, cls: type) -> list[Any]:
+        pool = [element for element in self.everything() if isinstance(element, cls)]
         nameless = [element for element in pool if type(element).__name__ == path and _name(element) is None]
         if nameless:
             return nameless
@@ -334,9 +371,9 @@ class Inventory:
                 return found
         return []
 
-    @staticmethod
-    def _labelled(path: str, pool: list[Any]) -> list[Any]:
-        return [element for element in pool if "label" in _parameters(type(element)) and element.label == path]
+    def _labelled(self, path: str, cls: type) -> list[Any]:
+        return [element for element in self.everything()
+                if "label" in _parameters(type(element)) and element.label == path]
 
     def path_of(self, element: Any) -> str:
         """The shortest path that names ``element``."""
@@ -349,15 +386,25 @@ class Inventory:
         paths += [f"{_name(owner)}.{name if slot.many else slot.attribute}"
                   for owner, slot in self.holders.get(id(element), ()) if name or not slot.many]
         for path in paths:
-            if len(self.matches(path)) == 1:
+            if self._is_only(path, element):
                 return path
         same_class = [other for other in self.elements if type(other) is type(element)]
         return f"{cls}.{next((n for n, other in enumerate(same_class, 1) if other is element), 1)}"
 
+    def listed_path(self, element: Any) -> str:
+        """The path a list of the model shows: an edge by its two ends, which say more than its name."""
+        ends = _ends(element)
+        path = ":".join(str(_name(end)) for end in ends) if ends else ""
+        return path if ends and self._is_only(path, element) else self.path_of(element)
+
+    def _is_only(self, path: str, element: Any) -> bool:
+        found = self.matches(path)
+        return len(found) == 1 and found[0] is element
+
     def text(self, element: Any) -> str:
         """The element as messages say it: ``Task 'Ship order'``, ``HadamardGate``, ``SequenceFlow a:b``."""
         path = self.path_of(element)
-        cls = element.classifier.name if isinstance(element, Object) else type(element).__name__
+        cls = class_name_of(element)
         if element is self.model:
             return f"the model '{self.model.name}'"
         return path if path.startswith(cls) else f"{cls} {path}" if _name(element) is None else f"{cls} '{path}'"
@@ -380,6 +427,23 @@ class Inventory:
 def names_element(model: Any, path: str) -> bool:
     """Whether ``path`` names an element of ``model``, as the operations take it."""
     return bool(Inventory(model, model_kind(model)).matches(path))
+
+
+def lost_elements(model: Any, written: Any) -> list[str]:
+    """The named elements and the edges of ``model`` that ``written``, the same model read back from another format,
+    has not. A format can rename elements (the editor names a link after its association end) or make them another
+    class (a FunctionGate is a CustomGate): lost is a name there are fewer of, of a class there are fewer of."""
+    before, after = (collections.Counter(map(Inventory.key, Inventory(held, model_kind(model)).counted()[1:]))
+                     for held in (model, written))
+    classes, names = (collections.Counter(part(key) for key in before.elements())
+                      - collections.Counter(part(key) for key in after.elements())
+                      for part in (operator.itemgetter(0), operator.itemgetter(1, 2)))
+    keys = [key for key in before if (key[1] or key[2]) and key[0] in classes and key[1:] in names]
+    lost = [_key_text(key) for key in keys]
+    if any(key[0] in ("Lane", "AgenticLane") for key in keys):
+        lost.append("a lane is drawn in a pool: add-element Collaboration NAME, then add-element Participant NAME "
+                    "process=PROCESS")
+    return lost
 
 
 def makes(kind: str, loaded: LoadedModels, class_name: str) -> bool:
@@ -799,11 +863,16 @@ class ElementEditor(ModelEditor):
 
     def _define(self, new: _New, line: str, refs: Sequence[ast.stmt], holder: ast.stmt | None) -> ast.stmt | None:
         """Insert the definition ``line`` after the last element of its class, or before ``holder`` (or the model),
-        and after what it refers to. Returns the statement it follows."""
+        and after what it refers to; above the first edge, unless it is none of an edge's ends, so that ``connect``
+        can add one there. Returns the statement it follows."""
         end = holder or self.src.assignment(self.model_var)
+        if not _is_edge(new.cls) and new.cls.__name__ not in _FRAMES:
+            edges = [self.src.top_statement(self.built[id(edge)]) for edge in self.inventory.edges()
+                     if id(edge) in self.built]
+            end = min([end, *edges], key=lambda statement: statement.lineno)
         siblings = [self.src.assignment(var) for element in self.inventory.elements
                     if type(element) is new.cls and (var := self.var_of(element))]
-        siblings = [statement for statement in siblings if holder is None or statement.lineno < holder.lineno]
+        siblings = [statement for statement in siblings if holder is None or statement.lineno < end.lineno]
         after = max([*siblings, *refs], key=lambda statement: statement.lineno, default=None)
         if after is not None:
             self.src.insert_after(after, line)
@@ -1297,16 +1366,9 @@ def add_element(editor: ElementEditor, class_name: str, words: Sequence[str], wi
         raise EditError(f"{_a(class_name)} needs a name: add-element {class_name} NAME OPTION=VALUE")
     if name is not None and not identity:
         raise EditError(f"'{name}': {_a(class_name)} has no name; write OPTION=VALUE")
-    if name and any(type(element) is cls and _name(element) == name for element in inventory.elements):
-        raise EditError(f"{class_name} '{name}' exists already; rename or remove it first")
-    values = editor.options(cls, words[1:] if name is not None else words, skip=(identity,) if identity else ())
-    if name is not None:
-        values[identity] = _Value(_q(name))
-    if "label" in _parameters(cls) and "value" not in _parameters(cls):  # what the editor shows of a graph's node
-        values.setdefault("label", _Value(_q(name or "")))
-    new = _New(cls, name, editor.call_code(cls, values), [ref for value in _flat(values) for ref in value.refs])
     if editor.kind == "feature":
-        return _add_feature(editor, new, within, role, before)
+        return _add_features(editor, cls, words, within, role, before)
+    new, values = _new_element(editor, cls, name, words[1:] if name is not None else words)
     held_by = _owner_for(editor, cls, within, role)
     described = f"{class_name} '{name}'" if name else class_name
     if held_by is None:
@@ -1326,6 +1388,21 @@ def add_element(editor: ElementEditor, class_name: str, words: Sequence[str], wi
                          f"{f' before {inventory.path_of(inventory.find(before))}' if before else ''}",
                          [(class_name, name, ())] if name or slot.many else [],
                          check=_has_values((class_name, name, ()), values))
+
+
+def _new_element(editor: ElementEditor, cls: type, name: str | None,
+                 options: Sequence[str]) -> tuple[_New, dict[str, _Value]]:
+    """The element to write, of a name no other of its class has, and the values it is built with."""
+    identity = _identity(cls)
+    if name and any(type(element) is cls and _name(element) == name for element in editor.inventory.elements):
+        raise EditError(f"{cls.__name__} '{name}' exists already; rename or remove it first")
+    values = editor.options(cls, options, skip=(identity,) if identity else ())
+    if name is not None:
+        values[identity] = _Value(_q(name))
+    if "label" in _parameters(cls) and "value" not in _parameters(cls):  # what the editor shows of a graph's node
+        values.setdefault("label", _Value(_q(name or "")))
+    refs = [ref for value in _flat(values) for ref in value.refs]
+    return _New(cls, name, editor.call_code(cls, values), refs), values
 
 
 def _blank(cls: type) -> Any:
@@ -1902,78 +1979,104 @@ _FEATURE_GROUPS = {"or": "or_", "alternative": "alternative"}
 _FEATURE_CHILDREN = ("mandatory", "optional", *_FEATURE_GROUPS)
 
 
-def _add_feature(editor: ElementEditor, new: _New, within: str | None, role: str | None, before: str | None) -> Edited:
-    if new.cls is not Feature or before or within is None:
+def _add_features(editor: ElementEditor, cls: type, words: Sequence[str], within: str | None, role: str | None,
+                  before: str | None) -> Edited:
+    if cls is not Feature or before or within is None:
         raise EditError("add-element Feature NAME --in PARENT [--as mandatory|optional|or|alternative]: a feature "
                         "model is a tree of features, whose children have no order")
-    parent = editor.inventory.find(within, Feature, "feature")
-    var = editor.variable_for(new)
-    statement = _add_child(editor, parent, var, role or "optional", new)
-    end = editor.src.assignment(editor.reference(parent)) if statement is None else statement
-    if statement is not None:
-        editor._define(new, f"{var} = {new.code}\n", [], end)
-    return editor.edited(f"added Feature '{new.name}' to '{_name(parent)}' ({role or 'optional'})",
-                         [("Feature", new.name, ())])
+    names = list(itertools.takewhile(lambda word: "=" not in word, words))
+    twice = next((name for name in names if names.count(name) > 1), None)
+    if twice is not None:
+        raise EditError(f"'{twice}': given twice")
+    parent, role = editor.inventory.find(within, Feature, "feature"), role or "optional"
+    new = [_new_element(editor, cls, name, words[len(names):])[0] for name in names]
+    variables = [editor.variable_for(feature) for feature in new]
+    _add_children(editor, parent, names, variables, role, "".join(
+        f"{var} = {feature.code}\n" for var, feature in zip(variables, new)))
+    return editor.edited(f"added Feature {_quoted(names)} to '{_name(parent)}' ({role})",
+                         [("Feature", name, ()) for name in names])
 
 
-def _add_child(editor: ElementEditor, parent: Feature, var: str, role: str, new: _New | None,
-               child: Feature | None = None) -> ast.stmt | None:
-    """Make ``var`` a child of ``parent``. Returns the statement a new feature must be defined before, or ``None``
-    when its definition was written with it."""
+def _add_children(editor: ElementEditor, parent: Feature, names: Sequence[str], variables: Sequence[str], role: str,
+                  definitions: str = "", children: Sequence[Feature] = ()) -> None:
+    """Make the features called ``names``, in the file ``variables``, children of ``parent``: new ones, with their
+    ``definitions``, or the ``children`` the file has. Those of a group join the one of its kind; two or more start
+    one."""
     if role not in _FEATURE_CHILDREN:
         raise EditError(f"--as {role}: a child is {', '.join(_FEATURE_CHILDREN[:-1])} or {_FEATURE_CHILDREN[-1]}")
-    if role not in _FEATURE_GROUPS:
-        after = [*editor._statements_on(parent), *([editor.src.assignment(var)] if child is not None else [])]
-        last = max(after, key=lambda statement: statement.lineno)
-        siblings = [editor.src.assignment(name) for element in editor.inventory.elements
-                    if isinstance(element, Feature) and (name := editor.var_of(element))]
-        siblings = [statement for statement in siblings if statement.lineno <= last.lineno]
-        definition = f"{var} = {new.code}\n" if new else ""
-        if new and siblings and max(siblings, key=lambda s: s.lineno) is not last:
-            editor.src.insert_after(max(siblings, key=lambda s: s.lineno), definition)
-            definition = ""
-        editor.src.insert_after(last, f"{definition}{editor.reference(parent)}.{role}({var})\n")
-        return None
-    calls = [node for node in editor.values if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-             and node.func.attr == _FEATURE_GROUPS[role] and editor._gave(node.func.value, parent)]
-    literal = editor._literal(calls[0].args[0]) if len(calls) == 1 and calls[0].args else None
-    if literal is None or not editor._by_itself(calls[0]):
-        raise EditError(f"'{_name(parent)}' has {'several groups' if len(calls) > 1 else 'no group'} of '{role}' "
-                        f"children to add one to; write {editor.reference(parent)}.{_FEATURE_GROUPS[role]}([...]) with "
-                        f"two features or more in {editor.path.name}")
-    editor.add_to_literal(literal, var)
-    return editor.src.top_statement(literal)
+    if len(variables) > 1 and role not in _FEATURE_GROUPS:
+        raise EditError(f"several features at once are a group, --as or or --as alternative; add each {role} one alone")
+    groups = [node for node in editor.values if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and role in _FEATURE_GROUPS and node.func.attr == _FEATURE_GROUPS[role]
+              and editor._gave(node.func.value, parent)]
+    owner = editor.reference(parent)
+    if groups:
+        literal = editor._literal(groups[0].args[0]) if len(groups) == 1 and groups[0].args else None
+        if literal is None or not editor._by_itself(groups[0]):
+            raise EditError(f"'{_name(parent)}' has {'several groups' if len(groups) > 1 else 'a group'} of '{role}' "
+                            f"children{'' if len(groups) > 1 else ' in code of its own'}: add to "
+                            f"{owner}.{_FEATURE_GROUPS[role]}([...]) in {editor.path.name}")
+        statement = editor.src.top_statement(literal)
+        editor.require_defined(children, statement)
+        editor.add_to_literal(literal, ", ".join(variables))
+        if definitions:
+            editor._define(_New(Feature, None, ""), definitions, [], statement)
+        return
+    if role in _FEATURE_GROUPS and len(variables) < 2:
+        owner, name = _shell(_name(parent)), _shell(names[0])
+        raise EditError(f"'{_name(parent)}' has no '{role}' group yet, and one starts with two features or more: name "
+                        "them all, " + (f"connect {owner} {name} OTHER --as {role}" if children else
+                                        f"add-element Feature {name} OTHER --in {owner} --as {role}"))
+    after = [*editor._statements_on(parent), *(editor.src.assignment(var) for var in variables if children)]
+    last = max(after, key=lambda statement: statement.lineno)
+    siblings = [editor.src.assignment(name) for element in editor.inventory.elements
+                if isinstance(element, Feature) and (name := editor.var_of(element))]
+    above = max((statement for statement in siblings if statement.lineno <= last.lineno),
+                key=lambda statement: statement.lineno, default=last)
+    if definitions and above is not last:
+        editor.src.insert_after(above, definitions)
+        definitions = ""
+    given = (f"{_FEATURE_GROUPS[role]}([{', '.join(variables)}])" if role in _FEATURE_GROUPS
+             else f"{role}({variables[0]})")
+    editor.src.insert_after(last, f"{definitions}{owner}.{given}\n")
 
 
-def _connect_features(editor: ElementEditor, parent: Feature, child: Feature, options: Sequence[str],
+def _connect_features(editor: ElementEditor, parent: Feature, child: Feature, others: Sequence[str],
                       role: str | None) -> Edited:
-    """Move ``child`` under ``parent``, or change what it is to it."""
-    if options:
+    """Move ``child`` under ``parent``, or change what it is to it; with the ``others``, as one group."""
+    if any("=" in other for other in others):
         raise EditError("a parent and its child have no options: --as says mandatory, optional, or, alternative")
-    if child is editor.model.root_feature or parent in editor.inventory.subtree(child):
-        raise EditError(f"'{_name(child)}' is above '{_name(parent)}' in the tree")
+    children = [child, *(editor.inventory.find(other, Feature, "feature") for other in others)]
     role = role or "optional"
-    held = next((group.kind for group in parent.children_groups if any(item is child for item in group.features)), None)
-    if held == role:
-        raise EditError(f"'{_name(child)}' is {'an' if role[0] in 'ao' else 'a'} {role} child of '{_name(parent)}' already")
+    for index, moved in enumerate(children):
+        if any(moved is other for other in children[:index]):
+            raise EditError(f"'{_name(moved)}': given twice")
+        if moved is editor.model.root_feature or parent in editor.inventory.subtree(moved):
+            raise EditError(f"'{_name(moved)}' is above '{_name(parent)}' in the tree")
+        if any(group.kind == role and any(item is moved for item in group.features) for group in parent.children_groups):
+            raise EditError(f"'{_name(moved)}' is {_a(role)} child of '{_name(parent)}' already")
+    ids = {id(moved) for moved in children}
     for node in list(editor.values):
         above = editor.parents.get(node)
         call = editor.parents.get(above) if isinstance(above, ast.List) else above
-        if editor._gave(node, child) and isinstance(call, ast.Call) and _callee(call) in (
+        if any(id(value) in ids for value in editor.values[node]) and isinstance(call, ast.Call) and _callee(call) in (
                 "mandatory", "optional", *_FEATURE_GROUPS.values()) and node is not call.func:
-            editor.drop(node, {id(child)})
+            editor.drop(node, ids)
     editor.finish_drops()
-    var = editor.reference(child)
-    statement = _add_child(editor, parent, var, role, None, child)
-    if statement is not None:
-        editor.require_defined([child], statement)
+    names = [moved.name for moved in children]
+    _add_children(editor, parent, names, [editor.reference(moved) for moved in children], role, children=children)
 
     def check(after: Inventory) -> str | None:
         kinds = [group.kind for group in after.find(_name(parent), Feature).children_groups
-                 if any(item.name == child.name for item in group.features)]
-        return None if kinds == [role] else f"'{child.name}' is not {role}"
+                 if any(item.name in names for item in group.features)]
+        return None if kinds == [role] else f"{_quoted(names)} not {role}"
 
-    return editor.edited(f"made '{_name(child)}' {_a(role)} child of '{_name(parent)}'", check=check)
+    made = f"{_a(role)} child" if len(names) == 1 else f"the '{role}' children"
+    return editor.edited(f"made {_quoted(names)} {made} of '{_name(parent)}'", check=check)
+
+
+def _quoted(names: Sequence[str]) -> str:
+    return ", ".join(f"'{name}'" for name in names)
 
 
 def _check_occurrences(element: Any, values: dict[str, _Value]) -> None:
@@ -1987,11 +2090,12 @@ def _check_occurrences(element: Any, values: dict[str, _Value]) -> None:
 # Operation name -> what it does, the arguments it takes (for help and batch lines) and its function.
 ELEMENT_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-element": (f"add an element to a model of kind {', '.join(ELEMENT_KINDS)}: CLASS [NAME] [OPTION=VALUE...] "
-                    "[--in ELEMENT] [--as ROLE] [--before ELEMENT] ('besser schema KIND' lists the classes)",
+                    "[--in ELEMENT] [--as ROLE] [--before ELEMENT] ('besser schema KIND' lists the classes; a new group of "
+                    "features takes two names or more, with --as or or --as alternative)",
                     add_element),
     "set-element": ("change options of an element of such a model in place: ELEMENT OPTION=VALUE...", set_element),
     "connect": ("add an edge to such a model (flow, link, dependency, child feature): FROM TO [OPTION=VALUE...] "
-                "[--as KIND]", connect),
+                "[--as KIND] (a new group of features: PARENT CHILD CHILD... --as or)", connect),
 }
 # The operations other kinds of model have too.
 SHARED_ELEMENT_OPERATIONS: dict[str, Callable[..., Edited]] = {"rename": rename, "remove": remove}

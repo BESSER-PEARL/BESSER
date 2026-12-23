@@ -117,19 +117,8 @@ class Operation:
 
     name: str
     args: dict[str, Any]
-
-    @property
-    def line(self) -> str:
-        """The change as ``besser model`` takes it, for messages."""
-        words = [self.name]
-        for name, value in self.args.items():
-            if isinstance(value, (list, tuple)):
-                words.extend(map(str, value))
-            elif value is True:  # a flag, as it is typed
-                words.append(f"--{name.replace('_', '-')}")
-            elif value not in (None, False):
-                words.append(str(value))
-        return " ".join(words)
+    # The change as ``besser model`` takes it, for messages.
+    line: str
 
 
 @dataclass

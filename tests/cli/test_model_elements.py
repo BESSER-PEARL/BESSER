@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from besser.cli.element_edit import ELEMENT_KINDS
+from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import load_python_text
 from besser.cli.main import main
 from besser.cli.starters import starter_source
@@ -616,3 +616,176 @@ def test_the_listing_says_which_kinds_the_operations_are_for(capsys):
     assert all(kind in row for kind in ELEMENT_KINDS)
     assert [line.split()[0] for line in text.split(title)[1].splitlines() if line.strip()] == [
         "add-element", "set-element", "connect"]
+
+
+# ── what is added can be connected ───────────────────────────────────────────
+
+# Kind -> the classes its starter has no element of, and an element to connect one to.
+NEW_CLASSES = [(kind, cls, options, other) for kind, other, classes in (
+    ("bpmn", "Ship order", ("IntermediateEvent", "SubProcess", "CallActivity", "Transaction", "DataObject", "DataStore",
+                            "TextAnnotation")),
+    ("kg", "Book", ("KGBlank",)),
+    ("component", "WebUI", ("Interface", "Tool")),
+    ("uml_deployment", "AppServer", ("DeploymentComponent",)),
+) for cls in classes for options in [" --as InterfaceProvided" if cls == "Interface" else ""]]
+
+
+@pytest.mark.parametrize("style", ["starter", "converted"])
+@pytest.mark.parametrize("kind, cls, options, other", NEW_CLASSES)
+def test_the_first_element_of_a_class_can_be_connected(edit, folder, kind, cls, options, other, style):
+    """It was defined below the set of edges of a starter: connect answered "move that definition up"."""
+    add, connect = f"add-element {cls} fresh", f'connect "{other}" fresh{options}'
+    code, _, err, text = edit(source_of(kind, style, folder), add)
+    assert code == 0, err
+    code, _, err, one_by_one = edit(text, connect)
+    assert code == 0, err
+    code, _, err, together = edit(source_of(kind, style, folder), add, connect)
+    assert (code, together) == (0, one_by_one), err
+
+
+def test_an_element_is_defined_above_the_edges_whatever_the_file_has_below_them(edit):
+    source = starter_source("bpmn", "model.py").replace(
+        "# Process: the flow", 'wait = IntermediateEvent(name="Wait")\n\n# Process: the flow').replace(
+        "    Gateway,\n", "    Gateway,\n    IntermediateEvent,\n").replace("order_rejected},", "order_rejected, wait},")
+    code, _, err, _ = edit(source, "add-element IntermediateEvent Remind", 'connect "Ship order" Remind')
+    assert code == 0, err
+
+
+def test_the_only_literal_of_a_graph_is_replaced(edit):
+    code, _, err, _ = edit(starter_source("kg", "model.py"), "remove emma_pages",
+                           "add-element KGLiteral pages value=480", "connect emma pages label=pages")
+    assert code == 0, err
+
+
+def test_the_pools_of_a_process_are_added_below_it(edit, tmp_path):
+    code, _, err, text = edit(starter_source("bpmn", "model.py"), "add-element Collaboration Shop",
+                              'add-element Participant Seller "process=Order handling"')
+    assert code == 0, err
+    assert [pool.process.name for pool in model_of(text, "bpmn", tmp_path).collaboration.participants] == ["Order handling"]
+
+
+# ── the groups of a feature model ────────────────────────────────────────────
+
+
+def groups_of(text, name, tmp_path):
+    features = [model_of(text, "feature", tmp_path).root_feature]
+    for feature in features:
+        features += [child for group in feature.children_groups for child in group.features]
+    return [(group.kind, [child.name for child in group.features]) for group in named(features)[name].children_groups]
+
+
+def test_a_group_starts_with_the_features_named_together(edit, tmp_path):
+    code, out, err, text = edit(
+        starter_source("feature", "model.py"), "add-element Feature Audio --in EReader",
+        "add-element Feature MP3 FLAC max=2 --in Audio --as alternative",
+        "add-element Feature OGG --in Audio --as alternative", "connect EReader FrontLight Storage --as or")
+    assert code == 0, err
+    assert "added Feature 'MP3', 'FLAC' to 'Audio' (alternative)" in out
+    assert "made 'FrontLight', 'Storage' the 'or' children of 'EReader'" in out
+    assert groups_of(text, "Audio", tmp_path) == [("alternative", ["MP3", "FLAC", "OGG"])]
+    assert ("or", ["FrontLight", "Storage"]) in groups_of(text, "EReader", tmp_path)
+    assert 'flac = Feature(name="FLAC", max=2)\n' in text
+
+
+@pytest.mark.parametrize("operation, message", [
+    ("add-element Feature MP3 --in Storage --as or",
+     "name them all, add-element Feature MP3 OTHER --in Storage --as or"),
+    ("connect Storage WiFi --as alternative", "name them all, connect Storage WiFi OTHER --as alternative"),
+    ("add-element Feature MP3 FLAC --in Storage", "several features at once are a group"),
+    ("add-element Feature MP3 MP3 --in Storage --as or", "'MP3': given twice"),
+    ("connect Storage WiFi WiFi --as or", "'WiFi': given twice"),
+    ("connect Storage WiFi EReader --as or", "'EReader' is above 'Storage' in the tree"),
+])
+def test_a_group_that_cannot_be_is_refused(refused, operation, message):
+    assert message in refused(starter_source("feature", "model.py"), operation)
+
+
+@pytest.mark.parametrize("operation", [
+    "add-element Task Pack --in Nowhere --as flow_nodes", 'connect "Ship order" Nowhere --as MessageFlow',
+    'rename Nowhere "Pack order"'])
+def test_an_error_repeats_the_operation_as_it_was_typed(refused, operation):
+    assert refused(starter_source("bpmn", "model.py"), operation).startswith(f"error: {operation}: ")
+
+
+# ── info gives the names ─────────────────────────────────────────────────────
+
+
+@EVERY
+def test_info_lists_each_element_under_a_name_the_operations_take(folder, tmp_path, capsys, kind, style):
+    path = tmp_path / "model.py"
+    path.write_text(source_of(kind, style, folder), encoding="utf-8")
+    inventory = Inventory(model_of(path.read_text(encoding="utf-8"), kind, tmp_path), kind)
+    capsys.readouterr()
+    assert main(["info", str(path), "--json"]) == 0
+    entry = next(model for model in json.loads(capsys.readouterr().out)["models"] if model["kind"] == kind)
+    listed = [element for elements in entry["elements"].values() for element in elements]
+
+    for element in listed:
+        found = inventory.find(element["path"])
+        assert class_name_of(found) == element["class"]
+        assert element["in"] is None or any(owner is inventory.find(element["in"]) for owner, _, held in
+                                            inventory.holdings() if any(item is found for item in held))
+    # All but the nameless parts of an element (its resources), which are options of it.
+    assert {id(inventory.find(element["path"])) for element in listed} >= {
+        id(element) for element in inventory.counted() if element is not inventory.model}
+
+
+@pytest.mark.parametrize("kind, lines", [
+    ("quantum", ["operations: HadamardGate, PauliXGate, Measurement.1, Measurement.2"]),
+    ("feature", ["alternative of Screen (Feature): EInk, LCD", "or of Connectivity (Feature): WiFi, Cellular"]),
+    ("uml_deployment", ["nested artifacts of AppServer (Artifact): web_ui"]),
+    ("kg", ["nodes: Person (KGClass), "]),
+    ("bpmn", ["In stock? (Gateway)", "Order received:Check stock, Check stock:In stock?, "]),
+])
+def test_info_says_what_holds_an_element(tmp_path, capsys, kind, lines):
+    path = tmp_path / "model.py"
+    path.write_text(starter_source(kind, "model.py"), encoding="utf-8")
+    assert main(["info", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert [line for line in lines if line not in out] == []
+
+
+def test_info_counts_a_long_collection_and_lists_it_when_asked(tmp_path, capsys):
+    path = tmp_path / "model.py"
+    path.write_text("from besser.BUML.metamodel.kg import KGIndividual, KnowledgeGraph\n"
+                    "graph = KnowledgeGraph(name='G', nodes={KGIndividual(id=f'n{n}', label='x') for n in range(51)})\n",
+                    encoding="utf-8")
+    assert main(["info", str(path)]) == 0
+    assert "    nodes: 51, not listed (--all lists them)\n" in capsys.readouterr().out
+    assert main(["info", str(path), "--json"]) == 0
+    entry = json.loads(capsys.readouterr().out)["models"][0]
+    assert (entry["counts"]["nodes"], "nodes" in entry["elements"]) == (51, False)
+    assert main(["info", str(path), "--all"]) == 0
+    assert "nodes (KGIndividual): n0, n1, " in capsys.readouterr().out
+
+
+# ── what the editor cannot hold ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", [kind for kind in ELEMENT_KINDS if kind not in STARTER_ONLY])
+def test_a_starter_converts_without_a_warning(tmp_path, monkeypatch, capsys, kind):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "model.py").write_text(starter_source(kind, "model.py"), encoding="utf-8")
+    assert main(["convert", "model.py", "-o", "model.json"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("kind, operations, lost", [
+    ("quantum", ["add-element QuantumRegister r size=2"], "the editor's diagram has no place for it: QuantumRegister r\n"),
+    ("quantum", ["add-element ClassicalRegister d size=1"], "ClassicalRegister d\n"),
+    ("bpmn", ["add-element Lane Warehouse", "add-element Task Pack --in Warehouse"],
+     "Lane Warehouse; a lane is drawn in a pool: add-element Collaboration NAME"),
+])
+def test_converting_names_what_the_editor_does_not_hold(edit, capsys, kind, operations, lost):
+    code, _, err, _ = edit(starter_source(kind, "model.py"), *operations)
+    assert code == 0, err
+    assert main(["convert", "model.py", "-o", "model.json"]) == 0
+    assert lost in capsys.readouterr().err
+
+
+def test_a_lane_in_a_pool_is_converted(edit, capsys):
+    code, _, err, _ = edit(starter_source("bpmn", "model.py"), "add-element Lane Warehouse",
+                           "add-element Collaboration Shop", 'add-element Participant Seller "process=Order handling"')
+    assert code == 0, err
+    assert main(["convert", "model.py", "-o", "model.json"]) == 0
+    assert "Lane" not in capsys.readouterr().err

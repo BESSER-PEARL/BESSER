@@ -746,7 +746,9 @@ buttons open) and, for a domain model, ``classes``
 for create, read, update, delete, bulk, count, paginated, search and each
 method, as the class has them; empty when the project's own generators
 describe every output); for the other kinds ``elements``, the
-names of what the model holds per collection, as in ``states: created, paid``);
+names of what the model holds per collection, as in ``states: created, paid``;
+for the kinds of :doc:`cli/model_elements` each element with its ``path``, its
+``class`` and the element it is ``in``);
 for a conversational agent also ``agent``: its ``intents``, ``llms``, ``tools``,
 ``skills``, ``workspaces``, ``rags`` and ``states``, each state with its ``replies``,
 ``fallback`` and ``transitions`` (``to``, ``trigger``)
@@ -1904,9 +1906,11 @@ Both directions reuse the editor's converters, so they share their limits:
 * A model written in Python has no layout: the converter computes the
   positions of its elements.
 * What a diagram cannot draw is not in the JSON: a state machine transition's
-  condition (``with_condition``), a quantum circuit's classical registers, an
-  agent's configuration properties. Keep the ``.py`` file as the source when a
-  model uses them.
+  condition (``with_condition``), the names of a quantum circuit's registers
+  (the editor has one of qubits, ``q``, and one of classical bits, ``c``), a
+  BPMN lane whose process is in no pool, an agent's configuration properties.
+  A warning names the elements that are lost. Keep the ``.py`` file as the
+  source when a model uses them.
 
 ``besser completion``
 ---------------------

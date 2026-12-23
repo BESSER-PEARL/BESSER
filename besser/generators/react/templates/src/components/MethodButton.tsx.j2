@@ -935,8 +935,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                   disabled={loading}
                   style={{
                     padding: "8px 18px",
-                    background: loading ? "#cbd5e1" : "linear-gradient(90deg, #2563eb 0%, #1e40af 100%)",
-                    color: "white",
+                    background: loading ? "#cbd5e1" : "var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))",
+                    color: "var(--ds-on-primary, white)",
                     border: "none",
                     borderRadius: "6px",
                     cursor: loading ? "not-allowed" : "pointer",

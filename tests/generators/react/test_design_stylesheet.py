@@ -124,3 +124,21 @@ def test_no_font_files_without_a_design_that_names_them(tmp_path):
 
     assert not os.path.exists(os.path.join(src, "fonts"))
     assert "@font-face" not in _read(src, "index.css")
+
+
+def test_the_buttons_of_dialogs_follow_the_theme():
+    """Save, Apply and Execute stayed blue in a green app, and text on the main colour stayed white on a light one."""
+    source = os.path.join(os.path.dirname(react_package.__file__), "templates", "src")
+    main_buttons = re.compile(r"background(?:-color)?: [^\n]*--ds-primary[^\n]*\n(?:(?!\n\s*[})]).)*?\bcolor: ([^\n]+)", re.S)
+    for path, count in {
+        "index.css.j2": 2,
+        "components/MethodButton.tsx.j2": 1,
+        "components/table/ColumnFilter.tsx.j2": 1,
+        "components/table/TableComponent.tsx.j2": 2,
+    }.items():
+        with open(os.path.join(source, path), encoding="utf-8") as handle:
+            text = handle.read()
+        colors = main_buttons.findall(text)
+        assert len(colors) == count, path
+        assert all("--ds-on-primary" in color for color in colors), path
+        assert 'background: "#2563eb"' not in text, path

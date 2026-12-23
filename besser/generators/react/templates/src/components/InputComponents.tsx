@@ -106,7 +106,7 @@ export function ToggleInput({
             style={{ opacity: 0, width: 0, height: 0, position: "absolute" }}
             onChange={(e) => setChecked(e.target.checked)}
           />
-          <span style={{ position: "absolute", inset: 0, background: checked ? "#2563eb" : "#cbd5e1", borderRadius: "24px", transition: "background 0.2s", pointerEvents: "none" }} />
+          <span style={{ position: "absolute", inset: 0, background: checked ? "var(--ds-primary, #2563eb)" : "#cbd5e1", borderRadius: "24px", transition: "background 0.2s", pointerEvents: "none" }} />
           <span style={{ position: "absolute", top: "3px", left: checked ? "23px" : "3px", width: "18px", height: "18px", borderRadius: "50%", background: "#fff", transition: "left 0.2s", boxShadow: "0 1px 3px rgba(0,0,0,0.2)", pointerEvents: "none" }} />
         </span>
       </label>

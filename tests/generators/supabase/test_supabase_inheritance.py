@@ -168,6 +168,14 @@ def test_an_attribute_named_user_id_that_is_no_owner_is_refused(tmp_path):
         SupabaseGenerator(_noted("id", audited), output_dir=str(tmp_path)).generate()
 
 
+@pytest.mark.parametrize("type_", [StringType, IntegerType])
+def test_an_identifier_named_user_id_is_refused(type_, tmp_path):
+    """As the owner and the key it would allow one note per user."""
+    numbered = Class("Numbered", is_abstract=True, attributes={Property("user_id", type_, is_id=True)})
+    with pytest.raises(ValueError, match="Rename the attribute"):
+        _tables(_noted("id", numbered), tmp_path)
+
+
 def test_an_end_named_user_to_another_class_is_not_the_owner(tmp_path):
     """``user_id`` referenced the admin and the policies compared it with the signed-in user."""
     user = Class("User", attributes={_text("id", is_id=True)})

@@ -49,7 +49,9 @@ Backends of models with inheritance
    **Supabase:** in a model with inheritance, the table of a subclass had no row
    level security, nor had the tables reached only through it, their junction
    tables and the parent of the user class. Every signed-in user could read and
-   delete their rows. Regenerating does not change a table that exists: close
+   delete their rows and, with Supabase's older default privileges, so could
+   anyone with the app's public key, without signing in. Regenerating does not
+   change a table that exists: close
    them now with step 1 of :ref:`supabase-upgrade-inheritance`, then follow the
    other steps.
 

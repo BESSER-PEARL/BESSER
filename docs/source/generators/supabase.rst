@@ -343,7 +343,8 @@ Upgrading a schema with inheritance from before 9.1.0
 -----------------------------------------------------
 
 Before version 9.1.0 only the classes *associated* with the user class got an owner and policies. When the model
-has a generalization, these tables had none, and every signed-in user could read, change and delete their rows:
+has a generalization, these tables had none, and every signed-in user could read, change and delete their rows. In a
+project with Supabase's older default privileges, so could anyone with the app's public key, without signing in:
 
 - the table of a subclass (``employee``, below ``person``);
 - every table reached only through a subclass (``project``, led by an employee), and its junction tables;
@@ -364,6 +365,14 @@ security:
 
 Run the printed lines. Leave a table out only when every user may read *and change* all of it, such as a list of
 countries. The app sees no rows of a closed table until step 3 is done.
+
+Not sure about a table? Close it. In the new file (step 2), a table without an ``ENABLE ROW LEVEL SECURITY`` line is
+a shared one: it belongs to no user. Once closed it stays empty for the app, also after step 3, until a policy opens
+it, here for reading only:
+
+.. code-block:: sql
+
+    CREATE POLICY "country_read" ON public."country" FOR SELECT TO authenticated USING (true);
 
 **Step 2: give the rows an owner.** Generate the new file and compare the columns of each of its tables, junction
 tables included, with those the database has:
@@ -403,10 +412,18 @@ A row without an owner stays hidden from everyone. Once a table has none left, m
 new file, for example ``ALTER TABLE public."employee" ALTER COLUMN "user_id" SET NOT NULL;``.
 
 **Step 3: rename inherited keys, and run the new file.** A subclass that inherits its identifier has it under the
-name the parent gives it, where the table has ``id``. Without the rename the new file stops with an error; run
-statement by statement it replaces ``handle_new_user`` all the same, and every sign-up fails. Look at the ``PRIMARY KEY`` of each subclass
-in the new file, write a line for each name that differs above the first statement of the file, and run it all as
-one query. Foreign keys follow the rename:
+name the parent gives it, where the table has ``id``. Do not rely on an error to notice it. On the user table a
+missing rename stops the new file, or breaks every sign-up when the file is run statement by statement; on another
+table the file can run without an error and leave the old name, which the app does not find. This lists the keys the
+database has:
+
+.. code-block:: sql
+
+    SELECT conrelid::regclass AS "table", pg_get_constraintdef(oid) AS "key"
+    FROM pg_constraint WHERE contype = 'p' AND connamespace = 'public'::regnamespace ORDER BY 1;
+
+Compare it with the ``PRIMARY KEY`` of each subclass in the new file, write a line for each name that differs above
+the first statement of the file, and run it all as one query. Foreign keys follow the rename:
 
 .. code-block:: sql
 

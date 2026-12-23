@@ -700,6 +700,7 @@ def render_api_markdown(contract: dict) -> str:
         "- A relation is WRITTEN by its end name holding ids (`project: 3`, `tags: [1, 2]`) and READ back as a",
         "  foreign-key column (`project_id`) on the record that holds it; lists of related records come from the",
         "  relation routes or `?detailed=true`.",
+        "- PUT never changes an identifier, also an inherited one: it keeps the stored value and answers 200.",
         "- Errors: a route's own error is `{\"error\": str, \"message\": str | object, \"detail\": str | object}`"
         " (show `detail`);",
         "  request validation (422) is `{\"detail\": [{\"loc\": [..., field], \"msg\": str, \"type\": str}]}`;",

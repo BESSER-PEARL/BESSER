@@ -203,7 +203,9 @@ class SupabaseGenerator(GeneratorInterface):
         # The attribute that is the denormalized user_id as well, such as the key of a user-root called "user_id" in
         # its subclass.
         owner = next((attr for attr in self._attributes(cls) if cls in per_user and attr.name == "user_id"), None)
-        if owner and not owner.is_id and (owner.type.name != "str" or owner in self._attributes(user_root)):
+        inherited = owner is not None and owner in self._attributes(user_root)
+        # As an identifier it would allow one record per user, unless it is the key a subclass has from the user class.
+        if owner and (not inherited if owner.is_id else inherited or owner.type.name != "str"):
             raise ValueError(
                 f"Attribute 'user_id' of class '{owner.owner.name}' takes the name of the column that holds the owner "
                 f"of each record in the table of '{cls.name}'. Rename the attribute."

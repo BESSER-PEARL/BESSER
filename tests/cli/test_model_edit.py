@@ -387,6 +387,19 @@ def test_batch_checks_each_change_on_the_model_of_its_own_step(edit, besser, cha
     assert holds in besser("info", "model.py").stdout
 
 
+def test_an_invalid_batch_names_the_line_that_makes_the_model_invalid(edit, besser):
+    """Before: "OCL constraint 'tag_rule_1' on Tag does not parse", in a batch of 25 lines, without the line."""
+    run, text = edit(INLINE, "batch", "-", stdin='add-class Tag label:str\nadd-constraint Tag "self.label >"\n'
+                                                "add-attribute Book isbn:str\n", output=None)
+
+    assert run.returncode == 1 and text == INLINE
+    assert run.stderr.startswith("error: add-constraint Tag \"self.label >\": OCL constraint 'tag_rule_1' on Tag "
+                                 "does not parse:")
+    # An error a later line repairs is none.
+    repaired, _ = edit(INLINE, "batch", "-", stdin='add-constraint Book "self.pages >" --name bad\nremove bad\n')
+    assert repaired.returncode == 0, repaired.stderr
+
+
 @pytest.mark.parametrize("line, message", [
     ("add-class Tag label:str -h", "a batch line takes no -h ('besser model add-class --help')"),
     ("add-class Tag label:str --file other.py", "--file applies to the whole batch: give it before 'batch'"),

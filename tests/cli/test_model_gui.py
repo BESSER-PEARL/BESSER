@@ -689,6 +689,42 @@ def test_a_rename_or_removal_names_the_hand_written_code_left_behind(starter, be
             "  web_app/backend/extensions.py:5: app.get('/book/count2/')(lambda: Book.pages)\n") in removed.stderr
 
 
+def test_a_member_with_a_common_name_lists_the_lines_that_name_its_class_and_counts_the_others(starter, change, besser,
+                                                                                               write):
+    """Before: removing Agent.id printed 20 of the 100 lines of the folder with the word ``id``, none about Agent."""
+    change("add-class", "SalesAgent", "id:int")
+    change("add-class", "Senior", "level:int", "--parent", "SalesAgent")
+    write("jobs.py", "".join(f"order_{n} = {{'id': {n}}}\n" for n in range(30)))
+    write("extensions.py", "def key(sales_agent):\n    return sales_agent.id\n\n\ndef top(seniors):\n"
+                           "    return seniors[0].id\n\n\nPATH = '/salesagent/{id}/'\n")
+    removed = besser("model", "remove", "SalesAgent.id")
+    assert removed.stderr == (
+        "warning: hand-written code still names SalesAgent.id, on these lines:\n"
+        "  extensions.py:2: return sales_agent.id\n"
+        "  extensions.py:6: return seniors[0].id\n"
+        "  extensions.py:9: PATH = '/salesagent/{id}/'\n"
+        "warning: 30 more hand-written lines have the word 'id' but do not name SalesAgent, so they may be about "
+        "something else: jobs.py (30)\n")
+
+
+def test_a_card_a_chart_and_a_link_named_after_a_class_follow_its_rename(starter, change, besser):
+    """Before: the page kept a card 'Books' of Volume, though the line said "GUI titles Books -> Volumes", and the
+    link went to /Books, which no page had any more."""
+    change("add-page", "Overview")
+    change("add-card", "Overview", "Books", "count:Book")
+    change("add-card", "Overview", "Pages to read", "sum:Book.pages")
+    change("add-card", "Overview", "Book", "count:Author")  # of another class: not derived from this one
+    change("add-chart", "Overview", "Books", "count:Book", "--by", "title")
+    change("add-link", "Overview", "Books", "/Books")
+    change("rename", "Book", "Volume")
+    shown = besser("info", "model.py").stdout
+    assert ("screen Overview, /overview: card 'Volumes' (count:Volume); card 'Pages to read' (sum:Volume.pages); "
+            "card 'Book' (count:Author); bar chart 'Volumes' (count:Volume by title); link 'Volumes' (/Volumes)") in shown
+    # With --keep-pages they stay, as the page's own titles do.
+    change("rename", "Volume", "Tome", "--keep-pages")
+    assert "card 'Volumes' (count:Tome)" in besser("info", "model.py").stdout
+
+
 def test_another_model_file_is_no_hand_written_code(starter, besser, write):
     """The guide says to change every line the warning prints: an agent would edit an unrelated model."""
     assert besser("new", "other.py").returncode == 0
@@ -1404,3 +1440,24 @@ def test_a_rename_is_followed_by_a_gui_converted_from_the_editor(starter, change
     info = besser("info", "back.py").stdout
     assert "screen Tomes, /Tomes: Tome table book_table (heading, pages); menu" in info
     assert 'MenuItem(label="Tomes", url="/Tomes")' in (starter.parent / "back.py").read_text(encoding="utf-8")
+
+
+def test_a_chart_groups_over_a_link_and_follows_its_renames(starter, change, besser):
+    change("add-class", "Doctor", "name:str")
+    change("add-class", "Visit", "cost:float")
+    change("add-association", "visit_doctor", "visits:Visit[*]", "doctor:Doctor[1]")
+    change("add-page", "Overview")
+    assert change("add-chart", "Overview", "Visits", "count:Visit", "--by", "doctor.name").endswith(
+        "(count of Visit by doctor.name)")
+    for value, by, message in (
+            ("count:Visit", "doctor", "write an association end that leads to one object (doctor)"),
+            ("count:Doctor", "visits.cost", "Doctor.visits is [*]: a chart groups each object under one value")):
+        refused = besser("model", "add-chart", "Overview", "Other", value, "--by", by)
+        assert refused.returncode == 2 and message in refused.stderr
+    change("rename", "Doctor.name", "label")
+    change("rename", "Visit.doctor", "physician")
+    assert 'label_field_path="physician.label"' in starter.read_text(encoding="utf-8")
+    assert "count:Visit by physician.label" in besser("info", "model.py").stdout
+    several = besser("model", "set-multiplicity", "Visit.physician", "[*]")
+    assert several.returncode == 0 and "chart 'Visits' groups by physician.label" in several.stderr
+    assert "chart 'Visits'" in change("remove", "Doctor.label")

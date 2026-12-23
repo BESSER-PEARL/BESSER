@@ -86,7 +86,7 @@ export const PieChartComponent: React.FC<Props> = ({
       : (isNestedField(labelField) || isNestedField(dataField)) ? 'name' : labelField;
   const actualDataField =
     seriesForPie
-      ? seriesForPie.name || 'value'
+      ? 'value'
       : (isNestedField(labelField) || isNestedField(dataField)) ? 'value' : dataField;
 
   // Extract color from styles if available
@@ -96,7 +96,7 @@ export const PieChartComponent: React.FC<Props> = ({
   // Determine which color palette to use
   let pieColors: string[];
   if (seriesForPie?.color) {
-    pieColors = [seriesForPie.color];
+    pieColors = [seriesForPie.color, ...defaultPalette]; // One color would make the slices look alike
   } else if (color && color !== 'default') {
     pieColors = [color]; // Use specified color
   } else if (styleColorPalette === 'default') {

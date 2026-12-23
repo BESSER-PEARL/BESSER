@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
 from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.cli import loading
 from besser.cli import schema as schema_module
 from besser.cli.agent_text import lost_in
@@ -72,7 +73,7 @@ from besser.cli.output import (
     plural,
     stdout_to_stderr,
 )
-from besser.cli.model_edit import EditError, Edited, Operation, pick_model
+from besser.cli.model_edit import EditError, Edited, Operation, _plural, _snake, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
 from besser.cli.element_edit import ELEMENT_KINDS, lost_elements
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
@@ -2666,6 +2667,9 @@ def _read_model_text(path: Path) -> str:
 _CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx")
 _SKIPPED_FOLDERS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
 _MAX_LEFT_BEHIND = 20
+# Lines with the word of a renamed or removed member but not its class: up to this many are printed, more are counted
+# (``id`` is a word of every file).
+_MAX_UNCERTAIN = 5
 
 
 def _is_other_model(text: str, model_module: str) -> bool:
@@ -2677,9 +2681,24 @@ def _is_other_model(text: str, model_module: str) -> bool:
                 and not re.search(rf"^(from|import) {re.escape(model_module)}\b", text, re.M))
 
 
-def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]:
+def _owner_pattern(path: str, model: DomainModel | None) -> re.Pattern[str]:
+    """What names the owner of the member ``path`` in code, as a word or part of one (``Book``, ``new_book``,
+    ``bookApi``, ``/book/``): its class or a subclass; for an association end, a class it links."""
+    owner = path.split(".")[0]
+    names = {owner}
+    if model is not None:
+        element = model.get_type_by_name(owner)
+        if isinstance(element, Class):
+            names |= {cls.name for cls in element.all_specializations()}
+        names |= {end.type.name for a in model.associations if a.name == owner for end in a.ends}
+    spelled = {form for name in names for word in (name, _plural(name))
+               for form in (word, _snake(word), word.lower(), _snake(word).upper())}
+    return re.compile(rf"(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?:{'|'.join(map(re.escape, sorted(spelled)))})(?![a-z])")
+
+
+def _left_behind(model_path: Path, operations: Sequence[Operation], model: DomainModel | None = None) -> list[str]:
     """One warning per rename or removal whose old name hand-written code still uses: the files and lines,
-    so that nobody has to search for them. Generated files (those a ``.besser_generated.json`` records)
+    so that nobody has to search for them. ``model``: the domain model before them. Generated files (those a ``.besser_generated.json`` records)
     and model files, this one or another, are not hand-written code."""
     names = []
     for operation in operations:
@@ -2702,7 +2721,9 @@ def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]
     for path, name, is_type in names:
         # A class also by its backend route (/contact/); any element by its name as a word.
         pattern = re.compile(rf"\b{re.escape(name)}\b" + (rf"|/{re.escape(name.lower())}/" if is_type else ""))
+        owner = None if is_type else _owner_pattern(path, model)
         found = []
+        uncertain: list[tuple[str, str]] = []  # (file, line), of a member's word on a line that does not name its class
         for file in sorted(files):
             if file.resolve() in generated or file.resolve() == model_path.resolve():
                 continue
@@ -2710,13 +2731,28 @@ def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]
                 text = file.read_text(encoding="utf-8")
                 if _is_other_model(text, model_path.stem):
                     continue
-                found += [f"{file.relative_to(root).as_posix()}:{number}: {_cut(line.strip())}"
-                          for number, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
+                where = file.relative_to(root).as_posix()
+                for number, line in enumerate(text.splitlines(), 1):
+                    if pattern.search(line):
+                        shown = f"{where}:{number}: {_cut(line.strip())}"
+                        if owner is None or owner.search(line):
+                            found.append(shown)
+                        else:
+                            uncertain.append((where, shown))
+        if len(uncertain) <= _MAX_UNCERTAIN:
+            found += [shown for _, shown in uncertain]
+            uncertain = []
         if found:
             # The lines themselves: with only their numbers, the next thing done was to print them.
             more = [f"and {len(found) - _MAX_LEFT_BEHIND} more lines"] if len(found) > _MAX_LEFT_BEHIND else []
             warnings.append("\n  ".join([f"hand-written code still names {path}, on these lines:",
                                          *found[:_MAX_LEFT_BEHIND], *more]))
+        if uncertain:
+            counts = collections.Counter(where for where, _ in uncertain)
+            in_files = ", ".join(f"{where} ({count})" for where, count in counts.most_common(_MAX_UNCERTAIN))
+            others = f" and {len(counts) - _MAX_UNCERTAIN} more files" if len(counts) > _MAX_UNCERTAIN else ""
+            warnings.append(f"{len(uncertain)} {'more ' if found else ''}hand-written lines have the word '{name}' but "
+                            f"do not name {path.split('.')[0]}, so they may be about something else: {in_files}{others}")
     return warnings
 
 
@@ -2724,6 +2760,17 @@ def _errors_of(loaded: LoadedModels, kinds: Iterable[str], use: Sequence[str]) -
     """The validation errors of the file's model of each of ``kinds`` (none for a kind it has no model of)."""
     return [error for kind in kinds if loaded.of_kind(kind)
             for error in _validate_model(pick_model(loaded, use, kind))["errors"]]
+
+
+def _with_their_line(errors: Sequence[str], operations: Sequence[Operation],
+                     errors_by_step: Sequence[Sequence[str]]) -> list[str]:
+    """Each of ``errors`` after the line of the batch it is there since: the model may be invalid between two
+    lines, so it is only known at the end which errors stay."""
+    named = []
+    for error in errors:
+        without = [step for step, found in enumerate(errors_by_step) if error not in found]
+        named.append(f"{operations[without[-1] + 1 if without else 0].line}: {error}")
+    return named
 
 
 def _agent_refusals(agent: Agent) -> list[str]:
@@ -2804,6 +2851,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     # The model of each kind the operations changed, as the last of them left it.
     changed: dict[str, LoadedModel] = {}
     all_after = loaded_before
+    steps: list[LoadedModels] = []
     for operation in operations:
         try:
             kind = model_kind_of(operation, all_after, use)
@@ -2824,10 +2872,13 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
             return failure("model", f"{operation.line}: the change did not land as expected ({missed}); {path} "
                                     "not changed: make it by hand", EXIT_FAILED, data)
         edits.append(edited)
+        steps.append(all_after)
         text = edited.text
     errors_after = _errors_of(all_after, changed, use)
     errors_before = _errors_of(loaded_before, changed, use)
     new_errors = [error for error in errors_after if error not in errors_before]
+    if new_errors and len(operations) > 1:
+        new_errors = _with_their_line(new_errors, operations, [_errors_of(step, changed, use) for step in steps])
     data["changes"] = [edited.summary for edited in edits]
     if not new_errors and "agent" in changed:
         new_errors = _agent_refusals(changed["agent"].model)
@@ -2847,7 +2898,8 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     path.write_bytes((bom + (text.replace("\n", "\r\n") if crlf else text)).encode("utf-8"))
     warnings = [warning for edited in edits for warning in edited.warnings]
     if "domain" in changed:
-        warnings += _left_behind(path, operations)
+        before = pick_model(loaded_before, use, "domain").model if loaded_before.of_kind("domain") else None
+        warnings += _left_behind(path, operations, before)
     for kind, loaded_model in changed.items():
         loose_ends = EDITORS[kind].loose_ends
         before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []

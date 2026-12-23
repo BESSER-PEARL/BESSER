@@ -6,10 +6,11 @@ import re
 from typing import Any, Callable, Mapping, Sequence
 
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
-from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, DomainModel
+from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, AssociationClass, DomainModel
 from besser.cli.agent_text import agent_lines, describe_agent, describe_state_machine, state_lines
 from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import LoadedModel
+from besser.cli.model_edit import unique_key
 from besser.utilities import sort_by_timestamp
 from besser.utilities.utils import display_order_key
 
@@ -146,6 +147,7 @@ def _domain_details(model: DomainModel) -> dict[str, Any]:
                     _attribute(attribute) for attribute in sort_by_timestamp(cls.attributes)
                 ],
                 "methods": [method.name for method in sort_by_timestamp(cls.methods)],
+                **({"association": cls.association.name} if isinstance(cls, AssociationClass) else {}),
             }
             for cls in sort_by_timestamp(model.get_classes())
         ],
@@ -201,6 +203,8 @@ def _computed(element: Any) -> str:
         text += f".{_name(binding.data_field)}"
     if getattr(binding, "label_field", None) is not None:
         text += f" by {_name(binding.label_field)}"
+    elif getattr(binding, "label_field_path", None):
+        text += f" by {binding.label_field_path}"
     if getattr(binding, "filter_expression", None):
         text += f" where {binding.filter_expression}"
     return text
@@ -276,7 +280,11 @@ def attribute_text(attribute: dict[str, Any]) -> str:
     text += f"({attribute['max_length']})" if attribute.get("max_length") is not None else ""
     text += f"[{several}]" if several else "?" if attribute.get("optional") else ""
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
-    return text + (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
+    text += (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
+    if attribute.get("unique"):
+        others = [name for name in attribute["unique"] if name != attribute["name"]]
+        text += f" (unique with {', '.join(others)})" if others else " (unique)"
+    return text
 
 
 def end_text(end: dict[str, Any]) -> str:
@@ -368,7 +376,8 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
     if "state_machine" in entry:
         lines += [f"    {line}" for line in state_lines(entry["state_machine"])]
     for cls in entry.get("classes", []):
-        header = f"{'abstract ' if cls['is_abstract'] else ''}class {cls['name']}"
+        header = f"{'abstract ' if cls['is_abstract'] else ''}{'association ' if 'association' in cls else ''}" \
+                 f"class {cls['name']}"
         if cls["parents"]:
             header += f"({', '.join(cls['parents'])})"
         members = [attribute_text(attribute) for attribute in cls["attributes"]]
@@ -427,6 +436,10 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
         "attributes": [attribute_text(_attribute(attribute)) for attribute in sort_by_timestamp(cls.attributes)],
         "inherited_attributes": [attribute_text(_attribute(attribute)) for attribute in inherited],
         "methods": [_signature(method) for method in sort_by_timestamp(cls.methods)],
+        **({"association": f"{cls.association.name}: " + " ".join(
+            end_text({"name": end.name, "type": _name(end.type), "multiplicity": _multiplicity(end)})
+            for end in sorted(cls.association.ends, key=lambda end: end.name))}
+           if isinstance(cls, AssociationClass) else {}),
         "ends": [f"{end_text({'name': end.name, 'type': _name(end.type), 'multiplicity': _multiplicity(end)})} "
                  f"({association_of.get(id(end), '?')})"
                  for end in sorted(cls.association_ends(), key=lambda end: end.name)],
@@ -450,15 +463,21 @@ def _attribute(attribute: Any) -> dict[str, Any]:
             "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
             "read_only": bool(attribute.is_read_only),
             **({"max_length": attribute.max_length} if attribute.max_length is not None else {}),
+            # The attributes unique together, itself included: alone, it is unique by itself.
+            **({"unique": [attribute.name] if attribute.is_id else unique_key(attribute.owner)}
+               if attribute.is_external_id else {}),
             **({"multiplicity": _multiplicity(attribute)} if attribute.multiplicity.max > 1 else {})}
 
 
 def class_lines(entry: dict[str, Any]) -> list[str]:
     """The lines of ``besser info --class`` for one ``describe_class`` entry."""
-    header = f"{'abstract ' if entry['is_abstract'] else ''}class {entry['name']}"
+    header = f"{'abstract ' if entry['is_abstract'] else ''}{'association ' if 'association' in entry else ''}" \
+             f"class {entry['name']}"
     if entry["parents"]:
         header += f"({', '.join(entry['parents'])})"
     lines = [header]
+    if "association" in entry:
+        lines.append(f"  association {entry['association']}")
     for label, key in (("attributes", "attributes"), ("inherited", "inherited_attributes"), ("methods", "methods"),
                        ("ends", "ends"), ("inherited ends", "inherited_ends"), ("constraints", "constraints"),
                        ("backend routes", "backend_endpoints"), ("backend code", "backend_code")):

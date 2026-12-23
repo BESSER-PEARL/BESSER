@@ -127,7 +127,9 @@ the model (a link to a class is an association); an association end is role:Clas
 examples:
   besser model add-class Invoice number:str total:float paid:bool=false
   besser model add-attribute Contact source:str? phone:str
+  besser model add-attribute Contact email:str --unique        (also set-attribute; add-class ... --unique email)
   besser model add-association invoice_customer invoices:Invoice[*] customer:Contact[1]
+  besser model add-association-class Enrollment students:Student[*] courses:Course[*] grade:int?
   besser model set-enum Stage LEAD WON LOST
   besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."
   besser model add-constraint Deal "self.amount >= 0" --name amount_positive
@@ -218,6 +220,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--title",), {"help": "the screen's title (asks for the screen)"}),
         (("--route",), {"metavar": "/PATH", "help": "the screen's address (asks for the screen)"}),
         (("--rows",), {"metavar": "N", "type": int, "help": "rows its table shows a page (asks for the screen)"}),
+        (("--unique",), {"nargs": "+", "metavar": "NAME", "help": "the attribute no two objects have the same value "
+                                                                  "of; several: not the same values of all"}),
     ],
     "add-attribute": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
@@ -226,6 +230,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
                                                           "code sets them)"}),
         (("--read-only",), {"action": "store_true", "help": "set by the server only: left out of request bodies, a "
                                                             "sent value is ignored (the default, then your code)"}),
+        (("--unique",), {"action": "store_true", "help": "no two objects have the same value; several unique "
+                                                         "attributes of a class are so together"}),
     ],
     "add-parent": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
@@ -236,6 +242,12 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. invoices:Invoice[*]"}),
         (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. customer:Contact[1]"}),
         (("--composite",), {"action": "store_true", "help": "the first end is the whole, the second its parts"}),
+    ],
+    "add-association-class": [
+        (("name",), {"help": "the class name; its association takes it in lower case"}),
+        (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. students:Student[*]"}),
+        (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. courses:Course[*]"}),
+        (("attributes",), {"nargs": "*", "metavar": "ATTRIBUTE", "help": "name:type, name:type? or name:type=default"}),
     ],
     "add-method": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
@@ -290,7 +302,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("title",), {"help": "the chart's title"}),
         (("value",), {"help": "sum:Class.attribute (also avg, min, max, median) or count:Class"}),
         (("--by",), {"required": True, "metavar": "ATTRIBUTE", "help": "the attribute of the class with one bar, "
-                                                                      "point or slice per value"}),
+                                                                      "point or slice per value, or that of a "
+                                                                      "to-one link (doctor.name)"}),
         (("--kind",), {"choices": ["bar", "line", "pie"], "default": "bar", "help": "the chart (default: bar)"}),
         (("--where",), {"metavar": "CONDITION", "help": "only the objects where attribute == value (also != > >= < "
                                                         "<=), several joined by 'and'"}),
@@ -365,6 +378,9 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
                           "help": "computed by the server: clients never send it (--no-derived: no longer)"}),
         (("--read-only",), {"action": argparse.BooleanOptionalAction,
                             "help": "set by the server only: a sent value is ignored (--no-read-only: no longer)"}),
+        (("--unique",), {"action": argparse.BooleanOptionalAction,
+                         "help": "no two objects have the same value; several unique attributes of a class are so "
+                                 "together (--no-unique: no longer)"}),
     ],
     "set-multiplicity": [
         (("path",), {"metavar": "END", "help": "the association end: association.end or Class.end"}),
@@ -759,7 +775,7 @@ def build_parser() -> argparse.ArgumentParser:
         "rest of the file, comments and layout, stays as it is. The file is written only when\n"
         "the result loads, holds the change and is as valid as before; one line says what changed.\n"
         "With a GUI model in the file, a class's tables follow its attributes; the line says so.\n\n"
-        "operations:\n" + "".join(f"  {name:<16} {summary}\n" for name, summary in OPERATIONS.items())
+        "operations:\n" + "".join(f"  {name:<22} {summary}\n" for name, summary in OPERATIONS.items())
         + "  batch            several operations, one per line of a file (- reads standard input), "
         "written together\n\n" + _MODEL_EDIT_EXAMPLES + "\n" + _EXECUTES_PYTHON,
     )

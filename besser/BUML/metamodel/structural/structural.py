@@ -2764,6 +2764,7 @@ class DomainModel(Model):
         self._validate_generalizations(errors)
         self._validate_associations(errors)
         self._validate_multiplicities(errors)
+        self._validate_unique_names(errors)
         self._validate_constraints(errors)
         self._validate_circular_inheritance(errors)
         self._validate_attribute_shadowing(errors, hierarchy)
@@ -2829,27 +2830,56 @@ class DomainModel(Model):
 
     def _validate_multiplicities(self, errors: list[str]):
         """Validate that multiplicities on association ends and attributes are well-formed."""
-        for association in self.__associations:
-            for end in association.ends:
-                mult = end.multiplicity
-                if mult.min < 0:
-                    errors.append(ValidationIssue(
-                        f"Association '{association.name}', end '{end.name}': "
-                        f"min multiplicity ({mult.min}) cannot be negative.",
-                        association,
-                    ))
-                if mult.max <= 0:
-                    errors.append(ValidationIssue(
-                        f"Association '{association.name}', end '{end.name}': "
-                        f"max multiplicity ({mult.max}) must be greater than 0.",
-                        association,
-                    ))
-                if mult.min > mult.max:
-                    errors.append(ValidationIssue(
-                        f"Association '{association.name}', end '{end.name}': "
-                        f"min multiplicity ({mult.min}) cannot exceed max ({mult.max}).",
-                        association,
-                    ))
+        features = [(f"Association '{association.name}', end '{end.name}'", end, association)
+                    for association in self.__associations for end in association.ends]
+        features += [(f"Class '{cls.name}', attribute '{attr.name}'", attr, cls)
+                     for cls in self.get_classes() for attr in cls.attributes]
+        for label, feature, owner in features:
+            mult = feature.multiplicity
+            elements = (owner,) if isinstance(owner, Association) else (feature, owner)
+            if mult.min < 0:
+                errors.append(ValidationIssue(
+                    f"{label}: min multiplicity ({mult.min}) cannot be negative.", *elements,
+                ))
+            if mult.max <= 0:
+                errors.append(ValidationIssue(
+                    f"{label}: max multiplicity ({mult.max}) must be greater than 0.", *elements,
+                ))
+            if mult.min > mult.max:
+                errors.append(ValidationIssue(
+                    f"{label}: min multiplicity ({mult.min}) cannot exceed max ({mult.max}).", *elements,
+                ))
+
+    def _validate_unique_names(self, errors: list[str]):
+        """Validate the rules on names and identifiers that construction enforces.
+
+        Construction refuses a duplicate, but renaming an element or setting ``is_id`` afterwards does not.
+        """
+        classes = sorted(self.get_classes(), key=lambda c: c.name)
+        enumerations = sorted(self.get_enumerations(), key=lambda e: e.name)
+        model = f"Domain model '{self.name}'"
+        groups = [
+            (model, "type", self.types, ()),
+            (model, "association", self.associations, ()),
+            (model, "constraint", self.constraints, ()),
+            *((f"Class '{cls.name}'", "attribute", cls.attributes, (cls,)) for cls in classes),
+            *((f"Class '{cls.name}'", "method", cls.methods, (cls,)) for cls in classes),
+            *((f"Enumeration '{enum.name}'", "literal", enum.literals, (enum,)) for enum in enumerations),
+        ]
+        for scope, kind, elements, owner in groups:
+            by_name: dict[str, list[NamedElement]] = {}
+            for element in elements:
+                by_name.setdefault(element.name, []).append(element)
+            for name, same in sorted(by_name.items()):
+                if len(same) > 1:
+                    errors.append(ValidationIssue(f"{scope} has more than one {kind} named '{name}'.", *same, *owner))
+        for cls in classes:
+            identifiers = sorted((attr for attr in cls.attributes if attr.is_id), key=lambda a: a.name)
+            if len(identifiers) > 1:
+                listed = ", ".join(f"'{attr.name}'" for attr in identifiers)
+                errors.append(ValidationIssue(
+                    f"Class '{cls.name}' has more than one attribute marked as 'id': {listed}.", *identifiers, cls,
+                ))
 
     def _mandatory_dependencies(self) -> dict[str, set[str]]:
         """``{class: classes it needs to exist before it can be created}``.
@@ -3160,7 +3190,7 @@ class DomainModel(Model):
         for cls in self.get_classes():
             groups.setdefault(cls.name.lower(), []).append(cls)
         for classes in sorted(groups.values(), key=lambda group: sorted(c.name for c in group)):
-            if len(classes) < 2:
+            if len({item.name for item in classes}) < 2:
                 continue
             classes = sorted(classes, key=lambda c: c.name)
             listed = ", ".join(f"'{c.name}'" for c in classes)
@@ -3183,7 +3213,7 @@ class DomainModel(Model):
             for attr in cls.attributes:
                 groups.setdefault(attr.name.lower(), []).append(attr)
             for attrs in sorted(groups.values(), key=lambda group: sorted(a.name for a in group)):
-                if len(attrs) < 2:
+                if len({item.name for item in attrs}) < 2:
                     continue
                 attrs = sorted(attrs, key=lambda a: a.name)
                 listed = ", ".join(f"'{a.name}'" for a in attrs)

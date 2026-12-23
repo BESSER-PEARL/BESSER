@@ -8,7 +8,6 @@ import argparse
 import ast
 import json
 import logging
-import os
 import signal
 import subprocess
 import sys
@@ -178,10 +177,12 @@ def test_a_second_ctrl_c_stops_at_once(capsys, monkeypatch):
                                            (["SIGINT", "SIGINT"], "stopped with Ctrl-C")])
 def test_a_stopped_run_leaves_no_process_of_the_app(project, signals, said):
     """The checks start the app's backend: a caller's time limit (SIGTERM) left it running on its own."""
-    hangs = ("import os, pathlib, time\n"
-             "pathlib.Path(__file__).with_name('pid').write_text(str(os.getpid()))\n"
-             "time.sleep(60)\n")
-    pid_file = project / "app" / "backend" / "pid"
+    # A file it keeps writing, not its process id: in the sandbox of Linux that is a number of its own.
+    hangs = ("import pathlib, time\n"
+             "for beat in range(600):\n"
+             "    pathlib.Path(__file__).with_name('beat').write_text(str(beat))\n"
+             "    time.sleep(0.1)\n")
+    beat = project / "app" / "backend" / "beat"
     with FakeModelServer(Script([write_file("backend/sqlalchemy.py", hangs)])) as server:
         process = subprocess.Popen(
             [sys.executable, "-m", "besser", "spec-driven", "run", "--model", "model.py", "--spec", "A REST API",
@@ -189,9 +190,9 @@ def test_a_stopped_run_leaves_no_process_of_the_app(project, signals, said):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 150
-            while not (pid_file.is_file() and pid_file.read_text()) and time.monotonic() < deadline:
+            while not beat.is_file() and time.monotonic() < deadline:
                 time.sleep(0.1)
-            backend = int(pid_file.read_text())
+            assert beat.is_file(), "the checks did not start the backend"
             for name in signals:
                 process.send_signal(getattr(signal, name))
                 time.sleep(0.01)
@@ -202,14 +203,10 @@ def test_a_stopped_run_leaves_no_process_of_the_app(project, signals, said):
     result = json.loads(out)
     assert (process.returncode, result["outcome"]) == (1, "stopped") and "Traceback" not in err
     assert result["errors"][0] == said
-    for _ in range(50):
-        try:
-            os.kill(backend, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
-    else:
-        pytest.fail("the app's backend still runs")
+    written = beat.stat().st_mtime_ns
+    time.sleep(1)
+    assert beat.stat().st_mtime_ns == written, "the app's backend still runs"
+    assert not (project / "app.sandbox-home").exists()
 
 
 def test_ctrl_c_before_the_run_says_nothing_was_sent(no_run, project, capsys):

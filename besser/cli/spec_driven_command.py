@@ -477,6 +477,7 @@ class _Progress:
 
 def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[str, Any], name: str,
                warnings: list[str], data: dict[str, Any]) -> Result:
+    from besser.spec_driven_agent.execution.sandbox import sandbox_home
     from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 
     folder = Path(args.output)
@@ -513,6 +514,8 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
             if orchestrator.phase3_started_at is not None:
                 orchestrator.settle_open_setup()
         outcome = orchestrator.run_outcome()
+        # On Linux the checks run the app in a sandbox, whose home is a folder beside the app.
+        shutil.rmtree(sandbox_home(orchestrator.output_dir), ignore_errors=True)
     seconds = time.monotonic() - started
 
     after = _app_files(folder)

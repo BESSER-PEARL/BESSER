@@ -419,7 +419,6 @@ def test_info_cuts_long_texts_unless_asked(edit, besser):
 
 
 def test_convert_says_what_the_editor_has_no_place_for(edit, besser):
-    pytest.importorskip("fastapi")
     edit(STARTER, 'add-reply borrowing --code "def log(session): print(1)"', 'add-transition idle welcome --when "age >= 18"')
     run = besser("convert", "model.py", "-o", "model.json", output=None)
 
@@ -430,7 +429,6 @@ def test_convert_says_what_the_editor_has_no_place_for(edit, besser):
 
 
 def test_a_rag_names_the_folder_the_generator_makes(edit, besser, tmp_path):
-    pytest.importorskip("fastapi")
     run, _ = edit(STARTER, "add-llm gpt-4o-mini", "add-rag MyDocs", "add-reply welcome --rag MyDocs")
     besser("generate", "agent", "model.py", "-o", "out")
 

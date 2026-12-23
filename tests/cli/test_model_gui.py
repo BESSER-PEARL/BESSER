@@ -875,7 +875,6 @@ def test_a_read_only_attribute_is_out_of_the_request_schemas_and_survives_editor
     book = next(entry for entry in attributes if entry["name"] == "Book")
     assert {"name": "copies", "type": "int", "optional": False, "default": 1, "derived": False,
             "read_only": True} in book["attributes"]
-    pytest.importorskip("deep_translator")  # editor JSON needs the Web Modeling Editor backend's packages
     assert besser("convert", "model.py", "-o", "model.json").returncode == 0
     assert "copies:int=1 (read-only)" in besser("info", "model.json").stdout
 

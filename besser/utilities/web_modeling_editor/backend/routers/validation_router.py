@@ -46,12 +46,10 @@ from besser.utilities.web_modeling_editor.backend.constants.user_buml_model impo
 )
 
 # Backend services - Validators
-from besser.utilities.web_modeling_editor.backend.services.validators import (
-    check_ocl_constraint,
-    contract_warnings,
-)
 from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import (
     OCL_CHECK_FAILED_MESSAGE,
+    check_ocl_constraint,
+    contract_warnings,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,

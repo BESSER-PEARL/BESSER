@@ -42,7 +42,6 @@ SERVER_NAME = "besser"
 MCP_EXTRA = 'pip install "besser[mcp]"'
 
 _PATH = {"type": "string", "description": "a path, relative to the root or absolute"}
-_MODEL = {**_PATH, "description": "a model file: an editor .json export, or a B-UML .py file with --exec-py"}
 _OPTIONS = {
     "description": "generator options, as {name: value} or as a list of 'name=value' strings "
                    "(a list value is comma-separated there); the 'generators' tool lists each generator's options",
@@ -127,7 +126,9 @@ class Tools:
         if resolved.suffix.lower() == ".py" and not self.exec_py:
             raise _Refused(
                 f"{what} {value!r} is a B-UML .py model, which is Python code and is executed to load it; "
-                "this server loads .json models only. Restart it with 'besser mcp --exec-py' to allow .py models"
+                "this server loads .json models only. Either use a .json model (the `new` tool writes one when its "
+                "path ends in .json; 'besser convert model.py -o model.json', run in a terminal, converts this one), "
+                "or restart the server with 'besser mcp --exec-py' to let it execute the .py models under its root"
             )
         if resolved.is_dir():
             self.check_links(resolved)
@@ -166,7 +167,7 @@ class Tools:
         """
         import jsonschema  # a dependency of the MCP SDK, which serve() has imported
 
-        spec = tool_specs()[name]
+        spec = tool_specs(self.exec_py)[name]
         arguments = arguments or {}
         try:
             jsonschema.validate(arguments, spec.input_schema)
@@ -304,6 +305,10 @@ def _info(tools: Tools, args: dict[str, Any]) -> Result:
 def _model(tools: Tools, args: dict[str, Any]) -> Result:
     from besser.cli.main import _UsageError, build_parser, parse_operations  # it imports this module to serve
 
+    if not tools.exec_py:  # it changes .py files only: a .json model is no way out here
+        raise _Refused("the `model` tool changes B-UML .py models, which are Python code and are executed to load "
+                       "them: restart the server with 'besser mcp --exec-py' to allow it, or run 'besser model' in "
+                       "a terminal")
     path = tools.model_path(args["model"])
     try:
         operations = parse_operations(args["operations"], "operations", build_parser())
@@ -346,9 +351,11 @@ def _convert(tools: Tools, args: dict[str, Any]) -> Result:
 
 
 def _new(tools: Tools, args: dict[str, Any]) -> Result:
-    # The tool writes the one file it names; an MCP client learns the workflow from the tools' descriptions.
-    return commands.new(str(tools.output_path(args["path"], "path")), kind=args.get("kind", DEFAULT_KIND),
-                        force=args.get("force", False), agent_files=False)
+    # No agent guide: an MCP client learns the workflow from the tools' descriptions.
+    path, kind = tools.output_path(args["path"], "path"), args.get("kind", DEFAULT_KIND)
+    for name in STARTERS[kind].files:  # written beside the model: not through a link that leads out of the root
+        tools.output_path(str(path.with_name(name)), "path")
+    return commands.new(str(path), kind=kind, force=args.get("force", False), agent_files=False)
 
 
 def _schema(tools: Tools, args: dict[str, Any]) -> Result:
@@ -360,27 +367,31 @@ def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
 
 
 @functools.cache
-def tool_specs() -> dict[str, ToolSpec]:
-    """The tools, by name.
+def tool_specs(exec_py: bool = False) -> dict[str, ToolSpec]:
+    """The tools, by name, described for a server that loads ``.py`` models or for one that does not.
 
     Built on first use: which generators support regenerate is known by importing each one's class.
     """
     generator_ids = [spec.id for spec in GENERATORS]
     regenerate_ids = [spec.id for spec in GENERATORS if spec.supports_regenerate]
-    return {tool.name: tool for tool in _tools(generator_ids, regenerate_ids)}
+    return {tool.name: tool for tool in _tools(generator_ids, regenerate_ids, exec_py)}
 
 
-def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpec, ...]:
+def _tools(generator_ids: list[str], regenerate_ids: list[str], exec_py: bool) -> tuple[ToolSpec, ...]:
+    model = {**_PATH, "description": "a model file: an editor .json export or a B-UML .py file" if exec_py else
+             "a model file: an editor .json export (this server loads no .py models)"}
     return (
         ToolSpec(
             "new",
             "Write a starter model of a kind to edit: a small, commented B-UML .py script, or the same model "
-            "as an editor .json project. An existing file is refused unless force is true.",
+            "as an editor .json project. An existing file is refused unless force is true."
+            + ("" if exec_py else " Write a .json file: this server loads no .py models."),
             _object({
                 "path": {**_PATH, "description": "the .py or .json file to write"},
                 "kind": {"type": "string", "enum": list(STARTERS), "default": DEFAULT_KIND,
                          "description": "the kind of model to start from"},
-                "force": {"type": "boolean", "default": False, "description": "overwrite the file if it exists"},
+                "force": {"type": "boolean", "default": False,
+                          "description": "overwrite the file and its cluster.conf"},
             }, ["path"]),
             True, _new,
         ),
@@ -397,7 +408,7 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
             "Load model files and run validate() on every model in them. "
             "A directory is searched for model files. ok is false on errors, or on warnings with strict.",
             _object({
-                "paths": {"type": "array", "minItems": 1, "items": _MODEL,
+                "paths": {"type": "array", "minItems": 1, "items": model,
                           "description": "model files or directories of them"},
                 "strict": {"type": "boolean", "default": False, "description": "fail on warnings too"},
                 "ocl": {"type": "boolean", "default": False,
@@ -410,16 +421,17 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
             "Summarise a model file: its models, the classes, attributes and associations of a domain model, "
             "and the ids of the generators that can run on it; with 'class', "
             "that class in full.",
-            _object({"model": _MODEL, "class": {"type": "string", "description": "a class to describe in full: "
+            _object({"model": model, "class": {"type": "string", "description": "a class to describe in full: "
                      "members, inherited attributes, association ends, constraints, backend routes"}}, ["model"]),
             False, _info,
         ),
         ToolSpec(
             "model",
             "Change the classes, screens or conversational agent of a B-UML .py model in place (convert makes one "
-            "of a .json model); written only when the result is valid. schema 'operations' lists the operations.",
+            "of a .json model); written only when the result is valid. schema 'operations' lists the operations."
+            + ("" if exec_py else " This server refuses it: it was started without --exec-py."),
             _object({
-                "model": {**_MODEL, "description": "the .py model file to change"},
+                "model": {**model, "description": "the .py model file to change"},
                 "operations": {"type": "array", "minItems": 1, "items": {"type": "string"},
                                "description": "e.g. 'add-class Invoice number:str total:float', "
                                               "'add-state hours --reply \"We open at 9.\"'"},
@@ -442,7 +454,7 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
             "in generated code, use regenerate.",
             _object({
                 "generator": {"type": "string", "enum": generator_ids, "description": "the generator id"},
-                "model": _MODEL,
+                "model": model,
                 "output_dir": {**_PATH, "description": "the folder to write to"},
                 "options": _OPTIONS,
                 "use": _USE,
@@ -460,7 +472,7 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
             _object({
                 "generator": {"type": "string", "enum": regenerate_ids,
                               "description": "the generator id"},
-                "model": _MODEL,
+                "model": model,
                 "output_dir": {**_PATH, "description": "the folder holding the generated code"},
                 "options": _OPTIONS,
                 "use": _USE,
@@ -478,7 +490,7 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
             "as RDF (.ttl, .owl, .rdf). What is read follows the input's extension, or 'from'; what is written, "
             "the output's. The output is overwritten.",
             _object({
-                "input": {**_MODEL, "description": "the file to convert (.json, or .py if the server allows it) "
+                "input": {**model, "description": f"the file to convert ({'.json or .py' if exec_py else '.json'}) "
                                                    "or to import; a directory for from: code"},
                 "more_inputs": {"type": "array", "items": _PATH, "description": "further files, for from: csv"},
                 "output": {**_PATH, "description": "the .py, .json or RDF file to write"},
@@ -494,7 +506,8 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str]) -> tuple[ToolSpe
 
 
 def _instructions(tools: Tools) -> str:
-    loads = ".json and .py models" if tools.exec_py else ".json models only (.py models need --exec-py)"
+    loads = (".json and .py models" if tools.exec_py else
+             ".json models only: give new a .json path (.py models need a server started with --exec-py)")
     return (
         "BESSER's command line as tools of the same names, on B-UML model files: new, schema, validate, info, "
         f"model (changes one in place), generators, generate, regenerate, convert. Start with new (a starter model) and schema (its classes). Paths are under {tools.root}. This server loads {loads}. "
@@ -521,7 +534,7 @@ def serve(root: str, exec_py: bool = False) -> Result | None:
     if not Path(root).is_dir():
         return failure("mcp", f"--root {root}: no such directory")
     tools = Tools(Path(root), exec_py=exec_py)
-    specs = tool_specs()
+    specs = tool_specs(exec_py)
     listed = [
         types.Tool(
             name=spec.name, description=spec.description, input_schema=spec.input_schema,

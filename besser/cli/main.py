@@ -512,7 +512,8 @@ def build_parser() -> argparse.ArgumentParser:
     new.add_argument("--kind", choices=list(STARTERS), default=DEFAULT_KIND,
                      help=f"the kind of model to start from (default: {DEFAULT_KIND})")
     new.add_argument("--list", action="store_true", dest="list_kinds", help="list the kinds and write nothing")
-    new.add_argument("--force", action="store_true", help="overwrite the file if it exists")
+    new.add_argument("--force", action="store_true",
+                     help="overwrite the file if it exists (and the cluster.conf written beside a deployment model)")
     new.add_argument("--no-agent-files", dest="agent_files", action="store_false",
                      help="write only the model, not the agent guide (AGENTS.md, CLAUDE.md) and .ignore beside it "
                           "(written only in a folder with a besser.toml)")

@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
+from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.cli import loading
 from besser.cli import schema as schema_module
@@ -41,12 +42,10 @@ from besser.cli.loading import (
     STDIN,
     LoadedModel,
     LoadedModels,
-    MissingDependencyError,
     ModelLoadError,
     NoModelError,
     load_models,
     load_python_text,
-    missing_backend_dependency_message,
 )
 from besser.cli.output import (
     EXIT_FAILED,
@@ -132,7 +131,7 @@ def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
     return report
 
 
-def _validation_text(path: str, reports: list[dict[str, Any]], project_errors: list[str],
+def _validation_text(path: str, reports: list[dict[str, Any]], loaded: LoadedModels,
                      diagnostics: Sequence[Mapping[str, Any]] = ()) -> list[str]:
     """The report of one file; a message whose line is known (see ``diagnostics``) ends with it."""
     lines_of = {(entry.get("model"), entry["message"]): entry["line"] for entry in diagnostics if "line" in entry}
@@ -152,7 +151,8 @@ def _validation_text(path: str, reports: list[dict[str, Any]], project_errors: l
         lines.append(f"  {report['name']} ({report['type']}): {status}")
         lines.extend(f"    error: {located(report['name'], error)}" for error in report["errors"])
         lines.extend(f"    warning: {located(report['name'], warning)}" for warning in report["warnings"])
-    lines.extend(f"  error: {error}" for error in project_errors)
+    lines.extend(f"  error: {error}" for error in loaded.errors)
+    lines.extend(f"  warning: {warning}" for warning in loaded.warnings)
     return lines
 
 
@@ -205,7 +205,7 @@ class _FileCheck:
 
     file: str
     exit_code: int = EXIT_OK
-    # Each starts with the model's name, except a load error and the project's own errors.
+    # Each starts with the model's name, except a load error and what is said of the file as a whole.
     errors: list[str] = dataclasses.field(default_factory=list)
     warnings: list[str] = dataclasses.field(default_factory=list)
     models: list[dict[str, Any]] = dataclasses.field(default_factory=list)
@@ -235,6 +235,7 @@ def _check_file(path: str, loaded: LoadedModels, strict: bool,
     check.errors = [f"{report['name']}: {error}" for report in check.models for error in report["errors"]]
     check.errors.extend(loaded.errors)
     check.warnings = [f"{report['name']}: {warning}" for report in check.models for warning in report["warnings"]]
+    check.warnings.extend(loaded.warnings)
     check.exit_code = EXIT_FAILED if check.errors or (strict and check.warnings) else EXIT_OK
     source = _script_source(loaded)
     for report in check.models:
@@ -242,6 +243,7 @@ def _check_file(path: str, loaded: LoadedModels, strict: bool,
             check.diagnostics.extend(_diagnostic(severity, path, message, report["name"], source)
                                      for message in report[f"{severity}s"])
     check.diagnostics.extend(_diagnostic("error", path, message) for message in loaded.errors)
+    check.diagnostics.extend(_diagnostic("warning", path, message) for message in loaded.warnings)
     return check, outcome
 
 
@@ -328,7 +330,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
             constraints += outcome.constraints
             evaluations += outcome.evaluations
             unevaluated += outcome.unevaluated
-        lines.extend(_validation_text(str(loaded.path), check.models, loaded.errors, check.diagnostics))
+        lines.extend(_validation_text(str(loaded.path), check.models, loaded, check.diagnostics))
     if not checks:
         return _nothing_to_validate(model_paths, dataclasses.replace(found, skipped=skipped), exec_py)
 
@@ -423,7 +425,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     if class_name is not None:
         return _class_info(loaded, class_name, data, own, backend)
 
-    warnings = list(loaded.errors)
+    warnings = [*loaded.errors, *loaded.warnings]
     notes = [
         f"{loaded.path} holds {plural(len(loaded.of_kind(kind)), kind + ' model')} and names no current one: "
         f"{reason}; generators need --use NAME"
@@ -531,6 +533,20 @@ def _write_starter_json(kind: str, source: str, target: Path) -> list[str]:
             return _write_editor_json(loaded, target)
 
 
+def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str]) -> list[str]:
+    """Write the files the starter of ``kind`` names (``Starter.files``) in ``folder`` and return their paths;
+    one that exists is kept, and noted, unless ``force``."""
+    written = []
+    for name, text in STARTERS[kind].files.items():
+        path = folder / name
+        if path.exists() and not force:
+            notes.append(f"kept {path.as_posix()}: it exists")
+            continue
+        path.write_text(text, encoding="utf-8")
+        written.append(path.as_posix())
+    return written
+
+
 def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
     """The output folders the configuration file at ``config_path`` lists, relative to its folder; none
     when there is no such file or it does not load (``build`` reports that)."""
@@ -584,7 +600,7 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
 
     With ``agent_files``, also write the agent guide (``AGENTS.md``, imported by ``CLAUDE.md``) and the
     ``.ignore`` rules that keep generated code out of an agent's searches, beside the model, when that
-    folder has a ``besser.toml``.
+    folder has a ``besser.toml``. A file the model names is written beside it too (``Starter.files``).
     """
     if list_kinds:
         return _starter_list()
@@ -611,13 +627,14 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
             target.write_text(starter_source(kind, target.name), encoding="utf-8")
         else:
             warnings = _write_starter_json(kind, starter_source(kind, target.with_suffix(".py").name), target)
+        beside = _write_starter_files(kind, target.parent, force, notes)
     except OSError as exc:
         return failure("new", f"cannot write {target}: {exc}", EXIT_FAILED, data, cause=exc)
-    except ModelLoadError as exc:  # editor JSON needs the backend's packages
-        return failure("new", str(exc), data=data, cause=exc)
     guide_files = _write_agent_files(target.parent, warnings, notes) if agent_files else []
     shown = shlex.quote(str(target))
     brief = f"Wrote a starter {kind} model to {target}"
+    if beside:
+        brief += f", and the settings it reads, to fill in: {', '.join(beside)}"
     if guide_files:
         brief += f", and the agent guide: {', '.join(guide_files)}"
     lines = [
@@ -629,7 +646,7 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
     if generator:
         lines.append(f"  besser generate {generator} {shown} -o out")
     lines.append(f"  besser schema {kind}          the classes to write it with")
-    return Result(command="new", warnings=warnings, notes=notes, files=[target.as_posix(), *guide_files],
+    return Result(command="new", warnings=warnings, notes=notes, files=[target.as_posix(), *beside, *guide_files],
                   data=data, text="\n".join(lines), brief=f"{brief}.")
 
 
@@ -660,7 +677,8 @@ def _init_generator(kind: str) -> str | None:
 
 def _init_config(kind: str, can_test: bool = True) -> str | None:
     """The ``besser.toml`` of a new project whose model is of ``kind``; None when no generator reads it.
-    An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false."""
+    An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false.
+    An output whose generator cannot merge is overwritten, or every build but the first would refuse it."""
     generator = _init_generator(kind)
     if generator is None:
         return None
@@ -671,7 +689,9 @@ def _init_config(kind: str, can_test: bool = True) -> str | None:
             f"[output.{generator}]\n"
             f'generator = "{generator}"\n'
             f'dir = "{generator}"\n'
-            + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else ""))
+            + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else "")
+            + ("" if get_generator(generator).supports_regenerate else
+               "overwrite = true   # a build replaces the files it generates: edits made in them are lost\n"))
 
 
 def _fixture_import(config_path: Path) -> tuple[OutputConfig, tuple[str, ...]] | None:
@@ -724,7 +744,8 @@ def init(folder: str = ".", kind: str = DEFAULT_KIND) -> Result:
     try:
         root.mkdir(parents=True, exist_ok=True)
         missing = _missing_test_packages()
-        planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL), CONFIG_FILENAME: _init_config(kind, not missing)}
+        planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL), CONFIG_FILENAME: _init_config(kind, not missing),
+                   **STARTERS[kind].files}
         for name, text in planned.items():
             target = root / name
             if text is None:
@@ -1124,6 +1145,31 @@ def _rerun_use(chosen: dict[str, LoadedModel], loaded: LoadedModels, use: Sequen
     return names
 
 
+# The providers the terraform generator supports -> what a cluster's settings file holds: Terraform arguments
+# it copies.
+_PROVIDER_SETTINGS = {
+    Provider.google: 'project = "my-gcp-project"',
+    Provider.aws: 'access_key = "..." and secret_key = "...", one per line',
+}
+
+
+def _find_cluster_settings(model: DeploymentModel, folder: Path) -> list[str]:
+    """Point each cluster the terraform generator reads at its settings file: a relative ``config_file`` starts
+    at ``folder``, the model file's, wherever the command runs. Returns an error per cluster whose file does
+    not exist."""
+    errors = []
+    read = [cluster for cluster in model.clusters
+            if isinstance(cluster, PublicCluster) and cluster.provider in _PROVIDER_SETTINGS]
+    for cluster in sorted(read, key=lambda cluster: cluster.name):
+        path = folder / (cluster.config_file or "")
+        if not path.is_file():
+            errors.append(f"cluster '{cluster.name}' reads its provider settings from its config_file "
+                          f"{cluster.config_file!r}, which does not exist (looked for {path.absolute()}); "
+                          f"write it, with: {_PROVIDER_SETTINGS[cluster.provider]}")
+        cluster.config_file = str(path)
+    return errors
+
+
 def _generator_input(
     command: str, spec: GeneratorSpec, model_path: str, option_assignments: list[str], use: Sequence[str],
     data: dict[str, Any],
@@ -1133,8 +1179,9 @@ def _generator_input(
     Adds ``used`` to ``data``: kind -> the name of the model read.
 
     Raises:
-        _Stopped: The file does not load, an option does not parse, a model has validation errors,
-            or the diagrams of an editor project reference ones it does not hold.
+        _Stopped: The file does not load, an option does not parse, a model has validation errors, the
+            diagrams of an editor project reference ones it does not hold, or a cluster's settings file
+            does not exist.
     """
     try:
         options = parse_options(spec, option_assignments)
@@ -1145,7 +1192,8 @@ def _generator_input(
     data["used"] = {kind: model.name for kind, model in models.items()}
 
     reports = [_validate_model(model) for model in models.values()]
-    warnings = [f"{report['name']}: {warning}" for report in reports for warning in report["warnings"]]
+    warnings = [*loaded.warnings,
+                *(f"{report['name']}: {warning}" for report in reports for warning in report["warnings"])]
     errors = [f"{report['name']}: {error}" for report in reports for error in report["errors"]]
     if errors:
         errors.append("nothing was generated: the model has validation errors")
@@ -1155,6 +1203,11 @@ def _generator_input(
     if errors:
         raise _Stopped(Result(command=command, exit_code=EXIT_FAILED, errors=errors, warnings=warnings,
                               notes=notes, data=data))
+    if spec.id == "terraform":  # the one generator that opens it
+        errors = _find_cluster_settings(models["deployment"].model, loaded.path.parent)
+        if errors:
+            raise _Stopped(Result(command=command, exit_code=EXIT_USAGE, errors=errors, warnings=warnings,
+                                  notes=notes, data=data))
     return _GeneratorInput({kind: model.model for kind, model in models.items()}, options, warnings, notes,
                            _rerun_use(models, loaded, use))
 
@@ -1666,15 +1719,8 @@ def _write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     """
     from besser.utilities.buml_code_builder.project_builder import project_to_code
 
-    try:
-        from besser.utilities.web_modeling_editor.backend.constants.constants import API_VERSION, TEMP_DIR_PREFIX
-        from besser.utilities.web_modeling_editor.backend.services.converters import (
-            reproducible_project_to_json,
-        )
-    except ModuleNotFoundError as exc:
-        if (exc.name or "").split(".")[0] in ("", "besser"):
-            raise
-        raise MissingDependencyError(missing_backend_dependency_message(exc)) from exc
+    from besser.utilities.web_modeling_editor.backend.constants.constants import API_VERSION, TEMP_DIR_PREFIX
+    from besser.utilities.web_modeling_editor.backend.services.converters import reproducible_project_to_json
 
     left_out = [model for model in loaded.models if model.kind in _KINDS_WITHOUT_DIAGRAM]
     if len(left_out) == len(loaded.models):
@@ -1846,7 +1892,8 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         if fmt is None and not class_diagram and source.suffix.lower() == written_format:
             return failure("convert", _SAME_FORMAT.format(held=source.name, target=target.name), data=data)
         if fmt is None:
-            loaded, warnings = load_models(inputs[0]), []
+            loaded = load_models(inputs[0])
+            warnings = list(loaded.warnings)
         else:
             loaded, warnings = import_models(fmt, inputs)
         source = loaded.path
@@ -2611,12 +2658,7 @@ def schema(topic: str | None = None) -> Result:
               for line in ["", f"{title}:", *(f"  {entry['operation'].ljust(width)}  {entry['summary']}"
                                               for entry in data["operations"] if entry["model"] == kind)])])
     elif topic == "project":
-        try:
-            data["schema"] = schema_module.project_schema()
-        except ModuleNotFoundError as exc:
-            if (exc.name or "").split(".")[0] in ("", "besser"):
-                raise
-            return failure("schema", missing_backend_dependency_message(exc), data=data, cause=exc)
+        data["schema"] = schema_module.project_schema()
         data["description"] = {
             "kind": "project", "root_class": "Project",
             "doc": "In a .py file, a Project names the models the file holds; without one, every model bound "

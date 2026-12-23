@@ -8,8 +8,9 @@ imported from here. ``MODEL_FILE`` in a starter stands for the name of the file 
 from __future__ import annotations
 
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Mapping
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,8 @@ class Starter:
     summary: str
     # A generator that runs on it, for the next steps ``besser new`` prints; ``None`` when none reads the kind.
     generator: str | None = None
+    # The files the model names, written beside it: file name -> text.
+    files: Mapping[str, str] = field(default_factory=dict)
 
 
 # Model kind (see ``besser.cli.loading.MODEL_KINDS``) -> its starter; ``project`` is a file of several models.
@@ -32,8 +35,9 @@ STARTERS: dict[str, Starter] = {
     "nn": Starter("a neural network: a small image classifier", "pytorch"),
     "quantum": Starter("a quantum circuit: a Bell state", "qiskit"),
     "bpmn": Starter("a BPMN process: check an order, then ship or reject it", "bpmn"),
-    # No generator to suggest: terraform also reads a cluster.conf file, which the starter's header explains.
-    "deployment": Starter("a cloud deployment: a containerized application on a cluster"),
+    # The generator copies the lines of cluster.conf into the provider and service blocks: they are Terraform (HCL).
+    "deployment": Starter("a cloud deployment: a containerized application on a cluster", "terraform",
+                          {"cluster.conf": 'project = "my-gcp-project"  # replace with your Google Cloud project ID\n'}),
     "uml_deployment": Starter("a UML deployment diagram: where an application's parts run", "docker_compose"),
     "component": Starter("a UML component diagram: components and their interfaces"),
     "kg": Starter("a knowledge graph: classes, individuals and the edges between them"),

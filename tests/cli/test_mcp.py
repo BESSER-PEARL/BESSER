@@ -267,7 +267,10 @@ def test_py_models_need_exec_py(serve, write, tmp_path):
     accepted = server.call("info", model=model)
 
     assert refused["ok"] is False and refused["exit_code"] == 2
-    assert "--exec-py" in refused["errors"][0]
+    # Both ways out: a .json model, or a server that executes .py models.
+    assert "the `new` tool writes one when its path ends in .json" in refused["errors"][0]
+    assert "'besser convert model.py -o model.json'" in refused["errors"][0]
+    assert "restart the server with 'besser mcp --exec-py'" in refused["errors"][0]
     assert accepted["ok"] is True
     assert accepted["models"][0]["name"] == "library_model"
     assert "loading the model" in server.close()
@@ -509,3 +512,42 @@ def test_model_needs_a_server_that_loads_py_models(serve, write):
     refused = serve().call("model", model="library.py", operations=["add-class Author"])
 
     assert not refused["ok"] and "besser mcp --exec-py" in refused["errors"][0]
+
+
+def test_a_default_server_takes_a_json_model_from_new_to_generated_code(serve, tmp_path):
+    server = serve()
+
+    assert server.call("new", path="shop.json")["files"] == ["shop.json"]
+    assert server.call("info", model="shop.json")["models"][0]["kind"] == "domain"
+    assert server.call("validate", paths=["shop.json"], strict=True)["ok"]
+    generated = server.call("generate", generator="pydantic", model="shop.json", output_dir="out")
+    assert generated["ok"] and (tmp_path / generated["files"][0]).is_file()
+    (tmp_path / "book.csv").write_text("id,title\n1,Notes\n", encoding="utf-8")
+    assert server.call("convert", input="book.csv", output="book.json")["ok"]
+    assert server.call("info", model="book.json")["models"][0]["classes"][0]["name"] == "book"
+
+
+def test_the_descriptions_say_what_this_server_loads(serve):
+    default, exec_py = serve(), serve("--exec-py")
+    tools, tools_exec_py = ({tool["name"]: tool for tool in server.request("tools/list")["result"]["tools"]}
+                            for server in (default, exec_py))
+
+    assert "loads .json models only: give new a .json path" in default.initialize["result"]["instructions"]
+    assert "Write a .json file: this server loads no .py models." in tools["new"]["description"]
+    assert "This server refuses it" in tools["model"]["description"]
+    assert "loads no .py models" in tools["info"]["inputSchema"]["properties"]["model"]["description"]
+    assert "loads no .py models" not in json.dumps(tools_exec_py) and "refuses it:" not in json.dumps(tools_exec_py)
+
+
+def test_new_writes_no_settings_through_a_link_out_of_the_root(serve, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "cluster.conf").symlink_to(tmp_path / "outside.conf")
+    server = serve(root=root)
+
+    refused = server.call("new", path="infra.py", kind="deployment")
+    beside = server.call("new", path="infra/model.py", kind="deployment")
+
+    assert not refused["ok"] and "outside the server's root" in refused["errors"][0]
+    assert not (tmp_path / "outside.conf").exists() and not (root / "infra.py").exists()
+    assert beside["files"] == ["infra/model.py", "infra/cluster.conf"]

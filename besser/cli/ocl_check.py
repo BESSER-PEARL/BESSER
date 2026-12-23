@@ -3,8 +3,8 @@
 The check is the editor's (``check_ocl_constraint``, behind ``/validate-diagram``):
 every constraint of a domain model is parsed, and the invariants are evaluated
 on each object model of the same file that instantiates it. It needs the
-``bocl`` evaluator (``besser[ocl]``) and the editor backend's packages, which
-are optional: without them the check is skipped with a warning.
+``bocl`` evaluator (``besser[ocl]``), which is optional: without it the check
+is skipped with a warning.
 
 bocl evaluates an invariant by building Python source from the constraint and
 the object model's values and running ``eval()`` on it, so a crafted value runs
@@ -23,13 +23,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from besser.cli.loading import LoadedModel, missing_backend_dependency_message
+from besser.cli.loading import LoadedModel
 
 # Every OCL message starts with this, then the checker's label: "[Book inv positive_pages]".
 OCL_PREFIX = "OCL constraint"
 _OCL_EXTRA = 'pip install "besser[ocl]"'
-# The modules of the ``ocl`` extra (``bocl`` brings the ANTLR runtime).
-_OCL_EXTRA_MODULES = frozenset({"bocl", "antlr4"})
 # A message of ``check_ocl_constraint``: an optional marker ("❌", "OCL"), the label, the rest.
 _CHECKER_MESSAGE = re.compile(r"^\S*?\s*(\[[^\]]*\])\s*(.*)$", re.DOTALL)
 # An error of ``parse_problems``: the constraint's name, its class.
@@ -58,7 +56,7 @@ def load_checker() -> Callable[..., dict[str, Any]]:
     """The editor's ``check_ocl_constraint``.
 
     Raises:
-        OclUnavailable: ``bocl`` or the editor backend's packages are not installed.
+        OclUnavailable: ``bocl`` is not installed.
     """
     try:
         from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import (
@@ -66,14 +64,12 @@ def load_checker() -> Callable[..., dict[str, Any]]:
         )
     except ModuleNotFoundError as exc:
         module = (exc.name or "").split(".")[0]
-        if module in ("", "besser"):  # a module missing from besser itself is a packaging bug
+        if module != "bocl":  # besser itself or a package it requires: a broken install, not a missing extra
             raise
-        if module in _OCL_EXTRA_MODULES:
-            raise OclUnavailable(
-                f"OCL constraints not checked: the OCL evaluator is not installed (missing module: "
-                f"{module!r}); install it with: {_OCL_EXTRA}"
-            ) from exc
-        raise OclUnavailable(f"OCL constraints not checked: {missing_backend_dependency_message(exc)}") from exc
+        raise OclUnavailable(
+            f"OCL constraints not checked: the OCL evaluator is not installed (missing module: "
+            f"{module!r}); install it with: {_OCL_EXTRA}"
+        ) from exc
     return check_ocl_constraint
 
 

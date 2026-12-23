@@ -1,11 +1,8 @@
 """``besser convert`` on other notations: PlantUML, draw.io, CSV, RDF, SDMX and Python code become models."""
 
 import gzip
-import importlib.util
 import json
 from pathlib import Path
-
-import pytest
 
 _TESTS = Path(__file__).resolve().parents[1]
 _DRAWIO = _TESTS / "BUML" / "notations" / "structuralDrawIO" / "test.drawio"
@@ -25,9 +22,6 @@ Library "1" -- "0..*" Book : holds
 @enduml
 """
 
-needs_backend = pytest.mark.skipif(importlib.util.find_spec("fastapi") is None,
-                                   reason="this import lives in the editor backend, which needs its packages")
-
 
 def _classes(besser, model):
     domain = next(entry for entry in besser("info", model, "--json").json["models"] if entry["kind"] == "domain")
@@ -43,7 +37,6 @@ def test_a_plantuml_class_diagram_becomes_a_buml_file(besser, write):
     assert besser("validate", "library.py").returncode == 0
 
 
-@needs_backend
 def test_a_plantuml_class_diagram_becomes_an_editor_project(besser, write):
     assert besser("convert", write("library.puml", PLANTUML), "-o", "library.json").returncode == 0
     assert _classes(besser, "library.json") == ["Book", "Library"]
@@ -62,7 +55,6 @@ def test_a_drawio_class_diagram_becomes_a_buml_file(besser):
     assert "Book" in _classes(besser, "drawn.py")
 
 
-@needs_backend
 def test_csv_files_become_classes_linked_by_their_id_columns(besser, write):
     write("author.csv", "id,name\n1,Ada\n2,Bo\n")
     write("book.csv", "id,title,pages,author_id\n1,Notes,120,1\n2,Poems,80,2\n")
@@ -121,7 +113,6 @@ def test_an_sdmx_structure_message_is_named_with_from(besser, tmp_path):
     assert besser("validate", "exr.py").returncode == 0
 
 
-@needs_backend
 def test_python_data_classes_are_read_without_running_them(besser, write, tmp_path):
     write("app/models.py", """\
         from dataclasses import dataclass
@@ -217,7 +208,6 @@ def test_an_import_that_holds_no_class_is_refused(besser, write):
     assert run.stderr == "error: empty.plantuml: no model found: it holds nothing the plantuml import reads\n"
 
 
-@needs_backend
 def test_a_lone_quantum_circuit_survives_the_editor_json(besser):
     besser("new", "bell.py", "--kind", "quantum")
 

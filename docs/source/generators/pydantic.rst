@@ -143,7 +143,8 @@ OCL constraint support details
   ``self.check_in <= self.check_out``) become ``@model_validator(mode='after')``
   validators.
 - Constraints that involve collections or relationships (``->size()``,
-  ``->collect()``, ``->sum()``, …) cannot be enforced on a Create payload; the
+  ``->collect()``, ``->sum()``, an attribute of a linked record such as
+  ``self.parent.age``, …) cannot be enforced on a Create payload; the
   generator emits an explanatory ``# TODO:`` comment instead of broken code, and
   every emitted validator is syntax-checked before it is written. Under the
   :doc:`backend` generator, the ``database.py`` it generates checks many of these

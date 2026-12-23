@@ -3,7 +3,7 @@ import logging
 import os
 from jinja2 import Environment
 
-from besser.BUML.metamodel.structural import DomainModel
+from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
@@ -15,13 +15,26 @@ from besser.utilities.generation_trace import traced_environment
 logger = logging.getLogger(__name__)
 
 
+def _navigable_ends(cls: Class, inherited: bool = False) -> set[Property]:
+    """The association ends ``cls`` holds as properties, with those of all its parents when ``inherited``."""
+    ends = cls.all_association_ends() if inherited else cls.association_ends()
+    return {end for end in ends if end.is_navigable}
+
+
+def _constructor_names(cls: Class) -> list[str]:
+    """The names of the parameters of the constructor of ``cls``, passed to it by keyword."""
+    return [member.name for members in (cls.all_attributes(), _navigable_ends(cls, inherited=True))
+            for member in sort_by_timestamp(members)]
+
+
 @lru_cache(maxsize=1)
 def _template_environment() -> Environment:
     """Reuse compiled templates. Keep all model-specific data in render arguments."""
     templates_path = os.path.join(os.path.dirname(
         os.path.abspath(__file__)), "templates")
     env = traced_environment(templates_path)
-    env.globals.update(normalize_code=normalize_method_code)
+    env.globals.update(normalize_code=normalize_method_code, navigable_ends=_navigable_ends,
+                       constructor_names=_constructor_names)
     register_default_literals(env)
     return env
 

@@ -89,3 +89,72 @@ def test_a_collection_keeps_the_elements_that_stay(tmp_path):
     assert (first.library, second.library, third.library) == (library, None, library)
     library.books = library.books
     assert library.books == {first, third} and first.library is library
+
+
+def test_three_levels_of_inheritance_keep_the_ends_apart(tmp_path):
+    """The parent was called by position in another order than it declares: ``Employee(address=a, job=j)``
+    stored the job as the address and the address as the job, without an error."""
+    party, person, employee = _class("Party", "name"), _class("Person", "age"), _class("Employee", "salary")
+    address, job = _class("Address", "street"), _class("Job", "title")
+    app = _generated(tmp_path, [party, person, employee, address, job], [
+        _association("Lives", ("inhabitants", party, 0, "*"), ("address", address, 0, 1)),
+        _association("Works", ("workers", person, 0, "*"), ("job", job, 0, 1)),
+    ], [(party, person), (person, employee)])
+    home, work = app.Address("street"), app.Job("title")
+
+    for cls, extra in ((app.Person, {}), (app.Employee, {"salary": "1"})):
+        someone = cls(name="x", age="3", address=home, job=work, **extra)
+        assert someone.address is home and someone.job is work
+        assert (someone.name, someone.age) == ("x", "3")
+        assert someone in home.inhabitants and someone in work.workers
+
+
+def test_a_class_with_two_parents_can_be_created(tmp_path):
+    """The first parent received the attributes of both and raised TypeError."""
+    flying, swimming, duck = _class("Flying", "wing"), _class("Swimming", "fin"), _class("Duck", "name")
+    app = _generated(tmp_path, [flying, swimming, duck], generalizations=[(flying, duck), (swimming, duck)])
+    bird = app.Duck(name="d", wing="w", fin="f")
+    assert (bird.name, bird.wing, bird.fin) == ("d", "w", "f")
+
+
+@pytest.mark.parametrize("opposite_high", ["*", 1])
+def test_two_parents_that_share_a_parent(tmp_path, opposite_high):
+    """With ``super()`` in a shared hierarchy, the first parent calls the second one without its arguments."""
+    animal, flying = _class("Animal", "name"), _class("Flying", "wing")
+    swimming, duck, zoo = _class("Swimming", "fin"), Class("Duck"), _class("Zoo", "city")
+    feather = _class("Feather", "colour")
+    app = _generated(tmp_path, [animal, flying, swimming, duck, zoo, feather], [
+        _association("Keeps", ("animals", animal, 0, opposite_high), ("zoo", zoo, 0, 1)),
+        _association("Wears", ("animal", animal, 0, 1), ("feathers", feather, 0, "*")),
+    ], [(animal, flying), (animal, swimming), (flying, duck), (swimming, duck)])
+    park, plume = app.Zoo("city"), app.Feather("white")
+    bird = app.Duck(name="d", wing="w", fin="f", zoo=park, feathers={plume})
+    assert (bird.name, bird.wing, bird.fin) == ("d", "w", "f")
+    assert bird.zoo is park and bird.feathers == {plume} and plume.animal is bird
+    assert park.animals == {bird} if opposite_high == "*" else park.animals is bird
+
+
+def test_classes_without_attributes_keep_their_ends(tmp_path):
+    """A class whose only content was its association ends was generated as an empty class."""
+    team, player = Class("Team"), Class("Player")
+    app = _generated(tmp_path, [team, player], [
+        _association("Plays", ("team", team, 1, 1), ("players", player, 0, "*"))])
+    first = app.Player()
+    side = app.Team(players={first})
+    assert first.team is side
+    assert app.Player(team=side) in side.players
+
+
+def test_ends_of_a_parent_without_attributes_are_stored(tmp_path):
+    """The child accepted the parent's end in its constructor and dropped it, as ``super().__init__`` was
+    called for inherited attributes only."""
+    base, middle, kid, other = Class("Base"), Class("Middle"), _class("Kid", "name"), _class("Other", "name")
+    empty = Class("Empty")
+    app = _generated(tmp_path, [base, middle, kid, other, empty], [
+        _association("Links", ("base", base, 0, 1), ("others", other, 0, "*"))],
+        [(base, middle), (middle, kid), (kid, empty)])
+    item = app.Other("o")
+    child = app.Kid("k", others={item})
+    assert child.others == {item} and item.base is child
+    assert app.Middle(others={item}).others == {item}
+    assert app.Empty(name="e", others=set()).others == set()

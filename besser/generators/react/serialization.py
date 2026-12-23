@@ -17,6 +17,7 @@ from besser.BUML.metamodel.gui import (
     Link,
     Menu,
     MenuItem,
+    RecordDetails,
     Text,
     ViewComponent,
     ViewContainer,
@@ -122,6 +123,7 @@ class GuiSerializationMixin:
             "app_title": resolve_app_name(self.app_name, getattr(self.model, "name", None))[0],
             "besser_version": get_besser_version(),
             "font_stylesheets": font_stylesheets,
+            "currency": self.gui_model.currency,
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -182,6 +184,9 @@ class GuiSerializationMixin:
             "route_path": screen.route_path or page_route(screen_name),
             "components": [],
         }
+        if screen.record_class is not None:
+            node["record_class"] = screen.record_class.name
+            node["record_key_fields"] = self._row_key_fields(screen.record_class)
 
         self._register_component_style(screen_id, screen.styling, getattr(screen, "layout", None))
 
@@ -216,7 +221,8 @@ class GuiSerializationMixin:
             "display_order": display_order,
         }
 
-        layout = getattr(element, "layout", None)
+        # A list's layout is how it shows its records, not a CSS layout
+        layout = None if isinstance(element, DataList) else getattr(element, "layout", None)
         self._register_component_style(component_id, element.styling, layout)
 
         if isinstance(element, ViewContainer):
@@ -430,6 +436,11 @@ class GuiSerializationMixin:
                 node["inputs"] = inputs
             node["submit_label"] = getattr(element, "submit_label", None) or "Submit"
             node["submit_class"] = (attributes or {}).get("data-submit-class")
+            if element.mode != "create":
+                node["mode"] = element.mode
+            if element.success_screen is not None:
+                node["success_path"] = element.success_screen.route_path
+            node["success_message"] = element.success_message
 
         if isinstance(element, Menu):
             items = []
@@ -478,6 +489,20 @@ class GuiSerializationMixin:
                 )
             if sources:
                 node["data_sources"] = sources
+            if component_type == "card-list":
+                node["list"] = self._clean_dict(
+                    {
+                        "layout": element.layout,
+                        "titleField": getattr(element.title_field, "name", None),
+                        "subtitleField": getattr(element.subtitle_field, "name", None),
+                        "badgeField": getattr(element.badge_field, "name", None),
+                        "imageField": getattr(element.image_field, "name", None),
+                        **self._record_collection_options(element),
+                    }
+                )
+
+        if isinstance(element, RecordDetails):
+            node["fields"] = self._record_detail_fields(element)
 
         if isinstance(element, LineChart):
             node["title"] = element.title or self._humanize(element.name)
@@ -596,6 +621,8 @@ class GuiSerializationMixin:
                     "showPagination": element.show_pagination,
                     "rowsPerPage": element.rows_per_page,
                     "actionButtons": getattr(element, "action_buttons", False),
+                    **({} if element.searchable else {"searchable": False}),
+                    **self._record_collection_options(element),
                 }
             )
             chart_colors = self._extract_chart_colors(element)
@@ -652,6 +679,9 @@ class GuiSerializationMixin:
                     column_dict["field"] = col.label
                     column_dict["expression"] = col.expression
                     column_dict["type"] = "computed"
+
+                if getattr(col, "format", "auto") != "auto":
+                    column_dict["format"] = col.format
 
                 columns.append(column_dict)
 
@@ -797,6 +827,31 @@ class GuiSerializationMixin:
             node["data_binding"] = binding_data
 
         return self._remember_element(self._clean_dict(node), element)
+
+    @staticmethod
+    def _record_collection_options(element: Any) -> Dict[str, Any]:
+        """What a table and a card list share: the first sort and the page a click on a record opens."""
+        options: Dict[str, Any] = {}
+        if element.sort_field is not None:
+            options["sortField"] = element.sort_field.name
+            options["sortDirection"] = element.sort_direction
+        if element.row_screen is not None and element.row_screen.record_class is not None:
+            options["rowScreenPath"] = element.row_screen.route_path
+        return options
+
+    def _record_detail_fields(self, details: RecordDetails) -> List[Dict[str, Any]]:
+        """The fields of a record as table-like columns; every attribute of the class when none is chosen."""
+        fields = details.fields
+        if not fields and details.data_binding is not None:
+            fields = sort_by_timestamp(list(details.data_binding.domain_concept.all_attributes()))
+        columns = []
+        for field in fields:
+            if isinstance(field.type, Class):
+                columns.append(self._lookup_form_column(field))
+            else:
+                type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
+                columns.append({"column_type": "field", "field": field.name, "type": type_name})
+        return columns
 
     def _remember_element(self, node: Dict[str, Any], element: ViewComponent) -> Dict[str, Any]:
         """Note which GUI element a serialized node came from, so that the page built from it can be traced.
@@ -1135,6 +1190,7 @@ class GuiSerializationMixin:
                 "data_field": data_field_value,
                 "filter": str(data_filter) if data_filter else None,
                 "filter_expression": binding.filter_expression or None,
+                "context_end": binding.context_end.name if binding.context_end is not None else None,
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
             }
         )
@@ -1692,7 +1748,9 @@ class GuiSerializationMixin:
         if isinstance(element, Menu):
             return "menu"
         if isinstance(element, DataList):
-            return "data-list"
+            return "card-list" if element.data_binding is not None else "data-list"
+        if isinstance(element, RecordDetails):
+            return "record-details"
         if isinstance(element, LineChart):
             return "line-chart"
         if isinstance(element, BarChart):

@@ -1,0 +1,93 @@
+"""What the templates get for record pages, record details, card lists, column formats and form results."""
+import json
+
+from besser.generators.react import ReactGenerator
+from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram
+
+CLASSES = {"Author": [("name", "str")], "Book": [("title", "str"), ("price", "float")]}
+WROTE = [("wrote", ("Author", "author", "1"), ("Book", "books", "0..*"))]
+
+
+def _component(component_type, component_id, **attributes):
+    return {"type": component_type,
+            "attributes": {"id": component_id, **{key.replace("_", "-"): value for key, value in attributes.items()}}}
+
+
+def _context(app):
+    domain = process_class_diagram({"title": "Domain", "model": app.class_json})
+    return ReactGenerator(model=domain, gui_model=app.gui_model)._build_generation_context()
+
+
+def _nodes(app):
+    """The serialized pages, and their components by id."""
+    pages = {page["route_path"]: page for page in json.loads(_context(app)["components_json"])["pages"]}
+    return pages, {node["id"]: node for page in pages.values() for node in page["components"]}
+
+
+def _library(build_app):
+    return build_app(CLASSES, {
+        "Authors": [_component("table", "authors", data_source="cls-Author", row_screen="page:page-author",
+                               sort_field="name", sort_direction="desc", searchable=False,
+                               columns=[{"columnType": "field", "label": "Name", "field": "name", "format": "link"}])],
+        "Author": {"record_class": "cls-Author", "components": [
+            _component("record-details", "details", data_source="cls-Author", fields=["name", "books"]),
+            _component("record-details", "all-details", data_source="cls-Book"),
+            _component("card-list", "books", data_source="cls-Book", context_end="books", layout="list",
+                       title_field="title", badge_field="price", sort_field="price", row_screen="page:page-authors"),
+            _component("form", "edit", **{"data-source": "cls-Author", "data-mode": "edit",
+                                          "data-success-screen": "page:page-authors",
+                                          "data-success-message": "Saved"}),
+        ]},
+    }, WROTE)
+
+
+def test_the_templates_get_the_new_values(build_app):
+    app = _library(build_app)
+    pages, nodes = _nodes(app)
+
+    assert (pages["/author"]["record_class"], pages["/author"]["record_key_fields"]) == ("Author", ["id"])
+    table = nodes["authors"]["chart"]
+    assert (table["sortField"], table["sortDirection"], table["searchable"]) == ("name", "desc", False)
+    assert table["rowScreenPath"] == "/author"
+    assert table["columns"][0]["format"] == "link"
+    assert [(field["column_type"], field["field"], field["type"]) for field in nodes["details"]["fields"]] == [
+        ("field", "name", "str"), ("lookup", "books", "list")]
+    # No field chosen: every attribute of the class
+    assert [field["field"] for field in nodes["all-details"]["fields"]] == ["title", "price"]
+    # The page a click would open shows no record, so there is nothing to open
+    assert nodes["books"]["list"] == {
+        "layout": "list", "titleField": "title", "badgeField": "price", "sortField": "price", "sortDirection": "asc"}
+    assert nodes["books"]["data_binding"]["context_end"] == "books"
+    assert (nodes["edit"]["mode"], nodes["edit"]["success_path"], nodes["edit"]["success_message"]) == (
+        "edit", "/authors", "Saved")
+    assert _context(app)["currency"] == "USD"
+
+
+def test_the_new_components_are_empty_elements_without_their_editor_settings(build_app, jsx):
+    page = _library(build_app).page("Author")
+
+    for component_id in ("details", "books"):
+        element = jsx(page, "div", f'id="{component_id}"')
+        for setting in ("fields=", "layout=", "data-source", "title-field"):
+            assert setting not in element
+
+
+def test_a_list_layout_is_not_read_as_a_css_layout(build_app):
+    books = _component("card-list", "books", data_source="cls-Book", layout="list")
+    books["style"] = {"color": "red"}
+
+    assert _nodes(build_app(CLASSES, {"Books": [books]}))[1]["books"]["list"]["layout"] == "list"
+
+
+def test_an_app_without_the_new_parts_gets_no_new_values(build_app):
+    pages, nodes = _nodes(build_app(CLASSES, {"Books": [
+        _component("table", "books", data_source="cls-Book",
+                   columns=[{"columnType": "field", "label": "Title", "field": "title"}]),
+        _component("form", "form", **{"data-source": "cls-Book"}),
+    ]}))
+
+    assert not {"record_class", "record_key_fields"} & set(pages["/books"])
+    assert not {"searchable", "sortField", "sortDirection", "rowScreenPath"} & set(nodes["books"]["chart"])
+    assert "format" not in nodes["books"]["chart"]["columns"][0]
+    assert "context_end" not in nodes["books"]["data_binding"]
+    assert not {"mode", "success_path", "success_message"} & set(nodes["form"])

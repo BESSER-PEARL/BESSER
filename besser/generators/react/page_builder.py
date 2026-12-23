@@ -522,6 +522,10 @@ class PageBuilderMixin:
             )
             return f"{indent_str}<DataListBlock{props} />"
 
+        # Record details and card list: their place in the page, without the editor settings as HTML attributes
+        if comp_type in {"record-details", "card-list"}:
+            return f"{indent_str}<div{self._build_element_props(component_id, class_list, style, {}, None)} />"
+
         # Embedded content (iframe)
         if comp_type == "embedded-content":
             iframe_attrs = dict(attributes)

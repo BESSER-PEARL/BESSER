@@ -3,11 +3,13 @@
 ``quantum_buml_to_json`` moved from ``exec`` to ``safe_load_buml`` with fewer
 builtins, and nothing round-tripped a builder-emitted file through it.
 """
+import math
 import os
 import tempfile
 
 import pytest
 
+import besser.BUML.metamodel.quantum.quantum as quantum
 from besser.BUML.metamodel.quantum.quantum import (
     CNOT,
     ClassicalRegister,
@@ -109,7 +111,46 @@ def test_a_rotation_gate_reimports():
 
     out = quantum_buml_to_json(_export(qc))
 
-    assert out["cols"] == [["Rx"]]
+    assert out["cols"] == [["Rx(0.5)"]]
+
+
+@pytest.mark.parametrize("gate", [
+    quantum.RXGate(0, 0.5), quantum.RYGate(1, -1e-07), quantum.RZGate(0, math.pi / 4), quantum.PhaseGate(0, 2),
+    quantum.RXXGate(0, 1, 0.5), quantum.RYYGate(0, 1, 0.5), quantum.RZZGate(0, 1, 0.5), quantum.RZXGate(0, 1, 0.5),
+    quantum.CRXGate(0, 1, 0.5), quantum.CRYGate(0, 1, 0.5), quantum.CRZGate(0, 1, 0.5), quantum.CPhaseGate(0, 1, 0.5),
+    quantum.RXGate(0, 0.0), quantum.RZZGate(0, 1),
+], ids=repr)
+def test_a_rotation_keeps_its_angle(gate):
+    """The angle was in neither direction: a rotation by 0.5 came back as one by 0."""
+    def angle_of(operation):
+        return operation.parameter if isinstance(operation, quantum.PhaseGate) else operation.theta
+
+    circuit = QuantumCircuit(name="rot", qubits=2)
+    circuit.add_operation(gate)
+
+    model = quantum_circuit_to_editor_json(circuit)
+    (back,) = process_quantum_diagram({"title": "rot", "model": model}).operations
+
+    assert angle_of(back) == (angle_of(gate) or 0.0)
+    assert (back.target_qubits, back.control_qubits) == (gate.target_qubits, gate.control_qubits)
+    assert quantum_circuit_to_editor_json(process_quantum_diagram({"title": "rot", "model": model})) == model
+
+
+def test_two_wire_rotations_of_one_column_keep_their_own_angle():
+    model = {"cols": [["RXX(0.5)", "RXX(0.25)", "RXX(0.5)", "RXX(0.25)"]]}
+
+    gates = process_quantum_diagram({"title": "rot", "model": model}).operations
+
+    assert [(gate.target_qubits, gate.theta) for gate in gates] == [([0, 2], 0.5), ([1, 3], 0.25)]
+
+
+@pytest.mark.parametrize("angle", ["theta", float("inf")])
+def test_an_angle_that_is_no_number_is_left_out_and_said_so(angle, caplog):
+    circuit = QuantumCircuit(name="rot", qubits=1)
+    circuit.add_operation(RXGate(target_qubit=0, theta=angle))
+
+    assert quantum_circuit_to_editor_json(circuit)["cols"] == [["Rx"]]
+    assert f"The angle {angle!r} of the gate" in caplog.text
 
 
 @pytest.mark.parametrize("value", ["A", "a'b", "3"])

@@ -160,3 +160,10 @@ Agents
   dots, and accented letters were split in two characters.
 * A transition on ``vip == true`` also fires when the session holds the text ``"true"``, as a form or a JSON message
   gives it. Only ``"True"`` counted before.
+
+Quantum circuits
+----------------
+
+The rotation gates (``RXGate``, ``RYGate``, ``RZGate``, ``PhaseGate``, their controlled forms, ``RXXGate``,
+``RYYGate``, ``RZZGate`` and ``RZXGate``) keep their angle when a circuit is opened in the editor and exported again. It
+became 0. The editor shows the angle in the gate, ``Rx(0.5)``. An angle that is no number is refused.

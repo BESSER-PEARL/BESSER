@@ -147,11 +147,11 @@ def test_the_folder_of_a_generator_does_not_replace_a_module_of_python(project, 
 
 
 def test_the_configuration_of_another_folder_brings_its_generators(project, besser, tmp_path):
-    # However -c is spelled (argparse takes --conf and -cFILE too), with its path read from that file.
+    # However -c is spelled (--config and -cFILE too), with its path read from that file.
     (tmp_path / "project").mkdir()
     for name in ("besser.toml", "library.py", "tools"):
         (tmp_path / name).rename(tmp_path / "project" / name)
-    for spelling in (["-c", "project/besser.toml"], ["--conf=project/besser.toml"], ["-cproject/besser.toml"]):
+    for spelling in (["-c", "project/besser.toml"], ["--config=project/besser.toml"], ["-cproject/besser.toml"]):
         built = besser("build", *spelling, output=None)
         assert built.returncode == 0, built.stdout + built.stderr
     assert (tmp_path / "project" / "out" / "Book.txt").is_file()

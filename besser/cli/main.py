@@ -103,6 +103,7 @@ then, again and again:
   besser model add-attribute Deal score:int=0  change the model without reading or patching model.py
   besser apply                                 after each change: validate, build, run the tests
   besser run --check                           start the application, see that it answers, stop it
+  besser run --chat                            talk to a generated agent in the terminal
 
 without a project:
   besser new order.py --kind state_machine     a starter model; besser schema state_machine: how to write it

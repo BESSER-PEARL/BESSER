@@ -625,6 +625,7 @@ def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[s
         attrs.pop("data-endpoint", None)
     # An association end is named, not referred to by id: it has none.
     _set_attribute(attrs, "context-end", binding.context_end.name if binding.context_end else None)
+    _set_attribute(attrs, "group-by", binding.group_by)
 
 
 # The series keys the model owns (written from its Series and their bindings);
@@ -632,7 +633,7 @@ def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[s
 # ``_expanded``, ...) is editor-only and kept.
 _SERIES_MODEL_KEYS = frozenset({
     "name", "data-source", "label-field", "data-field", "label-field-path", "data-field-path",
-    "filter", "aggregation", "data-endpoint", "features", "values",
+    "filter", "aggregation", "data-endpoint", "features", "values", "group-by",
 })
 
 
@@ -650,6 +651,9 @@ def _series_entry(series: Any) -> Dict[str, Any]:
     color = _series_color(series)
     if color:
         entry["color"] = color
+    palette = series.styling.color.color_palette if color else None
+    if palette and palette != "default":
+        entry["palette"] = palette.split(",")
     _apply_chart_data_binding_attributes(series, entry)
     return _clean_dict(entry)
 
@@ -894,6 +898,7 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("map-latitude", getattr(map_comp, "center_latitude", 0.0))
     attrs.setdefault("map-longitude", getattr(map_comp, "center_longitude", 0.0))
     attrs.setdefault("map-zoom", getattr(map_comp, "zoom", 10))
+    _set_attribute(attrs, "fit-to-data", map_comp.fit_to_data)
 
     layers = getattr(map_comp, "layers", None) or []
     layer_entries = []

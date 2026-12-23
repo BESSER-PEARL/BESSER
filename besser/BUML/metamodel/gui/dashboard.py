@@ -1476,7 +1476,7 @@ class MapLayer(ViewComponent):
         # Attribute-name inspection of the bound domain class
         domain_class = self.data_binding.domain_concept if self.data_binding else None
         if domain_class is not None:
-            attr_names = {a.name.lower() for a in domain_class.attributes}
+            attr_names = {a.name.lower() for a in domain_class.all_attributes()}
             if "geometry" in attr_names:
                 return MapLayerType.choropleth if "value" in attr_names else MapLayerType.geojson
             has_lat = bool(attr_names & {"latitude", "lat"})
@@ -1493,6 +1493,10 @@ class MapLayer(ViewComponent):
         )
 
 
+# The centre and zoom of a map nobody set them on: this metamodel's, and what the web editor writes.
+_DEFAULT_MAP_VIEWS = {(0.0, 0.0, 10), (49.6116, 6.1319, 12)}
+
+
 class Map(ViewComponent):
     """Represents an interactive map component that displays OpenStreetMap tiles via Leaflet.
 
@@ -1507,6 +1511,8 @@ class Map(ViewComponent):
         center_latitude (float): Initial map centre latitude (default: 0.0).
         center_longitude (float): Initial map centre longitude (default: 0.0).
         zoom (int): Initial zoom level (default: 10).
+        fit_to_data (bool | None): Whether the map opens on its markers and shapes instead of the
+            centre and zoom. ``None`` (default) decides: see :meth:`effective_fit_to_data`.
         layers (list[MapLayer] | None): Data layers to render; defaults to an empty list.
         data (list | None): Deprecated, ignored — kept so pre-7.14 ``Map(name, data=[...])``
             callers fail softly instead of binding the list to another parameter.
@@ -1521,6 +1527,7 @@ class Map(ViewComponent):
         center_latitude: float = 0.0,
         center_longitude: float = 0.0,
         zoom: int = 10,
+        fit_to_data: Optional[bool] = None,
         layers: Optional[list] = None,
         data: Optional[list] = None,
         **kwargs,
@@ -1530,6 +1537,7 @@ class Map(ViewComponent):
         self.center_latitude = center_latitude
         self.center_longitude = center_longitude
         self.zoom = zoom
+        self.fit_to_data = fit_to_data
         self.layers = layers
         if data is not None:
             warnings.warn(
@@ -1582,6 +1590,23 @@ class Map(ViewComponent):
     def zoom(self, value: Optional[int]):
         """Set the initial zoom level."""
         self._zoom = value
+
+    # --- fit_to_data ---
+    @property
+    def fit_to_data(self) -> Optional[bool]:
+        """Optional[bool]: Whether the map opens on its data; ``None`` when it was not said."""
+        return self._fit_to_data
+
+    @fit_to_data.setter
+    def fit_to_data(self, value: Optional[bool]):
+        """Set whether the map opens on its data."""
+        self._fit_to_data = value
+
+    def effective_fit_to_data(self) -> bool:
+        """Whether the map opens on its data: as set, else when nobody chose a centre or a zoom."""
+        if self._fit_to_data is not None:
+            return self._fit_to_data
+        return (self.center_latitude, self.center_longitude, self.zoom) in _DEFAULT_MAP_VIEWS
 
     # --- layers ---
     @property

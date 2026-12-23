@@ -20,6 +20,10 @@ def is_valid_endpoint(endpoint: str) -> bool:
     return isinstance(endpoint, str) and bool(_ENDPOINT_RE.match(endpoint.strip()))
 
 
+# The periods DataBinding.group_by puts dates together by.
+DATE_PERIODS = ("day", "week", "month", "year")
+
+
 class DataAggregation(Enum):
     """Aggregation types for dashboard metrics and chart data."""
     SUM = "sum"
@@ -71,6 +75,9 @@ class DataBinding(Element):
         context_end (Property, optional): Association end leading from the page's
             ``Screen.record_class`` to the domain concept: only the records related
             to the open record are shown. Defaults to None (all records).
+        group_by (str, optional): Puts the dates of ``label_field`` together per
+            ``"day"``, ``"week"``, ``"month"`` or ``"year"``. Defaults to None: each date
+            stands for itself, but counted records are put together per day.
 
     Attributes:
         name (str): Name of the data binding.
@@ -85,12 +92,13 @@ class DataBinding(Element):
         aggregation (DataAggregation | None): How the bound records are aggregated.
         endpoint (str | None): Where the records are read from, if not the CRUD list.
         context_end (Property | None): Association end from the page's record class to the domain concept.
+        group_by (str | None): The period the dates of the label field are put together by.
     """
     def __init__(self, domain_concept: Class, name: str = None, visualization_attrs: set[Property] = None,
                  label_field: Property = None, data_field: Property = None,
                  data_filter: Constraint = None, label_field_path: str = None, data_field_path: str = None,
                  filter_expression: str = None, aggregation: DataAggregation = None, endpoint: str | None = None,
-                 context_end: Property | None = None):
+                 context_end: Property | None = None, group_by: str | None = None):
         super().__init__()
         self.name = name or f"{domain_concept.name if domain_concept else 'Unknown'}DataBinding"
         self.domain_concept = domain_concept
@@ -104,6 +112,7 @@ class DataBinding(Element):
         self.aggregation = aggregation
         self.endpoint = endpoint
         self.context_end = context_end
+        self.group_by = group_by
 
     @property
     def name(self) -> str:
@@ -221,6 +230,18 @@ class DataBinding(Element):
         if context_end is not None and not isinstance(context_end, Property):
             raise TypeError("context_end must be an instance of Property or None")
         self._context_end = context_end
+
+    @property
+    def group_by(self) -> str | None:
+        """str | None: The period the dates of the label field are put together by."""
+        return self._group_by
+
+    @group_by.setter
+    def group_by(self, group_by: str | None) -> None:
+        """Set the period: one of ``DATE_PERIODS``, or None."""
+        if group_by is not None and group_by not in DATE_PERIODS:
+            raise ValueError(f"group_by must be one of {', '.join(DATE_PERIODS)} or None; got {group_by!r}")
+        self._group_by = group_by
 
     def __str__(self):
         return (

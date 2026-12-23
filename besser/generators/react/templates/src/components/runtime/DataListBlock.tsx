@@ -1,6 +1,6 @@
 import React, { CSSProperties } from "react";
+import { DataMessage, FAILED_TEXT } from "./DataMessage";
 import { formatValue } from "./humanize";
-import { LoadError } from "./LoadError";
 import { useRecords } from "./useRecords";
 
 export interface DataSourceConfig {
@@ -29,7 +29,7 @@ export const DataListBlock: React.FC<DataListBlockProps> = ({ id, dataSources, s
 
   return (
     <div id={id} style={style} className={className}>
-      {failed && <LoadError onRetry={retry} />}
+      {failed && <DataMessage text={FAILED_TEXT} onRetry={retry} />}
       <ul>
         {(rows ?? []).map((row, index) => (
           <li key={index}>

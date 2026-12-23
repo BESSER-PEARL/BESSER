@@ -239,7 +239,7 @@ def test_a_failed_load_offers_to_try_again_and_keeps_the_title(build_app):
     app = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS)
     block = app.file("components", "runtime", "TableBlock.tsx")
     failed = block[block.index("if (failed || !rows) {"):]
-    assert failed.index("{title && <h3") < failed.index("<LoadError onRetry={retry} />")
+    assert failed.index("{title && <h3") < failed.index("onRetry={failed ? retry : undefined}")
     # While the rows are loaded again the table stays: its page, search and open dialog are not lost
     assert "liveData" in block
     assert "if (!liveData) {" in app.file("components", "table", "TableComponent.tsx")

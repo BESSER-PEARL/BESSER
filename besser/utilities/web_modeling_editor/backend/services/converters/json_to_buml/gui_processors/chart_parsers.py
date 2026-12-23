@@ -19,8 +19,9 @@ from besser.BUML.metamodel.gui.dashboard import (
     Map, MapLayer, MapLayerType,
 )
 from besser.BUML.metamodel.gui.dashboard import Series
-from besser.BUML.metamodel.gui.binding import DataAggregation, is_valid_endpoint
+from besser.BUML.metamodel.gui.binding import DATE_PERIODS, DataAggregation, is_valid_endpoint
 from besser.BUML.metamodel.gui.graphical_ui import SORT_DIRECTIONS
+from besser.BUML.metamodel.structural import Class, Property
 from besser.generators.structural_utils import display_attribute
 from besser.utilities import sort_by_timestamp
 from .styling import ensure_styling_parts
@@ -92,6 +93,9 @@ def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optio
     series_color = s_attrs.get('color')
     if isinstance(series_color, str) and series_color.strip():
         roles = {'primary_color': series_color, 'background_color': series_color}
+        palette = _series_palette(s_attrs)
+        if palette:
+            roles['color_palette'] = ','.join(palette)
         if color_role:
             roles[color_role] = series_color
         return Styling(color=Color(**roles))
@@ -99,6 +103,18 @@ def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optio
         from .styling import styling_from_css
         return styling_from_css(s_attrs['styling'])
     return None
+
+
+def _series_palette(s_attrs: Dict[str, Any]) -> List[str]:
+    """The colours of the labels of a pie or radial chart. The editor used to keep the chosen palette
+    only in its sample rows (``data[].color`` or ``fill``)."""
+    palette = s_attrs.get('palette')
+    if not isinstance(palette, list):
+        rows = s_attrs.get('data')
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        palette = [row.get('color') or row.get('fill') for row in rows]
+    colors = [color for color in palette if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{3,8}', color)]
+    return colors if len(colors) == len(palette) else []
 
 
 def _parse_series(view_comp: Dict[str, Any], attrs: Dict[str, Any], class_model, domain_model,
@@ -180,7 +196,51 @@ def _build_data_binding(binding_attrs: Dict[str, Any], class_model, domain_model
         filter_expression=data_filter,
         aggregation=_parse_aggregation(binding_attrs, *aggregation_fallbacks),
         endpoint=endpoint,
+        group_by=parse_choice(binding_attrs, 'group-by', DATE_PERIODS, '') or None,
     )
+
+
+def _find_end(reference: str, domain_class: Class, class_model) -> Optional[Property]:
+    """The association end of a class that a reference names: by its role or, for an end without
+    one, by the class it leads to (its name or id). None when several lead there."""
+    ends = domain_class.all_association_ends()
+    named = next((end for end in ends if end.name == reference), None)
+    if named is not None:
+        return named
+    element = get_element_by_id(class_model, reference)
+    class_name = (element or {}).get('name') or reference
+    matches = [end for end in ends if end.type.name == class_name]
+    if len(matches) > 1:
+        logger.warning("%s reaches %s through several associations: name the end to choose one",
+                       domain_class.name, class_name)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_field(reference: Any, domain_class: Optional[Class], class_model,
+                   relation_as_label: bool = True) -> tuple[Optional[Property], Optional[str]]:
+    """What the field of a chart or metric card names, as ``(attribute, None)`` or ``(None, path)``.
+
+    An attribute (its id or name, inherited ones included) or one of a related record:
+    ``<role>.<attribute>``. A relation alone stands for the attribute that labels its records;
+    where a value is needed (``relation_as_label=False``) it stands for nothing.
+    """
+    if not isinstance(reference, str) or not reference or domain_class is None:
+        return None, None
+    attribute = find_attribute(domain_class, class_model, reference)
+    if attribute is not None:
+        return attribute, None
+    role, _, field = reference.partition('.')
+    end = _find_end(role, domain_class, class_model)
+    if end is not None:
+        if not field and not relation_as_label:
+            return None, None
+        related = (find_attribute(end.type, class_model, field) if field
+                   else display_attribute(sort_by_timestamp(end.type.all_attributes())))
+        if related is not None:
+            return None, f"{end.name}.{related.name}"
+    element = get_element_by_id(class_model, field or reference)
+    name = clean_attribute_name(element['name']) if element and element.get('name') else field
+    return None, f"{role}.{name}" if field else name or None
 
 
 def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) -> tuple:
@@ -195,54 +255,6 @@ def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) 
         - label_field/data_field: Property objects for direct attributes, None for nested
         - label_field_path/data_field_path: String paths like "measure.value" for nested, None for direct
     """
-    # Helper to parse field value which may be UUID or dot notation
-    def parse_field_value(field_value: str, domain_class):
-        """
-        Parse a field value which may be:
-        - A simple UUID pointing to an attribute
-        - Dot notation like "relationship.attributeId" for related class attributes
-
-        Returns: (field_object_or_None, path_string_or_None)
-        """
-        if not field_value:
-            return None, None
-
-        # Check for dot notation (relationship.attributeId)
-        if '.' in field_value:
-            parts = field_value.split('.', 1)
-            relationship_role = parts[0]
-            attr_id = parts[1]
-
-            # Look up the attribute by ID in the class model
-            attr_el = get_element_by_id(class_model, attr_id)
-            if attr_el:
-                attr_name = clean_attribute_name(attr_el.get('name', attr_id))
-                # Return None for object, path string for nested access
-                return None, f"{relationship_role}.{attr_name}"
-            else:
-                # Fallback: assume attr_id is already a name
-                return None, f"{relationship_role}.{attr_id}"
-        else:
-            # Simple UUID - look up element by ID
-            field_el = get_element_by_id(class_model, field_value)
-            if field_el:
-                field_name = field_el.get('name')
-                if field_name:
-                    field_name = clean_attribute_name(field_name)
-                    if domain_class:
-                        # Try to find the attribute object in the domain class
-                        field_obj = next((a for a in domain_class.attributes if clean_attribute_name(a.name) == field_name), None)
-                        if field_obj:
-                            return field_obj, None
-                    # Return None for object if not found, but we can use the name as path
-                    return None, field_name
-            elif domain_class:
-                # Exported B-UML models (buml_to_json) name the attribute instead of its element id.
-                field_obj = next((a for a in domain_class.all_attributes() if a.name == field_value), None)
-                if field_obj:
-                    return field_obj, None
-            return None, None
-
     # Resolve data source
     data_source_el = get_element_by_id(class_model, attrs.get('data-source'))
     data_source_name = data_source_el.get('name') if data_source_el else None
@@ -251,12 +263,9 @@ def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) 
         data_source_name = attrs.get('data-source')
     domain_class = domain_model.get_class_by_name(data_source_name) if (data_source_name and domain_model) else None
 
-    # Parse label and data fields
-    label_field_raw = attrs.get('label-field')
-    data_field_raw = attrs.get('data-field')
-
-    label_field, label_field_path = parse_field_value(label_field_raw, domain_class)
-    data_field, data_field_path = parse_field_value(data_field_raw, domain_class)
+    label_field, label_field_path = _resolve_field(attrs.get('label-field'), domain_class, class_model)
+    data_field, data_field_path = _resolve_field(attrs.get('data-field'), domain_class, class_model,
+                                                 relation_as_label=False)
     label_field_path = label_field_path or attrs.get('label-field-path') or None
     data_field_path = data_field_path or attrs.get('data-field-path') or None
 
@@ -850,31 +859,18 @@ def _parse_map_layer(layer_entry: Dict[str, Any], class_model, domain_model) -> 
         binding_name = sanitize_name(f"{layer_name}_binding")
         data_binding = DataBinding(name=binding_name, domain_concept=domain_class)
 
-    # --- helper: resolve a field (UUID from editor, or name from BUML→JSON) → Property ---
-    def _resolve_field(key: str):
-        raw = layer_entry.get(key, "")
-        if not raw or domain_class is None:
-            return None
-        el = get_element_by_id(class_model, raw)
-        if el:
-            attr_name = clean_attribute_name(el.get("name", raw))
-        else:
-            # Fallback: treat the value as a field name directly
-            attr_name = clean_attribute_name(raw)
-        return next(
-            (a for a in domain_class.attributes if clean_attribute_name(a.name) == attr_name),
-            None,
-        )
+    def _layer_field(key: str):
+        return find_attribute(domain_class, class_model, layer_entry.get(key))
 
     return MapLayer(
         name=layer_name,
         layer_type=layer_type,
-        latitude_field=_resolve_field("latitudeField"),
-        longitude_field=_resolve_field("longitudeField"),
-        label_field=_resolve_field("labelField"),
-        weight_field=_resolve_field("weightField"),
-        geojson_field=_resolve_field("geojsonField"),
-        value_field=_resolve_field("valueField"),
+        latitude_field=_layer_field("latitudeField"),
+        longitude_field=_layer_field("longitudeField"),
+        label_field=_layer_field("labelField"),
+        weight_field=_layer_field("weightField"),
+        geojson_field=_layer_field("geojsonField"),
+        value_field=_layer_field("valueField"),
         data_binding=data_binding,
     )
 
@@ -905,6 +901,7 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
     center_latitude = _float_attr(attrs, "map-latitude", 0.0)
     center_longitude = _float_attr(attrs, "map-longitude", 0.0)
     zoom = _int_attr(attrs, "map-zoom", 10)
+    fit_to_data = attrs.get("fit-to-data")
 
     # --- layers (emitted as a JSON string by the layer-manager trait) ---
     layers: List[MapLayer] = []
@@ -928,6 +925,7 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
         center_latitude=center_latitude,
         center_longitude=center_longitude,
         zoom=zoom,
+        fit_to_data=None if fit_to_data in (None, "") else parse_bool(fit_to_data, True),
         layers=layers,
     )
 

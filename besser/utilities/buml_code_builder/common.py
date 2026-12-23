@@ -374,7 +374,7 @@ def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
 
 def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
                       field_name: str) -> Optional["Property"]:
-    """Return the ``Property`` named *field_name* on *class_name*, or ``None``.
+    """Return the ``Property`` named *field_name* of *class_name*, own or inherited, or ``None``.
 
     Emitted GUI code calls this instead of inlining the lookup: the inline form
     used ``globals().get(...)``, an ``if``, a generator expression and
@@ -388,10 +388,8 @@ def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
     owner = _resolve_domain_class(domain_model, class_name)
     if owner is None:
         return None
-    for attribute in getattr(owner, "attributes", ()) or ():
-        if getattr(attribute, "name", None) == field_name:
-            return attribute
-    return None
+    return next((attribute for attribute in (*owner.attributes, *owner.inherited_attributes())
+                 if attribute.name == field_name), None)
 
 
 def bind_domain_class(domain_model: Optional["DomainModel"], class_name: str) -> Optional["Class"]:

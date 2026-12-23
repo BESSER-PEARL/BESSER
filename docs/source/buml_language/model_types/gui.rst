@@ -234,6 +234,12 @@ records by its ``label_field`` and aggregates each group. In the editor JSON it
 is the ``aggregation`` attribute of the metric card, of a chart series, or of
 the chart (for all its series).
 
+A series whose ``label_field`` is a date may set ``group_by`` on its binding to
+``"day"``, ``"week"``, ``"month"`` or ``"year"`` (``group-by`` in the editor JSON).
+The colours of the labels of a pie or radial bar chart are the comma-separated
+``color_palette`` of the ``Color`` in the first series' ``Styling`` (``palette``, a
+list, in the editor JSON).
+
 By default a chart or metric card reads the CRUD list of its class
 (``GET /<class>/``), so it downloads every record and aggregates in the browser.
 A ``DataBinding`` may instead name an ``endpoint`` to read from, for example an
@@ -316,6 +322,10 @@ auto-detection rules, and the generated-code guide.
    * - ``zoom``
      - ``10``
      - Initial zoom level (1 = world, 18 = street).
+   * - ``fit_to_data``
+     - ``None``
+     - Open the map on the data of its layers instead of the centre and zoom.
+       ``None`` does so while centre and zoom have their default values.
    * - ``layers``
      - ``[]``
      - List of ``MapLayer`` instances to render on this map.

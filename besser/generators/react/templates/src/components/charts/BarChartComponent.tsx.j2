@@ -28,6 +28,7 @@ interface Props {
   options?: Record<string, any>;
   styles?: CSSProperties;
   className?: string;
+  children?: React.ReactNode;
 }
 
 const defaultSeriesColors = ["#4a90e2", "#10B981", "#F97316", "#F43F5E", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
@@ -79,6 +80,7 @@ export const BarChartComponent: React.FC<Props> = ({
   options,
   styles,
   className,
+  children,
 }) => {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
 
@@ -162,7 +164,7 @@ export const BarChartComponent: React.FC<Props> = ({
 
   return (
     <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
+      {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
       <ResponsiveContainer
         width="100%"
         height={orientation === "horizontal" ? Math.max(360, (chartData?.length ?? 0) * 28 + 60) : 360}
@@ -215,6 +217,7 @@ export const BarChartComponent: React.FC<Props> = ({
           )}
         </BarChart>
       </ResponsiveContainer>
+      {children}
     </div>
   );
 };

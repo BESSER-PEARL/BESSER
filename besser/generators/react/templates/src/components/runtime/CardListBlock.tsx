@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { applyFilter, parseFilterExpression } from "./bindingData";
+import { DataMessage, FAILED_TEXT, LOADING_TEXT } from "./DataMessage";
 import { Badge, formatField, imageSource } from "./FieldValue";
 import { humanize } from "./humanize";
-import { LoadError } from "./LoadError";
 import { recordPath } from "./recordPath";
 import { useRecords } from "./useRecords";
 import { sortRows } from "../table/tableData";
@@ -80,8 +80,8 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
   const entity = humanize(dataBinding?.entity || "").toLowerCase();
   return (
     <div id={id} className={className ? `card-list bsr-runtime ${className}` : "card-list bsr-runtime"}>
-      {failed && <LoadError onRetry={retry} />}
-      {!failed && !rows && <p className="card-list-note">Loading...</p>}
+      {failed && <DataMessage text={FAILED_TEXT} onRetry={retry} />}
+      {!failed && !rows && <DataMessage text={LOADING_TEXT} />}
       {!failed && rows && records.length === 0 && (
         <p className="card-list-note">{`No ${entity || "record"} to show.`}</p>
       )}

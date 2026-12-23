@@ -28,6 +28,7 @@ interface Props {
   options?: Record<string, any>;
   styles?: CSSProperties;
   className?: string;
+  children?: React.ReactNode;
 }
 
 const defaultSeriesColors = ["#4a90e2", "#10B981", "#F97316", "#F43F5E", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
@@ -69,6 +70,7 @@ export const RadarChartComponent: React.FC<Props> = ({
   options,
   styles,
   className,
+  children,
 }) => {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
 
@@ -146,7 +148,7 @@ export const RadarChartComponent: React.FC<Props> = ({
 
   return (
     <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
+      {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
       <ResponsiveContainer width="100%" height={360}>
         <RadarChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
           {showGrid && <PolarGrid gridType={options?.gridType || "polygon"} />}
@@ -171,6 +173,7 @@ export const RadarChartComponent: React.FC<Props> = ({
           )}
         </RadarChart>
       </ResponsiveContainer>
+      {children}
     </div>
   );
 };

@@ -1,6 +1,6 @@
 import React, { CSSProperties, useMemo } from "react";
 import { isNestedField, parseFilterExpression } from "./bindingData";
-import { LoadError } from "./LoadError";
+import { DataMessage, FAILED_TEXT, LOADING_TEXT } from "./DataMessage";
 import { contextPath, useRecords } from "./useRecords";
 import { TableComponent } from "../table/TableComponent";
 import { extensions, stableExtraColumns, TableLinks } from "../../extensions.runtime";
@@ -62,7 +62,7 @@ export const TableBlock: React.FC<TableBlockProps> = ({
     return (
       <div id={id} style={styles} className={className ? `table-wrapper bsr-runtime ${className}` : "table-wrapper bsr-runtime"}>
         {title && <h3 className="table-title">{title}</h3>}
-        {failed ? <LoadError onRetry={retry} /> : <p style={{ margin: 0, color: "var(--ds-muted, #64748b)" }}>Loading...</p>}
+        <DataMessage text={failed ? FAILED_TEXT : LOADING_TEXT} onRetry={failed ? retry : undefined} />
       </div>
     );
   }

@@ -1371,6 +1371,8 @@ def _write_map(f, var_name, map_comp, created_vars):
         params.append(f"center_longitude={map_comp.center_longitude}")
     if hasattr(map_comp, "zoom") and map_comp.zoom is not None:
         params.append(f"zoom={map_comp.zoom}")
+    if map_comp.fit_to_data is not None:
+        params.append(f"fit_to_data={map_comp.fit_to_data}")
 
     # Preserve the concrete subclass (WorldMap / LocationMap) on round-trip
     _write_constructor(f, var_name, type(map_comp).__name__, params, map_comp)
@@ -1500,6 +1502,8 @@ def _write_data_binding(f, binding_var, binding):
         binding_params.append(f'endpoint="{_escape_string(endpoint)}"')
     if binding.context_end is not None:
         binding_params.append(f"context_end={_association_end_expr(binding.context_end, binding.context_end.name)}")
+    if binding.group_by:
+        binding_params.append(f'group_by="{binding.group_by}"')
     f.write(f"{binding_var} = None\n")
     f.write("try:\n")
     f.write(f"    {binding_var} = build_data_binding(domain_model, {', '.join(binding_params)})\n")

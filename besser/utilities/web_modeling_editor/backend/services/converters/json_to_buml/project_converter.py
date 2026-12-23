@@ -289,9 +289,14 @@ def json_to_buml_project(project):
     # User diagrams behave like object diagrams but always use the dedicated
     # user reference domain model so they resolve classes even when the
     # project does not include the corresponding class diagram.
+    # Imported here: that module imports the converters.
+    from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+        reinject_hidden_containers,
+    )
+
     for user_diag in diagrams.get("UserDiagram", []):
         user_model = process_object_diagram(
-            user_diag.model_dump(), user_reference_domain_model
+            reinject_hidden_containers(user_diag.model_dump()), user_reference_domain_model
         )
         model_list.append(user_model)
         _remember(user_model, "UserDiagram", user_diag)

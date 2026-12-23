@@ -3,6 +3,7 @@
 import pytest
 
 from besser.utilities.web_modeling_editor.backend.services.converters import detect_diagram_type
+from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import fold_hidden_containers
 
 IMPORTS = ["get-json-model", "get-project-json-model"]
 
@@ -197,3 +198,70 @@ def test_a_one_diagram_import_of_objects_says_the_classes_are_separate(client):
 ])
 def test_the_type_comes_from_the_constructor_the_file_calls(source, expected):
     assert detect_diagram_type(source) == expected
+
+
+def _box(node_id, class_name, **values):
+    return _node(node_id, "UserModelName", name=node_id, className=class_name, methods=[], attributes=[
+        {"id": f"{node_id}-{key}", "name": key, "value": value, "attributeOperator": "=="}
+        for key, value in values.items()
+    ])
+
+
+def _user_link(edge_id, source, target):
+    return _edge(edge_id, "ObjectLink", source, target, name="", points=[])
+
+
+_TEENAGER = _model("UserDiagram", [
+    _box("user_1", "User", name="Teenager"), _box("info_1", "Personal_Information", age="17"),
+], [_user_link("l", "user_1", "info_1")])
+# The canvas links a User to these directly; the metamodel puts Accessibility and Competence in between.
+_PARAPLEGIC = _model("UserDiagram", [
+    _box("user_1", "User", name="Paraplegic"),
+    _box("disability_1", "Disability", name="Paraplegia", affects="Mobility"),
+    _box("disability_2", "Disability", name="Myopia", affects="Vision"),
+    _box("skill_1", "Skill", name="Chess"),
+], [_user_link("l1", "user_1", "disability_1"), _user_link("l2", "disability_2", "user_1"),
+    _user_link("l3", "user_1", "skill_1")])
+
+
+def _profile(model):
+    """The boxes with their values, and which boxes are linked."""
+    names = {node["id"]: node["data"]["name"] for node in model["nodes"]}
+    boxes = {node["data"]["name"]: (node["data"]["className"],
+                                    {row["name"]: row["value"] for row in node["data"]["attributes"]})
+             for node in model["nodes"]}
+    return boxes, sorted(sorted((names[edge["source"]], names[edge["target"]])) for edge in model["edges"])
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+@pytest.mark.parametrize("model", [_TEENAGER, _PARAPLEGIC], ids=["teenager", "paraplegic"])
+def test_an_exported_user_diagram_comes_back_the_same(client, endpoint, model):
+    """"Export as B-UML" on a user diagram answered "Unsupported or missing diagram type"."""
+    found, warnings = _import(client, endpoint, _export(client, model))
+    assert list(found) == ["UserDiagram"] and not warnings
+    assert _profile(found["UserDiagram"][0]) == _profile(model)
+    # And once more: what was imported can be exported.
+    assert _export(client, found["UserDiagram"][0])
+
+
+def test_a_project_with_user_profiles_comes_back_without_extra_boxes(client):
+    """A User box linked to a Disability, Skill or Education stopped the whole project export ("Could
+    not find association for link ''"): the hidden grouping classes were not put back in between."""
+    source = _export(client, _project(UserDiagram=[_TEENAGER, _PARAPLEGIC]), "export-project-as-buml")
+    found, _ = _import(client, "get-project-json-model", source)
+    assert [_profile(model) for model in found["UserDiagram"]] == [_profile(_TEENAGER), _profile(_PARAPLEGIC)]
+
+    found, _ = _import(client, "get-json-model", source)
+    assert _profile(found["UserDiagram"][0]) == _profile(_TEENAGER)
+
+
+def test_a_grouping_box_that_holds_something_stays():
+    box = _box("accessibility_1", "Accessibility")
+    nodes = [_box("u", "User"), box, _box("d", "Disability")]
+    edges = [_user_link("l1", "u", "accessibility_1"), _user_link("l2", "accessibility_1", "d")]
+    assert [node["id"] for node in fold_hidden_containers(nodes, edges)[0]] == ["u", "d"]
+
+    named = {**box, "data": {**box["data"], "name": "My aids"}}
+    assert fold_hidden_containers([nodes[0], named, nodes[2]], edges)[0][1] is named
+    # Not linked to a user: nothing to link its children to.
+    assert fold_hidden_containers(nodes, edges[1:]) == (nodes, edges[1:])

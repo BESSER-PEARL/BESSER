@@ -53,6 +53,10 @@ from besser.utilities.web_modeling_editor.backend.models import (
     SdmxProvidersResponse,
 )
 
+from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
+    domain_model as user_reference_domain_model,
+)
+
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     # JSON to BUML converters
@@ -87,6 +91,7 @@ from besser.utilities.web_modeling_editor.backend.services.utils.agent_generatio
 )
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
     generate_user_profile_document,
+    reinject_hidden_containers,
 )
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
     csv_to_domain_model,
@@ -285,6 +290,22 @@ def _export_buml(input_data: DiagramInput, settings: SettingsDep):
                 content=file_content,
                 media_type="text/plain",
                 headers={"Content-Disposition": 'attachment; filename="complete_model.py"'},
+            )
+
+        elif elements_data.get("type") == "UserDiagram":
+            user_objects = process_object_diagram(reinject_hidden_containers(json_data), user_reference_domain_model)
+            output_file_path = os.path.join(temp_dir, "user_model.py")
+            # The variable names of a project export, which its import reads as a user diagram.
+            domain_model_to_code(
+                model=user_reference_domain_model, file_path=output_file_path, objectmodel=user_objects,
+                model_var_name="user_model", metadata_var_name="user_metadata",
+                object_model_var_name="user_object_model", emit_ids=settings.buml_emit_ids,
+            )
+            file_content = Path(output_file_path).read_bytes()
+            return Response(
+                content=file_content,
+                media_type="text/plain",
+                headers={"Content-Disposition": 'attachment; filename="user_model.py"'},
             )
 
         elif elements_data.get("type") == "AgentDiagram":

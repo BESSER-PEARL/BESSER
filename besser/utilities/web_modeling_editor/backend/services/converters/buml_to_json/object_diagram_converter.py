@@ -361,6 +361,14 @@ def object_buml_to_json(
                         target_handle="top-left",
                     ))
 
+        if is_user_diagram:
+            # Imported here: that module imports the converters.
+            from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+                fold_hidden_containers,
+            )
+            nodes, edges = fold_hidden_containers(nodes, edges)
+            grid_layout(nodes, origin=(-460, -300), columns=4, gap_x=50, gap_y=80)
+
         # Comments (``comment`` nodes + ``CommentLink`` edges — the types
         # the React Flow frontend registers).
         comment_x = -970

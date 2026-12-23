@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from besser.cli.processes import shell_quoted
+
 _TESTS = Path(__file__).resolve().parents[1]
 _DRAWIO = _TESTS / "BUML" / "notations" / "structuralDrawIO" / "test.drawio"
 _TURTLE = _TESTS / "BUML" / "notations" / "kg_to_buml" / "kg_example.ttl"
@@ -351,7 +353,10 @@ def test_converting_a_file_of_other_python_code_names_the_code_import(besser, wr
     run = besser("convert", "src/my code/shop.py", "-o", output, *options)
 
     assert run.returncode == 2
-    assert run.stderr.rstrip().endswith(f"\"besser convert 'src/my code' -o {output} --from code\""), run.stderr
+    # The folder has the quotes of the platform's shells, and the command stands in the other kind.
+    folder = shell_quoted("src/my code")
+    quote = '"' if "'" in folder else "'"
+    assert run.stderr.rstrip().endswith(f"{quote}besser convert {folder} -o {output} --from code{quote}"), run.stderr
 
 
 def test_the_code_import_is_not_named_for_a_b_uml_script(besser, write):

@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.buml_code_builder.agent_model_builder import GUI_BUILDER_FUNCTION_PREFIX
+from besser.utilities.buml_code_builder.common import sole_function_name
 from ..json_to_buml.a2a_tags import format_a2a_line
 from .gui_diagram_converter import gui_buml_to_json
 from ._node_builders import make_edge, make_node
@@ -674,8 +675,10 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
         # Second pass: collect all functions
         states_x = -280
         states_y += 220
+        module_functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
+            # A function inside another one does not replace a module-level function of its name.
+            if isinstance(node, ast.FunctionDef) and (node in tree.body or node.name not in module_functions):
                 function_name = node.name
                 function_source = ast.get_source_segment(content, node)
                 functions[function_name] = {
@@ -683,7 +686,9 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     "source": function_source,
                 }
         custom_code_actions = {}
+        custom_code_sources = {}  # action variable -> the text of CustomCodeAction(source=...)
         custom_condition_callables = {}
+        custom_condition_texts = {}  # condition variable -> its source=..., else its name
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 var_name = node.targets[0].id
@@ -693,14 +698,26 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     for kw in node.value.keywords:
                         if kw.arg == 'callable' and isinstance(kw.value, ast.Name):
                             callable_name = kw.value.id
+                        elif kw.arg == 'source' and isinstance(kw.value, ast.Constant):
+                            source = kw.value.value or ""
+                            if sole_function_name(source):
+                                # Read like a function of the file, under the name of its action.
+                                functions[var_name] = {"node": ast.parse(source).body[0], "source": source}
+                                callable_name = var_name
+                            else:
+                                custom_code_sources[var_name] = source
                     if callable_name:
                         custom_code_actions[var_name] = callable_name  # e.g., 'CustomCodeAction_initial' -> 'action_name'
                 elif isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'Condition':
                     # Map condition object variable names (e.g., condition_6_1) to their callable function names.
                     callable_name = None
+                    if node.value.args and isinstance(node.value.args[0], ast.Constant):
+                        custom_condition_texts[var_name] = node.value.args[0].value
                     for kw in node.value.keywords:
                         if kw.arg == 'callable' and isinstance(kw.value, ast.Name):
                             callable_name = kw.value.id
+                        elif kw.arg == 'source' and isinstance(kw.value, ast.Constant):
+                            custom_condition_texts[var_name] = kw.value.value
                     if (
                         callable_name is None
                         and len(node.value.args) >= 2
@@ -719,7 +736,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                 callable_source = functions.get(callable_name, {}).get("source")
                 if callable_source:
                     return callable_source
-            return condition_ref_name
+            return custom_condition_texts.get(condition_ref_name, condition_ref_name)
 
         # Third pass collect all actions
         actions = {}
@@ -1025,6 +1042,12 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                             "function": function_name,
                             "code": functions.get(function_name, {}).get("source", ""),
                         })
+                    elif action_var in custom_code_sources:
+                        actions.setdefault(body_var, []).append({
+                            "type": "code",
+                            "function": None,
+                            "code": custom_code_sources[action_var],
+                        })
 
         # A body that is a single code action keeps its function name, the
         # form the state-body pass analyzes; code mixed with other replies
@@ -1034,6 +1057,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                 isinstance(body_actions, list)
                 and len(body_actions) == 1
                 and body_actions[0].get("type") == "code"
+                and body_actions[0]["function"]
             ):
                 actions[body_var] = body_actions[0]["function"]
 
@@ -1204,8 +1228,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                         "fallback_bodies": [],
                     }
                     states[var_name] = state_obj
-                    if state_name != var_name:
-                        states[state_name] = state_obj
+                    # The name is no variable: it must not hide a state whose variable it is.
+                    states.setdefault(state_name, state_obj)
 
                     if llm_literal_name is not None:
                         llm_name_resolved = llm_literal_name

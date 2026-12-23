@@ -4,11 +4,11 @@ Agent Model Builder
 This module generates Python code for BUML agent models.
 """
 
+import ast
 import logging
 import os
 import tempfile
 import textwrap
-from re import search
 from typing import Optional
 
 from besser.BUML.metamodel.state_machine.agent import (
@@ -18,9 +18,12 @@ from besser.BUML.metamodel.state_machine.agent import (
     WebSocketReplyOptions, WebSocketReplyLocation,
     WebSocketReplyFile, WebSocketReplyImage, WebSocketReplyDataframe, WebSocketReplyPlotly,
     GUIReplyAction, GUIEvent, ReceiveMessageEvent,
+    Auto, FileTypeMatcher, FormSubmitMatcher, IntentMatcher, VariableOperationMatcher,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Action, Body, CustomCodeAction, Event
-from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, buml_header, safe_var_name
+from besser.utilities.buml_code_builder.common import (
+    NameDispenser, _comment_safe, _escape_python_string, buml_header, safe_var_name, sole_function_name,
+)
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
 
 logger = logging.getLogger(__name__)
@@ -29,9 +32,33 @@ logger = logging.getLogger(__name__)
 # ``agent_diagram_converter`` recognises them through the ``add_gui_model`` call.
 GUI_BUILDER_FUNCTION_PREFIX = "_agent_gui_"
 
+# Conditions written with the ``when_*`` method or the constructor that builds them.
+_PREDEFINED_CONDITIONS = (IntentMatcher, VariableOperationMatcher, FileTypeMatcher, FormSubmitMatcher, Auto)
+
 # Header ``gui_model_to_code`` writes; dropped when a GUI is embedded in an agent module
 # so a project export does not see a GUI MODEL section inside the AGENT MODEL section.
 _GUI_SECTION_HEADER = ("###############", "#  GUI MODEL  #", "###############")
+
+_SCRIPT_IMPORTS = (
+    "import datetime\n"
+    "from besser.BUML.metamodel.state_machine.state_machine import "
+    "Body, Condition, ConfigProperty, CustomCodeAction\n"
+    "from besser.BUML.metamodel.state_machine.agent import "
+    "Agent, AgentReply, LLMReply, LLMChatReply, RAGReply, DBReply, "
+    "WebCrawlLLMReply, GUIReplyAction, "
+    "WebSocketReplyMarkdown, WebSocketReplyHTML, WebSocketReplySpeech, "
+    "WebSocketReplyOptions, WebSocketReplyLocation, "
+    "WebSocketReplyFile, WebSocketReplyImage, WebSocketReplyDataframe, WebSocketReplyPlotly, "
+    "LLMOpenAI, LLMHuggingFace, LLMHuggingFaceAPI, LLMReplicate, "
+    "LLMMistral, LLMDeepSeek, LLMGoogle, LLMMeta, LLMAnthropic, "
+    "LLMQwen, LLMxAI, LLMGroq, LLMTogether, LLMOpenRouter, "
+    "RAGVectorStore, RAGTextSplitter, "
+    "Tool, Skill, Workspace, ReasoningState, "
+    "ReceiveTextEvent, ReceiveFileEvent, ReceiveJSONEvent, "
+    "ReceiveMessageEvent, WildcardEvent, DummyEvent, GUIEvent\n"
+    "from besser.BUML.metamodel.structural import Metadata\n"
+    "import operator\n"
+)
 
 _PARAMETERLESS_WS_REPLIES = (
     WebSocketReplyFile, WebSocketReplyImage, WebSocketReplyDataframe, WebSocketReplyPlotly,
@@ -194,29 +221,79 @@ def _action_expr(action: Action) -> Optional[str]:
     return None
 
 
-def _write_body(f, state_var: str, state_name: str, body: Body, fallback: bool) -> None:
+def _bound_names(code: str) -> set[str]:
+    """The module-level names the Python source ``code`` binds; none when it does not parse."""
+    try:
+        statements = ast.parse(code).body
+    except (SyntaxError, ValueError):
+        return set()
+    names = set()
+    for statement in statements:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(statement.name)
+        elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+            names.update((alias.asname or alias.name).split(".")[0] for alias in statement.names)
+        else:
+            names.update(node.id for node in ast.walk(statement)
+                         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store))
+    return names
+
+
+def _custom_conditions(model: Agent):
+    """Every condition of the agent's transitions that has no constructor of its own in the metamodel."""
+    for state in model.states:
+        for transition in state.transitions:
+            for condition in transition.conditions or []:
+                if not isinstance(condition, _PREDEFINED_CONDITIONS):
+                    yield condition
+
+
+class _FunctionWriter:
+    """Writes user code as module-level functions, each name bound to one function.
+
+    A second function of the same name would replace the first one, and one named like a
+    name of the script would replace that name; such code is written as a string instead.
+    """
+
+    def __init__(self, f, taken: set[str]):
+        self._f = f
+        self._taken = set(taken)
+        self._written: dict[str, str] = {}
+
+    def write(self, code: Optional[str]) -> Optional[str]:
+        """Write ``code`` and return its function's name, or return ``None`` if it must be a string."""
+        name = sole_function_name(code)
+        if name is None or name in self._taken or self._written.get(name, code) != code:
+            return None
+        self._f.write(f"{code}\n")
+        self._written[name] = code
+        return name
+
+    def rebind(self, name: str) -> None:
+        """Record that a variable takes over ``name``: its function is not written again."""
+        self._taken.add(name)
+
+
+def _write_body(f, state_var: str, state_name: str, body: Body, fallback: bool,
+                names: NameDispenser, functions: _FunctionWriter) -> None:
     """Write a state's body (or fallback body) and attach it to the state."""
     suffix = "_fallback" if fallback else ""
-    body_var = f"{state_var}{suffix}_body"
     body_name = f"{_escape_python_string(state_name)}{suffix}_body"
     # Code actions' functions and action objects come before the Body; the
     # actions are then added in their order, mixed with the other replies.
     action_exprs = []
     for index, action in enumerate(body.actions):
         if isinstance(action, CustomCodeAction):
-            f.write(f"{action.to_code()}\n")
-            function_match = search(r'def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', action.code)
-            function_name = (
-                function_match.group(1) if function_match
-                else f"custom_action_{safe_var_name(action.name)}"
-            )
-            action_var = f"CustomCodeAction_{state_var}{suffix}" + (f"_{index}" if index else "")
-            f.write(f"{action_var} = CustomCodeAction(callable={function_name})\n")
+            function_name = functions.write(action.to_code())
+            argument = f"callable={function_name}" if function_name else f"source={action.to_code()!r}"
+            action_var = names.unique(f"CustomCodeAction_{state_var}{suffix}" + (f"_{index}" if index else ""))
+            f.write(f"{action_var} = CustomCodeAction({argument})\n")
             action_exprs.append(action_var)
         else:
             expr = _action_expr(action)
             if expr is not None:
                 action_exprs.append(expr)
+    body_var = names.unique(f"{state_var}{suffix}_body")
     f.write(f"{body_var} = Body('{body_name}')\n")
     for expr in action_exprs:
         f.write(f"{body_var}.add_action({expr})\n")
@@ -234,7 +311,7 @@ def _event_expr(event: Event) -> str:
     return f"{event.__class__.__name__}()"
 
 
-def _write_gui_models(f, model: Agent, model_var_name: str) -> None:
+def _write_gui_models(f, model: Agent, model_var_name: str, names: NameDispenser) -> None:
     """Write every agent GUI as a builder function and register its result on the agent.
 
     The GUI code comes from ``gui_model_to_code``. It is wrapped in a function so the
@@ -245,7 +322,7 @@ def _write_gui_models(f, model: Agent, model_var_name: str) -> None:
         return
     f.write("# GUIS\n")
     for index, (gui_id, gui_model) in enumerate(model.gui_models.items()):
-        function_name = f"{GUI_BUILDER_FUNCTION_PREFIX}{index}_{safe_var_name(gui_id)}"
+        function_name = names.unique(f"{GUI_BUILDER_FUNCTION_PREFIX}{index}_{safe_var_name(gui_id)}")
         with tempfile.TemporaryDirectory(prefix="besser_agent_gui_") as temp_dir:
             gui_path = os.path.join(temp_dir, "gui_model.py")
             gui_model_to_code(gui_model, gui_path, model_var_name="gui_model")
@@ -277,9 +354,20 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
     if not file_path.endswith('.py'):
         file_path += '.py'
 
-    # Build mappings from original names to safe Python variable names
-    state_var_names = {state.name: safe_var_name(state.name) for state in model.states}
-    intent_var_names = {intent.name: safe_var_name(intent.name) for intent in model.intents}
+    # Names of the script that no user function may replace.
+    script_names = _bound_names(_SCRIPT_IMPORTS) | {model_var_name, "default_llm"}
+    tool_names = set().union(*(_bound_names(tool.code or "") for tool in model.tools))
+    user_code = [condition.code for condition in _custom_conditions(model)] + [
+        action.to_code() for state in model.states for body in (state.body, state.fallback_body) if body
+        for action in body.actions if isinstance(action, CustomCodeAction)
+    ]
+    function_names = {name for name in map(sole_function_name, user_code) if name}
+
+    # Every variable of the file is unique: elements with similar names ('Help' and 'help',
+    # an intent and a state called 'hello') would otherwise replace each other.
+    names = NameDispenser(reserved=script_names | tool_names | function_names)
+    intent_var_names = {intent.name: names.unique(safe_var_name(intent.name)) for intent in model.intents}
+    state_var_names = {state.name: names.unique(safe_var_name(state.name)) for state in model.states}
 
     with open(file_path, 'w', encoding='utf-8') as f:
         f.write(buml_header())
@@ -287,28 +375,8 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
         f.write("###############\n")
         f.write("# AGENT MODEL #\n")
         f.write("###############\n")
-        f.write("import datetime\n")
-        f.write(
-            "from besser.BUML.metamodel.state_machine.state_machine import "
-            "Body, Condition, ConfigProperty, CustomCodeAction\n"
-        )
-        f.write(
-            "from besser.BUML.metamodel.state_machine.agent import "
-            "Agent, AgentReply, LLMReply, LLMChatReply, RAGReply, DBReply, "
-            "WebCrawlLLMReply, GUIReplyAction, "
-            "WebSocketReplyMarkdown, WebSocketReplyHTML, WebSocketReplySpeech, "
-            "WebSocketReplyOptions, WebSocketReplyLocation, "
-            "WebSocketReplyFile, WebSocketReplyImage, WebSocketReplyDataframe, WebSocketReplyPlotly, "
-            "LLMOpenAI, LLMHuggingFace, LLMHuggingFaceAPI, LLMReplicate, "
-            "LLMMistral, LLMDeepSeek, LLMGoogle, LLMMeta, LLMAnthropic, "
-            "LLMQwen, LLMxAI, LLMGroq, LLMTogether, LLMOpenRouter, "
-            "RAGVectorStore, RAGTextSplitter, "
-            "Tool, Skill, Workspace, ReasoningState, "
-            "ReceiveTextEvent, ReceiveFileEvent, ReceiveJSONEvent, "
-            "ReceiveMessageEvent, WildcardEvent, DummyEvent, GUIEvent\n"
-        )
-        f.write("from besser.BUML.metamodel.structural import Metadata\n")
-        f.write("import operator\n\n")
+        f.write(_SCRIPT_IMPORTS)
+        f.write("\n")
 
         # Create agent with metadata if it exists
         agent_name = _escape_python_string(model.name)
@@ -393,9 +461,9 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
                 if not vector_store or not splitter:
                     continue
                 base_name = f"rag_{index}"
-                vector_var = f"{base_name}_vector_store"
-                splitter_var = f"{base_name}_splitter"
-                rag_var = f"{base_name}_rag"
+                vector_var = names.unique(f"{base_name}_vector_store")
+                splitter_var = names.unique(f"{base_name}_splitter")
+                rag_var = names.unique(f"{base_name}_rag")
 
                 f.write(f"{vector_var} = RAGVectorStore(\n")
                 f.write(f"    embedding_provider={repr(vector_store.embedding_provider)},\n")
@@ -431,6 +499,7 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
                 llm_var = safe_var_name(llm.name)
                 if llm_var == "llm":
                     llm_var = f"{llm_var}_{safe_var_name(llm.__class__.__name__)}"
+                llm_var = names.unique(llm_var)
                 params = llm.parameters or {}
                 provider = llm_provider_key(llm)
                 f.write(
@@ -454,7 +523,7 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
             f.write("default_llm = None\n\n")
 
         # Write the GUIs sent by GUIReplyAction
-        _write_gui_models(f, model, model_var_name)
+        _write_gui_models(f, model, model_var_name, names)
 
         # Write states
         f.write("# STATES\n")
@@ -496,61 +565,31 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
         if described_states:
             f.write("\n")
 
+        functions = _FunctionWriter(f, taken=script_names | tool_names)
+
         # Write custom conditions so transition chains can reference them.
-        predefined_condition_classes = {
-            "IntentMatcher",
-            "VariableOperationMatcher",
-            "FileTypeMatcher",
-            "FormSubmitMatcher",
-            "Auto",
-        }
-        written_custom_conditions = set()
-        # Condition name -> Python identifier; the name may be ``is.ready`` or ``if``.
+        # Two conditions may share a name and differ in code.
         condition_vars = {}
+        for condition in _custom_conditions(model):
+            key = (condition.name, condition.code)
+            if key in condition_vars:
+                continue
+            condition_var = safe_var_name(condition.name, lowercase=False)
+            callable_name = functions.write(condition.code)
+            if callable_name and callable_name == condition_var:
+                functions.rebind(callable_name)
+            else:
+                condition_var = names.unique(condition_var)
+            condition_vars[key] = condition_var
+            if callable_name:
+                arguments = f"'{callable_name}', callable={callable_name}"
+            elif condition.code:
+                arguments = f"'{_escape_python_string(condition.name)}', source={condition.code!r}"
+            else:
+                arguments = f"'{_escape_python_string(condition.name)}'"
+            f.write(f"{condition_var} = Condition({arguments})\n\n")
 
-        def condition_var(name):
-            if name not in condition_vars:
-                var = safe_var_name(name, lowercase=False)
-                while var in condition_vars.values():
-                    var = f"{var}_"
-                condition_vars[name] = var
-            return condition_vars[name]
-
-        has_custom_conditions = False
-        for state in model.states:
-            for transition in state.transitions:
-                for condition in (transition.conditions or []):
-                    condition_class = condition.__class__.__name__
-                    if condition_class in predefined_condition_classes:
-                        continue
-
-                    condition_name = condition.name
-                    if not condition_name or condition_name in written_custom_conditions:
-                        continue
-
-                    condition_code = condition.code
-                    callable_name = None
-
-                    if isinstance(condition_code, str) and condition_code.strip():
-                        f.write(f"{condition_code}\n")
-                        function_match = search(r'def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', condition_code)
-                        callable_name = function_match.group(1) if function_match else None
-
-                    if callable_name:
-                        f.write(
-                            f"{condition_var(condition_name)} = "
-                            f"Condition('{callable_name}', callable={callable_name})\n\n"
-                        )
-                    else:
-                        # No code: nothing to reference, so emit a code-less Condition.
-                        f.write(
-                            f"{condition_var(condition_name)} = "
-                            f"Condition('{_escape_python_string(condition_name)}')\n\n"
-                        )
-                    written_custom_conditions.add(condition_name)
-                    has_custom_conditions = True
-
-        if has_custom_conditions:
+        if condition_vars:
             f.write("\n")
 
         # Write bodies for states
@@ -558,9 +597,9 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
             state_var = state_var_names[state.name]
             f.write(f"# {_comment_safe(state.name)} state\n")
             if state.body and state.body.actions:
-                _write_body(f, state_var, state.name, state.body, fallback=False)
+                _write_body(f, state_var, state.name, state.body, False, names, functions)
             if state.fallback_body and state.fallback_body.actions:
-                _write_body(f, state_var, state.name, state.fallback_body, fallback=True)
+                _write_body(f, state_var, state.name, state.fallback_body, True, names, functions)
 
             # Write transitions
             for transition in state.transitions:
@@ -624,15 +663,15 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
                         # Custom transition with a single condition.
                         if event:
                             transition_chain = f"{state_var}.when_event({_event_expr(event)})"
-                            transition_chain += f".with_condition({condition_var(condition.name)})"
+                            transition_chain += f".with_condition({condition_vars[condition.name, condition.code]})"
                         else:
-                            transition_chain = f"{state_var}.when_condition({condition_var(condition.name)})"
+                            transition_chain = f"{state_var}.when_condition({condition_vars[condition.name, condition.code]})"
                         transition_chain += f".go_to({dest_var})"
                         f.write(f"{transition_chain}\n")
 
                 elif len(conditions) > 1:
                     # Custom transition with multiple conditions.
-                    condition_names = [condition_var(c.name) for c in conditions]
+                    condition_names = [condition_vars[c.name, c.code] for c in conditions]
                     if event:
                         transition_chain = f"{state_var}.when_event({_event_expr(event)})"
                         for condition_name in condition_names:

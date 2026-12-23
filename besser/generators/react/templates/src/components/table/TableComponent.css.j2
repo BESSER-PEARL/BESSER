@@ -34,22 +34,25 @@
   background-color: transparent;
 }
 
-/* A row's Edit and Delete stay in view when the table is wider than its card. */
-.table-scroll .table-row-buttons {
-  position: sticky;
-  right: 0;
-  background: inherit;
-}
-
 .table-columns-toggle {
   display: none;
 }
 
+/* On a touch screen a row's Edit and Delete stay in view when the table is wider than its card, over the end of the row
+   but not of the header: its filters stay in reach. With a mouse nothing covers the table. */
 @media (pointer: coarse) {
   .table-scroll .table-row-buttons {
     width: 96px !important;
     min-width: 96px !important;
     max-width: 96px !important;
+  }
+
+  .table-scroll td.table-row-buttons {
+    position: sticky;
+    right: 0;
+    /* The line at its edge is a background: a cell of a table with collapsed borders has no shadow. */
+    background: linear-gradient(var(--bsr-border, #cbd5e1) 0 0) left / 1px 100% no-repeat;
+    background-color: inherit;
   }
 }
 
@@ -98,6 +101,7 @@
 
   .table-scroll td[data-label] {
     display: flex;
+    align-items: baseline;
     gap: 12px;
     max-width: none !important;
     padding: 4px 12px !important;
@@ -108,7 +112,7 @@
   .table-scroll td[data-label]::before {
     content: attr(data-label);
     flex: 0 0 116px;
-    color: var(--bsr-muted, #64748b);
+    color: var(--bsr-muted, #475569);
   }
 
   .table-scroll tr:has(.table-row-buttons) td:first-child {
@@ -124,6 +128,7 @@
     width: auto !important;
     max-width: none !important;
     padding: 0 !important;
+    background-image: none;
   }
 
   .table-row-buttons svg {
@@ -148,6 +153,13 @@
 
 .bsr-modal input[type="checkbox"]:focus {
   outline-offset: 2px;
+}
+
+/* There the 20 px box shows the focus, not the 44 px around it (src/index.css). */
+@media (max-width: 640px), (pointer: coarse) {
+  .bsr-modal input[type="checkbox"]:focus {
+    outline: none;
+  }
 }
 
 .bsr-modal button[type="submit"]:hover {

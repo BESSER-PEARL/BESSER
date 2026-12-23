@@ -759,16 +759,23 @@ export const TableComponent: React.FC<Props> = ({
   };
 
   const shownValues = (row: any): ShownValue[] =>
-    columns.map((column) => ({ value: getCellValue(row, column), type: column.type }));
+    columns.map((column) => ({
+      value: getCellValue(row, column),
+      label: column.label,
+      type: column.type,
+      related: column.columnType === "lookup",
+    }));
 
-  // The record as a question names it: customer "Ada Lovelace", with all it shows when another row has that name
+  // The record as a question names it: customer "Ada Lovelace", with what tells it from another row of that name
   const describeRow = (row: any): string => {
     const values = shownValues(row);
     const name = recordName(values);
     const entity = entityLabel.toLowerCase() || "row";
     if (!name) return `this ${entity}`;
-    const isShared = normalizedRows.some((other) => other !== row && recordName(shownValues(other)) === name);
-    return isShared ? `${entity} "${name}" (${recordDetails(values)})` : `${entity} "${name}"`;
+    const namesakes = normalizedRows.filter((other) => other !== row).map(shownValues)
+      .filter((other) => recordName(other) === name);
+    const details = namesakes.length > 0 ? recordDetails(values, namesakes) : "";
+    return details ? `${entity} "${name}" (${details})` : `${entity} "${name}"`;
   };
 
   // The names of a row and of the records it is related to, by what the API calls them ("PurchaseOrder 1")

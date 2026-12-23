@@ -132,6 +132,7 @@ export const RadarChartComponent: React.FC<Props> = ({
               alignItems: "center",
               gap: "6px",
               minHeight: "var(--bsr-tap, auto)",
+              minWidth: "var(--bsr-tap, auto)",
               cursor: "pointer",
               opacity: hiddenSeries.has(entry.dataKey) ? 0.4 : 1,
               textDecoration: hiddenSeries.has(entry.dataKey) ? "line-through" : "none",

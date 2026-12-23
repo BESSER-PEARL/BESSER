@@ -423,6 +423,8 @@ export const TableComponent: React.FC<Props> = ({
   const [rowActionError, setRowActionError] = useState<string>("");
   const [lookupOptions, setLookupOptions] = useState<Record<string, any[]>>({});
   const [validationError, setValidationError] = useState<string>("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   // Association class attributes of the selected targets, keyed by
   // { [column field]: { [target id]: { [association class attribute]: value } } }
   const [linkAttrValues, setLinkAttrValues] = useState<Record<string, Record<string, Record<string, any>>>>({});
@@ -677,6 +679,20 @@ export const TableComponent: React.FC<Props> = ({
     return recordPath(row, rowKeyFields) ?? encodeURIComponent(String(Object.values(row)[0]));
   };
 
+  // One save at a time: the ref also stops a second submit that comes before the button is disabled.
+  const submitOnce = (save: () => Promise<void>) => async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await save();
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
   const deleteRow = async (row: any) => {
     const endpoint = getEndpoint();
     const rowId = getRowId(row);
@@ -846,9 +862,7 @@ export const TableComponent: React.FC<Props> = ({
                 </div>
               )}
               <form
-                onSubmit={async e => {
-                  e.preventDefault();
-                  
+                onSubmit={submitOnce(async () => {
                   // Validate required fields
                   const missingFields: string[] = [];
                   const rangeErrors: string[] = [];
@@ -1065,7 +1079,7 @@ export const TableComponent: React.FC<Props> = ({
                       return; // Keep modal open on error
                     }
                   }
-                }}
+                })}
                 style={{
                   display: "flex",
                   flexDirection: "column",
@@ -1506,6 +1520,7 @@ export const TableComponent: React.FC<Props> = ({
                   >Cancel</button>
                   <button
                     type="submit"
+                    disabled={saving}
                     style={{
                       padding: "9px 22px",
                       borderRadius: "8px",
@@ -1514,10 +1529,11 @@ export const TableComponent: React.FC<Props> = ({
                       color: "#fff",
                       fontWeight: 700,
                       fontSize: "14px",
-                      cursor: "pointer",
+                      cursor: saving ? "wait" : "pointer",
+                      opacity: saving ? 0.7 : 1,
                       boxShadow: "0 1px 2px rgba(37,99,235,0.4)",
                     }}
-                  >{modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
+                  >{saving ? 'Saving...' : modalMode === 'edit' ? 'Save changes' : `Add ${entityLabel}`}</button>
                 </div>
               </form>
               <button

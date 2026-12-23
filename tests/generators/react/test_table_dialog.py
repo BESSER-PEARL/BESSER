@@ -208,3 +208,29 @@ console.log(JSON.stringify([
 """)
     assert shown == ["", "", "", "Age must be between 0 and 130", "Age must be between 0 and 130",
                      "Score must be at least -1.5", "Level must be at most 9", "", 0, None, None]
+
+
+def test_a_double_click_on_save_sends_one_request(build_app, run_ts, ts_function):
+    """Two clicks on "Add Order" posted the order twice: nothing stopped a submit while one was running."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = run_ts(
+        "const log: string[] = []; const savingRef = { current: false };\n"
+        "const setSaving = (saving: boolean) => log.push(`saving ${saving}`);\n"
+        "const event: any = { preventDefault: () => log.push('prevented') };\n"
+        + ts_function(table, "  const submitOnce = ").replace("React.FormEvent", "any")
+        + "\nconst post = async () => { log.push('post'); await new Promise((done) => setTimeout(done, 5)); };\n"
+        "await Promise.all([submitOnce(post)(event), submitOnce(post)(event)]);\n"
+        "await submitOnce(async () => { throw new Error('refused'); })(event).catch(() => log.push('failed'));\n"
+        "await submitOnce(post)(event);\n"
+        "console.log(JSON.stringify(log));\n", name="snippet.mts")
+
+    assert log == [
+        "prevented", "saving true", "post", "prevented", "saving false",
+        "prevented", "saving true", "saving false", "failed",
+        "prevented", "saving true", "post", "saving false",
+    ]
+    flat = _flat(table)
+    form = flat[flat.index("<form onSubmit={submitOnce("):flat.index("</form>")]
+    # Adding and editing share the guarded handler, and the button shows the save is running.
+    assert "await axios.post(url, processedValues);" in form and "await axios.put(fullUrl, processedValues);" in form
+    assert 'type="submit" disabled={saving}' in form and "{saving ? 'Saving...' :" in form

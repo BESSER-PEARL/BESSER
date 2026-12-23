@@ -225,6 +225,10 @@ class _Text:
         index = self.text.find("\n", offset)
         return len(self.text) if index < 0 else index + 1
 
+    def blank_lines_above(self, statement: ast.stmt) -> int:
+        """How many blank lines there are just above ``statement``."""
+        return _blank_lines(reversed(self._lines[:self.line_of(self.statement_start(statement)) - 1]))
+
     def line_offset(self, line: int) -> int:
         """The character offset where ``line`` (1-based) starts."""
         return self._line_starts[min(line - 1, len(self._line_starts) - 1)]
@@ -241,11 +245,16 @@ class _Text:
 
     # statements
 
+    def statement_start(self, statement: ast.stmt) -> int:
+        """Where ``statement`` starts, the decorators of a function or class included (``ast`` leaves them out)."""
+        decorators = getattr(statement, "decorator_list", None)
+        return self.line_offset(decorators[0].lineno) if decorators else self.start(statement)
+
     def top_statement(self, node: ast.AST) -> ast.stmt:
         """The top-level statement ``node`` is part of."""
         start, end = self.start(node), self.end(node)
         for statement in self.tree.body:
-            if self.start(statement) <= start and end <= self.end(statement):
+            if self.statement_start(statement) <= start and end <= self.end(statement):
                 return statement
         raise EditError(f"line {node.lineno}: not part of a top-level statement")
 
@@ -286,7 +295,7 @@ class _Text:
     def insert_before(self, statement: ast.stmt, code: str, separate: bool) -> None:
         """Insert the lines ``code`` before ``statement``; ``separate``: before the comment lines just above
         it too, followed by a blank line, as a block of its own."""
-        position = self.line_start(self.start(statement))
+        position = self.line_start(self.statement_start(statement))
         if separate:
             while position > 0:
                 previous = self.line_start(position - 1)
@@ -303,16 +312,16 @@ class _Text:
         self.replace(position, position, code)
 
     def delete_statement(self, statement: ast.stmt) -> None:
-        start, end = self.start(statement), self.end(statement)
+        start, end = self.statement_start(statement), self.end(statement)
         line_start, line_end = self.line_start(start), self.line_end(end)
         after = self.text[end:line_end].strip()
         if self.text[line_start:start].strip() or (after and not after.startswith("#")):
             raise EditError(f"line {statement.lineno} holds other code too; edit it by hand")
-        # A block between blank lines takes one of them along, so no gap is left behind.
-        blank_before = line_start == 0 or not self.text[self.line_start(line_start - 1):line_start].strip()
-        next_end = self.line_end(line_end)
-        if blank_before and line_end < len(self.text) and not self.text[line_end:next_end].strip():
-            line_end = next_end
+        # A block between blank lines takes as many of them along as it has on both sides, so no gap is left behind.
+        above = self.blank_lines_above(statement) if line_start else 1
+        taken = min(above, _blank_lines(self._lines[statement.end_lineno:]))
+        if taken:
+            line_end = self.line_offset(statement.end_lineno + taken + 1)
         self.replace(line_start, line_end, "")
 
     def deleted(self) -> list[tuple[int, int]]:
@@ -422,6 +431,11 @@ class _Text:
                     self.replace(start, self.start(items[index + 1]), "")
                 else:
                     self.replace(self.end(items[previous]), end, "")
+
+
+def _blank_lines(lines: Iterable[str]) -> int:
+    """How many blank lines ``lines`` start with."""
+    return sum(1 for _ in itertools.takewhile(lambda line: not line.strip(), lines))
 
 
 def _items(container: ast.AST) -> list[ast.expr]:
@@ -840,8 +854,9 @@ class ModelEditor:
                 self.src.insert_after(first, "\n" + line)
             else:
                 self.src.insert_before(first, line, separate=False)
-        else:
-            self.src.replace(0, 0, line)
+        else:  # a file of comments, or empty: after them, and before the code the change adds there
+            end = len(self.src.text)
+            self.src.edits.append((end, end, line if self.src.text.endswith("\n") or not end else f"\n{line}", -1))
 
     def _add_imported(self, statement: ast.ImportFrom, names: list[str]) -> None:
         """Add ``names`` to the import ``statement``: in order when its names are sorted, after them
@@ -1209,13 +1224,18 @@ def add_association(editor: ModelEditor, name: str, first: str, second: str, com
 
 def with_line_breaks(code: str) -> str:
     """Python code given on one line where ``\\n`` stands for a line break, as in a line of a batch."""
-    if "\n" in code or "\\n" not in code:
-        return code
+    code = code.replace("\r\n", "\n")  # as read from a file of Windows
     try:
         ast.parse(code)
     except SyntaxError:
-        return code.replace("\\n", "\n")
+        return escaped_lines(code)
     return code
+
+
+def escaped_lines(text: str) -> str:
+    """A text of the command line: in one without a line break, ``\\n`` stands for one (a batch line holds none)
+    and ``\\\\n`` for the two characters."""
+    return text if "\n" in text else re.sub(r"\\\\n|\\n", lambda found: "\n" if len(found[0]) == 2 else "\\n", text)
 
 
 def _method_code(name: str, code: str) -> str:
@@ -1698,7 +1718,40 @@ def _references(editor: ModelEditor, names: Iterable[str]) -> list[ast.Name]:
     """Where the file refers to the variables ``names``: not a keyword argument's name (``title=``),
     an attribute after a dot (``x.title``) or text in a string, which only spell the same word."""
     names = set(names)
-    return [node for node in ast.walk(editor.src.tree) if isinstance(node, ast.Name) and node.id in names]
+    return [node for node in _top_level_names(editor.src.tree) if node.id in names]
+
+
+def _top_level_names(tree: ast.AST) -> list[ast.Name]:
+    """The names in ``tree`` that stand for what the file's top level defines: not a function's own parameters and
+    variables, which can be spelled the same."""
+    names = []
+    pending: list[tuple[ast.AST, set[str]]] = [(tree, set())]
+    for node, local in pending:  # grows as it is read
+        if isinstance(node, ast.Name) and node.id not in local:
+            names.append(node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            local = local | _local_names(node)
+        pending += [(child, local) for child in ast.iter_child_nodes(node)]
+    return names
+
+
+def _local_names(function: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
+    """The parameters of ``function`` and the names its own statements assign, import or define."""
+    names = {argument.arg for argument in ast.iter_child_nodes(function.args) if isinstance(argument, ast.arg)}
+    declared_global: set[str] = set()
+    pending: list[ast.AST] = [function.body] if isinstance(function, ast.Lambda) else list(function.body)
+    for node in pending:  # grows as it is read
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif isinstance(node, ast.alias):
+            names.add(node.asname or node.name.split(".")[0])
+        elif isinstance(node, ast.Global):
+            declared_global.update(node.names)
+        else:  # a function, a class, "except ... as name", a pattern of "match"
+            names.update(filter(None, (getattr(node, "name", None), getattr(node, "rest", None))))
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            pending += ast.iter_child_nodes(node)
+    return names - declared_global
 
 
 def _ocl_tokens(expression: str) -> list[Any]:

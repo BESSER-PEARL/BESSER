@@ -14,8 +14,8 @@ from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.cli import agent_edit, state_machine_edit
-from besser.cli.loading import LoadedModels
-from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation, pick_model
+from besser.cli.loading import LoadedModel, LoadedModels
+from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation
 from besser.cli.model_edit import resolve as resolve_in_domain
 
 
@@ -85,7 +85,7 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
     if path is None:
         raise EditError(f"{loaded.path} holds several models '{operation.name}' can change ({', '.join(held)}): "
                         "name one with --use")
-    holders = [kind for kind in held if EDITORS[kind].names(pick_model(loaded, use, kind).model, path)]
+    holders = [kind for kind in held if any(EDITORS[kind].names(model.model, path) for model in _used(loaded, use, kind))]
     if len(holders) > 1:
         models = " and ".join(f"the {_words(kind)}" for kind in holders)
         prefixed = "" if "domain" not in holders or len(holders) > 2 else \
@@ -93,6 +93,12 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
             f", or write state.{path} or event.{path} for the state machine's" if "state_machine" in holders else ""
         raise EditError(f"both {models} of {loaded.path} have '{path}': name the model with --use{prefixed}")
     return holders[0] if holders else held[0]
+
+
+def _used(loaded: LoadedModels, use: Sequence[str], kind: str) -> list[LoadedModel]:
+    """The file's models of ``kind``: those ``use`` names, else all."""
+    models = loaded.of_kind(kind)
+    return [model for model in models if model.names & set(use)] or models
 
 
 def _words(kind: str) -> str:

@@ -439,3 +439,190 @@ def test_info_says_what_the_machine_does(shell):
     assert ("    state paid: code paid_body()\n      -> shipped on event parcel_sent\n"
             "      -> cancelled on event order_cancelled when refund_allowed()\n") in text
     assert "    state delivered (final)\n" in text
+
+
+# ── files and code written in other ways ─────────────────────────────────────
+
+HEAD = "from besser.BUML.metamodel.state_machine import Body, Condition, Event, StateMachine\n"
+MACHINE = HEAD + '''
+m = StateMachine("M")
+a = m.new_state("a", initial=True)  # where it starts
+b = m.new_state(
+    name="b",  # ticket (12)
+)
+'''
+
+
+def _edited(shell, source, *operation):
+    """The file ``source`` after ``operation``, which must succeed."""
+    shell.path.write_text(source, encoding="utf-8")
+    status, _, err = shell.edit(*operation)
+    assert status == 0, err
+    return shell.path.read_text(encoding="utf-8")
+
+
+def test_a_class_is_renamed_in_a_file_with_two_machines(shell):
+    """It was refused: the file holds 2 state machines, name one."""
+    text = _edited(shell, DOMAIN + HEAD + 'm = StateMachine("M")\nn = StateMachine("N")\n', "rename", "Book", "Volume")
+    assert 'volume = Class(name="Volume"' in text
+
+
+@pytest.mark.parametrize("source, message", [
+    ('b, c = m.new_state("b"), m.new_state("c")\n', "c would go too"),
+    ('b = m.new_state("b")\nc = m.new_state("c")\na.when_event(Event("t")).go_to(m.states[1])\n',
+     "other transitions would change"),
+])
+def test_removing_a_state_takes_no_other_one_along(shell, source, message):
+    source = HEAD + 'm = StateMachine("M")\na = m.new_state("a", initial=True)\n' + source
+    shell.path.write_text(source, encoding="utf-8")
+    status, _, err = shell.edit("remove", "b")
+    assert status == 1 and message in err
+    assert shell.path.read_text(encoding="utf-8") == source
+
+
+def test_a_loop_of_other_states_does_not_stop_a_removal(shell):
+    loop = 'for state in (a,):\n    state.when_event(Event("t")).go_to(a)\n'
+    text = _edited(shell, MACHINE + loop, "remove", "b")
+    assert loop in text and "new_state(\n" not in text
+
+
+def test_a_function_goes_with_its_decorator(shell):
+    """The decorator stayed, on the function after it."""
+    text = _edited(shell, MACHINE + '''
+@functools.lru_cache
+def first(session):
+    pass
+
+
+def second(session):
+    pass
+
+
+a.set_body(Body("first", callable=first))
+b.set_body(Body("second", callable=second))
+'''.replace("@", "import functools\n\n\n@", 1), "remove-body", "a")
+    assert "@" not in text and "def second" in text
+
+
+def test_the_variables_of_a_function_are_its_own(shell):
+    """Renaming a state renamed them, but not the parameters: tax() returned a state."""
+    functions = '''
+
+def tax(b):
+    return b * 2
+
+
+def run(session):
+    from os import path as b
+    session.set("tax", tax(b))
+
+
+def label(session):
+    session.set("name", b.name)
+
+
+def count(session):
+    b = 0
+
+    def add():
+        nonlocal b
+        b += 1
+    add()
+
+
+first = lambda b=(lambda x: x): b
+a.set_body(Body("run", callable=run))
+b.set_body(Body("label", callable=label))
+'''
+    text = _edited(shell, MACHINE + functions, "rename", "b", "settled")
+    assert functions.replace("b.name", "settled.name").replace("b.set_body", "settled.set_body") in text
+
+
+def test_the_initial_state_keeps_its_comments(shell):
+    text = _edited(shell, MACHINE, "set-initial", "b")
+    assert text == HEAD + '''
+m = StateMachine("M")
+b = m.new_state(
+    name="b", initial=True,  # ticket (12)
+)
+a = m.new_state("a")  # where it starts
+'''
+
+
+@BOTH
+def test_a_name_gets_other_capitals(shell, source):
+    text = _edited(shell, source, "rename", "paid", "Paid")
+    assert list(shell.states())[1] == "Paid"
+    assert "Order_Cancelled" in _edited(shell, text, "rename", "order_cancelled", "Order_Cancelled")
+    assert "a state 'Paid' exists already" in shell.edit("rename", "Paid", "Paid")[2]
+
+
+@BOTH
+def test_setting_a_body_again_leaves_no_gap(shell, source):
+    """Three blank lines were added each time."""
+    code = "def paid_body(session):\n    session.set('n', {})"
+    once = _edited(shell, source, "set-body", "paid", "--code", code.format(1))
+    assert "\n\n\n\n" not in once
+    assert _edited(shell, once, "set-body", "paid", "--code", code.format(2)) == once.replace("'n', 1", "'n', 2")
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_code_of_a_windows_file_gets_the_line_ends_of_the_model(shell, line_end):
+    shell.path.write_bytes(MACHINE.replace("\n", line_end).encode())
+    assert shell.edit("set-body", "a", "--code", "def run(session):\r\n    session.set('a', 1)\r\n")[0] == 0
+    written = shell.path.read_bytes()
+    assert b"def run(session):" + line_end.encode() + b"    session" in written
+    assert written.count(b"\r") == (written.count(b"\n") if line_end == "\r\n" else 0)
+
+
+def test_the_code_of_a_batch_line_holds_line_breaks_and_the_text_of_one(shell, tmp_path):
+    (tmp_path / "ops.txt").write_text(r"set-body a --code 'def run(session):\n    print(" + '"x\\\\n"' + ")'\n",
+                                      encoding="utf-8")
+    assert 'def run(session):\n    print("x\\n")\n' in _edited(shell, MACHINE, "batch", "ops.txt")
+
+
+def test_a_function_whose_name_is_taken_calls_itself_by_its_new_name(shell):
+    text = _edited(shell, STARTER, "set-body", "shipped", "--code",
+                   "def paid_body(session):\n    if session.get('n'):\n        paid_body(session)")
+    assert "def paid_body_2(session):\n    if session.get('n'):\n        paid_body_2(session)\n" in text
+
+
+def test_a_function_is_not_named_like_an_event(shell):
+    """besser convert writes both as one variable: the machine it wrote did not load."""
+    pytest.importorskip("fastapi")
+    _edited(shell, MACHINE + 'a.when_event(Event("tick")).go_to(b)\n', "set-body", "b", "--code",
+            "def tick(session): pass")
+    shell("convert", "model.py", "-o", "model.json")
+    shell("convert", "model.json", "-o", "back.py")
+    assert shell.states("back.py") == shell.states()
+    assert shell.states()["b"]["body"] == ["code tick_2()"]
+
+
+@pytest.mark.parametrize("code", ["def run(session, *, days): pass", "def run(session, *more): pass"])
+def test_a_function_that_wants_more_than_the_session_is_refused(shell, code):
+    shell.path.write_text(MACHINE, encoding="utf-8")
+    status, _, err = shell.edit("set-body", "a", "--code", code)
+    assert status == 2 and "the function takes one parameter, 'session'" in err
+
+
+def test_a_condition_without_a_variable_is_not_said_to_be_missing(shell):
+    source = MACHINE + 'a.when_condition(Condition("late", source="lambda session, params: True")).go_to(b)\n'
+    shell.path.write_text(source, encoding="utf-8")
+    assert "the condition 'late' has no variable in model.py" in \
+        shell.edit("add-transition", "b", "a", "--condition", "late")[2]
+
+
+@pytest.mark.parametrize("source", ["", "# My models\n", "# My models"])
+def test_a_machine_starts_a_file_without_code(shell, source):
+    """In an empty file the machine was written before its import."""
+    text = _edited(shell, source, "add-state-machine", "Loan")
+    assert text.startswith(f"{source.rstrip()}\nfrom besser" if source else "from besser")
+    assert shell.edit("add-state", "lent")[0] == 0
+
+
+def test_a_machine_without_an_initial_state_is_converted(shell):
+    """The JSON is read back for what it lost; that failed, after the file was written."""
+    pytest.importorskip("fastapi")
+    shell.path.write_text(MACHINE + "a.initial = False\n", encoding="utf-8")
+    status, _, err = shell("convert", "model.py", "-o", "model.json")
+    assert status == 0 and "cannot read it back" in err

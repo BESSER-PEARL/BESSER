@@ -41,6 +41,8 @@ from besser.cli.model_edit import (
     _renamed_variable,
     _snake,
     _string_code,
+    _Text,
+    _top_level_names,
     with_line_breaks,
 )
 
@@ -135,12 +137,14 @@ class StateMachineEditor(ModelEditor):
             raise EditError(f"no {among[0]} '{path}' in {self.noun} {self.model.name} (it has: {known})")
         raise EditError(f"no '{path}' in {self.noun} {self.model.name} ('besser info' lists what it holds)")
 
-    def refuse_taken(self, kind: str, name: str) -> None:
-        """Refuse a name an element of the kind cannot have, or one has."""
+    def refuse_taken(self, kind: str, name: str, renamed: str | None = None) -> None:
+        """Refuse a name an element of the kind cannot have, or one has; ``renamed``: the element that gets it, which
+        may keep its name in other capitals."""
         self.refuse_name(kind, name)
         for other in self.sharing_names if kind in self.sharing_names else (kind,):
             held = next((element.name for element in self.elements(other)
-                         if element.name.casefold() == name.casefold()), None)
+                         if element.name.casefold() == name.casefold()
+                         and (other != kind or name == renamed or element.name != renamed)), None)
             if held is not None:
                 raise EditError(f"{_a(other)} '{held}' exists already" + (
                     f"; {' and '.join(map(_a, self.sharing_names))} cannot have the same name" if other != kind else ""))
@@ -281,8 +285,8 @@ class StateMachineEditor(ModelEditor):
         parts: dict[str, list[ast.stmt]] = {}
         pending = list(statements)
         while pending:
-            for node in ast.walk(pending.pop()):
-                if not isinstance(node, ast.Name) or node.id in parts:
+            for node in _top_level_names(pending.pop()):
+                if node.id in parts:
                     continue
                 bindings = [statement for statement in self.src.tree.body if _binds(statement, node.id)]
                 if bindings and all(isinstance(statement, ast.FunctionDef)
@@ -416,7 +420,7 @@ def _function(code: str, what: str, takes: Sequence[str] = ()) -> tuple[ast.Func
     if len(functions) != 1 or len(body) != 1:
         raise EditError(f"{what}: write one function (def name({', '.join(takes) or '...'}): ...), "
                         "with the imports it needs inside it")
-    parameters = [argument.arg for argument in functions[0].args.args]
+    parameters = [argument.arg for argument in ast.iter_child_nodes(functions[0].args) if isinstance(argument, ast.arg)]
     if takes and parameters != list(takes):
         raise EditError(f"{what}: the function takes " + (f"one parameter, '{takes[0]}'" if len(takes) == 1 else
                                                           f"the parameters {', '.join(takes)}"))
@@ -429,9 +433,15 @@ def _define_function(editor: StateMachineEditor, code: str, what: str,
     function, text = _function(code, what, takes)
     if any(isinstance(node, ast.Name) and node.id == "Session" for node in ast.walk(function.args)):
         editor.machine_name("Session")
+    # An event and a function of one name are one variable in the file besser convert writes.
+    editor.reserved.update(event.name for event in editor.elements("event"))
     name = editor.free_name(function.name)
     if name != function.name:
-        text = re.sub(rf"\bdef\s+{function.name}\b", f"def {name}", text, count=1)
+        new = _Text(text)
+        for node in _top_level_names(new.tree):  # where it calls itself
+            if node.id == function.name:
+                new.replace(new.start(node), new.end(node), name)
+        text = re.sub(rf"^def\s+{function.name}\b", f"def {name}", new.result(), count=1, flags=re.MULTILINE)
     return f"\n\n{text}\n\n\n", name
 
 
@@ -523,14 +533,14 @@ def set_initial(editor: StateMachineEditor, state_name: str) -> Edited:
             arguments = sorted([*other_call.args, *other_call.keywords], key=editor.src.start)
             editor.src.remove_items(other_call, arguments, {arguments.index(keyword_)})
     first = min((editor.definition("state", other)[0] for other in editor.model.states), key=lambda s: s.lineno)
-    text, offset = editor.src.segment(statement), editor.src.start(statement)
+    offset = editor.src.start(statement)
+    text = editor.src.text[offset:editor.src.line_end(editor.src.end(statement))].rstrip()  # with the comment at its end
     if given is not None:  # initial=False, as besser convert writes it
         start, end = editor.src.start(given.value) - offset, editor.src.end(given.value) - offset
         moved = f"{text[:start]}True{text[end:]}\n"
     else:
-        close = editor.src.end(call) - 1 - offset
-        head = text[:close].rstrip()
-        moved = f"{head}{'' if head.endswith(',') else ','} initial=True{text[len(head):]}\n"
+        end = max(map(editor.src.end, [*call.args, *call.keywords])) - offset
+        moved = f"{text[:end]}, initial=True{text[end:]}\n"
     editor.src.delete_statement(statement)
     editor.src.insert_before(first, moved, separate=False)
 
@@ -557,7 +567,8 @@ def place_body(editor: StateMachineEditor, var: str, code: str, before: ast.stmt
     """Write ``code``, which gives the state of variable ``var`` its body: at ``before``, else after the bodies the
     file has (and its states)."""
     if before is not None:
-        editor.src.insert_before(before, code, separate=False)
+        blank_lines = len(code) - len(code.lstrip("\n"))
+        editor.src.insert_before(before, code[min(blank_lines, editor.src.blank_lines_above(before)):], separate=False)
         return
     own = editor.src.assignment(var)  # None for a state this operation adds
     states = [statement for statement, _, _ in editor._creations("state")]
@@ -713,6 +724,9 @@ def condition_code(editor: StateMachineEditor, value: str, takes: Sequence[str])
     if value.isidentifier():
         var = next((var for held in editor.namespace.values() if isinstance(held, Condition) and held.name == value
                     and (var := editor.var_of(held)) is not None), None)
+        if var is None and any(held.name == value for state in editor.model.states
+                               for transition in state.transitions for held in transition.conditions):
+            raise EditError(f"the condition '{value}' has no variable in {editor.path.name} to refer to it by; give it one")
         if var is None:
             raise EditError(f"no condition '{value}' in {editor.path.name}: give its code, "
                             f"def {value}({', '.join(takes)}): ...")
@@ -788,7 +802,7 @@ def rename(editor: StateMachineEditor, path: str, new_name: str) -> Edited:
         return _rename_model(editor, new_name)
     kind, element = editor.find(path)
     old = element.name
-    editor.refuse_taken(kind, new_name)
+    editor.refuse_taken(kind, new_name, old)
     var = editor.event_var(old) if kind == "event" else editor.var_of(element)
     calls = _event_calls(editor, element) if kind == "event" else [editor.definition(kind, element)[1]]
     for call in calls:
@@ -861,24 +875,33 @@ def remove(editor: StateMachineEditor, path: str) -> Edited:
         statement, _ = editor.definition(kind, element)
         doomed = [statement, *_users_of(editor, element, statement)]
     gone: list[str] = []
-    if kind in ("state", "intent", "event"):
-        for state in editor.model.states:
-            if state is element:
-                continue
+    roots = set(map(_root, doomed)) - {None}
+    for state in editor.model.states:
+        if state is not element and editor.var_of(state) in roots:
             gone += [f"{state.name} -> {transition.dest.name}" for transition_statement, transition
-                     in (editor.transitions(state) if editor.var_of(state) else ())
-                     if any(transition_statement is user for user in doomed)]
+                     in editor.transitions(state) if any(transition_statement is user for user in doomed)]
     if kind == "state":
         editor.set_heading(element, None)
     lost = editor.delete_with_helpers([*doomed, *editor.going_with(kind, element)])
+    others = [held.name for held in editor.elements(kind) if held.name != name]
+    ways = [way for way in _ways(editor.model) if kind != "state" or name not in way]
 
     def check(model: StateMachine) -> str | None:
-        return f"{name} is still there" if any(e.name == name for e in _elements(model, editor.kinds, kind)) else None
+        held = [e.name for e in _elements(model, editor.kinds, kind)]
+        if name in held:
+            return f"{name} is still there"
+        if held != others:  # one statement created several
+            return f"{', '.join(other for other in others if other not in held)} would go too"
+        return "other transitions would change" if kind == "state" and _ways(model) != ways else None
 
     return Edited(editor.finish(), f"removed {kind} '{name}'"
                   + (f" and the transitions {', '.join(gone)}" if gone else ""), check,
                   [f"removed the {what}, which only '{name}' used" for what in lost
                    if what not in (f"function {name}()", f"event '{name}'")])
+
+
+def _ways(machine: StateMachine) -> list[tuple[str, str]]:
+    return [(state.name, transition.dest.name) for state in machine.states for transition in state.transitions]
 
 
 def _on_event(transition: Any, name: str) -> bool:

@@ -19,7 +19,17 @@ from typing import Any, Callable, Iterable, Sequence
 from besser.BUML.metamodel.state_machine.agent import Agent, ReasoningState
 from besser.cli import state_machine_edit as machine
 from besser.cli.agent_text import WORDS_FOR_FALLBACK, trigger_text, variable_condition
-from besser.cli.model_edit import EditError, Edited, _callee, _items, _q, _references, _rename_variable, _snake
+from besser.cli.model_edit import (
+    EditError,
+    Edited,
+    _callee,
+    _items,
+    _q,
+    _references,
+    _rename_variable,
+    _snake,
+    escaped_lines,
+)
 from besser.cli.state_machine_edit import (
     StateMachineEditor,
     Trigger,
@@ -198,12 +208,6 @@ def _quoted(names: Iterable[str]) -> str:
     return ", ".join(f"'{name}'" for name in names)
 
 
-def _lines(text: str) -> str:
-    """A text of the command line: in one without a line break, ``\\n`` stands for one (a batch line holds none)
-    and ``\\\\n`` for the two characters."""
-    return text if "\n" in text else re.sub(r"\\\\n|\\n", lambda found: "\n" if len(found[0]) == 2 else "\\n", text)
-
-
 def _text_code(text: str) -> str:
     """``text`` as a Python string: in triple quotes when it has several lines, so that the file stays readable."""
     if "\n" in text and "\\" not in text and '"""' not in text and not text.endswith('"'):
@@ -312,7 +316,7 @@ def add_state(editor: AgentEditor, name: str, reply: str | None, session_vars: b
     if reply is not None:
         action = _action_code(editor, "text", reply, {"session_vars": session_vars}, warnings)
         _insert_body(editor, var, var, [action], fallback=False)
-        summary += f" replying {_lines(reply)!r}"
+        summary += f" replying {escaped_lines(reply)!r}"
     if code is not None:
         function = _define_function(editor, code, "--code")
         _insert_body(editor, var, var, [], fallback=False, function=function)
@@ -325,7 +329,7 @@ def add_reasoning_state(editor: AgentEditor, name: str, llm: str | None, prompt:
     _require_llm(editor, llm, "a reasoning state")
     arguments = state_arguments(editor, name)
     arguments += [(key, code) for key, value, code in (
-        ("llm", llm, _q(llm or "")), ("system_prompt", prompt, _text_code(_lines(prompt or ""))),
+        ("llm", llm, _q(llm or "")), ("system_prompt", prompt, _text_code(escaped_lines(prompt or ""))),
         ("max_steps", max_steps, str(max_steps))) if value is not None]
     var = editor.free_name(_snake(name))
     editor.define("state", f"{var} = {_call_code(f'{editor.model_var}.new_reasoning_state', arguments)}\n")
@@ -370,7 +374,7 @@ def _action_code(editor: AgentEditor, kind: str, text: str | None, options: dict
     if kind == "db" and text is not None:
         arguments.append(("input_prompt_mode", '"custom"'))
     if text is not None:
-        arguments.append((text_argument, _text_code(_lines(text))))
+        arguments.append((text_argument, _text_code(escaped_lines(text))))
     if llm is not None:
         arguments.append(("llm_name", _q(llm)))
     placeholders = re.findall(r"\{[A-Za-z_]\w*\}", text or "")
@@ -442,7 +446,7 @@ def _reply(editor: AgentEditor, state_name: str, text: str | None, as_kind: str 
         kind = _reply_kind(as_kind, options)
         action = _action_code(editor, kind, text, options, warnings)
         described = {"text": "reply", "options": "offer"}.get(kind, f"reply ({kind})")
-        described += f" {', '.join(options['options'])}" if kind == "options" else f" {_lines(text)!r}" if text else ""
+        described += f" {', '.join(options['options'])}" if kind == "options" else f" {escaped_lines(text)!r}" if text else ""
     setters = body_statements(editor, state, fallback)
     if held and len(setters) != 1:
         raise EditError(f"cannot find where the {attribute.replace('_', ' ')} of '{state_name}' is set; "
@@ -661,7 +665,7 @@ def add_tool(editor: AgentEditor, code: str, description: str | None) -> Edited:
 
 def add_skill(editor: AgentEditor, name: str, content: str, description: str | None) -> Edited:
     editor.refuse_taken("skill", name)
-    arguments = [("name", _q(name)), ("content", _text_code(_lines(content)))]
+    arguments = [("name", _q(name)), ("content", _text_code(escaped_lines(content)))]
     arguments += [("description", _q(description))] if description else []
     editor.define("skill", _call_code(f"{editor.model_var}.new_skill", arguments) + "\n")
     return Edited(editor.finish(), f"added skill '{name}'", _has("skill", name))
@@ -687,7 +691,7 @@ def add_rag(editor: AgentEditor, name: str, llm: str | None, embedding: str, pro
     store, splitter = editor.free_name(f"{slug}_store"), editor.free_name(f"{slug}_splitter")
     arguments = [("name", _q(name)), ("vector_store", store), ("splitter", splitter),
                  ("llm_name", _q(llm or editor.model.default_llm_name))]
-    arguments += [("llm_prompt", _text_code(_lines(prompt)))] if prompt else []
+    arguments += [("llm_prompt", _text_code(escaped_lines(prompt)))] if prompt else []
     editor.define("rag", (
         f"{store} = {editor.agent_name('RAGVectorStore')}(embedding_provider={_q(embedding)})\n"
         f"{splitter} = {editor.agent_name('RAGTextSplitter')}(splitter_type=\"recursive_character\", chunk_size=1000, "
@@ -751,7 +755,7 @@ def set_option(editor: AgentEditor, path: str, options: Sequence[str]) -> Edited
             raise EditError(f"'{option}': write OPTION=VALUE; a {'reasoning state' if kind == 'state' else kind} has "
                             f"the options {', '.join(known)}")
         value = _typed(key, text, parameters[key].annotation)
-        values[key] = _lines(value) if isinstance(value, str) else value
+        values[key] = escaped_lines(value) if isinstance(value, str) else value
         if key == "llm" or key == "llm_name":
             editor.find(text, ("llm",))
         if key == "provider" and text not in PROVIDERS:

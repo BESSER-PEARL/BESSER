@@ -1705,7 +1705,10 @@ def _lost_state_parts(loaded: LoadedModels, output_path: Path, text: str) -> lis
     models = [model for kind in ("agent", "state_machine") for model in loaded.of_kind(kind)]
     if not models:
         return []
-    read_back = loading.load_json_text(output_path, text)
+    try:
+        read_back = loading.load_json_text(output_path, text)
+    except ModelLoadError as exc:  # a state machine without an initial state
+        return [f"the file is written, but besser cannot read it back: {exc}"]
     written = {(model.kind, model.model.name): model.model for model in read_back.models}
     return [f"{output_path.name} does not hold all of {model.label}, the editor's diagram has no place for it: "
             + "; ".join(lost) for model in models if (model.kind, model.model.name) in written

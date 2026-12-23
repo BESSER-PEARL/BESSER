@@ -85,3 +85,25 @@ def test_a_condition_in_parentheses_is_applied(kept):
         "not (n > 2)": [],
     }
     assert kept(list(expected)) == expected
+
+
+def test_what_the_editor_writes_is_read_back(build_app, run_ts, ts_modules):
+    """The texts the editor's "Only show records where" rows write (conditionTrait.test.ts pins the same ones)."""
+    source = ts_modules(build_app(CLASSES, PAGES), "components/runtime/bindingData.ts")
+    rows = [
+        {"id": 1, "status": "Open", "total": 11, "paid": False, "note": "O'Brien", "customer": {"full_name": "Smith, John and co"}},
+        {"id": 2, "status": "Done", "total": 10.5, "paid": True, "note": "12' 3\"", "customer": {"full_name": "Ana"}},
+    ]
+    expected = {
+        "status = 'Open'": [1],
+        "total > 10.5 and paid != true": [1],
+        "paid = true": [2],
+        "customer.full_name contains 'Smith, John and co'": [1],
+        'note = "O\'Brien"': [1],
+        '[{"field":"note","op":"=","value":"12\' 3\\""}]': [2],
+    }
+    kept = run_ts(
+        f'const API_BASE_URL = ""; const apiUrl = (path: string, query?: any) => path;\n{source}\n'
+        f"console.log(JSON.stringify({json.dumps(list(expected))}.map((filter: string) =>"
+        f" applyFilter({json.dumps(rows)}, parseFilterExpression(filter)).map((row: any) => row.id))));\n")
+    assert dict(zip(expected, kept)) == expected

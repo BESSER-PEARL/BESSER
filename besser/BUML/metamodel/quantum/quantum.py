@@ -471,9 +471,9 @@ class CHGate(MultiBitGate):
 
 class QFTGate(MultiBitGate):
     """Quantum Fourier Transform gate."""
-    def __init__(self, target_qubits: List[int], inverse: bool = False):
+    def __init__(self, target_qubits: List[int], inverse: bool = False, control_qubits: List[int] = None, control_states: List[ControlState] = None):
         name = "QFT_DAG" if inverse else "QFT"
-        super().__init__(name, target_qubits)
+        super().__init__(name, target_qubits, control_qubits, control_states)
         self.inverse: bool = inverse
 
     def __repr__(self):
@@ -598,9 +598,9 @@ class PhaseGate(SingleBitGate):
 
 class PhaseGradientGate(MultiBitGate):
     """Phase Gradient gate."""
-    def __init__(self, target_qubits: List[int], inverse: bool = False):
+    def __init__(self, target_qubits: List[int], inverse: bool = False, control_qubits: List[int] = None, control_states: List[ControlState] = None):
         name = "PhaseGradient_DAG" if inverse else "PhaseGradient"
-        super().__init__(name, target_qubits)
+        super().__init__(name, target_qubits, control_qubits, control_states)
         self.inverse: bool = inverse
 
     def __repr__(self):
@@ -629,6 +629,9 @@ class DisplayOperation(QuantumOperation):
 
 class TimeDependentGate(Gate):
     """Time-dependent gate."""
+    # Its name is the formula, such as Z^-t.
+    _NAME_ALLOWS_HYPHENS = True
+
     def __init__(self, type_name: str, target_qubits: List[int], parameter_expr: str, control_qubits: List[int] = None, control_states: List[ControlState] = None):
         super().__init__(type_name, target_qubits, control_qubits, control_states)
         self.type_name: str = type_name
@@ -681,8 +684,8 @@ class ParametricGate(Gate):
 
 class OrderGate(Gate):
     """Order gate (for QFT ordering etc)."""
-    def __init__(self, order_type: str, target_qubits: List[int]):
-        super().__init__(order_type, target_qubits)
+    def __init__(self, order_type: str, target_qubits: List[int], control_qubits: List[int] = None, control_states: List[ControlState] = None):
+        super().__init__(order_type, target_qubits, control_qubits, control_states)
         self.order_type: str = order_type
 
     def __repr__(self):
@@ -691,8 +694,11 @@ class OrderGate(Gate):
 
 class ScalarGate(QuantumOperation):
     """Scalar gate (global phase etc)."""
-    def __init__(self, scalar_type: str):
-        super().__init__(scalar_type, [])
+    # Its name is the phase, such as -1 or -i.
+    _NAME_ALLOWS_HYPHENS = True
+
+    def __init__(self, scalar_type: str, control_qubits: List[int] = None, control_states: List[ControlState] = None):
+        super().__init__(scalar_type, [], control_qubits, control_states)
         self.scalar_type: str = scalar_type
 
     def __repr__(self):

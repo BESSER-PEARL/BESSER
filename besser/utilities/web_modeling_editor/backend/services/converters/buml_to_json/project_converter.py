@@ -393,7 +393,8 @@ def _convert_section(
     Returns:
         Dictionary with 'id', 'title', 'model', and 'lastUpdate' keys, or
         ``None`` for a section that is skipped (a Component section that does
-        not load is reported in ``warnings``)
+        not load, or a quantum circuit the editor cannot draw, is reported in
+        ``warnings``)
     """
     next_id_scope()
     diagram_id = diagram_id or new_id()
@@ -453,7 +454,15 @@ def _convert_section(
                 return None
 
         elif model_name == "quantum_model":
-            model = quantum_buml_to_json(section_code)
+            try:
+                model = quantum_buml_to_json(section_code)
+            except ConversionError as exc:
+                # One circuit the editor cannot draw must not lose the project's other diagrams.
+                message = f"Skipped the quantum circuit {title!r}, which could not be loaded: {exc}"
+                logger.warning("Project import: %s", message)
+                if warnings is not None:
+                    warnings.append(message)
+                return None
 
         elif model_name == "nn_model":
             model = nn_buml_to_json(section_code)

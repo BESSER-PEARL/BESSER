@@ -50,6 +50,19 @@ As first-class citizen, function can be referenced by their name without parenth
         take_function_param(inner); //pass the function as parameter
     }
 
+Comments
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A comment runs from ``//`` to the end of the line, or from ``/*`` to ``*/``, over several lines if needed.
+
+Errors in the code
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Code that is not valid BAL, or that the type checker refuses, is not generated: the generators that support BAL
+stop with a message that names the method and, for a syntax error, its line and column.
+In the web editor, the quality check shows the same message as a warning, because the other generators
+are not affected.
+
 Statements and Control Flow
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -67,6 +80,7 @@ Optionally, the condition can define an else part that is executed when the cond
 The else part can either be a block of statements or an if statement alone, allowing the definition of else-if structure.
 
 The syntax to define condition is the following:
+
 .. code-block::
 
     if(condition){
@@ -182,16 +196,19 @@ Basic expressions provided by BAL includes:
   * **Comparison:** ``==``, ``!=``, ``<``, ``>``, ``<=``, ``>=``
 
 * Unary expression (prefix notation)
-    * **Arithmetic:** -
-    * **Boolean:** !
+
+  * **Arithmetic:** ``-``
+  * **Boolean:** ``!``
 
 These expressions can be expressed as follows (replace op by the appropriate operator):
+
 .. code-block::
 
     expression op expression // Binary expression
     op expr                  // Unary expression
 
 Other types of basic expressions include:
+
 * Function calls
 * Ternary expressions
 * Null-coalescing
@@ -199,6 +216,7 @@ Other types of basic expressions include:
 * Instanceof checks
 
 These expressions can be expressed as follows:
+
 .. code-block::
 
     function_name(parameter)
@@ -206,6 +224,21 @@ These expressions can be expressed as follows:
     expression ?? if_null_expression
     (Type) expression
     expression instanceof Type
+
+Operators are applied in this order, from the first to the last; operators on the same line are applied from left to right:
+
+#. ``-``, ``!`` and type casts, on the operand that follows them: ``-a + b`` is ``(-a) + b`` and ``!a || b`` is ``(!a) || b``
+#. ``??``, whose right side is the whole expression that follows: ``a ?? b + 1`` is ``a ?? (b + 1)``
+#. ``*``, ``/``, ``%``
+#. ``+``, ``-``
+#. ``instanceof``
+#. ``<``, ``<=``, ``>``, ``>=``
+#. ``==``, ``!=``
+#. ``&&``
+#. ``||``
+#. ``? :``
+
+Parentheses change the order, as in ``(a ?? b) + 1``.
 
 Object-Oriented Features
 """"""""""""""""""""""""""
@@ -222,6 +255,7 @@ Model navigation, and more generally datastructures navigation, is done through 
     sequence[index] // Sequence access
 
 Method execution can be done using a notation similar to field access with additional parentheses for argument passing.
+
 .. code-block::
 
     this.method(expression1, expression2)
@@ -236,6 +270,8 @@ Finally, instance creation is done using the "new" notation (i.e., as Java) spec
 
     new ClassName(expression1, expression2)
 
+The arguments set the attributes of the class in the order in which they are declared, inherited attributes included.
+Attributes that only the server sets (``id``, creation and update times, derived and read-only attributes) are left out.
 
 These features allow BAL to directly manipulate instances of B-UML model elements.
 
@@ -249,6 +285,8 @@ Primitive and Sequence Types
 Primitive types and sequences are directly embedded in the base language.
 Primitive types include: int, float, str, bool, nothing and any.
 These types can directly instantiated in the form of literals (e.g. ``1``, ``1.0``, ``"text"``, ``true``, ``null``)
+
+A string is written between double or single quotes. Inside it, ``\"``, ``\'`` and ``\\`` stand for a quote and a backslash.
 
 .. note::
     The "any" type does not have a literal as it represent the union of all types, any literal is a valid any literal
@@ -273,13 +311,13 @@ Model Types
 ^^^^^^^^^^^^^^^^^^^^^^^^
 In addition to the primitive and sequence types, types can be referenced from the model itself.
 Object types reference B-UML Class elements, while Enumeration types reference B-UML Enumerations.
-Enumeration values can be instantiated using an enumeration literal denoted as a field access on the enumeration type.
+Enumeration values can be instantiated using an enumeration literal: the enumeration, ``::`` and the name of the literal.
 While objects have no literal per se, they can be created using their constructor (using new).
 
 .. code-block::
 
-    obj: ModelClass = new ModelClass()
-    enum: ModelEnumeration = ModelEnumeration.literal
+    obj: ModelClass = new ModelClass();
+    enum: ModelEnumeration = ModelEnumeration::literal;
 
 .. note::
     When typechecking BAL, the object types follows the subtyping hierarchies expressed in the model.
@@ -293,7 +331,7 @@ In BAL they are expressed as follows:
 .. code-block::
 
     def func(param:int, opt:int = 0) -> nothing { ... }
-    f: [int, int?] -> nothing = func
+    f: [int, int?] -> nothing = func;
 
 In this example the function ``func`` is of type ``[int, int?] -> nothing``.
 Between the square brackets are the types of its parameters, while on the right of the arrow is its return type.
@@ -306,17 +344,17 @@ For instance :
 .. code-block::
 
     def func(param:int, opt:int = 0) -> nothing { ... }
-    f: [int, int?] -> nothing = func    // Matching types
-    g: [int] -> nothing = func          // Matching types
-    h: [int, int] -> nothing = func     // Matching types
-    i: [int, str] -> nothing = func  // Typechecking error
+    f: [int, int?] -> nothing = func;    // Matching types
+    g: [int] -> nothing = func;          // Matching types
+    h: [int, int] -> nothing = func;     // Matching types
+    i: [int, str] -> nothing = func;     // Typechecking error
 
 Furthermore, BAL also manage function subtyping checking parameters type contravariance and returns type covariance.
 
 .. code-block::
 
     def func(param:any) -> int { ... }
-    f: [int] -> any = func    // Matching types
+    f: [int] -> any = func;    // Matching types
 
 
 Future Features

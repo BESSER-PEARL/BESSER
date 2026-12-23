@@ -435,7 +435,7 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str], exec_py: bool) -
                 "model": {**model, "description": "the .py model file to change"},
                 "operations": {"type": "array", "minItems": 1, "items": {"type": "string"},
                                "description": "e.g. 'add-class Invoice number:str total:float', "
-                                              "'add-state hours --reply \"We open at 9.\"'"},
+                                              "'add-state renewal --reply \"Renewed.\"'"},
                 "use": _USE,
             }, ["model", "operations"]),
             True, _model,

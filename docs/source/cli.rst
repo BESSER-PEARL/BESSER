@@ -2166,8 +2166,9 @@ The server confines the tools:
 * a ``.py`` model is refused unless the server was started with ``--exec-py``;
 * ``generate`` refuses a non-empty ``output_dir`` unless ``force`` is true,
   as the command does;
-* ``model`` refuses the ``--code`` of a reply and the ``--condition`` of a transition:
-  they are functions of the model file, which the next load would execute.
+* ``model`` refuses the ``--code`` of a reply, a state or a body and the
+  ``--condition`` of a transition: they are functions of the model file, which
+  the next load would execute.
 
 .. warning::
 

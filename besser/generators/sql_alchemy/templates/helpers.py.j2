@@ -53,7 +53,7 @@
     {%- if mapped_name %}
     # Column "{{ attribute.name }}": SQLAlchemy's declarative base reserves the name, so {{ class.name }}.{{ attribute.name }} is not this column.
     {%- endif %}
-    {{ mapped_name or attribute.name }}: Mapped_[{% if nullable %}Optional_[{{ mapped_type(attribute.type.name) }}]{% else %}{{ mapped_type(attribute.type.name) }}{% endif %}] = mapped_column({% if mapped_name %}"{{ attribute.name }}", {% endif %}{{ column_name(attribute.name) }}{% if attribute.type.name in enumerations|map(attribute='name') %}Enum({{ attribute.type.name }}){% elif attribute.type.name == 'str' and attribute.max_length is not none %}String_({{ attribute.max_length }}){% elif attribute.type.name == 'str' and (is_pk or in_key or unique_needed) %}{{ key_string_type }}{% else %}{{types[attribute.type.name]}}{% endif %}
+    {{ mapped_name or attribute.name }}: Mapped_[{% if nullable %}Optional_[{{ mapped_type(attribute.type.name) }}]{% else %}{{ mapped_type(attribute.type.name) }}{% endif %}] = mapped_column({% if mapped_name %}"{{ attribute.name }}", {% endif %}{{ column_name(attribute.name) }}{% if attribute.type.name in enumerations|map(attribute='name') %}Enum({{ attribute.type.name }}){% elif attribute.type.name == 'str' %}{{ string_type(attribute, is_pk or in_key or unique_needed) }}{% else %}{{types[attribute.type.name]}}{% endif %}
     {%- if is_pk and not alternate_key %}, primary_key=True{% endif %}
     {%- if is_pk and attribute.name == 'id' and attribute.type.name in ('str', 'string') and attribute.default_value is none %}, default=_new_str_id{% endif %}
     {%- if unique_needed %}, unique=True{% endif %}

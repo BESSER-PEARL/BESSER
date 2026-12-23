@@ -21,7 +21,8 @@ length. See :doc:`../../buml_language/model_types/structural`.
    * The SQL, SQLAlchemy and Supabase generators emit ``VARCHAR(n)`` (SQLAlchemy
      on every DBMS, Oracle included). A key, unique or foreign-key column uses
      the attribute's own length, else 255, and a foreign key keeps the length of
-     the key it references.
+     the key it references. A length MySQL, MariaDB, SQL Server or Oracle cannot
+     hold is left out, with a warning (see :doc:`../../generators/alchemy`).
    * The Django generator writes ``CharField(max_length=n)`` (255 without a
      length); Pydantic and the FastAPI backend ``Field(max_length=n)``, so a
      longer value gets HTTP 422; Spring ``@Column(length = n)``; JSON Schema

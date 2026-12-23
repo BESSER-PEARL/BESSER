@@ -1,7 +1,8 @@
 import logging
 import os
+from functools import partial
 from besser.generators.default_literals import register_default_literals
-from besser.BUML.metamodel.structural import DomainModel, AssociationClass
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
@@ -94,6 +95,12 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
     # Primary-key and unique ``str`` columns: MySQL, SQL Server and Oracle cannot index TEXT.
     KEY_STRING_TYPE = "String_(255)"
+
+    # The longest VARCHAR(n) written for a ``max_length``; a database left out has no limit in practice.
+    # MySQL and MariaDB take 16383, but the columns of a row share 65535 bytes, up to 4 for a character.
+    MAX_STRING_LENGTH = {"mysql": 4000, "mariadb": 4000, "mssql": 8000, "oracle": 4000}
+    # The same for a primary-key or unique column: the longest one the database can index.
+    MAX_KEY_LENGTH = {"mysql": 768, "mariadb": 768, "mssql": 900, "oracle": 4000}
 
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
     # Databases that tell the quoted column "ID" from id.
@@ -222,6 +229,20 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 for cls in self.model.get_classes() for attribute in cls.attributes
                 if attribute.name != "id" and attribute.name.lower() == "id"
                 and (cls.name not in keys or any(parent.name not in tableless for parent in cls.parents()))}
+
+    def get_string_type(self, attribute: Property, is_key: bool, dbms: str) -> str:
+        """The column type of a ``str`` attribute: ``String(max_length)`` as far as ``dbms`` can hold it."""
+        default = self.KEY_STRING_TYPE if is_key else self.TYPES["str"]
+        length = attribute.max_length
+        if length is None:
+            return default
+        limit = (self.MAX_KEY_LENGTH if is_key else self.MAX_STRING_LENGTH).get(dbms, length)
+        if length <= limit:
+            return f"String_({length})"
+        logger.warning("The max_length of %s.%s is %d, more than a %s %s holds. The column gets %s.",
+                       attribute.owner.name, attribute.name, length, dbms, "key column" if is_key else "VARCHAR column",
+                       f"{limit} characters" if is_key else "the type of a str without a max_length")
+        return f"String_({limit})" if is_key else default
 
     def get_classes_linked_to_an_ancestor(self) -> set[str]:
         """Classes with a foreign key to or from the table of an ancestor (a folder that contains items and is
@@ -408,7 +429,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            is_alternate_key=is_alternate_key,
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
-                           key_string_type=self.KEY_STRING_TYPE,
+                           string_type=partial(self.get_string_type, dbms=dbms),
                            orm_names=orm_names)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
         env.filters['orm'] = lambda name: orm_names.get(name, name)

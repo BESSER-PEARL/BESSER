@@ -697,3 +697,42 @@ def test_no_max_length_leaves_the_ddl_unchanged(tmpdir):
                  sql_dialect="postgresql").generate()
     ddl = _read_sql(output_dir, "postgresql")
     assert "name TEXT NOT NULL" in ddl and "VARCHAR" not in ddl
+
+
+@pytest.mark.parametrize("dialect, max_length, column", [
+    ("mysql", 4000, "VARCHAR(4000)"), ("mysql", 4001, "TEXT"), ("mariadb", 4001, "TEXT"),
+    ("mssql", 8000, "VARCHAR(8000)"), ("mssql", 8001, "VARCHAR(max)"),
+    ("oracle", 4000, "VARCHAR2(4000 CHAR)"), ("oracle", 4001, "VARCHAR2(4000 CHAR)"),
+    ("postgresql", 20000, "VARCHAR(20000)"), ("sqlite", 20000, "VARCHAR(20000)"),
+])
+def test_a_max_length_the_database_cannot_hold_keeps_the_type_without_a_length(
+        tmpdir, caplog, dialect, max_length, column):
+    """VARCHAR(20000) was written for every database: MySQL refuses the table (error 1074)."""
+    note = Class(name="Note", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="body", type=StringType, max_length=max_length)})
+    SQLGenerator(model=DomainModel(name="Notes", types={note}), output_dir=str(tmpdir), sql_dialect=dialect).generate()
+
+    ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
+    assert f"body {column} NOT NULL" in ddl
+    assert ("max_length" in caplog.text and "Note.body" in caplog.text) == (max_length % 10 == 1)
+
+
+@pytest.mark.parametrize("dialect, column", [
+    ("mysql", "VARCHAR(768)"), ("mariadb", "VARCHAR(768)"), ("mssql", "VARCHAR(900)"), ("postgresql", "VARCHAR(1000)"),
+])
+def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, dialect, column):
+    """A primary key of VARCHAR(1000) made MySQL refuse the table (error 1071)."""
+    author = Class(name="Author", attributes={Property(name="code", type=StringType, is_id=True, max_length=1000)})
+    book = Class(name="Book", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=1000)})
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel(name="Keys", types={author, book}, associations={writes})
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+
+    ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
+    assert all(f"{name} {column} NOT NULL" in ddl for name in ("code", "isbn", "author_id"))
+    assert ("Author.code" in caplog.text) == (dialect != "postgresql")

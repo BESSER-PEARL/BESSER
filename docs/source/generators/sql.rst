@@ -110,7 +110,7 @@ the ``ocl_check_constraints`` flag.
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``
 (``VARCHAR2(n)`` on Oracle), for example ``VARCHAR(50)`` or ``VARCHAR(100)``. Without a length the column
 stays ``TEXT`` (or ``VARCHAR(255)`` on a key column, as before). A foreign key that references a key column
-takes the same length as the key.
+takes the same length as the key. :doc:`alchemy` lists the longest length written for each database.
 
 Output
 ------

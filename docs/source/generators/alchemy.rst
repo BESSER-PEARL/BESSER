@@ -69,13 +69,18 @@ into ``CheckConstraint`` entries in each table's ``__table_args__`` (off by defa
 are translated is described in :ref:`sql-ocl-check-constraints`. The value range of an ``int`` or ``float``
 attribute (``min_value`` / ``max_value``) becomes an inclusive ``CheckConstraint`` as well, under the same flag.
 
+Both can also be given to the generator when you create it, which is how
+:doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
+
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is a ``String(n)`` column
 (``VARCHAR(n)``) on every database, Oracle included, instead of the unbounded ``Text`` type. A primary key,
 unique or foreign-key ``str`` column uses its own ``max_length`` when it has one, and ``String(255)`` otherwise;
 a foreign key keeps the length of the key it references.
 
-Both can also be given to the generator when you create it, which is how
-:doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
+A length the database cannot hold is not written, and the generator logs a warning. Above 4000 characters on
+MySQL, MariaDB and Oracle, and above 8000 on SQL Server, the column gets the type of a ``str`` without a length: the
+application checks the length, and Oracle still holds 4000 characters at most. A key or unique column gets the
+longest length the database can index: 768 characters on MySQL and MariaDB, 900 on SQL Server, 4000 on Oracle.
 
 An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
 mapped attribute takes a trailing underscore (``metadata_``, another one while the model already

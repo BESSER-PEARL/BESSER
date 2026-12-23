@@ -20,12 +20,16 @@ def _end(name, cls, low, high):
 
 
 def _chart(domain, class_name):
+    return _table(domain, class_name)["chart"]
+
+
+def _table(domain, class_name):
     cls = domain.get_class_by_name(class_name)
     table = Table(name="t", action_buttons=True, data_binding=DataBinding(domain_concept=cls), component_id="t")
     gui = GUIModel(name="G", package="", versionCode="1", versionName="1", description="", modules={
         Module(name="M", screens={Screen(name="S", description="S", view_elements={table}, is_main_page=True)})})
     payload = json.loads(ReactGenerator(model=domain, gui_model=gui)._build_generation_context()["components_json"])
-    return payload["pages"][0]["components"][0]["chart"]
+    return payload["pages"][0]["components"][0]
 
 
 @pytest.mark.parametrize("opposite, chosen_here", [((1, 1), False), ((0, 1), True), ((0, "*"), True)])
@@ -44,8 +48,8 @@ def test_a_form_does_not_take_records_from_their_owner(opposite, chosen_here, mi
 
 @pytest.mark.parametrize("with_association", [True, False])
 def test_an_abstract_class_offers_only_what_its_routes_do(with_association):
-    """Add on the Person page always answered "Method Not Allowed"; without an association two subclasses can
-    both have the record 1, so Edit and Remove could change the wrong one."""
+    """Add on the Person page always answered "Method Not Allowed". Without an association two subclasses can both
+    have the record 1: Edit and Remove say which one is meant."""
     person = Class(name="Person", is_abstract=True, attributes={Property(name="name", type=StringType)})
     student, teacher, club = Class(name="Student"), Class(name="Teacher"), Class(name="Club")
     domain = DomainModel(name="School", types={person, student, teacher, club}, generalizations={
@@ -53,8 +57,10 @@ def test_an_abstract_class_offers_only_what_its_routes_do(with_association):
         associations={BinaryAssociation(name="members", ends={
             _end("members", person, 0, "*"), _end("clubs", club, 0, "*")})} if with_association else set())
 
-    assert (_chart(domain, "Person")["canCreate"], _chart(domain, "Person")["actionButtons"]) == (
-        False, with_association)
+    table = _table(domain, "Person")
+    chart = table["chart"]
+    assert (chart["canCreate"], chart["actionButtons"]) == (False, True)
+    assert table["data_binding"].get("row_type_field") == (None if with_association else "type")
     assert "canCreate" not in _chart(domain, "Student") and _chart(domain, "Student")["actionButtons"]
 
 
@@ -90,7 +96,7 @@ def test_a_row_opens_the_page_of_its_record(build_app, run_ts, ts_function):
     table = app.file("components", "table", "TableComponent.tsx")
     links = table[table.index("const getNestedValue = "):table.index("// Selection follows the record")]
     record_path = app.file("components", "runtime", "recordPath.ts")
-    code = (f"{record_path}\n{links}\nconst open = (options: any, rowKeyFields: string[], row: any) => {{\n"
+    code = (f"{record_path}\n{links}\nconst open = (options: any, rowKeyFields: string[], row: any) => {{\n  const rowTypeField = undefined;\n"
             '  const resolvedOptions = { rowLink: "", rowScreenPath: "", ...options };\n'
             f"{ts_function(table, '  const rowTarget = (')}\n  return rowTarget(row) ?? null;\n}};\n"
             'console.log(JSON.stringify([open({ rowScreenPath: "/order" }, ["id"], { id: 7 }),'

@@ -54,6 +54,7 @@ export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleF
     none: `No ${name} is open.`,
     loading: LOADING_TEXT,
     missing: `This ${name} does not exist any more.`,
+    several: `Several records have this address. Open the ${name} from its list again.`,
     error: `This ${name} could not be loaded. Reload the page to try again.`,
   };
   return (

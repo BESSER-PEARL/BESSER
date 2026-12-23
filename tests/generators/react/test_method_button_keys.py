@@ -66,8 +66,8 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
         *(f"const {setter} = (_?: any) => {{}};" for setter in setters if setter != "setError"),
         "const setError = (text: any) => { if (text) errors.push(text); };",
         'const confirmMessage = ""; const isInstanceMethod = true; const hasDialog = true;',
-        'let onOpenRecord = false; let chosenPath = "";',
-        'let tableOrOpenRecord: any = null; const instanceSourceTableId = "products"; const run = (record: any) => { tableOrOpenRecord = selectedRow = record; return handleExecute(); };',
+        'let onOpenRecord = false; let chosenPath = ""; const recordType = () => "";',
+        'let tableOrOpenRecord: any = null; let chosenRecord: any = null; const instanceSourceTableId = "products"; const run = (record: any) => { chosenRecord = tableOrOpenRecord = selectedRow = record; return handleExecute(); };',
         'const entityLabel = "product"; let needsRecord = true;',
         "const isClassMethod = false; const paramValues = {}; const parameters: any[] = [{}];",
         'const entityType = "product"; const entityId = "A#1"; const methodName = "attach"; const label = "";',
@@ -80,9 +80,9 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
         "instanceKeyFields = undefined;",
         "for (const row of [{ id: 0 }, { title: 'x' }]) await run(row);",
         # Without a table: the record the page shows, else the one chosen in the dialog, else nothing is sent.
-        'selectedRow = undefined; onOpenRecord = true; tableOrOpenRecord = { id: 7 }; await handleExecute();',
+        'selectedRow = undefined; onOpenRecord = true; chosenRecord = tableOrOpenRecord = { id: 7 }; await handleExecute();',
         'tableOrOpenRecord = null; await handleExecute(); onOpenRecord = false;',
-        'chosenPath = "8"; await handleExecute(); chosenPath = ""; await handleExecute();',
+        'chosenPath = "8"; chosenRecord = { id: 8 }; await handleExecute(); chosenPath = ""; chosenRecord = null; await handleExecute();',
         # A button configured by class and id, without an endpoint.
         'needsRecord = false; endpointProp = ""; await handleExecute();',
         "process.stdout.write(JSON.stringify({ sent, errors }));",
@@ -111,4 +111,4 @@ def test_a_parameter_offers_the_records_by_their_key(tmp_path, run_ts):
     ]).replace(": LookupTarget", ": any").replace(": MethodParameter", ": any"))
 
     assert keys == ["007", "007", 7, 7, "a7"]
-    assert "const optionId = getLookupKey(param, option);" in component
+    assert "const key = getLookupKey(param, option);" in component

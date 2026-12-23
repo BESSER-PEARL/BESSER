@@ -699,7 +699,7 @@ def test_data_binding_row_key_fields(assoc_class_models, tmp_path):
     generator.generate()
     component = (tmp_path / "src/components/table/TableComponent.tsx").read_text(encoding="utf-8")
     assert "selectedRowIndex" not in component
-    assert "getRowKey(row, rowKeyFields)" in component
+    assert "getRowKey(row, rowIdentity)" in component
     assert "JSON.stringify(parts)" in component  # composite keys cannot alias on '/'
     assert "rowKey === selectedRowKey" in component
     assert "setSelectedRow(id, currentRow ?? null)" in component

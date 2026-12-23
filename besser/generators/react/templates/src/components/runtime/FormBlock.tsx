@@ -34,6 +34,7 @@ const RECORD_TEXTS = {
   none: "Open this page from a record to change it.",
   loading: "Loading...",
   missing: "This record does not exist any more.",
+  several: "Several records have this address. Open the record from its list again.",
   error: "The record could not be loaded. Please try again.",
 };
 
@@ -74,7 +75,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   const navigate = useNavigate();
   const page = useRecord();
   // A page that shows a record of another class has none for this form
-  const open = page.cls === entity ? page : { id: undefined, record: null, status: "none" as const };
+  const open = page.cls === entity ? page : { id: undefined, query: "", record: null, status: "none" as const };
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Counts the records added: a new one starts from fresh controls
@@ -84,7 +85,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   const stored = JSON.stringify(open.record ? initialValues(fields, open.record) : {});
   const initial: Record<string, any> = useMemo(() => JSON.parse(stored), [stored]);
 
-  const controls = editing ? `${open.id} ${stored}` : String(added);
+  const controls = editing ? `${open.id}${open.query} ${stored}` : String(added);
   const formRef = useRef<HTMLFormElement>(null);
   const untouched = useRef(new FormData());
   useEffect(() => {
@@ -106,7 +107,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
     setStatus(null);
     try {
       if (editing) {
-        await apiRequest("PUT", `${endpoint}${open.id}/`, { body: payload });
+        await apiRequest("PUT", `${endpoint}${open.id}/${open.query}`, { body: payload });
       } else {
         await apiRequest("POST", endpoint, { body: payload });
         setAdded((count) => count + 1);

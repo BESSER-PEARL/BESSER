@@ -5,10 +5,11 @@ import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
 import { errorText } from "./runtime/errorText";
-import { humanize } from "./runtime/humanize";
+import { formatValue, humanize } from "./runtime/humanize";
 import { coerceLookupTarget, fetchLookupOptions } from "./runtime/lookup";
 import { useRecord } from "./runtime/recordContext";
-import { recordPath } from "./runtime/recordPath";
+import { recordPath, recordQuery } from "./runtime/recordPath";
+import { SearchSelect } from "./runtime/SearchSelect";
 import "./MethodButton.css";
 
 export interface MethodParameter {
@@ -19,6 +20,9 @@ export interface MethodParameter {
   inputKind?: "primitive" | "enum" | "lookup";
   entity?: string;
   lookupField?: string;
+  lookupType?: string;
+  // Of an abstract class: the field that names the subclass of each record
+  typeField?: string;
   // Identifying attribute of the entity (not necessarily `id`) and its type
   targetField?: string;
   targetType?: string;
@@ -37,6 +41,11 @@ export interface MethodButtonProps {
   // The class of an instance method and the attribute that names one of its records
   instanceEntity?: string;
   instanceDisplayField?: string;
+  instanceDisplayType?: string;
+  // Of an abstract class: the field that names the subclass of each record, and the subclass when the records are all
+  // of one (a page of students runs a method of Person)
+  instanceTypeField?: string;
+  instanceType?: string;
   // Asked before the method runs (the button's "Confirmation required")
   confirmMessage?: string;
   
@@ -102,6 +111,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   instanceKeyFields,
   instanceEntity = "",
   instanceDisplayField,
+  instanceDisplayType,
+  instanceTypeField,
+  instanceType,
   confirmMessage,
   entityType,
   entityId,
@@ -156,8 +168,11 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   const choosesRecord = needsRecord && !instanceSourceTableId && !onOpenRecord;
   const [records, setRecords] = useState<any[]>([]);
   const [chosenPath, setChosenPath] = useState("");
-  const chosenRecord = tableOrOpenRecord ?? records.find((record) => recordPath(record, instanceKeyFields) === chosenPath);
-  const recordName = instanceDisplayField ? chosenRecord?.[instanceDisplayField] : undefined;
+  const recordType = (record: any) => recordQuery(
+    instanceTypeField && instanceType ? { [instanceTypeField]: instanceType } : record, instanceTypeField);
+  const recordAddress = (record: any) => `${recordPath(record, instanceKeyFields)}${recordType(record)}`;
+  const chosenRecord = tableOrOpenRecord ?? records.find((record) => recordAddress(record) === chosenPath);
+  const recordName = instanceDisplayField ? formatValue(chosenRecord?.[instanceDisplayField], instanceDisplayType) : "";
   const entityLabel = humanize(instanceEntity).toLowerCase() || "record";
   const hasDialog = parameters.length > 0 || choosesRecord;
 
@@ -210,9 +225,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     return coerceLookupTarget({ targetType }, rawValue);
   };
 
-  const getOptionLabel = (option: any, lookupField?: string): string => {
+  const getOptionLabel = (option: any, lookupField?: string, lookupType?: string): string => {
     if (lookupField && option?.[lookupField] !== undefined && option?.[lookupField] !== null) {
-      return String(option[lookupField]);
+      return formatValue(option[lookupField], lookupType);
     }
     return String(option?.name ?? option?.title ?? option?.label ?? option?.id ?? "Unknown");
   };
@@ -287,11 +302,11 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           if (onOpenRecord && !tableOrOpenRecord) {
             throw new Error("The record of this page is not loaded");
           }
-          const rowId = tableOrOpenRecord ? recordPath(tableOrOpenRecord, instanceKeyFields) : chosenPath;
+          const rowId = recordPath(chosenRecord, instanceKeyFields);
           if (!rowId) {
             throw new Error(selectedRow ? "Selected row does not have an ID" : `Select a ${entityLabel} first`);
           }
-          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => rowId);
+          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => rowId) + recordType(chosenRecord);
         }
         
         // Ensure endpoint starts with /
@@ -409,13 +424,23 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
     if (isLookupParameter(param)) {
       const options = lookupOptions[param.name] || [];
-      const coerceLookupValue = (rawValue: string) => coerceLookupKey(param, rawValue);
+      // The record of an abstract class is sent with its subclass: several can have the same id
+      const valueOf = (option: any): any => {
+        const key = getLookupKey(param, option);
+        const sent = coerceLookupKey(param, String(key));
+        return param.typeField ? { [param.targetField ?? "id"]: sent, [param.typeField]: option[param.typeField] } : sent;
+      };
+      const optionKey = (sent: any): string => (sent && typeof sent === "object" ? JSON.stringify(sent) : String(sent ?? ""));
       return (
         <div>
-          <select
-            value={value === null || value === undefined ? "" : String(value)}
-            onChange={(e) => handleParamChange(param.name, e.target.value === "" ? "" : coerceLookupValue(e.target.value))}
+          <SearchSelect
+            value={optionKey(value)}
+            onChange={(chosen) => handleParamChange(
+              param.name, options.map(valueOf).find((sent) => optionKey(sent) === chosen) ?? "")}
             required={param.required}
+            options={options.filter((option: any) => getLookupKey(param, option) != null).map((option: any) => (
+              { value: optionKey(valueOf(option)), label: getOptionLabel(option, param.lookupField, param.lookupType) }
+            ))}
             style={{
               width: "100%",
               padding: "8px 12px",
@@ -423,23 +448,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
               color: "var(--ds-text, #1e293b)",
-              background: "var(--ds-background, #f8fafc)",
+              backgroundColor: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
-          >
-            <option value="">-- Select {humanize(param.name)} --</option>
-            {options.map((option: any) => {
-              const optionId = getLookupKey(param, option);
-              if (optionId === undefined || optionId === null) {
-                return null;
-              }
-              return (
-                <option key={String(optionId)} value={String(optionId)}>
-                  {getOptionLabel(option, param.lookupField)}
-                </option>
-              );
-            })}
-          </select>
+          />
           {options.length === 0 && (
             <div style={{ marginTop: "6px", fontSize: "12px", color: "var(--ds-muted, #64748b)" }}>
               No options available
@@ -466,10 +478,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             boxSizing: "border-box",
           }}
         >
-          <option value="">-- Select {humanize(param.name)} --</option>
+          <option value="">— Select —</option>
           {(param.options || []).map((option) => (
             <option key={option} value={option}>
-              {option}
+              {humanize(option)}
             </option>
           ))}
         </select>
@@ -821,10 +833,11 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 <label style={{ display: "block", marginBottom: "15px", fontWeight: 600, color: "var(--ds-text, #334155)", fontSize: "14px" }}>
                   {humanize(instanceEntity)}
                   <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>
-                  <select
+                  <SearchSelect
                     value={chosenPath}
-                    onChange={(e) => setChosenPath(e.target.value)}
+                    onChange={setChosenPath}
                     required
+                    options={records.map((record) => ({ value: recordAddress(record), label: getOptionLabel(record, instanceDisplayField, instanceDisplayType) }))}
                     style={{
                       display: "block",
                       width: "100%",
@@ -835,16 +848,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                       fontSize: "15px",
                       fontWeight: 400,
                       color: "var(--ds-text, #1e293b)",
-                      background: "var(--ds-background, #f8fafc)",
+                      backgroundColor: "var(--ds-background, #f8fafc)",
                       boxSizing: "border-box",
                     }}
-                  >
-                    <option value="">-- Select {entityLabel} --</option>
-                    {records.map((record) => {
-                      const path = recordPath(record, instanceKeyFields);
-                      return path && <option key={path} value={path}>{getOptionLabel(record, instanceDisplayField)}</option>;
-                    })}
-                  </select>
+                  />
                 </label>
               )}
               {parameters.map(param => (

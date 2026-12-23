@@ -135,16 +135,6 @@ def external_id_key(cls: Class, foreign_key_ends: Collection[str] = ()) -> List[
     return members
 
 
-def ids_repeat_between_subclasses(cls: Class) -> bool:
-    """Whether one id can belong to records of several subclasses of ``cls``.
-
-    An abstract root without associations has no table: each direct subclass numbers its own records, so
-    ``/person/1/`` could be a student or a teacher. A key the model declares is kept unique by the backend.
-    """
-    return (is_tableless(cls) and len(cls.specializations()) > 1
-            and not any(attribute.is_id for attribute in cls.attributes))
-
-
 def is_shadowed_by_association_end(attribute: Property) -> bool:
     """Whether an attribute has the name of a navigable association end its class reaches.
 

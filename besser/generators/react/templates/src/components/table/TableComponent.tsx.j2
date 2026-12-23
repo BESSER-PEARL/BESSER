@@ -10,7 +10,7 @@ import { errorText } from "../runtime/errorText";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
 import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
-import { recordPath } from "../runtime/recordPath";
+import { recordPath, recordQuery } from "../runtime/recordPath";
 import { SearchSelect } from "../runtime/SearchSelect";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
@@ -181,7 +181,11 @@ export const TableComponent: React.FC<Props> = ({
   const { selectedRows, setSelectedRow, registerTableActions } = useTableContext();
   const selectedRow = selectedRows[id];
   const rowKeyFields: string[] | undefined = dataBinding?.row_key_fields ?? dataBinding?.rowKeyFields;
-  const selectedRowKey = getRowKey(selectedRow, rowKeyFields);
+  // Of an abstract class: the field that names the subclass of each row, as several can have the same id
+  const rowTypeField: string | undefined = dataBinding?.row_type_field;
+  const rowIdentity = useMemo(
+    () => (rowTypeField ? [...(rowKeyFields ?? ["id"]), rowTypeField] : rowKeyFields), [rowKeyFields, rowTypeField]);
+  const selectedRowKey = getRowKey(selectedRow, rowIdentity);
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>(() => ({ ...(options?.initialFilters ?? {}) }));
   // Outside a router (a component test) a row link has nothing to open; that never changes while mounted.
   const navigate = useInRouterContext() ? useNavigate() : undefined; // eslint-disable-line react-hooks/rules-of-hooks
@@ -361,9 +365,9 @@ export const TableComponent: React.FC<Props> = ({
     if (!selectedRow) return;
     const currentRow = normalizedRows.find((row) => selectedRowKey === undefined
       ? row === selectedRow
-      : getRowKey(row, rowKeyFields) === selectedRowKey);
+      : getRowKey(row, rowIdentity) === selectedRowKey);
     if (currentRow !== selectedRow) setSelectedRow(id, currentRow ?? null);
-  }, [normalizedRows, selectedRow, selectedRowKey, rowKeyFields, id, setSelectedRow]);
+  }, [normalizedRows, selectedRow, selectedRowKey, rowIdentity, id, setSelectedRow]);
 
   const columns: TableColumn[] = useMemo(() => {
     if (resolvedOptions.columns.length > 0) {
@@ -780,7 +784,7 @@ export const TableComponent: React.FC<Props> = ({
     const backendBase = API_BASE_URL;
     const fullUrl = relation?.removePath
       ? `${backendBase}${relation.removePath}${rowId}/`
-      : url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
+      : `${url.startsWith("/") ? backendBase : ""}${url}/${rowId}/${recordQuery(row, rowTypeField)}`;
     try {
       await axios.delete(fullUrl);
       setRowActionError("");
@@ -798,7 +802,7 @@ export const TableComponent: React.FC<Props> = ({
       return resolveRowLink(resolvedOptions.rowLink, row);
     }
     const key = resolvedOptions.rowScreenPath ? recordPath(row, rowKeyFields) : undefined;
-    return key && `${resolvedOptions.rowScreenPath.replace(/\/$/, "")}/${key}`;
+    return key && `${resolvedOptions.rowScreenPath.replace(/\/$/, "")}/${key}${recordQuery(row, rowTypeField)}`;
   };
 
   // The rows the filters keep, on every page of the table, in the order shown
@@ -1153,7 +1157,7 @@ export const TableComponent: React.FC<Props> = ({
                   } else if (modalMode === 'edit') {
                     const rowId = getRowId(editRowData);
                     const url = endpoint.replace(/\/$/, "");
-                    const fullUrl = url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
+                    const fullUrl = `${url.startsWith("/") ? backendBase : ""}${url}/${rowId}/${recordQuery(editRowData, rowTypeField)}`;
                     try {
                       await axios.put(fullUrl, processedValues);
                       notifyDataChanged();
@@ -1739,7 +1743,7 @@ export const TableComponent: React.FC<Props> = ({
                 </tr>
               )}
               {visibleRows.map((row, rowIndex) => {
-                const rowKey = getRowKey(row, rowKeyFields);
+                const rowKey = getRowKey(row, rowIdentity);
                 const isSelected = row === selectedRow || (rowKey !== undefined && rowKey === selectedRowKey);
                 
                 return (

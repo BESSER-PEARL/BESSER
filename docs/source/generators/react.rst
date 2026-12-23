@@ -144,8 +144,9 @@ Dynamic data tables with:
 - A click on a row opens the page of its record when the table has a
   ``row_screen`` whose ``record_class`` is set
 - What the backend cannot store is not offered. The table of an abstract class
-  has no Add button (its records are made as one of its subclasses), and no Edit
-  or Remove when the ids of its subclasses can repeat. A related record that
+  has no Add button (its records are made as one of its subclasses). When the ids of its
+  subclasses can repeat, every request and address names the subclass too
+  (``PUT /person/1/?type=staff``, ``recordQuery`` in ``runtime/recordPath.ts``). A related record that
   already belongs to exactly one other record (the lines of an order) is not in
   the form of the other side, where choosing it would take it away from its owner
 - An optional field left empty, also one of an association class, is sent as
@@ -159,7 +160,7 @@ the record (``/order/:id``, one part per key of an association class), and
 ``RecordProvider`` (``runtime/recordContext.tsx``) loads that record for every
 component of the page, again after each write. ``useRecord()`` returns
 ``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
-``loading``, ``ready``, ``missing`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
+``loading``, ``ready``, ``missing``, ``several`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
 
 ``RecordDetails`` shows the fields of the open record under a heading that names
 it (its name or title, else what labels it in a choice; a link of an association class is
@@ -168,6 +169,8 @@ all of them but passwords: names and the email first; pictures, links, creation 
 update time and ``id`` last. A related record is a link when a record page shows its class.
 Each record page loads the detailed list of its class to find its record, because the
 answer for one id has no related records: with thousands of records that takes longer.
+When several subclasses have the id in the address and it names none (``/person/1`` without
+``?type=staff``), the page says so and ``status`` is ``several``.
 
 Card list
 ^^^^^^^^^

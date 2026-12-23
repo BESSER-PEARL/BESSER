@@ -186,13 +186,14 @@ def test_a_row_opens_its_record_page(build_app, run_ts, ts_function):
     paths = run_ts("\n".join([
         app.file("components", "runtime", "recordPath.ts"),
         "const resolveRowLink = (template: string, row: any) => template + row.id;",
-        "const target = (resolvedOptions: any, rowKeyFields: string[], row: any) => {",
+        "const target = (resolvedOptions: any, rowKeyFields: string[], row: any, rowTypeField?: string) => {",
         ts_function(table, "  const rowTarget = "), "return rowTarget(row) ?? null; };",
         'console.log(JSON.stringify([target({ rowScreenPath: "/product" }, ["id"], { id: 7 }),'
         ' target({ rowScreenPath: "/product/" }, ["sku"], { sku: "A#1" }), target({}, ["id"], { id: 7 }),'
-        ' target({ rowScreenPath: "/product", rowLink: "/own/" }, ["id"], { id: 7 })]));',
+        ' target({ rowScreenPath: "/product", rowLink: "/own/" }, ["id"], { id: 7 }),'
+        ' target({ rowScreenPath: "/person" }, ["id"], { id: 1, type: "Staff" }, "type")]));',
     ]), name="snippet.mts")
-    assert paths == ["/product/7", "/product/A%231", None, "/own/7"]
+    assert paths == ["/product/7", "/product/A%231", None, "/own/7", "/person/1?type=Staff"]
 
 
 def test_a_row_that_opens_a_page_can_still_be_selected_for_a_button(tmp_path):

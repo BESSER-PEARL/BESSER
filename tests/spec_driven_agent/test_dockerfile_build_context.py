@@ -9,6 +9,10 @@ what was supposed to be a check.
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from besser.BUML.metamodel.structural import Class, DomainModel, PrimitiveDataType, Property
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
@@ -134,6 +138,24 @@ def test_the_lockfile_strip_keeps_the_npm_ci_fix(tmp_path):
     content = dockerfile.read_text(encoding="utf-8")
     assert "npm ci" not in content and "RUN npm install" in content
     assert "package-lock.json" not in content
+
+
+@pytest.mark.parametrize("declared, kept", [({"react": "^19.2.0"}, True), ({"dayjs": "^1.11.0"}, False)])
+def test_npm_ci_stays_only_with_a_lockfile_that_matches_package_json(tmp_path, declared, kept):
+    """``npm ci`` fails the image build once a package was added to package.json alone."""
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "package.json").write_text(json.dumps({"dependencies": declared}), encoding="utf-8")
+    (frontend / "package-lock.json").write_text(
+        json.dumps({"packages": {"": {"dependencies": {"react": "^19.2.0"}}}}), encoding="utf-8")
+    dockerfile = frontend / "Dockerfile"
+    dockerfile.write_text("FROM node:22\nCOPY package.json package-lock.json ./\nRUN npm ci\n", encoding="utf-8")
+
+    _orch(tmp_path)._collect_validation_issues()
+
+    content = dockerfile.read_text(encoding="utf-8")
+    assert ("RUN npm ci" in content) == kept and ("RUN npm install" in content) != kept
+    assert "COPY package.json package-lock.json ./" in content
 
 
 # --- What the workspace walks read (and skip) -------------------------------

@@ -737,17 +737,41 @@ def _init_conftest(output: OutputConfig, parts: tuple[str, ...]) -> str:
             f"from {'.'.join(parts)}.conftest import client  # noqa: E402,F401\n")
 
 
-def init(folder: str = ".", kind: str = DEFAULT_KIND) -> Result:
+def _builds(kind: str, held: set[str]) -> bool:
+    """Whether a project of ``kind`` can be set up on a model file that holds models of the kinds ``held``."""
+    generator = _init_generator(kind)
+    return held.issuperset(get_generator(generator).models) if generator else kind in held
+
+
+def init(folder: str = ".", kind: str | None = None) -> Result:
     """Set ``folder`` up as a BESSER project: a starter model, a ``besser.toml`` that builds it, and the
-    agent guide and ignore rules. A model or configuration file that exists is kept. A kind no generator
+    agent guide and ignore rules. A model or configuration file that exists is kept, and the
+    configuration written for a model that exists is one that reads it. A kind no generator
     reads gets no ``besser.toml``, and so no guide."""
     root = Path(folder)
-    data: dict[str, Any] = {"folder": folder, "kind": kind}
-    if kind not in STARTERS:
+    data: dict[str, Any] = {"folder": folder, "kind": kind or DEFAULT_KIND}
+    if kind is not None and kind not in STARTERS:
         return failure("init", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
     files: list[str] = []
     notes: list[str] = []
     warnings: list[str] = []
+    if (root / _INIT_MODEL).is_file() and not (root / CONFIG_FILENAME).exists():
+        try:
+            held = {model.kind for model in load_models(root / _INIT_MODEL).models}
+        except NoModelError:  # not written yet
+            held = set()
+        except ModelLoadError as exc:
+            return failure("init", f"{exc}; besser.toml follows what {_INIT_MODEL} holds: repair it first", data=data,
+                           cause=exc)
+        # A GUI before the class diagram it shows, and one a generator reads before one none does.
+        fits = sorted((other for other in dict.fromkeys(("gui", DEFAULT_KIND, *STARTERS))
+                       if other in held and _builds(other, held)), key=lambda other: _init_generator(other) is None)
+        if held and kind is not None and not _builds(kind, held):
+            return failure("init", f"{(root / _INIT_MODEL).as_posix()} exists and holds no model for --kind {kind} "
+                                   f"(it holds: {', '.join(sorted(held))})"
+                                   + (f": use --kind {fits[0]}" if fits else ""), data=data)
+        kind = kind or next(iter(fits), None)
+    kind = data["kind"] = kind or DEFAULT_KIND
     try:
         root.mkdir(parents=True, exist_ok=True)
         missing = _missing_test_packages()

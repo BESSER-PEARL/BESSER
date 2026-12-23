@@ -330,7 +330,10 @@ When the interpreter running ``besser`` lacks ``pytest``, ``fastapi`` or
 ``httpx``, the ``test`` line is written commented out and the report says what
 to install, so that a first ``besser apply`` does not fail on an import the
 user did not choose. A ``model.py``, ``besser.toml`` or ``conftest.py``
-that exists is kept, and a note says so. A kind no generator reads gets
+that exists is kept, and a note says so. The ``besser.toml`` written beside a
+``model.py`` that exists builds what that file holds (it is loaded, so executed):
+an agent gets the ``agent`` generator, a class diagram with a GUI ``web_app``; a
+``--kind`` it does not hold is refused. A kind no generator reads gets
 neither a ``besser.toml`` nor the agent files, which describe the
 ``besser apply`` loop; a note says so. For a class diagram ``besser.toml`` reads:
 

@@ -186,6 +186,30 @@ def test_init_keeps_a_model_and_a_configuration_that_exist(besser, write, tmp_pa
     assert (tmp_path / "model.py").read_text() == "mine = 1\n"
 
 
+@pytest.mark.parametrize("kind, generator", [("agent", "agent"), ("gui", "web_app"), ("domain", "backend"),
+                                             ("state_machine", None)])
+def test_init_beside_a_model_writes_the_build_of_what_it_holds(besser, tmp_path, kind, generator):
+    """Before: an agent in model.py got a 'backend' output, which 'besser apply' refused."""
+    assert besser("new", "model.py", "--kind", kind).returncode == 0
+    run = besser("init", "--json")
+
+    assert run.returncode == 0 and run.json["kind"] == kind
+    config = tmp_path / "besser.toml"
+    assert (f'generator = "{generator}"' in config.read_text()) if generator else not config.exists()
+
+
+def test_init_refuses_a_kind_the_model_does_not_hold(besser, write, tmp_path):
+    assert besser("new", "model.py", "--kind", "agent").returncode == 0
+    run = besser("init", "--kind", "domain")
+    assert run.returncode == 2
+    assert run.stderr == ("error: model.py exists and holds no model for --kind domain (it holds: agent): "
+                          "use --kind agent\n")
+    write("model.py", "x = (\n")
+    run = besser("init")
+    assert run.returncode == 2 and "besser.toml follows what model.py holds: repair it first" in run.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.py"]
+
+
 def _project_guide(text: str, backend: str) -> str:
     """The guide as a project reads it: its own paths where ``text`` names the file and the database."""
     text = text.replace("`extensions.py` beside `main_api.py`", f"`{backend}/extensions.py`")

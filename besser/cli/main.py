@@ -606,11 +606,12 @@ def build_parser() -> argparse.ArgumentParser:
         "class diagram), the agent guide in AGENTS.md (imported by CLAUDE.md) and the .ignore\n"
         "rules that keep the generated folders out of an agent's searches. A model or besser.toml\n"
         "that exists is kept; the guide and the rules are blocks of their files, updated in place.\n"
+        "An existing model.py is loaded (executed) to write the besser.toml that builds what it holds.\n"
         "A kind no generator reads gets no besser.toml, and so no guide.",
     )
     init.add_argument("folder", nargs="?", default=".", help="the project folder (default: the current one)")
-    init.add_argument("--kind", choices=list(STARTERS), default=DEFAULT_KIND,
-                      help=f"the kind of model to start from (default: {DEFAULT_KIND})")
+    init.add_argument("--kind", choices=list(STARTERS),
+                      help=f"the kind of model to start from (default: {DEFAULT_KIND}, or what an existing model.py holds)")
 
     add_command(
         "guide", "print the rules for a coding agent",

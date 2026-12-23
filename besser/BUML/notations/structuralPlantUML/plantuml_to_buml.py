@@ -1,6 +1,6 @@
 import warnings
 
-from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker
+from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker, PredictionMode
 from antlr4.error.ErrorListener import ErrorListener
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
 from besser.BUML.metamodel.structural import DomainModel
@@ -34,12 +34,18 @@ def plantuml_to_buml(plantUML_model_path:str, buml_file_path:str = None):
         UserWarning: names the lines that were not imported, or only in part, because the
             grammar does not support them.
     """
-    syntax_errors = _SyntaxErrors()
-    lexer = PlantUMLLexer(FileStream(plantUML_model_path, encoding="utf-8-sig"))
-    parser = PlantUMLParser(CommonTokenStream(lexer))
-    parser.removeErrorListeners()
-    parser.addErrorListener(syntax_errors)
-    parse_tree = parser.domainModel()
+    source = FileStream(plantUML_model_path, encoding="utf-8-sig")
+    # ANTLR's fast mode reads a valid file the same way; only an error needs the full one.
+    for mode in (PredictionMode.SLL, PredictionMode.LL):
+        syntax_errors = _SyntaxErrors()
+        source.seek(0)
+        parser = PlantUMLParser(CommonTokenStream(PlantUMLLexer(source)))
+        parser._interp.predictionMode = mode
+        parser.removeErrorListeners()
+        parser.addErrorListener(syntax_errors)
+        parse_tree = parser.domainModel()
+        if not syntax_errors.errors:
+            break
     listen = BUMLGenerationListener()
     walker = ParseTreeWalker()
     walker.walk(listen, parse_tree)

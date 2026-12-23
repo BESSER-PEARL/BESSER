@@ -73,8 +73,9 @@ An association end takes the name of its class. When a class already has an end 
 associations between the same classes, the new end also gets the name of the association
 (``Airport`` and ``Airport_arrivesAt``).
 
-Everything else, such as stereotypes, notes, packages and interfaces, is skipped, and a ``UserWarning`` lists each
-skipped text with its line number. The classes inside a package are still imported.
+Everything else, such as stereotypes, notes, packages, interfaces and relationships with an enumeration, is
+skipped, and a ``UserWarning`` lists each skipped text with its line number. The classes inside a package are
+still imported.
 
 B-UML model source code
 -----------------------

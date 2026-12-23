@@ -45,7 +45,17 @@ class BUMLGenerationListener(PlantUMLListener):
                                                 target_type=PlantUMLParser.InheritanceContext):
             left, right = (class_id.getText() for class_id in inheritance.ID())
             general, specific = (left, right) if inheritance.inh_left else (right, left)
+            if self.__joins_an_enumeration(inheritance):
+                continue
             self.__add_generalization(general=general, specific=specific)
+
+    def __joins_an_enumeration(self, ctx) -> bool:
+        """Whether an end of the relationship is an enumeration, which B-UML cannot relate; reports it if so."""
+        enumerations = {enum.name for enum in self.__buml_model.get_enumerations()}
+        if enumerations.isdisjoint(class_id.getText() for class_id in ctx.ID()):
+            return False
+        self.__report_unread(ctx)
+        return True
 
     def __get_or_add_class(self, name: str) -> Class:
         """The class called ``name``; like PlantUML, a class that is only mentioned is declared."""
@@ -188,6 +198,8 @@ class BUMLGenerationListener(PlantUMLListener):
         return candidate
 
     def enterAssociation(self, ctx: PlantUMLParser.AssociationContext):
+        if self.__joins_an_enumeration(ctx):
+            return
         cl_left = self.__get_or_add_class(ctx.ID(0).getText())
         cl_right = self.__get_or_add_class(ctx.ID(1).getText())
         navigation = [True, True]

@@ -203,3 +203,22 @@ def test_unsupported_text_is_reported_and_costs_only_its_line(tmp_path):
     for part in ("line 2: <<Entity>>", "line 3: <<PK>>", "line 4: --", "line 5: name",
                  "line 8: package p {", "line 12: }", "line 13: A ..> B : uses"):
         assert part in message
+
+
+def test_relationship_with_an_enumeration_is_skipped_and_reported(tmp_path):
+    """B-UML associations join classes. The enumeration's name was added again as a class, and the
+    whole import stopped with "types with duplicate names: Color"."""
+    model, skipped = _import(tmp_path, """\
+        class A {
+            x : Color
+        }
+        enum Color {
+            RED
+        }
+        A -- Color : has
+        A <|-- Color
+        """)
+    assert _attributes(model) == {"x": ("Color", None)}
+    assert not model.associations and not model.generalizations
+    (message,) = skipped
+    assert "line 8: A -- Color : has" in message and "line 9: A <|-- Color" in message

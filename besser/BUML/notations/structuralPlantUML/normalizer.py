@@ -175,8 +175,8 @@ class AssociationClassLink:
     name: str
 
 
-# The properties in braces after an attribute that B-UML holds; ``min`` and ``max`` take a value.
-PROPERTIES = frozenset(("id", "externalId", "readOnly", "min", "max"))
+# The properties in braces after an attribute that B-UML holds; ``min``, ``max`` and ``maxLength`` take a value.
+PROPERTIES = frozenset(("id", "externalId", "readOnly", "min", "max", "maxLength"))
 
 
 @dataclass

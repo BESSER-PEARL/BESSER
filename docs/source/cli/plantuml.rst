@@ -46,7 +46,7 @@ How each part is written
    * - The model's name
      - ``@startuml Library`` (``DomainModel`` when the file gives none)
    * - Attribute
-     - ``- code : int [0..1] = 3 {readOnly, min=0, max=9}``; a derived one starts with ``/``. The
+     - ``- code : int [0..1] = 3 {readOnly, min=0, max=9}``, ``+ name : str {maxLength=50}``; a derived one starts with ``/``. The
        properties are ``id``, ``externalId``, ``readOnly``, ``min`` and ``max``.
    * - Method
      - ``+ {abstract} greet(name : str = "you") : str``

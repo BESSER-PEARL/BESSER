@@ -108,6 +108,7 @@ def _attribute_line(attribute: Property) -> str:
         ("id", attribute.is_id), ("externalId", attribute.is_external_id), ("readOnly", attribute.is_read_only),
         (f"min={attribute.min_value}", attribute.min_value is not None),
         (f"max={attribute.max_value}", attribute.max_value is not None),
+        (f"maxLength={attribute.max_length}", attribute.max_length is not None),
     ) if holds]
     text = (f"{'/' if attribute.is_derived else ''}{_name(attribute)} : {_type_name(attribute)}{multiplicity}"
             f"{_default(attribute)}{' {' + ', '.join(properties) + '}' if properties else ''}")

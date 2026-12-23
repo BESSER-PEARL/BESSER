@@ -676,6 +676,29 @@ def test_set_attribute_makes_an_attribute_that_exists_derived_or_read_only(edit,
     assert plain == INLINE
 
 
+def test_a_text_attribute_takes_the_most_characters_it_holds(edit, besser):
+    """``str(50)``, as the editor's canvas shows it."""
+    run, text = edit(INLINE, "add-attribute", "Book", "isbn:str(13)", "shelf:str(4)?=A1")
+    assert run.stdout == "model.py: added Book.isbn:str(13), shelf:str(4)?=A1\n"
+    assert 'name="isbn", type=StringType, max_length=13)' in text
+    assert 'name="shelf", type=StringType, max_length=4, is_optional=True, default_value="A1")' in text
+    assert "isbn:str(13), shelf:str(4)?='A1'" in besser("info", "model.py").stdout
+
+    for path, change, said in [
+        ("Book.isbn", ":str(20)", "from str(13) to str(20)"),
+        ("Book.shelf", "=", "from str(4)?=A1 to str(4)?"),  # the length stays
+        ("Book.isbn", ":int", "from str(20) to int"),
+        ("Book.shelf", ":str", "from str(4)? to str"),
+    ]:
+        run, text = edit(text, "set-attribute", path, change)
+        assert run.returncode == 0 and said in run.stdout, run.stderr
+    assert "max_length" not in text
+
+    for spec, said in [("copies:int(5)", "only a str has a length"), ("code:str(0)", "at least 1")]:
+        refused, after = edit(text, "add-attribute", "Book", spec)
+        assert refused.returncode == 2 and said in refused.stderr and after == text
+
+
 def test_set_attribute_sets_the_flag_where_the_file_writes_the_attribute(edit):
     # An attribute with a variable of its own (besser convert), and a batch line.
     run, text = edit(VARIABLES, "batch", stdin="set-attribute Book.title --read-only\n", output=None)

@@ -803,7 +803,8 @@ name one of each).
        ``--screen`` adds its screen too, as ``add-screen`` does.
    * - ``add-attribute CLASS ATTRIBUTE... [--derived] [--read-only]``
      - Attributes: ``name:type``, ``name:type?`` (optional) or
-       ``name:type=default``. With ``--derived`` the server computes them:
+       ``name:type=default``. ``"name:str(50)"`` is a text of at most 50
+       characters (quote it: a shell reads the parentheses). With ``--derived`` the server computes them:
        the generated API never takes them from a client (your code sets
        them, for example in a SQLAlchemy ``before_insert`` /
        ``before_update`` listener in ``extensions.py``), and ``besser info``
@@ -1002,6 +1003,7 @@ name one of each).
        columns, cards, objects and method code that refer to it keep doing so.
        ``CHANGE`` is the ``add-attribute`` notation without the name, the parts
        to change only: ``:int`` (type, required), ``:int?`` (optional),
+       ``:str(50)`` (at most 50 characters; ``:str`` drops the limit),
        ``=0`` (default), ``=`` (no default), or together (``:int?=0``). Refused
        when a constraint uses the attribute as a value of another kind
        (``self.pages > 0`` for a ``str``), an object holds a value of another

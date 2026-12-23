@@ -2,7 +2,7 @@ import json
 import re
 
 from besser.BUML.metamodel.structural import AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, \
-    EnumerationLiteral, Generalization, Method, Multiplicity, Parameter, PrimitiveDataType, Property, Type
+    EnumerationLiteral, Generalization, IntegerType, Method, Multiplicity, Parameter, PrimitiveDataType, Property, Type
 from .normalizer import AttributeDetails, Normalized, TypeUse
 from .PlantUMLParser import PlantUMLParser
 from .PlantUMLListener import PlantUMLListener
@@ -168,6 +168,7 @@ class BUMLGenerationListener(PlantUMLListener):
             is_read_only="readOnly" in details.properties,
             min_value=self.__value(details.properties.get("min"), attr_type, f"{label} (min)"),
             max_value=self.__value(details.properties.get("max"), attr_type, f"{label} (max)"),
+            max_length=self.__value(details.properties.get("maxLength"), IntegerType, f"{label} (maxLength)"),
         ))
 
     def enterMethod(self, ctx: PlantUMLParser.MethodContext):

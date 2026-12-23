@@ -117,7 +117,7 @@ without a project:
 
 
 _MODEL_EDIT_EXAMPLES = """\
-attributes are name:type, name:type? (optional) or name:type=default; types as 'besser info'
+attributes are name:type, name:type? (optional), "name:str(50)" or name:type=default; types as 'besser info'
 prints them (str, int, float, bool, date, datetime, time, timedelta, any) or an enumeration of
 the model (a link to a class is an association); an association end is role:Class[multiplicity]
 ([1], [0..1], [*], [1..*]).

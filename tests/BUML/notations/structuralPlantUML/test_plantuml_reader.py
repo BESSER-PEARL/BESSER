@@ -8,7 +8,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import AssociationClass
 from besser.BUML.notations.structuralPlantUML import (
-    PlantUMLError, plantuml_to_buml, read_plantuml, read_plantuml_leniently,
+    PlantUMLError, domain_model_to_plantuml, plantuml_to_buml, read_plantuml, read_plantuml_leniently,
 )
 
 
@@ -150,6 +150,13 @@ def test_the_properties_of_an_attribute(read):
     assert (code.is_id, code.is_read_only, code.min_value, code.max_value) == (True, True, 1, 9)
     assert _attribute(model, "A", "total").is_derived
     assert messages == ["properties B-UML does not have were left out: {ordered} of A.code (line 3)"]
+
+
+def test_the_length_of_a_text_is_written_and_read(read):
+    model, messages = read("class A {\n  name : str {maxLength=50}\n}")
+
+    assert _attribute(model, "A", "name").max_length == 50 and messages == []
+    assert "name : str {maxLength=50}" in domain_model_to_plantuml(model)[0]
 
 
 def test_an_attribute_without_a_type_is_a_str_and_said_so(read):

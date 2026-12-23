@@ -56,12 +56,15 @@ def read_plantuml(plantUML_model_path: str) -> tuple[DomainModel, list[str]]:
     Raises:
         PlantUMLError: The file is not a PlantUML class diagram BESSER reads; the message says the line.
     """
+    return _read(normalize(_text_of(plantUML_model_path)))
+
+
+def _text_of(path: str) -> str:
     try:
-        with open(plantUML_model_path, encoding="utf-8-sig") as file:
-            text = file.read()
+        with open(path, encoding="utf-8-sig") as file:
+            return file.read()
     except UnicodeDecodeError as exc:
         raise PlantUMLError("the file is not UTF-8 text: save it with that encoding") from exc
-    return _read(normalize(text))
 
 
 def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
@@ -100,7 +103,11 @@ def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
 
 
 def _end_of_block(lines: list[str], start: int) -> int:
-    """The index of the line that closes the block the line ``start`` opens; ``start`` when it opens none."""
+    """The index of the line that closes the block the line ``start`` opens, there or with a ``{`` on the next line;
+    ``start`` when it opens none."""
+    following = next((index for index in range(start + 1, len(lines)) if lines[index].strip()), start)
+    if not _OPENS_BLOCK.search(lines[start]) and lines[following].strip() == "{":
+        return _end_of_block(lines, following)
     depth = 0
     for index in range(start, len(lines)):
         depth += bool(_OPENS_BLOCK.search(lines[index])) - lines[index].lstrip().startswith("}")
@@ -139,7 +146,8 @@ def _read(source: Normalized) -> tuple[DomainModel, list[str]]:
 def plantuml_to_buml(plantUML_model_path:str, buml_file_path:str = None):
     """Transforms a PlantUML model into a B-UML model.
 
-    What the model cannot hold of the diagram is a ``UserWarning``.
+    What cannot be read of the diagram is left out, line by line (see :func:`read_plantuml_leniently`), and is a
+    ``UserWarning`` with its line, as is what the model cannot hold. Use :func:`read_plantuml` to refuse such a diagram.
 
     Args:
         plantUML_model_path (str): The path to the file containing the PlantUML code.
@@ -150,9 +158,9 @@ def plantuml_to_buml(plantUML_model_path:str, buml_file_path:str = None):
         BUML_model (DomainModel): the B-UML model object.
 
     Raises:
-        PlantUMLError: The file is not a PlantUML class diagram BESSER reads; the message says the line.
+        PlantUMLError: The file holds no PlantUML class diagram, or nothing of it can be read.
     """
-    domain_model, messages = read_plantuml(plantUML_model_path)
+    domain_model, messages = read_plantuml_leniently(_text_of(plantUML_model_path))
     for message in messages:
         warnings.warn(message, UserWarning, stacklevel=2)
     if buml_file_path is not None:

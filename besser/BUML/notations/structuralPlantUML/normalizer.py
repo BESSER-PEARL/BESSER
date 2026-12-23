@@ -40,12 +40,13 @@ _WORD = rf"(?:{'|'.join(_WORDS)})\s+(?=[^\W\d]|/)"
 _TAIL = rf"(?P<tail>(?!.*[,;]\s*(?:{_WORD})*{NAME}\s*:)(?!.*\{{$)(?:\s+(?![\s:=<\[]|->)|(?=[(,|]|//)).+)"
 
 _CLASSIFIER = re.compile(
-    rf"(?P<visibility>[-+#~])?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
+    rf"(?:(?P<visibility>[-+#~])|(?P<words>(?:(?:public|private|protected|static|final)\s+)+))?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
     rf"(?:\s+as\s+(?P<alias>{_REF}))?(?:\s*(?P<stereotypes><<.*>>))?(?:\s+#\S+)*"
     rf"(?:\s+extends\s+(?P<extends>{_REFS}))?(?:\s+implements\s+(?P<implements>{_REFS}))?"
     r"\s*(?P<body>\{(?:(?P<members>.*)\})?)?"
 )
-_NEXT_CLASSIFIER = re.compile(r"(?:abstract|class|interface|entity|enum)\s.*\{")
+# Where a class whose ``}`` is missing ends: ``class B {``, or ``class B`` alone on its line.
+_NEXT_CLASSIFIER = re.compile(rf"(?:abstract|class|interface|entity|enum)\s(?:.*\{{|\s*(?:class\s+)?{_REF})")
 # A statement before its body or its label, and the type parameters in it: ``Page<T>``, ``Box<T extends Comparable<T>>``.
 _HEAD = re.compile(r'(?:"[^"]*"|[^"{:])*')
 _TYPE_PARAMETERS = re.compile(
@@ -64,6 +65,9 @@ _RELATIONSHIP = re.compile(
 _END_LABEL = re.compile(
     rf"(?P<before>{_MULTIPLICITY})?\s*(?:(?P<visibility>[-+#~])?\s*(?P<role>{NAME}))?\s*(?P<after>{_MULTIPLICITY})?"
 )
+# What a language model adds to a label: ``"1 customer (buyer)"`` has the multiplicity 1.
+_MULTIPLICITY_IN_LABEL = re.compile(rf"(?P<first>{_MULTIPLICITY})(?![\w.])(?P<after>.*)|(?P<before>.*)(?<![\w.])(?P<last>{_MULTIPLICITY})")
+_SIGNED_MEMBER = re.compile(rf"\s+(?=[-+#~]\s*(?:{_WORD})*{NAME}\s*[:(])")
 _MEMBER_OF = re.compile(rf"(?P<owner>{_REF})\s*:\s*(?P<member>.+)")
 
 # ``*`` marks a mandatory attribute, which every one is whose type does not say otherwise.
@@ -204,8 +208,8 @@ def normalize(text: str, pass_unknown_on: bool = True) -> Normalized:
 
     Args:
         text: The diagram.
-        pass_unknown_on: Leave a line it does not know to the parser. False raises for it, and lets a class whose
-            ``}`` is missing end where the next one begins.
+        pass_unknown_on: Leave a line it does not know to the parser. False raises for it, and reads what a language
+            model writes beside the syntax: the code of a method, a class whose ``}`` is missing, words at an end.
 
     Raises:
         PlantUMLError: There is no diagram, or it holds something that cannot be read.
@@ -246,6 +250,9 @@ class _Normalizer:
         # The classifier whose body is being read ("class" or "enum"), and the lines the open containers begin at.
         self._body: str | None = None
         self._body_name = ""
+        # Whether nothing of the body was read yet, and how deep in the code of a method the reading is.
+        self._body_begins = False
+        self._code_depth = 0
         self._body_line = 0
         self._containers: list[int] = []
         # The packages that are open ("" for what is not one), and those each class was first declared in.
@@ -271,8 +278,11 @@ class _Normalizer:
             line = _COMMENT.sub(self._leave_comment_out, line).rstrip(" ;")
             if not line:
                 continue
-            if self._body and not self._pass_unknown_on and _NEXT_CLASSIFIER.fullmatch(line):
-                self._report("not closed, ends where the next one begins", self._body_name)
+            if self._code_depth:
+                self._code_depth += line.count("{") - line.count("}")
+                continue
+            if self._body and not self._pass_unknown_on and self._begins_next(line):
+                self._report("not closed, ends where the next statement begins", self._body_name)
                 self._read_body("}")
             if self._body:
                 self._read_body(line)
@@ -288,6 +298,11 @@ class _Normalizer:
         self._out.text = "\n".join(self._output)
         self._out.warnings.extend(f"{what}: {', '.join(where)}" for what, where in self._reports.items())
         return self._out
+
+    def _begins_next(self, line: str) -> bool:
+        """Whether ``line``, in a body, is the statement after a body whose ``}`` is missing."""
+        compact = _compact(line)
+        return bool(_NEXT_CLASSIFIER.fullmatch(compact) or (_RELATIONSHIP.fullmatch(compact) and not _match_member(line)))
 
     # ── the lines of the diagram ─────────────────────────────────────────────
 
@@ -313,10 +328,17 @@ class _Normalizer:
             line = re.sub(r"/'.*?'/", "", line).strip()
             if line.startswith("/'"):
                 comment = number
-            elif re.match(r"@enduml\b", line):
-                ended = True
-            elif line and not line.startswith("'"):
+                continue
+            if line.startswith("'"):
+                continue
+            # ``} class B {`` and ``}@enduml`` are two statements on a line
+            line, end, _ = re.split(r"(@enduml)\b", line, maxsplit=1) if re.search(r"@enduml\b", line) else (line, "", "")
+            while re.match(r"\}\s*[^\s'/;]", line):
+                yield number, "}"
+                line = line[1:].strip()
+            if line:
                 yield number, line
+            ended = bool(end)
         if not started:
             raise PlantUMLError("line 1: no diagram found: it stands between @startuml and @enduml")
         if comment:
@@ -422,7 +444,8 @@ class _Normalizer:
 
     def _read_classifier(self, match: re.Match, type_parameters: str) -> None:
         kind, stereotypes = " ".join(match["kind"].split()), match["stereotypes"] or ""
-        next_line = "".join(self._source[self._line:self._line + 1]).strip()
+        next_line = next((line for line in map(str.strip, self._source[self._line:])
+                          if line and not line.startswith("'")), "")
         # ``<<enumeration>>`` stands after the name, or on the first line of the body.
         if kind == "class" and (_ENUMERATION.search(stereotypes) or _ENUMERATION.fullmatch(next_line)):
             kind = "enum"
@@ -435,6 +458,8 @@ class _Normalizer:
             self._report("read as abstract classes" if kind == "interface" else "read as classes", f"{kind} {name}")
         if match["visibility"] not in (None, "+"):
             self._report("the visibility of classes was left out", f"{match['visibility']} of {name}")
+        if match["words"] and match["words"].split() != ["public"]:
+            self._report("the visibility of classes was left out", f"{match['words'].strip()} of {name}")
         packages = list(filter(None, self._packages))
         if packages and self._declared_in.setdefault(name, packages) != packages:
             self._report("declared in several packages, read as one class", name)
@@ -447,7 +472,7 @@ class _Normalizer:
             raise self._error(f"'{name}' is declared as a class and as an enumeration")
         prefix = "abstract " if kind.startswith("abstract") or kind == "interface" else ""
         self._write(f"{prefix}{body} {self._token(name)} {{")
-        self._body, self._body_name, self._body_line = body, name, self._line
+        self._body, self._body_name, self._body_line, self._body_begins = body, name, self._line, True
         if match["body"] != "{" and (match["body"] or next_line != "{"):
             for member in _parts(match["members"] or ""):
                 self._read_body(member)
@@ -491,10 +516,13 @@ class _Normalizer:
     # ── the body of a class or an enumeration ────────────────────────────────
 
     def _read_body(self, line: str) -> None:
+        begins, self._body_begins = self._body_begins, False
         if line == "}":
             self._body = None
             self._write("}")
-        elif self._read_filler(line) or (line == "{" and self._line == self._body_line + 1):
+        elif self._read_filler(line) or (line == "{" and begins):
+            pass
+        elif not self._pass_unknown_on and self._read_loosely(line):
             pass
         elif re.fullmatch(r"<<[^<>]*>>", line):
             if self._body != "enum" or not _ENUMERATION.fullmatch(line):
@@ -504,6 +532,38 @@ class _Normalizer:
                 self._read_literal(literal)
         else:
             self._read_member(line.rstrip(" ,"), self._body_name)
+
+    def _read_loosely(self, line: str) -> bool:
+        """Read a line of a body as a language model writes some: the code of a method, several members or literals
+        without the commas between them, a ``}`` at the end."""
+        if self._body == "class":
+            if line == "{" and len(self._output) in self._out.parameters:
+                method = ""
+            elif line.endswith("{") and _match_member(line[:-1].strip()) and ")" in line:
+                method = line[:-1].strip()
+            else:
+                members = _SIGNED_MEMBER.split(line) if '"' not in line else [line]
+                if len(members) == 1 or not all(map(_match_member, members)):
+                    return False
+                for member in members:
+                    self._read_member(member, self._body_name)
+                return True
+            if method:
+                self._read_member(method, self._body_name)
+            self._report("the code of methods was left out", self._body_name)
+            self._code_depth = 1
+            return True
+        text, closes = (line[:-1].strip(), True) if line.endswith("}") and "{" not in line else (line, False)
+        literals = re.split(r"\s*[|/]\s*|\s+", text)
+        if not all(re.fullmatch(NAME, literal) for literal in literals) or (len(literals) == 1 and not closes):
+            return False
+        for literal in literals:
+            self._read_literal(literal)
+        if len(literals) > 1:
+            self._report("read as one enumeration literal for each word", f"'{text}'")
+        if closes:
+            self._read_body("}")
+        return True
 
     def _read_filler(self, line: str) -> bool:
         """Whether ``line`` is a separator or the ``...`` of a diagram that does not show everything."""
@@ -708,6 +768,9 @@ class _Normalizer:
         at the end (``o{``) is its multiplicity too, when the text gives none."""
         text = " ".join((label or "").strip('"').replace("\\n", " ").split())
         match = _END_LABEL.fullmatch(text)
+        if not match and not self._pass_unknown_on and (loose := _MULTIPLICITY_IN_LABEL.fullmatch(text)):
+            self._report("only the multiplicity of these ends was read", f'"{text}"')
+            match = _END_LABEL.fullmatch(loose["first"] or loose["last"])
         if not match or (match["before"] and match["after"]):
             raise self._error(f'the end "{text}" is not read: write a multiplicity, a role name or both ("0..* books")')
         written, drawn = match["before"] or match["after"], _CROWS_FOOT.get(head)

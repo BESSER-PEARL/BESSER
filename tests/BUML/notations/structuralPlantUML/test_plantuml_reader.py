@@ -535,9 +535,10 @@ enum Empty {}}
     assert {cls.name for cls in model.get_classes()} == {"Book", "Author", "Missing"}
     assert [(attribute.name, attribute.type.name) for attribute in model.get_class_by_name("Book").attributes] == [
         ("title", "str")]
+    assert [method.name for method in model.get_class_by_name("Book").methods] == ["open"]
     assert [association.name for association in model.associations] == ["writes"]
     left_out = [message for message in messages if message.startswith("left out, ")]
-    assert [int(message.split()[3].rstrip(":,")) for message in left_out] == [2, 7, 8, 9, 10, 13, 15, 19, 22, 23]
+    assert [int(message.split()[3].rstrip(":,")) for message in left_out] == [2, 7, 8, 9, 13, 15, 19, 22, 23]
     assert left_out[0] == "left out, line 2: 'class com.shop.Order {' is not read (with its block, up to line 4)"
     path = tmp_path / "model.puml"
     path.write_text(text, encoding="utf-8")

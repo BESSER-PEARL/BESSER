@@ -58,8 +58,10 @@ You should get output like this:
     Although the PlantUML notation allows the definition of unnamed associations, for the BESSER platform it is necessary that all 
     associations have a unique name. An unnamed one is named after its two classes, with a warning.
 
-What the model cannot hold of the diagram is a Python warning (``UserWarning``), and a diagram that cannot be read is a
-``PlantUMLError`` that says the line. :doc:`PlantUML: import and export </cli/plantuml>` lists what is read.
+What the model cannot hold of the diagram, and a line that cannot be read, is left out with a Python warning
+(``UserWarning``) that says the line. A file with no class diagram is a ``PlantUMLError``. To refuse a diagram with a line
+that cannot be read, use ``read_plantuml``, as ``besser convert`` does; it returns the model and the list of messages.
+:doc:`PlantUML: import and export </cli/plantuml>` lists what is read.
 
 The other way, ``domain_model_to_plantuml`` returns the PlantUML text of a domain model and the list of what PlantUML
 has no place for:
@@ -81,18 +83,18 @@ What is imported
 * Methods with any number of parameters, and ``{abstract}``.
 * Generalizations (``extends``, ``<|--``, ``--|>``), associations and compositions, with their multiplicities.
   An aggregation becomes a plain association. A class that is only mentioned in a relationship is added to the model.
-  Of a label such as ``"0..* orders"``, the multiplicity is imported and the words are skipped.
+  The word in a label such as ``"0..* orders"`` is the name of that end.
 
 Attributes and methods can share a line, separated by ``;`` or ``,``. Enumeration literals can also be separated by
 spaces.
 
-An association end takes the name of its class. When a class already has an end of that name, for example with two
+An association end without a name takes the name of its class. When a class already has an end of that name, for example with two
 associations between the same classes, the new end also gets the name of the association
 (``Airport`` and ``Airport_arrivesAt``).
 
 Everything else, such as stereotypes, notes, packages, interfaces, the body of a method and relationships with an
-enumeration, is skipped, and a ``UserWarning`` lists each skipped text with its line number. The classes inside a package are
-still imported.
+enumeration, is left out, and a ``UserWarning`` lists each text with its line number. The classes inside a package are
+still imported, and an interface is read as an abstract class.
 
 B-UML model source code
 -----------------------

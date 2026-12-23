@@ -132,6 +132,13 @@ def is_class_level(code: str) -> bool:
     return bool(code) and re.search(r"\(\s*self", code) is None
 
 
+def sent_parameters(method) -> list:
+    """The parameters a client sends to the method's route: all but the ``database`` of a class-level method,
+    which its code declares to get the database session."""
+    injected = {"database"} if method.implementation_type.name == "CODE" and is_class_level(method.code) else ()
+    return [parameter for parameter in method.parameters if parameter.name not in injected]
+
+
 def method_body(code: str) -> str:
     """The lines of ``code``, a normalized method, after its signature, which can span several lines."""
     first, _, rest = code.partition("\n")
@@ -373,6 +380,7 @@ def generate_modular_api(
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
     env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
     env.filters['method_body'] = method_body
+    env.filters['sent_parameters'] = sent_parameters
     env.tests['class_level'] = is_class_level
     env.tests['reserved_word'] = is_reserved_word
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)

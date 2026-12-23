@@ -33,7 +33,7 @@ router = APIRouter()
 {% set clean_name = method.name | clean_method_name %}
 {% set method_params = [] %}
 {% set variables = parameter_variables(method) %}
-{% for param in method.parameters %}
+{% for param in method | sent_parameters %}
 {% set param_type = 'Any' %}
 {% set needs_fk_access = true %}
 {% set conversion = none %}
@@ -122,10 +122,10 @@ async def {{ class.name | lower }}_{{ clean_name }}(
         # Execute the class method body
         {% set method_body = method_code | method_body %}
 
-        def _{{ clean_name }}_impl({{ 'database' if 'database' not in variables }}{% for param in method_params if param[0] is not reserved_word %}{{ ', ' if not loop.first or 'database' not in variables }}{{ param[0] }}{% endfor %}):
+        def _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
 {{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
-        result = _{{ clean_name }}_impl({{ 'database' if 'database' not in variables }}{% for param in method_params if param[0] is not reserved_word %}{{ ', ' if not loop.first or 'database' not in variables }}{{ param[6] }}{% endfor %})
+        result = _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
 
         # Restore stdout
         sys.stdout = sys.__stdout__

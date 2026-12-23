@@ -20,7 +20,9 @@ import logging
 from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
-from besser.generators.backend.api_generator import clean_method_name, get_pk_names, is_class_level, method_route_code
+from besser.generators.backend.api_generator import (
+    clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
+)
 from besser.generators.backend.nn_methods import collect_nn_modules
 from besser.generators.python_names import discriminator_name, python_safe_model
 from besser.generators.structural_utils import (
@@ -459,7 +461,7 @@ class _ContractBuilder:
             code = self._method_code(cls, method)
             class_level = bool(code) and is_class_level(code)
             implemented = code is None or bool(code)
-            params = [self._method_param(parameter) for parameter in sort_by_timestamp(method.parameters)]
+            params = [self._method_param(parameter) for parameter in sort_by_timestamp(sent_parameters(method))]
             route = {"entity": name, "group": "method", "op": method_name, "method": "POST",
                      "query": [], "parameters": params,
                      "implemented": implemented, "class_level": class_level}

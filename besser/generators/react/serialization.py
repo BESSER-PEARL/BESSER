@@ -43,6 +43,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Update,
 )
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
+from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -300,7 +301,7 @@ class GuiSerializationMixin:
                     # Extract input parameters from the method
                     if hasattr(method_btn, 'parameters') and method_btn.parameters:
                         input_params = {}
-                        for param in method_btn.parameters:
+                        for param in sent_parameters(method_btn):
                             # Skip 'self' and 'session' parameters
                             if param.name.lower() not in ('self', 'session'):
                                 param_type = getattr(param, "type", None)

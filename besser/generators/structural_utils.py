@@ -243,20 +243,19 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
 
 def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     """The ends through which a new record of ``domain_class`` references exactly
-    one record (an order line's order), oldest first: both ends of the
-    association an association class materializes, else each navigable to-one
-    end the ``<Class>Create`` schema has a field for."""
-    if isinstance(domain_class, AssociationClass):
-        return sort_by_timestamp(set(domain_class.association.ends))
+    one record (an order line's order), oldest first: each navigable to-one
+    end the ``<Class>Create`` schema has a field for, and both ends of the
+    association an association class materializes."""
+    linked = set(domain_class.association.ends) if isinstance(domain_class, AssociationClass) else set()
     fkeys = get_foreign_keys(model)
     link_associations = frozenset(
         type_.association.name for type_ in model.types if isinstance(type_, AssociationClass)
     )
-    return [
-        end for end in sort_by_timestamp(domain_class.all_association_ends())
+    return sort_by_timestamp(linked | {
+        end for end in domain_class.all_association_ends()
         if end.is_navigable and end.multiplicity.max == 1
         and create_schema_accepts_end(end, fkeys, link_associations)
-    ]
+    })
 
 
 def form_ends(domain_class: Class, model: DomainModel) -> List[Property]:

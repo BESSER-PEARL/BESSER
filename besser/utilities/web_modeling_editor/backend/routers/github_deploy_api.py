@@ -281,6 +281,7 @@ async def deploy_webapp_to_github(
                     except httpx.HTTPStatusError as e:
                         if e.response is not None and e.response.status_code == 404:
                             use_existing = False
+                            repo_name = app_name
                         else:
                             raise
 
@@ -471,6 +472,7 @@ async def deploy_webapp_to_github(
                     if e.response is not None and e.response.status_code == 404:
                         # Repo was deleted — fall back to creating a new one
                         use_existing = False
+                        repo_name = app_name
                     else:
                         raise
 

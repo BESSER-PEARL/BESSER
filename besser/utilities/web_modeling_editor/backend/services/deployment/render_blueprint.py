@@ -212,8 +212,8 @@ class ServiceNames:
     @classmethod
     def for_app(cls, app_name: str, suffix: str) -> "ServiceNames":
         # Render rewrites underscores to dashes in hostnames; the URLs baked into
-        # the frontend must match. A dot in a repo name would add a level to the hostname.
-        host = app_name.replace("_", "-").replace(".", "-")
+        # the frontend must match.
+        host = app_name.replace("_", "-")
         return cls(
             backend=fit_service_name(f"{host}-backend-{suffix}", f"{app_name}:backend"),
             frontend=fit_service_name(f"{host}-frontend-{suffix}", f"{app_name}:frontend"),

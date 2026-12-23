@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
-from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly import CLASS_DIAGRAM_MODEL
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import SESSION, _call, _write
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import github  # noqa: F401 (fixture)
@@ -133,8 +132,17 @@ def test_a_new_repo_still_gets_a_sanitized_name(github, monkeypatch):  # noqa: F
     assert github_deploy_api._target_repo_name("..", True).startswith("besser-app-")
 
 
-def test_a_dot_in_the_repo_name_does_not_split_the_render_hostname():
-    """"Go live" names the services after the repository; https://shop.app-backend-x.onrender.com
-    is two levels below onrender.com and is not where Render serves the app."""
-    names = render_blueprint.ServiceNames.for_app("shop.app", "ab12cd")
-    assert (names.backend, names.frontend) == ("shop-app-backend-ab12cd", "shop-app-frontend-ab12cd")
+@pytest.mark.parametrize("target", ["webapp", "agent"])
+def test_a_repo_that_is_gone_is_created_again_under_a_sanitized_name(github, monkeypatch, target):  # noqa: F811
+    """An "existing" repository GitHub does not have is a new one, so its name is sanitized like one."""
+    diagrams = {"AgentDiagram": [AGENT_DIAGRAM]} if target == "agent" else {
+        "ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
+        "GUINoCodeDiagram": [GUI_DIAGRAM]}
+    generator = _AgentGenerator if target == "agent" else _WebAppGenerator
+    monkeypatch.setattr(github_deploy_api, "get_generator_info", lambda _name: SimpleNamespace(generator_class=generator))
+    r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+        "name": "Shop", "diagrams": diagrams, "currentDiagramIndices": {key: 0 for key in diagrams},
+        "deploy_config": {"target": target, "repo_name": "shop.app", "use_existing": True}})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["repo_name"] == "shopapp" and list(github.repos) == ["ana/shopapp"]

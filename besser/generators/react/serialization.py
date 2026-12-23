@@ -57,6 +57,7 @@ from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
 from .api_client import api_client_context
+from .editor_colors import follow_dark_setting_inline
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -217,7 +218,7 @@ class GuiSerializationMixin:
         }
 
         layout = getattr(element, "layout", None)
-        self._register_component_style(component_id, element.styling, layout)
+        self._register_component_style(component_id, element.styling, layout, element)
 
         if isinstance(element, ViewContainer):
             # Sort children by display_order to preserve JSON ordering
@@ -1233,8 +1234,11 @@ class GuiSerializationMixin:
     # --------------------------------------------------------------------- #
     # Styling helpers
     # --------------------------------------------------------------------- #
-    def _register_component_style(self, selector_id: str, styling, layout=None):
+    def _register_component_style(self, selector_id: str, styling, layout=None,
+                                  element: Optional[ViewComponent] = None):
         style = self._style_from_styling(styling, layout)
+        if element is not None:
+            style = follow_dark_setting_inline(element, style)
         # Only register if there are meaningful styles (not just defaults)
         if style and self._has_meaningful_styles(style):
             self._add_style_entry((f"#{selector_id}",), style)

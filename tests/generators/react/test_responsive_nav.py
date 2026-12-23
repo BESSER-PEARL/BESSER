@@ -63,3 +63,8 @@ def test_the_narrow_screen_rule_yields_to_the_design(build_app):
     narrow = css[css.index("@layer base { @media (max-width: 640px) {"):]
     assert narrow.startswith("@layer base { @media (max-width: 640px) { nav, nav > * { flex-wrap: wrap; } } }")
     assert len(re.findall(r"\bnav\b[^{};]*\{", css)) == 1  # no other rule touches a bar
+    # Outside the dark colours nothing is forced, and nothing has a fixed height.
+    layout = css[:css.index("@media (prefers-color-scheme: dark)")]
+    assert "!important" not in layout
+    assert set(re.findall(r"([^{}]+)\{[^{}]*?(?<![\w-])height:", layout)) == {
+        ' input:is([type="checkbox"], [type="radio"])::before '}  # the box drawn in a checkbox

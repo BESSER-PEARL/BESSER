@@ -155,6 +155,23 @@ def module_source(app, *paths):
     return "\n".join(re.sub(r"^import\b[^;]*;$", "", app.file(*path.split("/")), flags=re.M) for path in paths)
 
 
+def _luminance(colour):
+    parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    red, green, blue = [part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4 for part in parts]
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def wcag_contrast(one, other):
+    """The WCAG contrast of two ``#rrggbb`` colours: 1 (the same) to 21."""
+    low, high = sorted((_luminance(one), _luminance(other)))
+    return (high + 0.05) / (low + 0.05)
+
+
+@pytest.fixture
+def contrast():
+    return wcag_contrast
+
+
 @pytest.fixture
 def ts_modules():
     return module_source

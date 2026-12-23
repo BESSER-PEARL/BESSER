@@ -18,17 +18,5 @@
 }
 
 /* Design stylesheet carried over from the GUI model (GUIModel.stylesheet). */
-{# The colours the editor gives its default screens (defaultScreens.ts) go dark with the device. Only these colours,
-   in these rules: one the user changed there is no longer the default, and stays as it is. #}
-{% set design = namespace(css="\n" ~ model.stylesheet) %}
-{% for selector, property, colour, role in [
-  (".screen-content", "background-color", "rgb(245, 245, 245)", "page"),
-  (".screen-title", "color", "rgb(51, 51, 51)", "text"),
-  (".screen-intro", "color", "rgb(102, 102, 102)", "muted"),
-] %}
-{% set before, start, rest = design.css.partition("\n" ~ selector ~ "{") %}
-{% set rule, end, after = rest.partition("}") %}
-{% set rule = (";" ~ rule)|replace(";" ~ property ~ ":" ~ colour, ";" ~ property ~ ":var(--bsr-" ~ role ~ ", " ~ colour ~ ")") %}
-{% set design.css = before ~ start ~ rule[1:] ~ end ~ after %}
-{% endfor %}
-[[ design.css[1:] ]]
+{# The colours the editor wrote into it by itself go dark with the device; one the user chose stays. #}
+[[ model.stylesheet | follow_dark_setting ]]

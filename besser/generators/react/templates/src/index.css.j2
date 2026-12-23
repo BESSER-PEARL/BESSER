@@ -45,23 +45,32 @@ code {
     label:has(input:is([type="checkbox"], [type="radio"])) {
       min-height: 44px;
     }
-    /* A browser stretches the box it draws with the control: draw a 20 px one in the middle instead. */
+    /* A browser stretches the box it draws with the control: draw a 20 px one instead, in line with the fields above
+       and below. Its label lies on the rest of the control, which is tapped like the label. */
     input:is([type="checkbox"], [type="radio"]) {
       appearance: none;
       display: inline-grid;
       place-content: center;
       flex-shrink: 0;
-      margin-right: -12px;
+      margin-right: -24px;
     }
     input:is([type="checkbox"], [type="radio"])::before {
       content: "";
       width: 20px;
       height: 20px;
+      margin-right: 24px;
       border: 1px solid var(--bsr-muted, #64748b);
       border-radius: 4px;
     }
     input[type="radio"]::before {
       border-radius: 50%;
+    }
+    input:is([type="checkbox"], [type="radio"]):focus-visible {
+      outline: none;
+    }
+    input:is([type="checkbox"], [type="radio"]):focus-visible::before {
+      outline: 2px solid #6366f1;
+      outline-offset: 2px;
     }
     input:is([type="checkbox"], [type="radio"]):checked::before {
       border-color: #2563eb;
@@ -86,7 +95,7 @@ code {
   :root {
     --bsr-control-text: 16px;
     --bsr-form-columns: 1;
-    --bsr-option-padding: 0 4px;
+    --bsr-option-padding: 0 12px;
     --bsr-dialog-padding: 16px;
     --bsr-table-padding: 12px;
   }
@@ -119,7 +128,8 @@ code {
     --bsr-icon-filter: invert(1);
   }
   /* What keeps its light look: a part of the design with a light background of its own (marked by
-     src/components/runtime/surfaces.ts). Without the roles, every colour in it is the light one again. */
+     src/components/runtime/surfaces.ts). Without the roles, every colour in it is the light one again; those that
+     are faint in the light, or that white text is faint on, are darker. */
   [data-surface] {
     color-scheme: light;
     --bsr-page: initial;
@@ -128,28 +138,22 @@ code {
     --bsr-selected: initial;
     --bsr-border: initial;
     --bsr-text: initial;
-    --bsr-muted: initial;
-    --bsr-accent: initial;
-    --bsr-primary: initial;
-    --bsr-danger: initial;
+    --bsr-muted: #475569;
+    --bsr-accent: #1d4ed8;
+    --bsr-primary: #2563eb;
+    --bsr-danger: #b91c1c;
     --bsr-danger-surface: initial;
-    --bsr-ok: initial;
+    --bsr-ok: #166534;
     --bsr-ok-surface: initial;
-    --bsr-warn: initial;
+    --bsr-warn: #92400e;
     --bsr-warn-surface: initial;
     --bsr-info-surface: initial;
     --bsr-overlay: initial;
     --bsr-icon-filter: initial;
   }
-  /* The colours a generated page writes on its form labels and fields itself, beside the design. */
-  label[style*="rgb(55, 65, 81)"] {
-    color: var(--bsr-text, rgb(55, 65, 81)) !important;
-  }
-  label > span[style*="rgb(239, 68, 68)"] {
-    color: var(--bsr-danger, rgb(239, 68, 68)) !important;
-  }
-  :is(input, select, textarea)[style*="rgb(203, 213, 225)"] {
-    border-color: var(--bsr-border, rgb(203, 213, 225)) !important;
+  /* The frame of a colour field is written on it by the generated page: no design can set it. */
+  input[type="color"][style*="rgb(203, 213, 225)"] {
+    border-color: var(--bsr-border, #cbd5e1) !important;
   }
   /* The chart library writes the colours of its axes and tooltips itself; #e0e0e0 is a grid nobody coloured. */
   .recharts-text {
@@ -171,8 +175,12 @@ code {
       background-color: var(--bsr-page, #fff);
       color: var(--bsr-text, #000);
     }
-    [data-surface="light"] {
-      color: #000;
+    /* The text of a light part, and a text of the design too dark for a dark page (surfaces.ts gives both colours). */
+    [data-surface] {
+      color: var(--design-text);
+    }
+    [data-lightened] {
+      color: var(--design-text) !important;
     }
     ::placeholder {
       color: var(--bsr-muted, #64748b);

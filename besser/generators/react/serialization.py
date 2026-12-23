@@ -514,11 +514,11 @@ class GuiSerializationMixin:
                 )
 
         if isinstance(element, RecordDetails):
-            node["fields"] = self._record_detail_fields(element)
             if element.data_binding is not None:
                 attributes_by_age = sort_by_timestamp(list(element.data_binding.domain_concept.all_attributes()))
                 node["title_field"] = "name" if any(attr.name == "name" for attr in attributes_by_age) \
                     else self._select_display_field(attributes_by_age)
+            node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
             node["title"] = element.title or self._humanize(element.name)
@@ -861,11 +861,16 @@ class GuiSerializationMixin:
             options["rowScreenPath"] = element.row_screen.route_path
         return options
 
-    def _record_detail_fields(self, details: RecordDetails) -> List[Dict[str, Any]]:
-        """The fields of a record as table-like columns; every attribute of the class when none is chosen."""
+    def _record_detail_fields(self, details: RecordDetails, title_field: Optional[str]) -> List[Dict[str, Any]]:
+        """The fields of a record as table-like columns. When none is chosen: every attribute that is not the
+        heading, and each single related record (the customer of an order)."""
         fields = details.fields
         if not fields and details.data_binding is not None:
-            fields = sort_by_timestamp(list(details.data_binding.domain_concept.all_attributes()))
+            cls = details.data_binding.domain_concept
+            linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
+            single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
+            fields = [*(attr for attr in sort_by_timestamp(list(cls.all_attributes())) if attr.name != title_field),
+                      *sort_by_timestamp([*linked, *single])]
         columns = []
         for field in fields:
             if isinstance(field.type, Class):

@@ -23,6 +23,8 @@ def _app(build_app, **pages):
             _component("record-details", "details", "Order", fields=["number", "placed", "customer"])]},
         "Customer details": {"route_path": "/customer", "record_class": "cls-Customer", "components": [
             _component("record-details", "all", "Customer")]},
+        "Plain order": {"route_path": "/plain-order", "record_class": "cls-Order", "components": [
+            _component("record-details", "plain", "Order")]},
         "Tagging details": {"route_path": "/tagging", "record_class": "cls-Tagging", "components": [
             _component("record-details", "link", "Tagging")]},
         "Orders": {"route_path": "/orders", "components": [_component("table", "orders", "Order")]},
@@ -49,6 +51,12 @@ def test_the_details_name_the_record_and_lead_to_related_ones(build_app):
     # The customer of an order has a page of its own
     assert '"screen_path": "/customer"' in page and '"lookup_field": "name"' in page
     assert 'titleField="name"' in app.page("CustomerDetails")
+    # Without a choice of fields: all but the heading, and the records it belongs to
+    names = {component: re.findall(r'"field": "(\w+)"', jsx_tag(app.page(page), "RecordDetails", component))
+             for page, component in (("OrderDetails", "details"), ("PlainOrder", "plain"), ("TaggingDetails", "link"))}
+    assert names["details"] == ["number", "placed", "customer"]
+    assert names["plain"] == ["placed", "customer"]
+    assert sorted(names["link"]) == ["tagged", "tags"]  # "since" is the heading
     assert "useRecord" in app.file("components", "runtime", "RecordDetails.tsx")
 
 

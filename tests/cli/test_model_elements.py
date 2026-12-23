@@ -714,3 +714,35 @@ def test_info_counts_a_long_collection_and_lists_it_when_asked(tmp_path, capsys)
     assert (entry["counts"]["nodes"], "nodes" in entry["elements"]) == (51, False)
     assert main(["info", str(path), "--all"]) == 0
     assert "nodes (KGIndividual): n0, n1, " in capsys.readouterr().out
+
+
+# ── what the editor cannot hold ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("kind", [kind for kind in ELEMENT_KINDS if kind not in STARTER_ONLY])
+def test_a_starter_converts_without_a_warning(tmp_path, monkeypatch, capsys, kind):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "model.py").write_text(starter_source(kind, "model.py"), encoding="utf-8")
+    assert main(["convert", "model.py", "-o", "model.json"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("kind, operations, lost", [
+    ("quantum", ["add-element QuantumRegister r size=2"], "the editor's diagram has no place for it: QuantumRegister r\n"),
+    ("quantum", ["add-element ClassicalRegister d size=1"], "ClassicalRegister d\n"),
+    ("bpmn", ["add-element Lane Warehouse", "add-element Task Pack --in Warehouse"],
+     "Lane Warehouse; a lane is drawn in a pool: add-element Collaboration NAME"),
+])
+def test_converting_names_what_the_editor_does_not_hold(edit, capsys, kind, operations, lost):
+    code, _, err, _ = edit(starter_source(kind, "model.py"), *operations)
+    assert code == 0, err
+    assert main(["convert", "model.py", "-o", "model.json"]) == 0
+    assert lost in capsys.readouterr().err
+
+
+def test_a_lane_in_a_pool_is_converted(edit, capsys):
+    code, _, err, _ = edit(starter_source("bpmn", "model.py"), "add-element Lane Warehouse",
+                           "add-element Collaboration Shop", 'add-element Participant Seller "process=Order handling"')
+    assert code == 0, err
+    assert main(["convert", "model.py", "-o", "model.json"]) == 0
+    assert "Lane" not in capsys.readouterr().err

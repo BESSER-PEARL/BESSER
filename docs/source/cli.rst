@@ -1900,9 +1900,11 @@ Both directions reuse the editor's converters, so they share their limits:
 * A model written in Python has no layout: the converter computes the
   positions of its elements.
 * What a diagram cannot draw is not in the JSON: a state machine transition's
-  condition (``with_condition``), a quantum circuit's classical registers, an
-  agent's configuration properties. Keep the ``.py`` file as the source when a
-  model uses them.
+  condition (``with_condition``), the names of a quantum circuit's registers
+  (the editor has one of qubits, ``q``, and one of classical bits, ``c``), a
+  BPMN lane whose process is in no pool, an agent's configuration properties.
+  A warning names the elements that are lost. Keep the ``.py`` file as the
+  source when a model uses them.
 
 ``besser completion``
 ---------------------

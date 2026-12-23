@@ -26,6 +26,7 @@ import importlib
 import inspect
 import keyword
 import math
+import operator
 import re
 import types
 import typing
@@ -425,6 +426,23 @@ class Inventory:
 def names_element(model: Any, path: str) -> bool:
     """Whether ``path`` names an element of ``model``, as the operations take it."""
     return bool(Inventory(model, model_kind(model)).matches(path))
+
+
+def lost_elements(model: Any, written: Any) -> list[str]:
+    """The named elements and the edges of ``model`` that ``written``, the same model read back from another format,
+    has not. A format can rename elements (the editor names a link after its association end) or make them another
+    class (a FunctionGate is a CustomGate): lost is a name there are fewer of, of a class there are fewer of."""
+    before, after = (collections.Counter(map(Inventory.key, Inventory(held, model_kind(model)).counted()[1:]))
+                     for held in (model, written))
+    classes, names = (collections.Counter(part(key) for key in before.elements())
+                      - collections.Counter(part(key) for key in after.elements())
+                      for part in (operator.itemgetter(0), operator.itemgetter(1, 2)))
+    keys = [key for key in before if (key[1] or key[2]) and key[0] in classes and key[1:] in names]
+    lost = [_key_text(key) for key in keys]
+    if any(key[0] in ("Lane", "AgenticLane") for key in keys):
+        lost.append("a lane is drawn in a pool: add-element Collaboration NAME, then add-element Participant NAME "
+                    "process=PROCESS")
+    return lost
 
 
 def makes(kind: str, loaded: LoadedModels, class_name: str) -> bool:

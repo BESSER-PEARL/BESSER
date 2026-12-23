@@ -109,14 +109,20 @@ def main():
 
     python = find_tool("python") or sys.executable
     failures = []
+    ran = []  # what the summary may claim; a tool that is not installed is skipped
     ruff = find_tool("ruff")
     if ruff:
+        ran.append("ruff")
         failures.append(run("ruff check besser/", [ruff, "check", "--quiet", "besser/"]))
     lint_imports = find_tool("lint-imports")
     if lint_imports:
+        ran.append("lint-imports")
         failures.append(run("lint-imports", [lint_imports]))
     targets = test_targets(files)
-    if targets:
+    if targets and subprocess.run([python, "-c", "import pytest"], cwd=ROOT, capture_output=True).returncode != 0:
+        print(f"stop_check: tests skipped, pytest is not installed for {python}")
+    elif targets:
+        ran.append(f"{len(targets)} test target(s)")
         command = [python, "-m", "pytest", *targets, "-q", "--tb=line", "-p", "no:cacheprovider", "-x"]
         if subprocess.run([python, "-c", "import xdist"], cwd=ROOT, capture_output=True).returncode == 0:
             command += ["-n", "auto", "--dist", "loadfile"]
@@ -125,7 +131,7 @@ def main():
 
     if not failures:
         state_file.write_text(json.dumps({"settled": current, "blocks": 0}))
-        print(f"stop_check: passed (ruff, lint-imports, {len(targets)} test target(s))")
+        print(f"stop_check: passed ({', '.join(ran)})" if ran else "stop_check: no check ran")
         return 0
 
     blocks = state.get("blocks", 0) + 1

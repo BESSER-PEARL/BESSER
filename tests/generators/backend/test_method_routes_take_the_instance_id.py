@@ -51,7 +51,7 @@ def test_a_body_less_method_is_routed_with_the_instance_id(tmp_path):
     assert content.count("status_code=501") == 2
     tree = ast.parse(content)
     assert not any(isinstance(node, ast.Try) for node in ast.walk(tree))
-    assert "redirect_stdout(" not in content
+    assert "printed_output(" not in content
     assert "import io" not in content
     assert "params: dict = Body(default=None, embed=True)" in content
 
@@ -78,8 +78,8 @@ def test_a_body_that_takes_self_is_unchanged(tmp_path):
     )
     assert '@router.post("/booking/{booking_id}/methods/cancel/"' in content
     assert "status_code=501" not in content
-    assert "        def wrapper(" in content
-    assert "redirect_stdout(" in content
+    assert "        def _cancel_impl(" in content
+    assert "printed_output(" in content
     assert any(isinstance(node, ast.Try) for node in ast.walk(ast.parse(content)))
 
 
@@ -92,5 +92,5 @@ def test_a_body_without_self_keeps_its_class_level_route(tmp_path):
     assert '@router.post("/booking/methods/total/"' in content
     assert "{booking_id}" not in content
     assert "def _total_impl(" in content
-    assert "redirect_stdout(" in content
+    assert "printed_output(" in content
     compile(content, "<class-method>", "exec")

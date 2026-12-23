@@ -5,55 +5,56 @@
 ############################################
 
 
-def BAL_size(sequence:list) -> int:
+async def BAL_size(sequence:list) -> int:
     return len(sequence)
 
-def BAL_is_empty(sequence:list) -> bool:
+async def BAL_is_empty(sequence:list) -> bool:
     return len(sequence) == 0
 
-def BAL_add(sequence:list, elem) -> None:
+async def BAL_add(sequence:list, elem) -> None:
     sequence.append(elem)
 
-def BAL_remove(sequence:list, elem) -> None:
+async def BAL_remove(sequence:list, elem) -> None:
     sequence.remove(elem)
 
-def BAL_contains(sequence:list, elem) -> bool:
+async def BAL_contains(sequence:list, elem) -> bool:
     return elem in sequence
 
-def BAL_filter(sequence:list, predicate) -> list:
-    return [elem for elem in sequence if predicate(elem)]
+# A function given as an argument is one the method defines: every BAL function is generated as async.
+async def BAL_filter(sequence:list, predicate) -> list:
+    return [elem for elem in sequence if await predicate(elem)]
 
-def BAL_forall(sequence:list, predicate) -> bool:
+async def BAL_forall(sequence:list, predicate) -> bool:
     for elem in sequence:
-        if not predicate(elem):
+        if not await predicate(elem):
             return False
     return True
 
-def BAL_exists(sequence:list, predicate) -> bool:
+async def BAL_exists(sequence:list, predicate) -> bool:
     for elem in sequence:
-        if predicate(elem):
+        if await predicate(elem):
             return True
     return False
 
-def BAL_one(sequence:list, predicate) -> bool:
+async def BAL_one(sequence:list, predicate) -> bool:
     found = False
     for elem in sequence:
-        if predicate(elem):
+        if await predicate(elem):
             if found:
                 return False
             found = True
     return found
 
-def BAL_is_unique(sequence:list, mapping) -> bool:
-    mapped = [mapping(elem) for elem in sequence]
+async def BAL_is_unique(sequence:list, mapping) -> bool:
+    mapped = [await mapping(elem) for elem in sequence]
     return len(set(mapped)) == len(mapped)
 
-def BAL_map(sequence:list, mapping) -> list:
-    return [mapping(elem) for elem in sequence]
+async def BAL_map(sequence:list, mapping) -> list:
+    return [await mapping(elem) for elem in sequence]
 
-def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
+async def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
     for elem in sequence:
-        aggregator = reduce_fn(aggregator, elem)
+        aggregator = await reduce_fn(aggregator, elem)
     return aggregator
 
 
@@ -129,35 +130,169 @@ def rows_by_key(query, key, keys):
 #   Running a request
 #
 ############################################
-from inspect import iscoroutinefunction as _iscoroutinefunction
+# The routes are plain functions that wait for the database: FastAPI runs each in a worker thread, so a slow
+# query holds up no other request. Requests that change records of the same class still take turns.
+import asyncio as _asyncio
+import functools as _functools
+import io as _io
+import sys as _sys
+import threading as _threading
+import types as _types
+from concurrent.futures import Future as _Future
+from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager
+from contextvars import ContextVar as _ContextVar
+from inspect import iscoroutinefunction as _iscoroutinefunction, unwrap as _unwrap
 
-import anyio as _anyio
-from fastapi import Request as _Request
 from fastapi.concurrency import run_in_threadpool as _run_in_threadpool
 
-_writes = _anyio.Lock()
+
+# The classes whose records a request is changing now, and the requests that wait for one of them. They wait on the
+# event loop, not in a worker thread, so the requests that only read still get one.
+_changing = set()
+_waiting = []
+_turns = _threading.Lock()
 
 
-async def one_write_at_a_time(request: _Request):
-    """Dependency of every generated router: the requests that can change data take turns.
+async def _take_turn(classes):
+    with _turns:
+        if _changing.isdisjoint(classes):
+            _changing.update(classes)
+            return
+        turn = _Future()
+        _waiting.append((classes, turn))
+    try:
+        await _asyncio.wrap_future(turn)
+    except BaseException:
+        if not turn.cancel():  # it had just come
+            _end_turn(classes)
+        raise
 
-    A method reads a value and writes it back (``stock = stock - 1``): two at the same time would read
-    the same value, and one of the changes would be lost. The requests wait here on the event loop,
-    not in a worker thread, so the ones that only read go on meanwhile.
-    """
-    if request.method in ("GET", "HEAD", "OPTIONS"):
+
+def _end_turn(classes):
+    with _turns:
+        _changing.difference_update(classes)
+        for request in list(_waiting):
+            wanted, turn = request
+            if _changing.isdisjoint(wanted):
+                _waiting.remove(request)
+                if turn.set_running_or_notify_cancel():
+                    _changing.update(wanted)
+                    turn.set_result(None)
+
+
+_in_turn = _ContextVar("in_turn", default=False)
+
+
+@_asynccontextmanager
+async def _turn_of(classes):
+    await _take_turn(classes)
+    before = _in_turn.set(True)
+    try:
         yield
-    else:
-        async with _writes:
-            yield
+    finally:
+        _in_turn.reset(before)
+        _end_turn(classes)
 
 
-async def call_route(route, *args, **kwargs):
-    """A route called by a method whose own code awaits it. The routes are plain functions that wait for the
-    database, so it runs in a worker thread."""
-    if _iscoroutinefunction(route):
-        return await route(*args, **kwargs)
-    return await _run_in_threadpool(route, *args, **kwargs)
+@_types.coroutine
+def _with_turns(coroutine, classes):
+    """Run ``coroutine`` in turn. While it waits for something else (a mail or AI service, a request to this
+    API) the turn is given back, so that nobody waits with it."""
+    resume, value = coroutine.send, None
+    before = _in_turn.set(True)
+    try:
+        while True:
+            try:
+                yield from _take_turn(classes).__await__()
+            except _asyncio.CancelledError as error:
+                resume, value = coroutine.throw, error
+                continue
+            try:
+                waits_for = resume(value)
+            except StopIteration as end:
+                return end.value
+            finally:
+                _end_turn(classes)
+            try:
+                resume, value = coroutine.send, (yield waits_for)
+            except BaseException as error:
+                resume, value = coroutine.throw, error
+    finally:
+        _in_turn.reset(before)
+
+
+def takes_turns(*classes):
+    """A route that changes records of ``classes``: the requests that name one of them run one after another.
+
+    A method reads a value and writes it back (``stock = stock - 1``): two at the same time would read the
+    same value, and one of the changes would be lost. The turn ends before the answer is sent.
+    """
+    def decorate(route):
+        @_functools.wraps(route)
+        async def in_turn(*args, **kwargs):
+            if _iscoroutinefunction(route):  # a method whose own code awaits something
+                return await _with_turns(route(*args, **kwargs), classes)
+            async with _turn_of(classes):
+                return await _run_in_threadpool(route, *args, **kwargs)
+        in_turn.classes = classes
+        return in_turn
+    return decorate
+
+
+def awaitable(route):
+    """``route`` for the code that calls it, a method or extensions.py: ``await get_book(book_id, database)``.
+
+    It runs where it is awaited, as the caller's database session is not for a second thread. FastAPI
+    calls the route itself, not this.
+    """
+    classes, work = getattr(route, "classes", ()), _unwrap(route)
+
+    async def run(*args, **kwargs):
+        result = work(*args, **kwargs)
+        return await result if _iscoroutinefunction(work) else result
+
+    @_functools.wraps(work)
+    async def called(*args, **kwargs):
+        if not classes or _in_turn.get():
+            return await run(*args, **kwargs)
+        return await _with_turns(run(*args, **kwargs), classes)
+    return called
+
+
+def run_to_end(coroutine):
+    """The result of a BAL method. It awaits only the functions of this backend, which never wait for the
+    event loop, so it runs in one go, in the worker thread of its route."""
+    try:
+        coroutine.send(None)
+    except StopIteration as end:
+        return end.value
+    coroutine.close()
+    raise RuntimeError("the method waits for something that needs the event loop")
+
+
+_printed = _ContextVar("printed", default=None)
+
+
+class _OutputByRequest:
+    """``sys.stdout``, except that what a method prints goes into its own answer: other methods run meanwhile."""
+
+    def __init__(self, output):
+        self._output = output
+
+    def __getattr__(self, name):
+        return getattr(_printed.get() or self._output, name)
+
+
+@_contextmanager
+def printed_output():
+    """What this request prints inside the ``with``, as a ``StringIO``."""
+    if not isinstance(_sys.stdout, _OutputByRequest):
+        _sys.stdout = _OutputByRequest(_sys.stdout)
+    before = _printed.set(_io.StringIO())
+    try:
+        yield _printed.get()
+    finally:
+        _printed.reset(before)
 
 
 ############################################

@@ -1,6 +1,6 @@
 """End-to-end: a BAL method that assigns to ``this.<attr>`` works in the generated backend.
 
-The BAL translator renders ``this.status = ...`` as ``update_paper(...)``.
+The BAL translator renders ``this.status = ...`` as ``await update_paper(...)``.
 Method endpoints live in ``routers/paper_methods.py`` while ``update_paper`` lives
 in ``routers/paper.py``, and the methods module never imported its own class's
 CRUD functions, so every mutating BAL method returned
@@ -109,9 +109,9 @@ def test_own_class_imports_point_at_the_right_module():
     """CRUD functions come from ``routers.<class>``; method endpoints from ``routers.<class>_methods``,
     except the current class's own, which share the calling module."""
     code = (
-        "update_paper(inst_to_update.id, PaperCreate(x=1), database)\n"
-        "execute_paper_publish(_paper_object.id, {}, database)\n"
-        "execute_review_close(r.id, {}, database)\n"
+        "await update_paper(inst_to_update.id, PaperCreate(x=1), database)\n"
+        "(await execute_paper_publish(_paper_object.id, {}, database))\n"
+        "(await execute_review_close(r.id, {}, database))\n"
     )
     assert cross_router_calls(code, "Paper", ["Paper", "Review"]) == [
         ("paper", "update_paper"),

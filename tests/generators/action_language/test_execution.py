@@ -1,4 +1,5 @@
 """The generated Python of a method body computes what the BAL code says: each test runs it."""
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -24,7 +25,7 @@ def run(body: str, returns: str = "any", **attributes):
     record = SimpleNamespace(**{"n": 10, "active": True, "owner": "ana", "rate": 1.5, **attributes})
     space = {"_account_object": record, "Account": SimpleNamespace, "Any": object}
     exec(bal_to_rest(definition, "Account"), space)
-    value = space["f"](record)
+    value = asyncio.run(space["f"](record))
     # the plain Python generator writes the same expressions
     exec(bal_to_python(definition), space)
     assert space["f"](record) == value
@@ -148,7 +149,7 @@ def test_the_left_side_of_the_null_coalescing_operator_runs_once():
     """It was written twice, so a call with an effect had it twice."""
     model, account = _account()
     code = "def f() -> int { def g() -> int { return 1; } return g() ?? 2; }"
-    assert bal_to_rest(parse_bal(model, account, code), "Account").count("g()") == 2  # the definition and one call
+    assert bal_to_rest(parse_bal(model, account, code), "Account").count("await g()") == 1
 
 
 @pytest.mark.parametrize("body, value", [

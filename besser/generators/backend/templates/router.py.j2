@@ -76,13 +76,15 @@ from pydantic import field_validator
 {% endif %}
 
 logger = logging.getLogger(__name__)
-router = APIRouter(dependencies=[Depends(one_write_at_a_time)])
+router = APIRouter()
 
 {% set pk = class.name | pk %}
 {% set own_id = class.name | lower ~ '_id' %}
 {% set own_path = path_segment(path_parameters(own_id)[0]) %}
 {% set own_argument = path_argument(own_id, path_parameters(own_id)[0], pk_types.get(class.name, 'int')) %}
 {% set is_assoc_class = class.name in assoc_classes %}
+{# The routes that change a record take turns per class: a record of a subclass is one of this class too #}
+{% set in_turn = '@' ~ ('takes_turns' | own) ~ '("' ~ ([class.name] + (class.all_specializations() | map(attribute='name') | sort)) | join('", "') ~ '")' %}
 {% set ns = namespace(end_name_one=[], end_name_multiple=[], one_to_many=[], assoc_links=[], lower_bound_guards=[], reverse_one=[], parts=[]) %}
 {% set all_parents = class.all_parents() | sort(attribute='name') %}
 {% for association in class.associations|sort(attribute='name') %}
@@ -448,6 +450,7 @@ def search_{{ class.name | lower}}(
 {% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
 {# An association class is keyed by the foreign keys of its two association ends, so it is
    addressed as /{{ class.name | lower }}/{<{{ ac_ends[0].name }} id>}/{<{{ ac_ends[1].name }} id>}/ #}
+@awaitable
 @router.get("/{{ class.name | lower}}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
 def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Get the {{ class.name }} link between a {{ ac_ends[0].type_name }} and a {{ ac_ends[1].type_name }}"""
@@ -459,6 +462,7 @@ def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_par
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
     return db_{{ class.name | lower}}
 {% else %}
+@awaitable
 @router.get("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
 def get_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -503,7 +507,9 @@ def get_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(
 {% if "POST" in http_methods and not class.is_abstract %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
+@awaitable
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Create a {{ class.name }} link.
 
@@ -533,7 +539,9 @@ def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }
     database.refresh(db_{{ class.name | lower}})
     return db_{{ class.name | lower}}
 {% else %}
+@awaitable
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
 
     {% if ns.end_name_one %}
@@ -733,7 +741,6 @@ def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }
 
     database.add(db_{{ class.name | lower}})
     database.flush()
-    database.refresh(db_{{ class.name | lower}})
 
     {# Set one-to-many relationships if provided #}
     {% if ns.one_to_many %}
@@ -828,6 +835,10 @@ def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }
     {% endfor %}
     {% endif %}
 
+    {# One commit for the whole create: a raise above leaves nothing behind. Nothing is read between the
+       insert and the commit that could be read after it: SQLite lets no other request write meanwhile. #}
+    database.commit()
+    database.refresh(db_{{ class.name | lower}})
     {# uniform_responses: answer what GET /x/{x_id}/ answers whatever the class's ends;
        without it the wrapped shape only when there is a to-many end (the historical contract). #}
     {% if uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
@@ -853,13 +864,8 @@ def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }
         "{{x[2]}}_ids": [x[0] for x in {{x[2]}}_ids]{% if not loop.last %},{% endif %}
         {% endfor %}
     }
-    {# One commit for the whole create: a raise above leaves nothing behind. #}
-    database.commit()
-    database.refresh(db_{{ class.name | lower}})
     return response_data
     {% else %}
-    database.commit()
-    database.refresh(db_{{ class.name | lower}})
     return db_{{ class.name | lower}}
     {% endif %}
 {% endif %}
@@ -868,7 +874,9 @@ def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }
 
 {% if "POST" in http_methods and not is_assoc_class %}
 {% if not class.is_abstract %}
+@awaitable
 @router.post("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], database: Session = Depends(get_db)) -> dict:
     """Create multiple {{ class.name }} entities at once"""
     {# Bulk construction below only persists scalar attributes and owned FKs.
@@ -1029,7 +1037,9 @@ def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], dat
 {% endif %}
 
 
+@awaitable
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}], database: Session = Depends(get_db)) -> dict:
     """Delete multiple {{ class.name }} entities at once"""
     {% if ns.lower_bound_guards %}
@@ -1082,7 +1092,9 @@ class {{ class.name }}Update({{ class.name }}Create):
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 {% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
+@awaitable
 @router.put("/{{ class.name | lower }}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Update the attributes of the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter(
@@ -1099,7 +1111,9 @@ def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_id', ac
     database.refresh(db_{{ class.name | lower }})
     return db_{{ class.name | lower }}
 {% else %}
+@awaitable
 @router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first()
     if db_{{ class.name | lower }} is None:
@@ -1363,7 +1377,9 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 {% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
+@awaitable
 @router.delete("/{{ class.name | lower}}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, database: Session = Depends(get_db)):
     """Delete the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter(
@@ -1392,7 +1408,9 @@ def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_
     database.commit()
     return deleted_{{ class.name | lower}}
 {% else %}
+@awaitable
 @router.delete("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+{{ in_turn }}
 def delete_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1421,7 +1439,9 @@ def delete_{{ class.name | lower}}({{ own_argument }}, database: Session = Depen
 {% set related_param = path_parameters(own_id, related_param_name)[1] %}
 {% set related_path = path_segment(related_param) %}
 {% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+@awaitable
 @router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{{ in_turn }}
 def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1449,7 +1469,9 @@ def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argum
     return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
 
 
+@awaitable
 @router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{{ in_turn }}
 def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1487,6 +1509,7 @@ def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_
     return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
 
 
+@awaitable
 @router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
 def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}"""
@@ -1513,7 +1536,9 @@ def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Sessio
 {% set related_param = path_parameters(own_id, related_param_name)[1] %}
 {% set related_path = path_segment(related_param) %}
 {% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+@awaitable
 @router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{{ in_turn }}
 def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, link: dict = Body(default=None), database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship.
 
@@ -1561,7 +1586,9 @@ def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argum
     return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
 
 
+@awaitable
 @router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{{ in_turn }}
 def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1595,6 +1622,7 @@ def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_
     return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
 
 
+@awaitable
 @router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
 def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}, with their {{x[4]}} links"""
@@ -1618,6 +1646,7 @@ def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Sessio
 
 {% if ns.one_to_many %}
 {% for x in ns.one_to_many %}
+@awaitable
 @router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[2] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
 def get_{{x[2]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[0]}} entities related to this {{ class.name }} through {{x[2]}}"""

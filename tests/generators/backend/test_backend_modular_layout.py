@@ -58,7 +58,7 @@ def test_modular_file_layout_and_router_wiring(library_book_author_model, tmp_pa
         assert os.path.isfile(router_file), f"Missing router file for {class_name}"
         with open(router_file, "r", encoding="utf-8") as f:
             router_code = f.read()
-        assert "router = APIRouter(dependencies=[Depends(one_write_at_a_time)])" in router_code
+        assert "router = APIRouter()" in router_code
         assert f'@router.get("/{class_name}/"' in router_code
         assert f'@router.post("/{class_name}/"' in router_code
 
@@ -193,7 +193,7 @@ def test_api_metadata_is_emitted_as_literals(library_book_author_model, tmp_path
 def test_cross_router_calls_imports_same_class_crud():
     """Method endpoints live in ``<class>_methods``, so the class's own CRUD
     functions (``routers.<class>``) need an import there too."""
-    code = "inst_to_update = _manager_object\nupdate_manager(inst_to_update.id, ManagerCreate(x=1), database)"
+    code = "inst_to_update = _manager_object\nawait update_manager(inst_to_update.id, ManagerCreate(x=1), database)"
     assert cross_router_calls(code, "Manager", ["Manager", "Department"]) == [("manager", "update_manager")]
 
 
@@ -201,8 +201,8 @@ def test_cross_router_calls_detects_other_class_functions():
     """A method body referencing another class's create/update/get functions
     should produce an import for that class's router module."""
     code = (
-        "inst_to_update = get_department(_employee_object.department.id, database)\n"
-        "update_department(inst_to_update.id, DepartmentCreate(title='x'), database)\n"
+        "inst_to_update = (await get_department(_employee_object.department.id, database))\n"
+        "await update_department(inst_to_update.id, DepartmentCreate(title='x'), database)\n"
     )
     result = cross_router_calls(code, "Employee", ["Employee", "Department"])
     assert ("department", "get_department") in result
@@ -213,8 +213,8 @@ def test_cross_router_calls_detects_other_class_functions():
 
 def test_cross_router_calls_detects_method_and_relationship_helpers():
     code = (
-        "x = execute_department_close(inst_to_update.id, {}, database)\n"
-        "y = get_employees_of_department(inst_to_update.id, database)['employees']\n"
+        "x = (await execute_department_close(inst_to_update.id, {}, database))\n"
+        "y = (await get_employees_of_department(inst_to_update.id, database))['employees']\n"
     )
     result = cross_router_calls(code, "Employee", ["Employee", "Department"])
     assert ("department_methods", "execute_department_close") in result

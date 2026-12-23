@@ -9,6 +9,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
+from besser.generators.generated_header import README_MARKER, is_users_readme
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
@@ -29,9 +30,8 @@ logger = logging.getLogger(__name__)
 #: The API's routes and shapes, machine-readable and as a reference, next to ``main_api.py``.
 API_CONTRACT_FILE = "api_contract.json"
 API_DOC_FILE = "API.md"
-#: How to run the backend. Its last line is the marker: a README without it is the user's and is kept.
+#: How to run the backend. The user's own README (is_users_readme) is kept.
 README_FILE = "README.md"
-README_MARKER = "<!-- Written by BESSER with the backend. Delete this line to keep your own edits. -->"
 
 
 class BackendGenerator(GeneratorInterface):
@@ -203,11 +203,9 @@ class BackendGenerator(GeneratorInterface):
     def _write_readme(self, served_model: DomainModel, port: "int | str", backend_folder_path: str) -> None:
         """Write the README that tells how to run the backend and create a first record."""
         path = os.path.join(backend_folder_path, README_FILE)
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8", errors="replace") as file:
-                if README_MARKER not in file.read():
-                    logger.warning("%s was not written by BESSER and is kept as it is.", path)
-                    return
+        if is_users_readme(path):
+            logger.warning("%s was not written by BESSER and is kept as it is.", path)
+            return
         env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
                           trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
         title = self.api_title or f"{resolve_app_name(None, self.model.name)[0]} API"

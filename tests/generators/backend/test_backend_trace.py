@@ -80,7 +80,8 @@ def test_each_file_names_what_it_was_rendered_from(traced):
     assert line("pydantic_classes.py", regions["pydantic_classes.py"][("Genre", "enumeration")]) == "class Genre(Enum):"
     assert "library_router.router" in line("main_api.py", regions["main_api.py"][("Library", "router_include")])
     close = regions["routers/library_methods.py"][("close", "method")]
-    assert "/methods/close/" in line("routers/library_methods.py", close)
+    assert line("routers/library_methods.py", close) == "@awaitable"
+    assert "/methods/close/" in files["routers/library_methods.py"].split("\n")[close.start_line]
     assert close.owner.element_name == "Library"
     assert [s.element.element_name for s in generator.traced_files["routers/book.py"].sources] == ["Book"]
     assert generator.traced_files["sql_alchemy.py"].regions  # the SQLAlchemy part keeps its own trace

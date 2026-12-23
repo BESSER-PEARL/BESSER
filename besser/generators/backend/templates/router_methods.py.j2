@@ -25,11 +25,52 @@ from sql_alchemy import {{ underscore_types | join(', ') }}
 from database import get_db
 from bal_stdlib import *
 
-router = APIRouter(dependencies=[Depends(one_write_at_a_time)])
+router = APIRouter()
 {% set pk = class.name | pk %}
 {% set own_id = class.name | lower ~ '_id' %}
 {% set own_param = path_parameters(own_id)[0] %}
 
+{# Whose turn a method takes: that of its own class and of every class its code names, by the class or by an
+   association end, in the methods it calls too, each with its subclasses. A route cannot know more: Python code is
+   free. A class named by chance only makes a request wait that need not. #}
+{% macro words(text) %}
+{% set spaced = namespace(text=text | lower) %}
+{% for sign in '_.,:;()[]{}<>=+-*/%@|&^~!#$?`\'"\\\n\t\r' %}{% set spaced.text = spaced.text.replace(sign, ' ') %}{% endfor %}
+{{ ' ' ~ spaced.text ~ ' ' }}
+{%- endmacro %}
+{% set nameable = [] %}
+{% for other in classes %}
+{% do nameable.append((words(other.name), other)) %}
+{% if other.name in assoc_classes %}{% do nameable.append((words(other.name | link_rows), other)) %}{% endif %}
+{% endfor %}
+{% for association in model.associations | sort(attribute='name') %}
+{% for end in association.ends | sort(attribute='name') %}
+{% do nameable.append((words(end.name), end.type)) %}
+{% endfor %}
+{% endfor %}
+{% macro turn_of(method, method_code) %}
+{% set found = namespace(grew=true, classes=[], methods=[],
+                         code=words([class.name, method_code, method.parameters | map(attribute='type.name') | join(' ')] | join(' '))) %}
+{% for _ in classes if found.grew %}
+{% set found.grew = false %}
+{% for word, other in nameable if other not in found.classes and word in found.code %}
+{% do found.classes.append(other) %}
+{% set found.grew = true %}
+{% endfor %}
+{% for other in found.classes %}
+{% for called in other.methods if called not in found.methods and words(other.name ~ ' ' ~ (called.name | clean_method_name)) in found.code %}
+{% do found.methods.append(called) %}
+{% set found.code = found.code ~ words(method_route_code(other, called)) %}
+{% set found.grew = true %}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{% set names = [] %}
+{% for other in found.classes %}
+{% do names.extend([other.name] + (other.all_specializations() | map(attribute='name') | list)) %}
+{% endfor %}
+"{{ names | unique | sort | join('", "') }}"
+{%- endmacro %}
 {# Generate endpoints for class methods #}
 {% if class.methods %}
 ############################################
@@ -74,7 +115,9 @@ router = APIRouter(dependencies=[Depends(one_write_at_a_time)])
 {% if "POST" in http_methods %}
 {% if is_class_method %}
 {# Class-level method - no entity ID required #}
+@awaitable
 @router.post("/{{ class.name | lower }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
+@takes_turns({{ turn_of(method, method_code) }})
 def {{ class.name | lower }}_{{ clean_name }}(
     {% if method_params %}
     params: dict = Body(default=None, embed=True),
@@ -98,7 +141,6 @@ def {{ class.name | lower }}_{{ clean_name }}(
     """
     try:
         # {{ class.name }}.{{ clean_name }}: modules its code can use without importing them
-        import contextlib
         import io
         import sys
         {% for imp in cross_router_calls(method_code, class.name) %}
@@ -130,7 +172,7 @@ def {{ class.name | lower }}_{{ clean_name }}(
 {{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
         # What {{ clean_name }} prints is part of the answer
-        with contextlib.redirect_stdout(io.StringIO()) as _{{ clean_name }}_output:
+        with printed_output() as _{{ clean_name }}_output:
             result = _{{ clean_name }}_impl(database{% for param in method_params if param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
         output = _{{ clean_name }}_output.getvalue()
 
@@ -175,10 +217,14 @@ def {{ class.name | lower }}_{{ clean_name }}(
    stub must stay quotable by modify_file without "old_text occurs N times"
    (test_method_stubs_are_distinguishable). #}
 {# The route waits for the database, so it is a plain function: FastAPI runs it in a worker thread and the
-   other requests go on. Only a method whose own Python code awaits something is a coroutine. #}
-{% set method_body = method_code | method_body if method_code else '' %}
-{% set awaits = 'await ' in method_body or 'await(' in method_body or 'async ' in method_body %}
+   other requests go on. Only a method whose own Python code awaits something, which can be anything, is a
+   coroutine. The code of a BAL method is one too, but awaits only functions of this backend (run_to_end). #}
+{% set method_body = (method_code | method_body).replace('self', '_' + class.name|lower + '_object') if method_code else '' %}
+{% set is_coroutine = 'await ' in method_body or 'await(' in method_body or 'async ' in method_body %}
+{% set awaits = is_coroutine and method.implementation_type.name != 'BAL' %}
+@awaitable
 @router.post("/{{ class.name | lower }}/{{ '{' }}{{ own_param }}{{ '}' }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
+@takes_turns({{ turn_of(method, method_code) }})
 {% if awaits %}async {% endif %}def execute_{{ class.name | lower }}_{{ clean_name }}(
     {% set own_type = pk_types.get(class.name, 'int') %}
     {% set own_type = ('DurationId' | own) if own_type == 'timedelta' else own_type %}
@@ -237,31 +283,20 @@ def {{ class.name | lower }}_{{ clean_name }}(
     # {{ class.name }}.{{ clean_name }}: execute
     try:
         # {{ class.name }}.{{ clean_name }}: modules its code can use without importing them
-        import contextlib
         import io
         import sys
         {% for imp in cross_router_calls(method_code, class.name) %}
         from routers.{{ imp[0] }} import {{ imp[1] }}
         {% endfor %}
         {% if method_code %}
-        {% set body = namespace(code=method_body.replace('self', '_' + class.name|lower + '_object')) %}
-        {% if awaits %}
-        {# The routes are plain functions: code that awaits one goes through call_route. #}
-        {% set routes = cross_router_calls(method_code, class.name) | map(attribute=1) | list %}
-        {% for own in class.methods %}
-        {% do routes.append('execute_' ~ class.name | lower ~ '_' ~ (own.name | clean_method_name)) %}
-        {% endfor %}
-        {% for route in routes %}
-        {% set body.code = body.code | replace('await ' ~ route ~ '(', 'await ' ~ ('call_route' | own) ~ '(' ~ route ~ ', ') %}
-        {% endfor %}
-        {% endif %}
 
-        {%+ if awaits %}async {% endif %}def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
-{{ body.code | indent(4, first=True) | indent(4, first=True) }}
+        {%+ if is_coroutine %}async {% endif %}def _{{ clean_name }}_impl(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
+{{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
         # What {{ clean_name }} prints is part of the answer
-        with contextlib.redirect_stdout(io.StringIO()) as _{{ clean_name }}_output:
-            result = {% if awaits %}await {% endif %}wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
+        with printed_output() as _{{ clean_name }}_output:
+            result = {% if awaits %}await {% elif is_coroutine %}run_to_end({% endif %}_{{ clean_name }}_impl(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %}){% if is_coroutine and not awaits %}){% endif %}
+
             # Commit DB
             database.commit()
             database.refresh(_{{ class.name | lower }}_object)

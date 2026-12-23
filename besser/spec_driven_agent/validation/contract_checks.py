@@ -305,8 +305,6 @@ _POST_WITH_ID_RE = re.compile(r"(?:\.post\s*\(|method\s*:\s*['\"]POST['\"]).*\bi
 
 # Backend faking success for a method it never implemented.
 _FAKE_EXECUTED_RE = re.compile(r"['\"]status['\"]\s*:\s*['\"]executed['\"]")
-# The scaffold running a modeled method's body, awaited or not: a call, never the ``def`` alone.
-_WRAPPER_CALL_RE = re.compile(r"(?<!def )\bwrapper\(")
 
 def _server_owned_create_fields(content: str, contract: DataContract) -> list:
     """``(line, field)`` per server-owned field a ``*Create*`` schema declares.
@@ -1459,11 +1457,11 @@ def _lint_python(rel: str, content: str, contract: DataContract) -> list:
 
     # The generated method endpoints legitimately answer "executed" after
     # actually running the modeled body (a static or class method calls its
-    # ``_impl`` function, an instance method calls its ``wrapper``, both in
+    # ``_impl`` function, an instance method awaits its ``wrapper``, both in
     # the same file; body-less methods raise 501). Only
     # an "executed" with no execution machinery anywhere in the file is
     # the fake-success facade.
-    if "_impl(" not in content and not _WRAPPER_CALL_RE.search(content):
+    if "_impl(" not in content and "await wrapper(" not in content:
         for m in _FAKE_EXECUTED_RE.finditer(content):
             findings.append(Finding(
                 path=rel,

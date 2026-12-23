@@ -64,6 +64,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
 
     def __init__(self, class_name:str):
         self.class_name = class_name
+        self.root_function = True
 
     def generate(self, node: FunctionDefinition):
         lines = node.accept(self, RESTGenerationContext())
@@ -89,7 +90,11 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         for param in node.parameters:
             params.extend(param.accept(self, context))
 
-        lines.append(f"def {node.name}({', '.join(params)}) -> {node.return_type.accept(self, context)[0]} :")
+        if self.root_function:
+            lines.append(f"async def {node.name}({', '.join(params)}) -> {node.return_type.accept(self, context)[0]} :")
+            self.root_function = False
+        else:
+            lines.append(f"async def {node.name}({', '.join(params)}) -> {node.return_type.accept(self, context)[0]} :")
 
         body = node.body.accept(self, context)
         lines.extend(indent(body))
@@ -190,7 +195,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
                                        f"if inst_to_update.{end.name} is not None else None)")
 
                 out.append(
-                    f"update_{class_name.lower()}(inst_to_update.id, "
+                    f"await update_{class_name.lower()}(inst_to_update.id, "
                     f"{class_name}Create({', '.join(mapping)}), database)"
                 )
                 return out
@@ -299,7 +304,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
             expr = arg.accept(self, context)[0]
             param_mapping_str.append(f"{param.name} = {_create_value(param, expr)}")
 
-        created = f"create_{name.lower()}({name}Create({', '.join(param_mapping_str)}), database)"
+        created = f"await create_{name.lower()}({name}Create({', '.join(param_mapping_str)}), database)"
         # create_<class> of a class with to-many ends answers {"<class>": obj, "<end>_ids": [...]}
         return [f"(_created['{name.lower()}'] if isinstance(_created := {created}, dict) else _created)"]
 
@@ -314,19 +319,19 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         receiver_type = node.receiver.accept(BALTypeChecker(), TypeCheckingContext())
         owner = receiver_type.clazz.name if isinstance(receiver_type, ObjectType) else self.class_name
 
-        return [f"execute_{owner.lower()}_{node.method.name}({receiver}.id, {{ {', '.join(param_dict_str)} }}, database)"]
+        return [f"(await execute_{owner.lower()}_{node.method.name}({receiver}.id, {{ {', '.join(param_dict_str)} }}, database))"]
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: RESTGenerationContext) -> list[str]:
         args = [node.receiver.accept(self, context)[0]]
         for arg in node.arguments:
             args.append(arg.accept(self, context)[0])
-        return [f"BAL_{node.function}({', '.join(args)})"]
+        return [f"(await BAL_{node.function}({', '.join(args)}))"]
 
     def visit_ProcedureCall(self, node: ProcedureCall, context: RESTGenerationContext) -> list[str]:
         args = []
         for arg in node.arguments:
             args.append(arg.accept(self, context)[0])
-        return [f"{node.function.name}({', '.join(args)})"]
+        return [f"(await {node.function.name}({', '.join(args)}))"]
 
     def visit_This(self, node: This, context: RESTGenerationContext) -> list[str]:
         return ['_' + self.class_name.lower() + '_object']
@@ -338,11 +343,11 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         elif node.field.multiplicity.max > 1:
             assoc = node.field.owner
             other_end = [end for end in assoc.ends if end is not node.field][0]
-            return [f"get_{node.field.name.lower()}_of_{other_end.type.name.lower()}({receiver}.id, database)['{node.field.name}']"]
+            return [f"(await get_{node.field.name.lower()}_of_{other_end.type.name.lower()}({receiver}.id, database))['{node.field.name}']"]
         else:
             # get_<class> wraps the instance as {"<class>": obj, "<end>_ids": [...]}
             target = node.field.type.name.lower()
-            return [f"get_{target}({receiver}.{node.field.name}.id, database)['{target}']"]
+            return [f"(await get_{target}({receiver}.{node.field.name}.id, database))['{target}']"]
 
     def visit_ArrayAccess(self, node: ArrayAccess, context: RESTGenerationContext) -> list[str]:
         receiver = node.receiver.accept(self, context)[0]

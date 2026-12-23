@@ -876,8 +876,20 @@ def test_an_association_class_is_shown_and_edited_like_a_class(enrolled, change,
     change("remove", "Registration.since")
     assert "AssociationClass(name=\"Registration\", attributes=set(), association=registration_link)" in enrolled()
     # Without attributes from the start, which the constructor requires.
-    change("add-association-class", "Mentoring", "mentors:Student[*]", "mentees:Student[*]")
+    change("add-association-class", "Teaching", "teachers:Author[*]", "taught:Course[*]")
     assert besser("validate", "model.py", "--ocl").returncode == 0
+
+
+def test_an_association_class_from_a_class_to_itself_is_refused(enrolled, refused, change, besser):
+    """Every route of its generated backend answered 500. The commands of the refusal give one that works."""
+    said = refused("add-association-class", "Mentoring", "mentor:Student[*]", "mentee:Student[*]")
+    assert "Mentoring would link Student to itself, which a generated backend cannot serve" in said
+    change("add-class", "Mentoring")
+    for end in ("mentor", "mentee"):
+        assert (f'add-association mentoring_{end} "mentorings_{end}:Mentoring[*]" "{end}:Student[1]"') in said
+        change("add-association", f"mentoring_{end}", f"mentorings_{end}:Mentoring[*]", f"{end}:Student[1]")
+    applied = besser("apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
 
 
 @pytest.mark.parametrize("removed, line", [

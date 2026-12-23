@@ -1316,11 +1316,35 @@ def _link_name(class_name: str) -> str:
     return name if name != class_name else f"{name}_link"
 
 
+def _rename_link(editor: ModelEditor, cls: AssociationClass, new: str) -> str:
+    """The association of a renamed association class, named after it, follows (see ``_link_name``);
+    returns that, for the summary."""
+    link = cls.association
+    call = editor.call_of(link)
+    name_node = _name_argument(call) if call is not None else None
+    if link.name != _link_name(cls.name) or name_node is None \
+            or any(association.name == _link_name(new) for association in editor.model.associations):
+        return ""
+    editor.src.replace(editor.src.start(name_node), editor.src.end(name_node), _q(_link_name(new)))
+    var = editor.var_of(link)
+    if var == f"{_snake(cls.name)}_link":
+        _rename_variable(editor, var, editor.free_name(f"{_snake(new)}_link"))
+    return f"; association {link.name} -> {_link_name(new)}"
+
+
 def add_association_class(editor: ModelEditor, name: str, first: str, second: str,
                           attributes: Sequence[str]) -> Edited:
     if editor.model.get_type_by_name(name) is not None:
         raise EditError(f"{editor.model.name} has a type named '{name}' already")
     association = _link_name(name)
+    (first_end, linked, *_), (second_end, other, *_) = parse_end(first), parse_end(second)
+    if linked == other:
+        role = _plural(_snake(name))
+        raise EditError(
+            f"{name} would link {linked} to itself, which a generated backend cannot serve: make it a class with two "
+            f"links, besser model add-class {name}, then add-association {_snake(name)}_{first_end} "
+            f"\"{role}_{first_end}:{name}[*]\" \"{first_end}:{linked}[1]\" and add-association "
+            f"{_snake(name)}_{second_end} \"{role}_{second_end}:{name}[*]\" \"{second_end}:{linked}[1]\"")
     code = _association_code(editor, association, first, second)
     before = editor.model_parts()
     var = editor._type_var_style(name)
@@ -1570,22 +1594,6 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         return None
 
     return Edited(editor.finish(), summary, check, editor.warnings, gui_check=filters_follow)
-
-
-def _rename_link(editor: ModelEditor, cls: AssociationClass, new: str) -> str:
-    """The association of a renamed association class, named after it, follows (see ``_link_name``);
-    returns that, for the summary."""
-    link = cls.association
-    call = editor.call_of(link)
-    name_node = _name_argument(call) if call is not None else None
-    if link.name != _link_name(cls.name) or name_node is None \
-            or any(association.name == _link_name(new) for association in editor.model.associations):
-        return ""
-    editor.src.replace(editor.src.start(name_node), editor.src.end(name_node), _q(_link_name(new)))
-    var = editor.var_of(link)
-    if var == f"{_snake(cls.name)}_link":
-        _rename_variable(editor, var, editor.free_name(f"{_snake(new)}_link"))
-    return f"; association {link.name} -> {_link_name(new)}"
 
 
 def _rename_in_filters(editor: ModelEditor, element: Any,

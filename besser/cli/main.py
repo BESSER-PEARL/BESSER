@@ -775,7 +775,7 @@ def build_parser() -> argparse.ArgumentParser:
         "rest of the file, comments and layout, stays as it is. The file is written only when\n"
         "the result loads, holds the change and is as valid as before; one line says what changed.\n"
         "With a GUI model in the file, a class's tables follow its attributes; the line says so.\n\n"
-        "operations:\n" + "".join(f"  {name:<22} {summary}\n" for name, summary in OPERATIONS.items())
+        "operations:\n" + "".join(f"  {name:<16} {summary}\n" for name, summary in OPERATIONS.items())
         + "  batch            several operations, one per line of a file (- reads standard input), "
         "written together\n\n" + _MODEL_EDIT_EXAMPLES + "\n" + _EXECUTES_PYTHON,
     )

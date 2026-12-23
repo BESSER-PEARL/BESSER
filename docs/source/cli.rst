@@ -861,7 +861,9 @@ name one of each).
        operations take the class as any other. Removing the class, its
        association or a class at one of its ends removes both. The backend
        answers 409 to a second object for a pair, and addresses one by both
-       ids (:doc:`/generators/rest_api`).
+       ids (:doc:`/generators/rest_api`). Two ends of the same class are
+       refused, as the backend cannot serve them: the message gives the class
+       and the two associations to add instead.
    * - ``add-method CLASS 'name(param:type, ...) -> type' [--code CODE]``
      - A method; ``--code`` is its Python code, which the ``backend`` runs on
        the object and saves. Without ``--code`` the line says that the route of

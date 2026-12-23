@@ -41,10 +41,20 @@ _TWO_WIRE_GATES = {
 def _stored_height(symbol, metadata):
     """The wires the editor saved for a gate. None without metadata, or when it is about another gate than the
     cell's: the assistant can put another gate in a cell and leave the old metadata."""
-    if not metadata or editor_symbol(metadata.get("type")) != symbol:
+    if not isinstance(metadata, dict) or editor_symbol(metadata.get("type")) != symbol:
         return None
     height = metadata.get("height")
     return height if isinstance(height, int) and height > 0 else None
+
+
+def _function_wires(metadata, wire, num_qubits, col_idx):
+    """The wires a function gate covers, from its cell down."""
+    height = metadata.get("height") or 1
+    if not isinstance(height, int) or not 1 <= height <= num_qubits - wire:
+        raise ConversionError(
+            f"The function gate in column {col_idx + 1}, wire {wire + 1} of the quantum circuit has the height "
+            f"{height!r}, and there are {num_qubits - wire} wires from there on.")
+    return list(range(wire, wire + height))
 
 
 def _is_free(col, wire, num_qubits):
@@ -98,9 +108,12 @@ def process_quantum_diagram(json_data):
     if not model_data:
         model_data = json_data
 
-    gate_metadata = model_data.get('gateMetadata', {})
+    gate_metadata = model_data.get('gateMetadata') or {}
 
-    cols = model_data.get('cols', [])
+    cols = model_data.get('cols') or []
+    if not isinstance(gate_metadata, dict) or not isinstance(cols, list) or not all(
+            isinstance(col, list) for col in cols):
+        raise ConversionError("The quantum circuit is not a list of columns with their gate metadata.")
 
     # Get classical bit count from the model data
     classical_bit_count = model_data.get('classicalBitCount', 0)
@@ -180,6 +193,9 @@ def process_quantum_diagram(json_data):
             # Check for metadata
             metadata_key = f"{col_idx}_{q_idx}"
             metadata = gate_metadata.get(metadata_key)
+            if metadata is not None and not isinstance(metadata, dict):
+                raise ConversionError(
+                    f"The metadata of column {col_idx + 1}, wire {q_idx + 1} of the quantum circuit is no object.")
 
             gate = None
 
@@ -195,8 +211,7 @@ def process_quantum_diagram(json_data):
 
                 # Determine target qubits based on metadata height
                 # Function gates span from q_idx to q_idx + height - 1
-                height = metadata.get('height', 1)
-                target_qubits = list(range(q_idx, q_idx + height))
+                target_qubits = _function_wires(metadata, q_idx, num_qubits, col_idx)
 
                 # Mark other qubits as processed to avoid duplicate processing
                 for other_q_idx in target_qubits:
@@ -231,8 +246,7 @@ def process_quantum_diagram(json_data):
             elif metadata and metadata.get('isFunctionGate'):
                  # Function gate without explicit nested circuit (maybe just a label/type)
                  # Determine target qubits based on metadata height
-                 height = metadata.get('height', 1)
-                 target_qubits = list(range(q_idx, q_idx + height))
+                 target_qubits = _function_wires(metadata, q_idx, num_qubits, col_idx)
 
                  # Mark other qubits as processed
                  for other_q_idx in target_qubits:
@@ -252,8 +266,7 @@ def process_quantum_diagram(json_data):
 
                 # Determine target qubits based on metadata height if available
                 if found_metadata and 'height' in found_metadata:
-                    height = found_metadata.get('height', 1)
-                    target_qubits = list(range(q_idx, q_idx + height))
+                    target_qubits = _function_wires(found_metadata, q_idx, num_qubits, col_idx)
 
                     # Mark other qubits as processed
                     for other_q_idx in target_qubits:

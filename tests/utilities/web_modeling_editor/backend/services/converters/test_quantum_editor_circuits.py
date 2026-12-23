@@ -158,6 +158,12 @@ def test_the_metadata_of_a_replaced_gate_is_ignored():
     (["Swap", "H"], {}, "Swap gate in column 1, wire 1"),
     (["QFT", 1], {"0_0": {"type": "QFT", "height": 3}}, "needs 3 free wires"),
     (["QFT", "H"], {"0_0": {"type": "QFT", "height": 2}}, "needs 2 free wires"),
+    (["__FUNC__f", 1], {"0_0": {"isFunctionGate": True, "height": "2"}}, "height '2'"),
+    (["__FUNC__f", 1], {"0_0": {"isFunctionGate": True, "nestedCircuit": {"cols": []}, "height": 10 ** 9}}, "2 wires"),
+    (["H"], {"0_0": "H"}, "metadata of column 1, wire 1"),
+    (["H"], ["H"], "not a list of columns"),
+    (5, {}, "not a list of columns"),
+    ("HX", {}, "not a list of columns"),
 ])
 def test_a_column_that_is_no_circuit_is_refused(col, metadata, message):
     """A half-written pair was dropped, and an object as a cell ended in HTTP 500."""

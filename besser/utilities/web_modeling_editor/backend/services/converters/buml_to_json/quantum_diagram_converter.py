@@ -366,7 +366,7 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
 
     # === Spacer ===
     if isinstance(op, (SpacerGate, IdentityGate)):
-        return '…'
+        return 'SPACER'
 
     # === Custom Gate ===
     if isinstance(op, CustomGate):

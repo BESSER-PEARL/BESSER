@@ -66,7 +66,9 @@ _MAX_FILE_BYTES = 512 * 1024
 _TYPE_BY_NAME = {
     "int": IntegerType, "integer": IntegerType, "biginteger": IntegerType, "smallinteger": IntegerType,
     "integerfield": IntegerType, "bigintegerfield": IntegerType, "smallintegerfield": IntegerType,
-    "positiveintegerfield": IntegerType, "autofield": IntegerType, "bigautofield": IntegerType,
+    "positiveintegerfield": IntegerType, "positivesmallintegerfield": IntegerType,
+    "positivebigintegerfield": IntegerType, "smallautofield": IntegerType, "autofield": IntegerType,
+    "bigautofield": IntegerType,
     "float": FloatType, "numeric": FloatType, "decimal": FloatType, "floatfield": FloatType,
     "decimalfield": FloatType, "real": FloatType,
     "bool": BooleanType, "boolean": BooleanType, "booleanfield": BooleanType,
@@ -78,6 +80,9 @@ _TYPE_BY_NAME = {
 # The column and field types whose length is that of a text (a Django TextField's is only its form's).
 _ORM_TEXT_TYPES = {"String", "Unicode", "VARCHAR", "NVARCHAR", "CHAR", "NCHAR"}
 _DJANGO_TEXT_FIELDS = {"CharField", "SlugField", "EmailField", "URLField"}
+# The types a text is the right reading of, in lower case; another without a type of the model is named as such.
+_TEXTS = {"str", "text", "unicodetext", "clob", "textfield", "emailstr",
+          *(name.lower() for name in _ORM_TEXT_TYPES | _DJANGO_TEXT_FIELDS)}
 _SCHEMA_LENGTH_CALLS = {"Field", "constr", "StringConstraints"}
 # What BESSER's Django fields and SQLAlchemy keys get, as they need a length, when the model has none.
 _DEFAULT_LENGTH = 255
@@ -93,6 +98,8 @@ _CHECKS = "check constraints were left out"
 _UNIQUE_TOGETHER = "unique constraints over several columns were left out"
 _DEFAULTS = "defaults that are computed, not a value, were left out"
 _CASCADES = "deletes that cascade to other objects were left out"
+_AS_TEXT = "types the model does not have became text"
+_FORMATS = "validators, formats and numbers of decimals were left out"
 _KEYS = "keys the server assigns were left out, the generated code has its own 'id'"
 _METHODS = "properties and methods were left out"
 _ROUTES = "routes were left out"
@@ -152,6 +159,7 @@ class _Field:
     unique: bool = False
     numbered: bool = False  # a key the database assigns, when it is an integer
     cascades: bool = False  # deleted with the object it refers to
+    checked: bool = False  # by a validator, or the format its type has (EmailField)
 
 
 @dataclass
@@ -663,7 +671,8 @@ def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
     return _Field(name=name, type_name=kind, is_id=_is_true(_kw(call, "primary_key")), optional=optional,
                   max_length=None if max_length == _DEFAULT_LENGTH else max_length,
                   default=_kw(call, "default") or _kw(call, "auto_now") or _kw(call, "auto_now_add"),
-                  unique=_is_true(_kw(call, "unique")), numbered=kind.endswith("AutoField"))
+                  unique=_is_true(_kw(call, "unique")), numbered=kind.endswith("AutoField"),
+                  checked=kind in {"EmailField", "URLField", "DecimalField"} or _kw(call, "validators") is not None)
 
 
 def _unwrap_annotation(annotation) -> tuple[Optional[str], bool]:
@@ -860,6 +869,10 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
                 if f.name != "id" or kind is not IntegerType:
                     left_out.setdefault(_KEYS, []).append(f"{entity.name}.{f.name}")
                 continue
+            if kind is StringType and f.type_name and f.type_name.lower() not in _TEXTS:
+                left_out.setdefault(_AS_TEXT, []).append(f"{entity.name}.{f.name} ({f.type_name})")
+            if f.checked:
+                left_out.setdefault(_FORMATS, []).append(f"{entity.name}.{f.name}")
             if computed and not f.is_id and f.name.replace("_", "").lower() not in _STAMPED:
                 left_out.setdefault(_DEFAULTS, []).append(f"{entity.name}.{f.name}")
             if f.unique and not f.is_id:

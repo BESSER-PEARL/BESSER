@@ -48,7 +48,8 @@ _KINDS = {
         "a cloud deployment",
         ("add-element Zone europe-west1-c --in europe-west1", "rename europe-west1-c europe-west1-d",
          "remove europe-west1-d"),
-        "It is Terraform code: leave `terraform apply`, which `setup.bat` runs, to the user."),
+        "It is Terraform code: leave `terraform apply`, which `setup.bat` runs, to the user. `num_nodes` and zones are not\n"
+        "written in it: Google's Autopilot chooses them, `nodes.tf` holds those of AWS."),
     "uml_deployment": _Kind(
         "a UML deployment diagram",
         ("add-element Artifact cache --in AppServer", "connect web_ui cache --as DeploymentDependency",

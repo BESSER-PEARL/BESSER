@@ -11,9 +11,11 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+import besser.generators.agents
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
 from besser.BUML.metamodel.state_machine.agent import (
     Agent, AgentReply, GUIEvent, GUIReplyAction, LLMReply, TelegramPlatform, WebSocketPlatform, WebSocketReplyMarkdown,
@@ -402,6 +404,13 @@ def test_an_ordering_is_false_while_the_variable_is_not_set(tmp_path):
     assert "start.when_variable_matches_operation('role', operator.ne, 'guest').go_to(member)" in code
     assert "start.when_variable_matches_operation('role', operator.eq, 'guest').go_to(guest)" in code
     assert "start.when_variable_matches_operation('role', operator.eq, None).go_to(unknown)" in code
+
+
+def test_a_new_agent_does_not_ask_for_a_database_that_is_not_there():
+    """Every start logged that the host YOUR-DB-HOST has no address."""
+    template = (Path(besser.generators.agents.__file__).parent / "templates" / "baf_config_template.py.j2").read_text()
+    for database in ("monitoring", "streamlit"):
+        assert f"  {database}:\n    enabled: False\n" in template
 
 
 def test_a_chat_reply_sends_the_message_and_the_conversation_without_a_monitoring_database(tmp_path):

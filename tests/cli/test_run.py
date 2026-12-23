@@ -571,12 +571,12 @@ def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, proje
                     {"say": "Hello", "replies": ["You said: Hello", '{"0": "Yes", "1": "No"}']}]
 
 
-def test_errors_an_agent_logs_as_it_answers_are_warnings(chatbot, capsys):
+def test_errors_an_agent_logs_as_it_answers_are_shown_and_an_exception_fails_the_check(chatbot, capsys):
     """BAF logs them and goes on: "(no reply)" was all there was to see."""
     result = run_json(capsys, "bot", "--check", "--say", "break")
-    assert result["exit_code"] == 0 and result["warnings"] == [
-        "the agent logged, as it answered: Could not connect to database 'db1': no such host",
-        "the agent logged, as it answered: KeyError: 'en'"]
+    assert result["exit_code"] == 1 and result["errors"] == ["the agent raised, as it answered: KeyError: 'en'"]
+    assert result["warnings"] == [
+        "the agent logged, as it answered: Could not connect to database 'db1': no such host"]
     assert result["conversation"][1]["replies"] == ["Ten cents", "(speech)"]
 
 

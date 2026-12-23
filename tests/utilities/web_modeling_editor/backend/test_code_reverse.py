@@ -852,6 +852,25 @@ def test_defaults_and_unique_columns_are_kept(tmp_path):
                                  "Ticket.label"]
 
 
+def test_a_django_field_the_model_has_no_type_or_check_for_is_named(tmp_path):
+    analysis, model = _imported(tmp_path, '''
+        class Pet(models.Model):
+            age = models.PositiveSmallIntegerField(default=0, validators=[MaxValueValidator(60)])
+            chip = models.PositiveBigIntegerField()
+            name = models.CharField(max_length=40)
+            notes = models.TextField()
+            email = models.EmailField()
+            weight = models.DecimalField(max_digits=5, decimal_places=2)
+            tags = models.JSONField()
+            vet = models.ForeignKey("auth.User", null=True, on_delete=models.SET_NULL)
+    ''')
+    pet = {a.name: a.type.name for a in model.get_class_by_name("Pet").attributes}
+    assert pet["age"] == pet["chip"] == "int"
+    assert sorted(analysis.left_out) == [
+        "types the model does not have became text: Pet.tags (JSONField), Pet.vet (ForeignKey)",
+        "validators, formats and numbers of decimals were left out: Pet.age, Pet.email, Pet.weight"]
+
+
 def test_the_defaults_of_django_and_pydantic_are_kept(tmp_path):
     _, model = _imported(tmp_path, '''
         class Ticket(models.Model):

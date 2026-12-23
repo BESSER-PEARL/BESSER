@@ -579,6 +579,7 @@ class _Process:
         self.tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
         self.old_database: str | None = None  # the file it says an earlier model made
         self.problems: list[str] = []  # the exceptions and errors an agent logs, and goes on
+        self.exceptions: list[str] = []  # those of them it logs with a traceback
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", **OWN_GROUP)
@@ -602,6 +603,7 @@ class _Process:
             elif in_traceback and text and not text[0].isspace():
                 in_traceback = False
                 self.problems.append(text)
+                self.exceptions.append(text)
             elif (match := _BAF_ERROR.search(text)) and not text.endswith("exception:"):
                 self.problems.append(match[1])
             if match := _OLD_DATABASE.search(line):
@@ -886,7 +888,7 @@ class _Run:
         def replies(first: float) -> list[str]:
             return [agent_chat.text_of(*reply) for reply in conversation.replies(first)]
 
-        before = len(process.problems)
+        before, raised_before = len(process.problems), len(process.exceptions)
         talk = [{"say": None, "replies": replies(1)}]
         for message in self.args.say:
             conversation.say(message)
@@ -901,8 +903,13 @@ class _Run:
             said = [f"> {turn['say']}"] if turn["say"] is not None else []
             result.text += "".join(f"\n{line}" for line in said + (turn["replies"] or ["(no reply)"]))
         # Otherwise "(no reply)", or a fallback in place of the answer, is all there is to see.
+        raised = list(dict.fromkeys(process.exceptions[raised_before:]))
         result.warnings += [f"the agent logged, as it answered: {problem[:300]}"
-                            for problem in dict.fromkeys(process.problems[before:])]
+                            for problem in dict.fromkeys(process.problems[before:]) if problem not in raised]
+        if raised:  # its code failed, though the agent goes on
+            result.exit_code = EXIT_FAILED
+            result.errors += [f"the agent raised, as it answered: {problem[:300]}" for problem in raised]
+            result.text = result.text.replace("OK: ", "FAILED: ", 1)
         return result
 
     def _warn_of_old_database(self, process: _Process) -> None:

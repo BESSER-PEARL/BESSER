@@ -62,6 +62,19 @@ Will result in the following line being added to the beginning of every generate
 
     package com.example.library;
 
+Association Classes
+-------------------
+
+An association class, such as ``Enrollment`` on the association between ``Student`` and ``Course``, has a field for each
+of the two objects it links. Both follow the attributes in its constructors, by name:
+``new Enrollment(5, maths, ana)`` for the ends ``course`` and ``student``. ``ana.getEnrollments()`` lists the links of a
+student and ``ana.getCourse()`` the courses they lead to; both are read-only, so a new ``Enrollment`` is the way to link
+two objects and ``unlink()`` the way to separate them. A missing object, or a second link of the same two, throws
+``IllegalArgumentException``. The names follow the rules of the :ref:`Python classes <python_association_classes>`.
+
+.. versionchanged:: 9.1.0
+   The class was generated without the two objects, and the association as if it had no class.
+
 Parameters
 ----------
 

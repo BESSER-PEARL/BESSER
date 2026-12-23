@@ -432,9 +432,10 @@ The delivered server is read from the output
   named location, a variable, a block such as ``if`` inside the location), a
   ``rewrite``, an environment-variable template (``${...}``), or a source that
   is a folder or not in the build context. It is unknown too when the app
-  reads ``VITE_API_URL`` and the image build gets a value for it (BESSER's
-  compose file passes ``http://localhost:8000``): the check's own build had
-  none, so its calls are not the delivered app's.
+  reads ``VITE_API_URL`` and the image build gets a value for it: the check's
+  own build had none, so its calls are not the delivered app's. The compose file
+  the Spec-Driven Agent writes passes ``http://localhost:8000``; the web app
+  generator's passes none.
 - Any other path the build does not hold gets ``index.html`` (``GET``) or 405
   (another method), as nginx's ``try_files $uri /index.html`` does. When the
   delivery is unknown (no image and none the scaffold repair writes, or one of
@@ -445,8 +446,9 @@ The delivered server is read from the output
   it) only while the compose file is BESSER's too: nginx needs its ``backend``
   service to start.
 
-Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
-fallback give them) reach the backend directly, as the compose file publishes it.
+Absolute API addresses (``http://localhost:8000``, or port 8000 of the host the
+page was opened on, as ``VITE_API_URL`` and its fallback give them) reach the
+backend directly, as the compose file publishes it.
 
 Every finding but two is a ``screen warning:``: it does not block, count as a
 blocker or go to repair, on a fix run too. The first exception is ``screen

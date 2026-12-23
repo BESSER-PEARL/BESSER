@@ -62,4 +62,11 @@ def test_the_narrow_screen_rule_yields_to_the_design(build_app):
 
     narrow = css[css.index("@layer base { @media (max-width: 640px) {"):]
     assert narrow.startswith("@layer base { @media (max-width: 640px) { nav, nav > * { flex-wrap: wrap; } } }")
-    assert "!important" not in css and "height" not in narrow
+    # No other rule touches a bar; one makes its links big enough to tap.
+    assert re.findall(r"[^{};]*\bnav\b[^{};]*(?=\{)", re.sub(r"/\*.*?\*/", "", css)) == [
+        " nav, nav > * ", "  :is(nav, form, .app-container > footer, .table-links, .table-scroll td) a "]
+    # Outside the dark colours nothing is forced, and nothing has a fixed height.
+    layout = css[:css.index("@media (prefers-color-scheme: dark)")]
+    assert "!important" not in layout
+    assert set(re.findall(r"([^{}]+)\{[^{}]*?(?<![\w-])height:", layout)) == {
+        ' input:is([type="checkbox"], [type="radio"])::before '}  # the box drawn in a checkbox

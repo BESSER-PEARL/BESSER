@@ -66,6 +66,10 @@ This method will generate a modular project (rather than one large file) so each
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
+   + ``README.md``: How to run the backend and create a first record, as commands to copy. BESSER updates it as long
+     as its last line is the BESSER comment; any other ``README.md`` is yours, and neither ``generate()`` nor
+     ``regenerate()`` changes it. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do:
+     their README is at the root of the app.
 
 Install the dependencies in the application's own environment, then start it from the output folder:
 
@@ -138,6 +142,9 @@ The generator refuses:
 - a class named like the request schema of another one (``BookCreate`` beside ``Book``);
 - a literal that Python enumerations reserve, such as ``mro`` or ``__init__``;
 - a class that specializes two classes with a table, since a table extends only one other;
+- a class that specializes two abstract classes that have no table;
+- a class that specializes a class with a table and an abstract one that declares an identifier, since its table
+  would have two keys (an ``id`` of the type of the other key is that key, and is accepted);
 - an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
 
 .. _backend-api-tests:
@@ -437,6 +444,34 @@ How the model shapes these endpoints:
   /{entity}/`` and no bulk create): records are created through the concrete
   subclasses. Its other endpoints read, change, link and delete the records of
   its subclasses.
+* An abstract class without parents or associations has no table, and each of its
+  direct subclasses numbers its records itself: card 1 and cash 1 are both
+  payment 1. Its answers therefore carry the class of each record as ``type``
+  (``"type": "card"``, the lowercase class name, which is also the path of its
+  own routes; ``type_`` when an attribute is called ``type``). ``GET``, ``PUT``
+  and ``DELETE /payment/{id}/``, ``DELETE /payment/bulk/`` and
+  ``POST /payment/{id}/methods/{method}/`` accept that value as the optional
+  query parameter ``type``. An id that several subclasses have answers 409
+  without it, and the message names the candidates. A method parameter whose
+  type is such a class takes the id, or ``{"id": 1, "type": "card"}``. A record
+  is read with the attributes of the direct subclass it belongs to; those a
+  deeper subclass adds are in the answers of that class. When the
+  abstract class declares the identifier, creating a record with one that
+  another subclass already uses answers 409.
+* The request body of a class has the ends it can **navigate**, and also an end
+  it cannot navigate when every record must have one and the class holds the
+  foreign key: no record could be created without it. An optional end that is
+  not navigable stays out of the body, and so does the end whose key is left
+  nullable because two classes require each other.
+* A class **below one with its own identifier** (``Manager`` below ``Employee``
+  with ``badge``, below ``Person``) is addressed by ``id``, while a link it
+  inherits refers to the ``badge``: ``/manager/2/tasks/`` answers tasks whose
+  ``assignee_id`` is that manager's badge, and a task is given to a manager by
+  sending the badge as ``assignee``. ``PUT`` does not change the badge, as it
+  never changes a key.
+* A **text identifier with a** ``/`` cannot be used in a path: the server reads
+  ``a%2Fb`` as two segments and answers 404. Such a record can be found with
+  ``GET /{entity}/search/`` and deleted with ``DELETE /{entity}/bulk/``.
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.

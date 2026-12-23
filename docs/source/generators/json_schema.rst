@@ -26,7 +26,8 @@ In the schema of a class:
   such as ``PT1H30M``). Most validators check a format only when asked to. An attribute of type ``any`` accepts every value.
 - **Mandatory attributes** are listed in ``required``, except those with a default value and derived ones. Association
   ends are never required, whatever their multiplicity: an end holds the whole other object, so two classes that require
-  each other would describe an object that never ends.
+  each other would describe an object that never ends. The exception is an **association class**: ``Enrollment`` requires
+  the ``student`` and the ``course`` it links, which need not list their ``enrollments`` in turn.
 - **Value ranges** (``min_value`` and ``max_value``) become ``minimum`` and ``maximum``.
 - **Default values** become ``default``. A default that is no value of the attribute's type stops the generation with a message.
   The ``date-time`` and ``time`` formats require a UTC offset: a default without one is written as UTC

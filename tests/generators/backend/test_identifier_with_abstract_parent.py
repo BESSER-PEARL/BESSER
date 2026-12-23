@@ -112,7 +112,8 @@ READS = """
         "duplicate": again.status_code,
         "by_code": [client.get(f"/book/{{key}}/").json()["book"]["title"] for key in keys],
         "publications": sorted(item["title"] for item in publications),
-        "through_parent": client.get(f"/publication/{{publications[0][{parent_key!r}]}}/").status_code,
+        "through_parent": client.get(f"/publication/{{publications[0][{parent_key!r}]}}/",
+                                     params={{"type": publications[0]["type"]}}).status_code,
         "keys": {{table.name: [column.name for column in table.primary_key] for table in Base.metadata.sorted_tables}},
         "book": sorted(client.get(f"/book/{{keys[0]}}/").json()["book"]),
     }}))

@@ -23,7 +23,9 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from besser.generators.generated_header import mark_generated, without_header
+from besser.generators.generated_header import (
+    README_FILE, README_MARKER, is_users_readme, mark_generated, without_header,
+)
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME, get_besser_version
 from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees, same_text, with_endings_of
 from besser.utilities.workspace_fs import (
@@ -372,6 +374,7 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
     """Run the generator elsewhere, as its ``generate()`` may overwrite or delete the output folder.
 
     Each file it writes is marked as generated (:func:`besser.generators.generated_header.mark_generated`).
+    A README is left out where the output folder has the user's own, as ``generate()`` leaves that one alone.
 
     Returns:
         Its output and each file's mode, by path relative to the folder with ``/``.
@@ -382,6 +385,10 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         generator.output_dir = scratch
         generator.generate()
         files, modes = _read_tree(scratch)
+        users = os.path.join(output_dir, README_FILE)
+        if files.get(README_FILE, b"").rstrip().endswith(README_MARKER.encode("utf-8")) and is_users_readme(users):
+            logger.warning("%s was not written by BESSER and is kept as it is.", users)
+            del files[README_FILE]
         return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
     finally:
         generator.output_dir = output_dir

@@ -615,8 +615,10 @@ class GitHubService:
         """One attempt of ``commit_tree``, against the branch head as it is now."""
         head_sha = await self._get_ref_sha(owner, repo_name, branch)
         parent_sha = base_commit_sha or head_sha
+        # A model derived from another commit differs from the branch's even where it equals the parent's.
+        model_base = model_merge.base_sha if model_merge is not None and head_sha else None
 
-        if not tree_entries and layer_on_parent and head_sha:
+        if not tree_entries and layer_on_parent and head_sha and not model_base:
             # Nothing differs from the parent: the branch already holds it, merged
             # with anything newer. No commit, so the history gets no empty one.
             status = "pushed" if head_sha == parent_sha else "merged"
@@ -627,7 +629,9 @@ class GitHubService:
         if layer_on_parent and parent_sha:
             base_tree_sha = await self._get_commit_tree_sha(owner, repo_name, parent_sha)
 
-        tree_sha = await self._create_tree(owner, repo_name, tree_entries, base_tree=base_tree_sha)
+        tree_sha = base_tree_sha
+        if tree_entries or not base_tree_sha:
+            tree_sha = await self._create_tree(owner, repo_name, tree_entries, base_tree=base_tree_sha)
         commit_sha = await self._create_commit(
             owner=owner,
             repo_name=repo_name,
@@ -636,12 +640,12 @@ class GitHubService:
             parent_sha=parent_sha
         )
 
-        if not head_sha or head_sha == parent_sha:
+        if not head_sha or (head_sha == parent_sha and not model_base):
             await self._update_or_create_ref(owner, repo_name, branch, commit_sha, head_sha)
             return {"commit_sha": commit_sha, "status": "pushed", "conflict_branch": None,
                     "own_commit_sha": commit_sha, "warnings": []}
 
-        if model_merge is not None and any(model_merge.is_model_path(e["path"]) for e in tree_entries):
+        if model_merge is not None and (model_base or any(model_merge.is_model_path(e["path"]) for e in tree_entries)):
             return await self._merge_with_model(
                 owner, repo_name, branch, head_sha, parent_sha, base_tree_sha,
                 commit_sha, commit_message, tree_entries, model_merge,
@@ -690,7 +694,7 @@ class GitHubService:
                 await self.delete_branch(owner, repo_name, code_branch)
             merged = None
             if merged_head is not None:
-                base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=parent_sha)
+                base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=model_merge.base_sha or parent_sha)
                 theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
                 merged = await asyncio.to_thread(
                     model_merge.merge,
@@ -1068,7 +1072,7 @@ cd frontend && npm install && npm start
 
 **Backend:**
 ```bash
-cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload
+cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload --host 0.0.0.0
 ```
 
 **Full stack (Docker):**

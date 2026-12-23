@@ -692,6 +692,21 @@ def test_the_backend_answers_on_every_local_port_the_bundle_calls(tmp_path):
     assert ui_probe._bundle_backend_ports(str(tmp_path)) == [8000]
 
 
+@pytest.mark.parametrize("address", [
+    # The generated client, as Vite builds it.
+    '`http://${((e=globalThis.location)==null?void 0:e.hostname)||"localhost"}:8000`.replace(/\\/+$/,"")',
+    '`${window.location.protocol}//${window.location.hostname}:8000`',
+    '"http://"+location.hostname+":8000"',
+])
+def test_the_backend_answers_on_the_port_the_bundle_calls_on_the_pages_host(tmp_path, address):
+    """The app calls the host it was opened on, so its bundle holds no ``localhost:8000``: another local service
+    the app names was taken for the backend's address, and the backend answered on that port alone."""
+    (tmp_path / "a.js").write_text(f'const A={address};fetch("http://localhost:11434/api/tags");'
+                                   'new WebSocket(`ws://${location.hostname}:8765`)', encoding="utf-8")
+
+    assert sorted(ui_probe._bundle_backend_ports(str(tmp_path))) == [8000, 11434]
+
+
 def test_screen_findings_never_block_and_read_for_the_user():
     for message in ("screen: [web] route /x: an uncaught TypeError was thrown and the page showed nothing",
                     "screen warning: [web] route /x: GET /api/x answered 404"):

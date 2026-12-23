@@ -27,3 +27,171 @@ code {
     }
   }
 }
+
+/* Fingers: on a phone, and on a touch screen of any width, whatever is tapped is at least 44 x 44 px. Layer base
+   again: a design that sizes its own buttons keeps them. */
+@layer base {
+  @media (max-width: 640px), (pointer: coarse) {
+    button, input, select, textarea, summary {
+      min-width: 44px;
+      min-height: 44px;
+    }
+    /* A link in a text stays as high as its line. These keep the spaces between their words: a flex box drops those
+       around an emphasised word, and any box the one at its end ("<a>the list </a>of"). */
+    :is(nav, form, .app-container > footer, .table-links, .table-scroll td) a {
+      display: inline-block;
+      align-content: center;
+      white-space-collapse: preserve;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    label:has(input:is([type="checkbox"], [type="radio"])) {
+      min-height: 44px;
+    }
+    /* A browser stretches the box it draws with the control: draw a 20 px one instead, in line with the fields above
+       and below. Its label lies on the rest of the control, which is tapped like the label. */
+    input:is([type="checkbox"], [type="radio"]) {
+      appearance: none;
+      display: inline-grid;
+      place-content: center;
+      flex-shrink: 0;
+      margin-right: -24px;
+    }
+    input:is([type="checkbox"], [type="radio"])::before {
+      content: "";
+      width: 20px;
+      height: 20px;
+      margin-right: 24px;
+      border: 1px solid var(--bsr-muted, #64748b);
+      border-radius: 4px;
+    }
+    input[type="radio"]::before {
+      border-radius: 50%;
+    }
+    input:is([type="checkbox"], [type="radio"]):focus-visible {
+      outline: none;
+    }
+    input:is([type="checkbox"], [type="radio"]):focus-visible::before {
+      outline: 2px solid #6366f1;
+      outline-offset: 2px;
+    }
+    input:is([type="checkbox"], [type="radio"]):checked::before {
+      border-color: #2563eb;
+      background: #2563eb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5'%3E%3Cpath d='M3 8.5l3.2 3.2L13 5'/%3E%3C/svg%3E") center / 14px no-repeat;
+    }
+  }
+  /* Below 16 px, a phone's browser zooms the page in when a field takes the focus. */
+  @media (max-width: 640px) {
+    input, select, textarea {
+      font-size: max(16px, 1em);
+    }
+  }
+}
+
+/* The sizes the runtime components (tables, dialogs) take on a phone; elsewhere each uses the fallback it names. */
+@media (max-width: 640px), (pointer: coarse) {
+  :root {
+    --bsr-tap: 44px;
+  }
+}
+@media (max-width: 640px) {
+  :root {
+    --bsr-control-text: 16px;
+    --bsr-form-columns: 1;
+    --bsr-option-padding: 0 12px;
+    --bsr-dialog-padding: 16px;
+    --bsr-table-padding: min(12px, 4%);
+  }
+}
+
+/* Dark follows the device's setting. A component writes a colour as var(--bsr-<role>, <its light colour>): only the
+   dark sets the roles, so in the light every colour is the one written there. */
+:root {
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bsr-page: #171717;
+    --bsr-surface: #212121;
+    --bsr-raised: #2b2b2b;
+    --bsr-selected: #3a3a3a;
+    --bsr-border: #454545;
+    --bsr-text: #ececec;
+    --bsr-muted: #b4b4b4;
+    --bsr-accent: #8ab4f8;
+    --bsr-primary: #2563eb;
+    --bsr-danger: #fca5a5;
+    --bsr-danger-surface: #3b1f1f;
+    --bsr-ok: #86efac;
+    --bsr-ok-surface: #17301f;
+    --bsr-warn: #fcd34d;
+    --bsr-warn-surface: #352a12;
+    --bsr-info-surface: #1c2a40;
+    --bsr-overlay: rgba(0, 0, 0, 0.6);
+    --bsr-icon-filter: invert(1);
+  }
+  /* What keeps its light look: a part of the design with a light background or a picture of its own (marked by
+     src/components/runtime/surfaces.ts). Without the roles, every colour in it is the light one again; those that
+     are faint in the light, or that white text is faint on, are darker. */
+  [data-surface] {
+    color-scheme: light;
+    --bsr-page: initial;
+    --bsr-surface: initial;
+    --bsr-raised: initial;
+    --bsr-selected: initial;
+    --bsr-border: initial;
+    --bsr-text: initial;
+    --bsr-muted: #475569;
+    --bsr-accent: #1d4ed8;
+    --bsr-primary: #2563eb;
+    --bsr-danger: #b91c1c;
+    --bsr-danger-surface: initial;
+    --bsr-ok: #166534;
+    --bsr-ok-surface: initial;
+    --bsr-warn: #92400e;
+    --bsr-warn-surface: initial;
+    --bsr-info-surface: initial;
+    --bsr-overlay: initial;
+    --bsr-icon-filter: initial;
+  }
+  /* The frame of a colour field is written on it by the generated page: no design can set it. */
+  input[type="color"][style*="rgb(203, 213, 225)"] {
+    border-color: var(--bsr-border, #cbd5e1) !important;
+  }
+  /* The chart library writes the colours of its axes and tooltips itself; #e0e0e0 is a grid nobody coloured. */
+  .recharts-text {
+    fill: var(--bsr-muted, #666);
+  }
+  .recharts-cartesian-grid [stroke="#e0e0e0"], .recharts-polar-grid [stroke="#ccc"] {
+    stroke: var(--bsr-border, #ccc);
+  }
+  .recharts-default-tooltip {
+    background-color: var(--bsr-surface, #fff) !important;
+    border-color: var(--bsr-border, #ccc) !important;
+  }
+  .recharts-tooltip-item, .recharts-legend-item-text {
+    color: var(--bsr-text, #000) !important;
+  }
+  /* Layer base: the colours of the design win. */
+  @layer base {
+    body {
+      background-color: var(--bsr-page, #fff);
+      color: var(--bsr-text, #000);
+    }
+    /* The text of a light part, and a text of the design too dark for a dark page (surfaces.ts gives both colours). */
+    [data-surface] {
+      color: var(--design-text);
+    }
+    [data-lightened] {
+      color: var(--design-text) !important;
+    }
+    /* Under a picture that is not there, does not fill its part or has holes: the "background" that sets it also sets
+       no colour. */
+    [data-paper] {
+      background-color: #fff !important;
+    }
+    ::placeholder {
+      color: var(--bsr-muted, #64748b);
+    }
+  }
+}

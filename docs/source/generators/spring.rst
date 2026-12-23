@@ -68,6 +68,9 @@ What is Generated
   ``LocalDate.of(2024, 1, 31)``, ``Duration.ofSeconds(5400)``. Dates and times are read from their ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``), a duration from ``1:30:00``, ``PT1H30M`` or a number of
   seconds. A default that is no value of the attribute's type stops the generation with a message.
+- **Maximum length**: a ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is
+  annotated ``@Column(name = "...", length = n)``, so Hibernate creates a ``VARCHAR(n)`` column. Without one the
+  column keeps JPA's default length of 255.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
   it are annotated ``@Enumerated(EnumType.STRING)``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —

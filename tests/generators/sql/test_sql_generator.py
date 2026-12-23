@@ -643,3 +643,96 @@ def test_a_unique_invariant_becomes_a_unique_column_in_the_ddl(tmpdir, check_con
             conn.execute("INSERT INTO customer (login) VALUES ('ann')")
     finally:
         conn.close()
+
+
+def _model_with_max_lengths():
+    author = Class(name="Author", attributes={
+        Property(name="code", type=StringType, is_id=True, max_length=20),
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    })
+    book = Class(name="Book", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=13),
+        Property(name="title", type=StringType, max_length=100),
+        Property(name="summary", type=StringType, multiplicity=Multiplicity(0, 1)),
+    })
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    return DomainModel(name="Library", types={author, book}, associations={writes})
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mssql", "sqlite"])
+def test_max_length_becomes_varchar_n(tmpdir, dialect):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_max_lengths(), output_dir=str(output_dir), sql_dialect=dialect).generate()
+    ddl = _read_sql(output_dir, dialect)
+    assert "name VARCHAR(50) NOT NULL" in ddl
+    assert "title VARCHAR(100) NOT NULL" in ddl
+    # A key column takes its own length, and the foreign key that references it keeps it
+    assert "code VARCHAR(20) NOT NULL" in ddl
+    assert "isbn VARCHAR(13) NOT NULL" in ddl
+    assert "author_id VARCHAR(20) NOT NULL" in ddl
+    # No length: unchanged
+    assert "bio VARCHAR(" not in ddl.replace("VARCHAR(max)", "") and "summary VARCHAR(" not in ddl.replace("VARCHAR(max)", "")
+
+
+def test_max_length_in_oracle_ddl(tmpdir):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_max_lengths(), output_dir=str(output_dir), sql_dialect="oracle").generate()
+    ddl = _read_sql(output_dir, "oracle")
+    assert "VARCHAR2(50" in ddl and "VARCHAR2(100" in ddl
+    assert "VARCHAR2(4000" in ddl  # the attributes without a length keep their type
+
+
+def test_no_max_length_leaves_the_ddl_unchanged(tmpdir):
+    plain = Class(name="Person", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="name", type=StringType),
+    })
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=DomainModel(name="P", types={plain}), output_dir=str(output_dir),
+                 sql_dialect="postgresql").generate()
+    ddl = _read_sql(output_dir, "postgresql")
+    assert "name TEXT NOT NULL" in ddl and "VARCHAR" not in ddl
+
+
+@pytest.mark.parametrize("dialect, max_length, column", [
+    ("mysql", 4000, "VARCHAR(4000)"), ("mysql", 4001, "TEXT"), ("mariadb", 4001, "TEXT"),
+    ("mssql", 8000, "VARCHAR(8000)"), ("mssql", 8001, "VARCHAR(max)"),
+    ("oracle", 4000, "VARCHAR2(4000 CHAR)"), ("oracle", 4001, "VARCHAR2(4000 CHAR)"),
+    ("postgresql", 20000, "VARCHAR(20000)"), ("sqlite", 20000, "VARCHAR(20000)"),
+])
+def test_a_max_length_the_database_cannot_hold_keeps_the_type_without_a_length(
+        tmpdir, caplog, dialect, max_length, column):
+    """VARCHAR(20000) was written for every database: MySQL refuses the table (error 1074)."""
+    note = Class(name="Note", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="body", type=StringType, max_length=max_length)})
+    SQLGenerator(model=DomainModel(name="Notes", types={note}), output_dir=str(tmpdir), sql_dialect=dialect).generate()
+
+    ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
+    assert f"body {column} NOT NULL" in ddl
+    assert ("max_length" in caplog.text and "Note.body" in caplog.text) == (max_length % 10 == 1)
+
+
+@pytest.mark.parametrize("dialect, column", [
+    ("mysql", "VARCHAR(768)"), ("mariadb", "VARCHAR(768)"), ("mssql", "VARCHAR(900)"), ("postgresql", "VARCHAR(1000)"),
+])
+def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, dialect, column):
+    """A primary key of VARCHAR(1000) made MySQL refuse the table (error 1071)."""
+    author = Class(name="Author", attributes={Property(name="code", type=StringType, is_id=True, max_length=1000)})
+    book = Class(name="Book", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=1000)})
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel(name="Keys", types={author, book}, associations={writes})
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+
+    ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
+    assert all(f"{name} {column} NOT NULL" in ddl for name in ("code", "isbn", "author_id"))
+    assert ("Author.code" in caplog.text) == (dialect != "postgresql")

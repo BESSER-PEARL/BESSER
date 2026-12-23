@@ -32,3 +32,46 @@ def test_json_schema_generator(domain_model, tmpdir):
     assert '"Library"' in generated_code
     assert '"Book"' in generated_code
     assert '"Author"' in generated_code
+
+
+def _length_model():
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+
+    person = Class(name="Person", attributes={
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    })
+    return DomainModel(name="People", types={person})
+
+
+@pytest.mark.parametrize("mode", ["regular", "smart_data"])
+def test_max_length_becomes_max_length_keyword(tmpdir, mode):
+    import json
+
+    output_dir = tmpdir.mkdir(f"output_{mode}")
+    JSONSchemaGenerator(model=_length_model(), output_dir=str(output_dir), mode=mode).generate()
+    # smart_data writes <Class>/schema.json, the regular mode json_schema.json
+    path = os.path.join(str(output_dir), "Person", "schema.json") if mode == "smart_data" \
+        else os.path.join(str(output_dir), "json_schema.json")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    schema = json.loads(text)
+
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "name" in node and isinstance(node["name"], dict):
+                found.append(node["name"])
+            if "bio" in node and isinstance(node["bio"], dict):
+                found.append(node["bio"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(schema)
+    name_defs = [d for d in found if d.get("type") == "string" and "maxLength" in d]
+    assert name_defs and all(d["maxLength"] == 50 for d in name_defs)
+    assert text.count("maxLength") == len(name_defs)  # bio has none

@@ -112,6 +112,39 @@ In the web modeling editor's class diagram JSON, the bounds are the optional ``m
 ``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
 rejects makes the conversion fail with a message naming the class and the attribute.
 
+.. _buml-property-max-length:
+
+Attribute Maximum Length
+------------------------
+
+A ``str`` attribute can declare the most characters it accepts with the optional ``max_length``
+of its ``Property`` (``None`` by default: any length). The generators turn it into ``VARCHAR(n)``
+or the equivalent limit of their target.
+
+The setter fails fast with a ``ValueError`` when:
+
+- the length is not a whole number (``bool`` and ``50.0`` are rejected);
+- the length is below ``1``;
+- the attribute's type is not ``str`` (``int``, ``bool``, date, enumeration, class...).
+
+Changing the type of an attribute that has a length re-checks it against the new type, so
+``name.type = IntegerType`` raises while ``name`` has a length; clear the length first.
+``DomainModel.validate()`` warns about a ``str`` default value longer than its ``max_length``.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+
+    code = Property(name="code", type=StringType, max_length=10)
+    name = Property(name="name", type=StringType, max_length=50)
+    note = Property(name="note", type=StringType)   # no length: plain str
+    item = Class(name="Item", attributes={code, name, note})
+
+In the web modeling editor's class diagram JSON, the length is the optional ``maxLength`` of a
+``ClassAttribute``; it is written only when set, and a length that is not a whole number of at
+least 1, or that sits on a non-``str`` attribute, makes the conversion fail with a message naming
+the class and the attribute.
+
 Association Navigability
 ------------------------
 

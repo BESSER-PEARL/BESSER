@@ -145,6 +145,8 @@ class JSONSchemaGenerator(GeneratorInterface):
 
             if prop_format is not None:
                 prop_def["format"] = prop_format
+            if attr.max_length is not None:
+                prop_def["maxLength"] = attr.max_length
 
             # Use the proper description format
             prop_def["description"] = self._get_property_description(attr, prop_type)
@@ -277,6 +279,8 @@ class JSONSchemaGenerator(GeneratorInterface):
                 if attr.value_range_constraint() is not None:
                     bounds = {"minimum": attr.min_value, "maximum": attr.max_value}
                     prop_def.update({keyword: bound for keyword, bound in bounds.items() if bound is not None})
+                if attr.max_length is not None:
+                    prop_def["maxLength"] = attr.max_length
                 if attr.multiplicity.max > 1:
                     prop_def = {"type": "array", "items": prop_def}
                 if has_default(attr):

@@ -3477,13 +3477,13 @@ class DomainModel(Model):
         """
         # Deferred: the OCL notation is built on this module.
         from besser.BUML.metamodel.ocl.ocl import OCLConstraint
-        from besser.BUML.notations.ocl.api import parse_ocl, split_invariants
+        from besser.BUML.notations.ocl.api import blank_comments, parse_ocl, split_invariants
         from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
         for constraint in sorted(self.__constraints, key=lambda c: c.name):
             if isinstance(constraint, OCLConstraint) or (constraint.language or "").upper() != "OCL":
                 continue
-            text = constraint.expression
+            text = blank_comments(constraint.expression)
             if not text.lstrip().startswith("context"):
                 text = f"context {constraint.context.name} inv: {text}"
             for rule in split_invariants(text):

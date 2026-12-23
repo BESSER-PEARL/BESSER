@@ -28,7 +28,8 @@ from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
 
 _CONTEXT_RE = re.compile(r"\bcontext\s+(\w+)\s+(?:inv|pre|post|init)\b")
 _INV_RE = re.compile(r"\binv\b")
-_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
+#: A string literal (as in ``BOCL.g4``) or a ``--`` comment, so that a ``--`` in a string is no comment.
+_STRING_OR_COMMENT_RE = re.compile(r"'(?:[^'\\\r\n]|\\.)*'|--[^\r\n]*")
 
 
 def parse_ocl(text: str, model: DomainModel,
@@ -52,6 +53,7 @@ def parse_ocl(text: str, model: DomainModel,
             invariants (see :func:`split_invariants`) or is just ``null``.
         ValueError: if the context class cannot be located in the model.
     """
+    text = blank_comments(text)
     if context_class is None:
         match = _CONTEXT_RE.search(text)
         if match is None:
@@ -90,6 +92,15 @@ def parse_ocl(text: str, model: DomainModel,
     )
 
 
+def blank_comments(text: str) -> str:
+    """``text`` with spaces in place of each OCL ``--`` comment; every other character keeps its position.
+
+    The lexer has no rule for these comments: it reads ``--`` as two minus signs.
+    """
+    return _STRING_OR_COMMENT_RE.sub(
+        lambda match: " " * len(match.group()) if match.group().startswith("--") else match.group(), text)
+
+
 def split_invariants(text: str) -> list[str]:
     """Write a ``context`` block with several invariants as one block per invariant.
 
@@ -101,8 +112,7 @@ def split_invariants(text: str) -> list[str]:
     if len(_INV_RE.findall(text)) < 2:
         return [text]
     try:
-        # Blanked, not removed: the positions in the tree are positions in ``text``.
-        tree = _parse_tree(_LINE_COMMENT_RE.sub(lambda comment: " " * len(comment.group()), text))
+        tree = _parse_tree(blank_comments(text))
     except BOCLSyntaxError:
         return [text]
     invariants = _invariants(tree)

@@ -35,6 +35,7 @@ import logging
 import re
 from typing import Optional, Dict, Any, List
 from antlr4 import InputStream, CommonTokenStream
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
@@ -176,7 +177,7 @@ def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
         constraint (``{'skipped': True}``). Never returns broken Python.
     """
     constraint_name = getattr(constraint, 'name', None)
-    expression = constraint.expression
+    expression = blank_comments(constraint.expression)
     body = _extract_expression_body(expression)
 
     if not body or _is_untranslatable(body):
@@ -412,7 +413,7 @@ def _parse_with_antlr(constraint, domain_model) -> Optional[Dict[str, Any]]:
     Returns None when the parser errors out or the tree yields nothing usable.
     """
     try:
-        input_stream = InputStream(constraint.expression)
+        input_stream = InputStream(blank_comments(constraint.expression))
 
         lexer = BOCLLexer(input_stream)
         lexer.removeErrorListeners()

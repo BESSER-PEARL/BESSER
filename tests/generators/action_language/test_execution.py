@@ -60,3 +60,22 @@ def test_a_cast_applies_to_its_operand_only():
 def test_remainder_has_the_precedence_of_multiplication(expression, value):
     """``%`` bound tighter than ``*`` and ``/``: ``10 * 7 % 4`` was computed as ``10 * (7 % 4)``."""
     assert run(f"return {expression};") == value
+
+
+@pytest.mark.parametrize("body, value", [
+    ("return this.owner == 'eve' || this.owner == 'ana';", True),
+    ("x = 'a'; y = 'b'; return y;", "b"),
+    ("x = 'a'; y = \"b\"; return x;", "a"),
+    ("return '';", ""),
+    (r"return 'it\'s';", "it's"),
+    (r"return 'say \"hi\"';", 'say "hi"'),
+    ("return 'say \"hi\"';", 'say "hi"'),
+    ('return "it\'s";', "it's"),
+    (r'return "say \"hi\"";', 'say "hi"'),
+    (r"return 'C:\\temp';", r"C:\temp"),
+    ("return 'http://a//b';", "http://a//b"),
+])
+def test_a_string_ends_at_its_own_quote(body, value):
+    """Two single-quoted strings on one line were read as one, up to the last apostrophe of the line, and an
+    apostrophe in a double-quoted string ended the generated Python string."""
+    assert run(body) == value

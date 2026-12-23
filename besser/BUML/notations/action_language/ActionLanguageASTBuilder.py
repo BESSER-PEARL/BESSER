@@ -1,4 +1,6 @@
 # Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
+import re
+
 from antlr4 import *
 # from win32comext.mapi.mapi import FORCE_SAVE
 
@@ -638,7 +640,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
     # Visit a parse tree produced by BESSERActionLanguageParser#string_literal.
     def visitString_literal(self, ctx:BESSERActionLanguageParser.String_literalContext):
         self.__current_type = StringType()
-        return StringLiteral(ctx.value.text[1:-1])
+        return StringLiteral(re.sub(r"\\(.)", r"\1", ctx.value.text[1:-1]))
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#bool_literal.

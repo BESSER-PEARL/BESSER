@@ -392,7 +392,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"{node.value}"]
 
     def visit_StringLiteral(self, node: StringLiteral, context: RESTGenerationContext) -> list[str]:
-        return [f"'{node.value}'"]
+        return [repr(node.value)]
 
     def visit_BoolLiteral(self, node: BoolLiteral, context: RESTGenerationContext) -> list[str]:
         return [f"{'True' if node.value else 'False'}"]

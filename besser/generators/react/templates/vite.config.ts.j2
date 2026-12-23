@@ -1,13 +1,34 @@
+{% if 'AgentComponent' in used_components %}
+import { existsSync, readFileSync } from "node:fs";
+import { defineConfig, loadEnv, type Plugin } from "vite";
+{% else %}
 import { defineConfig } from "vite";
+{% endif %}
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
+{% if 'AgentComponent' in used_components %}
+// The port of each agent, as docker-compose.yml next to this folder gives it to the image, so that each chat
+// connects to its own agent. VITE_AGENT_URLS or VITE_AGENT_URL, when set, is used instead.
+const agentPorts: Plugin = {
+  name: "agent-ports",
+  config(_config, { mode }) {
+    const set = loadEnv(mode, process.cwd(), "VITE_AGENT_URL");
+    const compose = new URL("../docker-compose.yml", import.meta.url);
+    if (set.VITE_AGENT_URLS || set.VITE_AGENT_URL || !existsSync(compose)) return;
+    const ports = /VITE_AGENT_URLS\W+?(\{.*\})/.exec(readFileSync(compose, "utf8"))?.[1].split("$$").join("$");
+    if (ports) return { define: { "import.meta.env.VITE_AGENT_URLS": JSON.stringify(ports) } };
+  },
+};
+
+{% endif %}
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(){% if 'AgentComponent' in used_components %}, agentPorts{% endif %}],
   server: {
     port: 3000,
-    // Listen on the network too, so a phone can open the app
+    // Listen on the network too, so a phone can open the app, at the computer's address or its name (my-mac.local)
     host: true,
+    allowedHosts: [".local"],
   },
   build: {
     outDir: "build",

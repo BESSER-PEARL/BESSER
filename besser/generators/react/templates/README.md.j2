@@ -27,8 +27,12 @@ Serves the production build locally for a quick smoke test.
 
 ## Environment Variables
 
-The app calls port [[ api_port ]] of the host it was opened on{% if 'AgentComponent' in used_components %}, and port 8765 for its agent{% endif %}. To use other
-addresses, set them in a `.env` file at the project root:
+The app calls port [[ api_port ]] of the host it was opened on.
+{% if 'AgentComponent' in used_components %}
+Each chat connects to its own agent there, on the port that `docker-compose.yml`, next to this
+folder, lists for it (8765 without that file).
+{% endif %}
+To use other addresses, set them in a `.env` file at the project root:
 
 ```
 VITE_API_URL=https://api.example.com
@@ -36,3 +40,8 @@ VITE_API_URL=https://api.example.com
 VITE_AGENT_URL=wss://agent.example.com
 {% endif %}
 ```
+{% if 'AgentComponent' in used_components %}
+
+With several agents, give each its own address, by agent name:
+`VITE_AGENT_URLS='{"Sales_Agent":"wss://sales.example.com","Help_Agent":"wss://help.example.com"}'`.
+{% endif %}

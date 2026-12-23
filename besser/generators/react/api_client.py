@@ -8,7 +8,6 @@ serves. These filters turn the contract's model-level type names into TypeScript
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
 
 from jinja2 import Environment
 
@@ -88,7 +87,7 @@ def api_client_context(model: DomainModel) -> dict:
             routes["relations"].setdefault(route["end"], {})[route["op"]] = route
         else:
             routes["methods"].append(route)
-    return {"api_contract": contract, "api_port": urlsplit(contract["base_url"]["default"]).port,
+    return {"api_contract": contract, "api_port": contract["base_url"]["port"],
             "api_routes": by_entity, "type_names": type_names(contract)}
 
 

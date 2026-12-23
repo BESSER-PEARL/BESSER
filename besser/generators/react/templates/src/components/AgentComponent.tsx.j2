@@ -24,16 +24,16 @@ export const AgentComponent: React.FC<Props> = ({
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
-  // — are Python-safe identifiers ("Library_Agent"). We do one normalization:
-  // space→underscore. Backend emits exactly one canonical key per agent, so
-  // this lookup is deterministic.
+  // — have underscores ("Library_Agent"). We do one normalization, the backend's
+  // own: a space or a hyphen becomes an underscore. Backend emits exactly one
+  // canonical key per agent, so this lookup is deterministic.
   const agentUrl = useMemo(() => {
     const raw = import.meta.env.VITE_AGENT_URLS as string | undefined;
     if (raw && agentName) {
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
-          const key = agentName in parsed ? agentName : agentName.replace(/\s+/g, "_");
+          const key = agentName in parsed ? agentName : agentName.replace(/[ -]/g, "_");
           if (parsed[key]) {
             // A number is a port of the host the page was opened on.
             return typeof parsed[key] === "number" ? agentOnThisHost(parsed[key]) : (parsed[key] as string);

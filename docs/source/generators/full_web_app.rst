@@ -93,7 +93,9 @@ WebSocket services.
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` in
   its ``config.yaml`` to ``0.0.0.0`` so the published ports reach it; the ``config.yaml`` in
   the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` make
-  each agent listen on the network, on its own port, and give the frontend the same map.
+  each agent listen on the network, on its own port, and ``npm run dev`` reads the map from
+  ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
+  ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
 * **Database access** — every agent is connected to the web app's database, so a
   ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
   the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an
@@ -129,7 +131,8 @@ WebSocket services.
   agent generation (:doc:`baf`) is not affected.
 * **Render deployment** — the GitHub-deployment pipeline emits one ``type: web`` block per
   agent in ``render.yaml`` and a ``frontend/.env.production`` with the same ``VITE_AGENT_URLS``
-  JSON map pointing at each service's ``*.onrender.com`` URL. The backend and the agents run
+  JSON map pointing at each service's ``*.onrender.com`` URL. ``npm run dev`` in that repository
+  uses no fixed address, as in a downloaded app. The backend and the agents run
   as separate services without a shared disk there, so the agents' ``db1`` keeps its
   placeholders.
 
@@ -392,7 +395,21 @@ Without Docker
 
    cd backend
    pip install -r requirements.txt
-   uvicorn main_api:app --reload
+   python main_api.py
+
+It listens on the network, on port 8000. ``uvicorn main_api:app --reload`` answers this computer only.
+
+**Agents**, each in a terminal of its own: ``README.md`` in the generated app gives the commands of each
+agent, with its folder, its file and its port. The first agent of an app, called ``Helper``:
+
+.. code-block:: bash
+
+   cd agents/helper
+   python -c "import yaml; p = 'config.yaml'; c = yaml.safe_load(open(p, encoding='utf-8')) or {}; pf = c['platforms'] = c.get('platforms') or {}; ws = pf['websocket'] = pf.get('websocket') or {}; ws['host'] = '0.0.0.0'; ws['port'] = 8765; yaml.safe_dump(c, open(p, 'w'), sort_keys=False)"
+   python "Helper.py"
+
+The ``python -c`` line makes the agent listen on the network, on its port: 8765 for the first agent, 8766
+for the second, and so on. Install the agent first, as its ``readme.txt`` says.
 
 **Frontend** (Node.js 22 or newer):
 
@@ -401,6 +418,9 @@ Without Docker
    cd frontend
    npm install
    npm run dev
+
+It prints the address for a phone as ``Network``. A phone can also use the computer's ``.local`` name
+(``http://my-mac.local:3000``).
 
 
 Customization

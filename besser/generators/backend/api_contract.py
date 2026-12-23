@@ -40,11 +40,12 @@ from besser.utilities.utils import sort_by_timestamp
 logger = logging.getLogger(__name__)
 
 #: Version of the contract's own layout; bumped when a key changes meaning.
-API_CONTRACT_VERSION = 1
+API_CONTRACT_VERSION = 2
 
-#: Environment variable the generated frontend reads the backend's address from, and its default.
+#: Environment variable the generated frontend reads the backend's address from. Without it the frontend calls
+#: this port of the host its page was opened on: a fixed ``localhost`` is the phone on a phone.
 BASE_URL_ENV = "VITE_API_URL"
-DEFAULT_BASE_URL = "http://localhost:8000"
+API_PORT = 8000
 
 ALL_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
@@ -531,7 +532,8 @@ class _ContractBuilder:
         return {
             "contract_version": API_CONTRACT_VERSION,
             "model": self.model.name,
-            "base_url": {"env": BASE_URL_ENV, "default": DEFAULT_BASE_URL},
+            "base_url": {"env": BASE_URL_ENV, "default": f"http://<host the page was opened on>:{API_PORT}",
+                         "port": API_PORT},
             "trailing_slash": True,
             "errors": ERROR_SHAPES,
             "enums": {
@@ -685,8 +687,8 @@ def render_api_markdown(contract: dict) -> str:
         "Generated from the domain model, like `api_contract.json` (the same facts, machine-readable) and the",
         "frontend's typed client `src/api/generated/client.ts`. Regenerating the backend rewrites this file.",
         "",
-        f"- Base URL: `{base['env']}` (default `{base['default']}`). Paths end with `/` except `/health` and"
-        " `/statistics`.",
+        f"- Base URL: `{base['env']}`, else port {base['port']} of the host the page was opened on (not a fixed",
+        "  `localhost`: on a phone that is the phone). Paths end with `/` except `/health` and `/statistics`.",
         "- A relation is WRITTEN by its end name holding ids (`project: 3`, `tags: [1, 2]`) and READ back as a",
         "  foreign-key column (`project_id`) on the record that holds it; lists of related records come from the",
         "  relation routes or `?detailed=true`.",

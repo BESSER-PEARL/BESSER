@@ -207,6 +207,7 @@ Generated Output Structure
    │   │   ├── contexts/        # React contexts
    │   │   └── pages/           # Page components
    │   ├── package.json
+   │   ├── package-lock.json    # The exact versions npm installs
    │   ├── Dockerfile           # Frontend container
    │   └── README.md
    ├── agents/                  # One subfolder per BUML Agent (if any)
@@ -380,7 +381,7 @@ Without Docker
    pip install -r requirements.txt
    uvicorn main_api:app --reload
 
-**Frontend:**
+**Frontend** (Node.js 20 or newer):
 
 .. code-block:: bash
 

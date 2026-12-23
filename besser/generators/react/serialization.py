@@ -52,11 +52,13 @@ from besser.generators.structural_utils import (
     display_attribute,
     form_ends,
     get_foreign_keys,
+    heading_attribute,
     ids_repeat_between_subclasses,
     is_alternate_key,
     is_server_owned_attribute,
     key_attribute,
     needs_a_value,
+    shown_attributes,
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
@@ -547,9 +549,9 @@ class GuiSerializationMixin:
 
         if isinstance(element, RecordDetails):
             if element.data_binding is not None:
-                attributes_by_age = sort_by_timestamp(list(element.data_binding.domain_concept.all_attributes()))
-                node["title_field"] = "name" if any(attr.name == "name" for attr in attributes_by_age) \
-                    else self._select_display_field(attributes_by_age)
+                heading = heading_attribute(sort_by_timestamp(element.data_binding.domain_concept.all_attributes()))
+                if heading is not None:
+                    node["title_field"], node["title_type"] = heading.name, self._field_type(heading)
             node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
@@ -895,20 +897,24 @@ class GuiSerializationMixin:
         return options
 
     def _record_detail_fields(self, details: RecordDetails, title_field: Optional[str]) -> List[Dict[str, Any]]:
-        """The fields of a record as table-like columns. When none is chosen: every attribute that is not the
+        """The fields of a record as table-like columns. When none is chosen: its ``shown_attributes`` without the
         heading, and each single related record (the customer of an order)."""
         fields = details.fields
         if not fields and details.data_binding is not None:
             cls = details.data_binding.domain_concept
             linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
             single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
-            fields = [*(attr for attr in sort_by_timestamp(list(cls.all_attributes())) if attr.name != title_field),
+            attributes = shown_attributes(sort_by_timestamp(cls.all_attributes()))
+            fields = [*(attr for attr in attributes if attr.name != title_field),
                       *sort_by_timestamp([*linked, *single])]
         columns = []
         for field in fields:
             if isinstance(field.type, Class):
                 column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
                 column = {key: column[key] for key in ("column_type", "field", "type", "lookup_field", "target_field")}
+                label = next((attr for attr in field.type.all_attributes() if attr.name == column["lookup_field"]), None)
+                if label is not None:
+                    column["lookup_type"] = self._field_type(label)
                 record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
                                       for screen in self._sorted_by_name(module.screens)
                                       if screen.record_class is field.type), None)

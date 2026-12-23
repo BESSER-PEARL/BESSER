@@ -64,6 +64,28 @@ def test_the_templates_get_the_new_values(build_app):
     assert _context(app)["currency"] == "USD"
 
 
+def test_a_record_starts_with_what_names_it_and_shows_no_password(build_app):
+    """The page of a member had an empty "Password", that of a contact began with "Updated at"."""
+    app = build_app({
+        "Member": [("updated_at", "datetime"), ("email", "str"), ("password", "str"), ("name", "str")],
+        "Session": [("starts_at", "datetime"), ("minutes", "int")],
+        "Visit": [("note", "str")],
+    }, {"Home": [_component("record-details", "member", data_source="cls-Member"),
+                 _component("record-details", "session", data_source="cls-Session"),
+                 _component("record-details", "visit", data_source="cls-Visit")]},
+        [("visited", ("Session", "session", "1"), ("Visit", "visits", "0..*"))])
+    nodes = _nodes(app)[1]
+
+    assert (nodes["member"]["title_field"], [field["field"] for field in nodes["member"]["fields"]]) == (
+        "name", ["email", "updated_at"])
+    # A record named by a date reads as the date does in a table, in its heading and where another one refers to it
+    details = app.file("components", "runtime", "RecordDetails.tsx")
+    assert 'titleField="starts_at" titleType="datetime"' in app.page("Home")
+    assert nodes["visit"]["fields"][0]["lookup_type"] == "datetime"
+    assert "formatValue(open.record[titleField], titleType)" in details
+    assert 'formatValue(related[field.lookup_field ?? ""], field.lookup_type)' in details
+
+
 def test_the_new_components_do_not_carry_their_editor_settings(build_app, jsx):
     page = _library(build_app).page("Author")
 

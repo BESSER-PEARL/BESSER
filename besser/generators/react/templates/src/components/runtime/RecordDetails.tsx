@@ -12,6 +12,7 @@ export interface DetailField {
   type?: string;
   // Of a related record: the attribute that labels it, its key, and the page that shows it
   lookup_field?: string;
+  lookup_type?: string;
   target_field?: string;
   screen_path?: string;
 }
@@ -21,6 +22,7 @@ export interface RecordDetailsProps {
   entity?: string;
   // The attribute that names the record in the heading
   titleField?: string;
+  titleType?: string;
   fields?: DetailField[];
   className?: string;
 }
@@ -29,7 +31,7 @@ const EMPTY = "–";
 
 const relatedRecord = (related: any, field: DetailField): React.ReactNode => {
   const key = recordPath(related, field.target_field ? [field.target_field] : undefined);
-  const label = formatValue(related[field.lookup_field ?? ""]) || key;
+  const label = formatValue(related[field.lookup_field ?? ""], field.lookup_type) || key;
   return field.screen_path && key ? <Link to={`${field.screen_path}/${key}`}>{label}</Link> : label;
 };
 
@@ -44,7 +46,7 @@ const fieldValue = (record: any, field: DetailField): React.ReactNode => {
 };
 
 /** The fields of the open record of a record page. */
-export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleField, fields, className }) => {
+export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleField, titleType, fields, className }) => {
   const open = useRecord();
   const name = humanize(entity ?? open.cls ?? "record").toLowerCase();
   const messages: Record<string, string> = {
@@ -57,7 +59,7 @@ export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleF
     <section id={id} className={`record-details bsr-runtime ${className ?? ""}`.trim()}>
       {open.status === "ready" ? (
         <>
-          {titleField && <h2 className="record-title">{formatValue(open.record[titleField]) || humanize(name)}</h2>}
+          {titleField && <h2 className="record-title">{formatValue(open.record[titleField], titleType) || humanize(name)}</h2>}
           <dl className="record-fields">
             {(fields ?? []).map((field) => (
               <div key={field.field} className="record-field">

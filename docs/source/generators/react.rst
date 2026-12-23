@@ -148,7 +148,11 @@ component of the page, again after each write. ``useRecord()`` returns
 ``loading``, ``ready``, ``missing`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
 
 ``RecordDetails`` shows the fields of the open record under a heading that names
-it. A related record is a link when a record page shows its class.
+it (its name or title, else what labels it in a choice). Without ``fields`` it shows
+all of them but passwords: names and the email first; pictures, links, creation and
+update time and ``id`` last. A related record is a link when a record page shows its class.
+Each record page loads the detailed list of its class to find its record, because the
+answer for one id has no related records: with thousands of records that takes longer.
 
 Card list
 ^^^^^^^^^

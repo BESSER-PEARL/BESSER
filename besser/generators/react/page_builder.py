@@ -462,6 +462,7 @@ class PageBuilderMixin:
                 extra_props={
                     "entity": (node.get("data_binding") or {}).get("entity"),
                     "titleField": node.get("title_field"),
+                    "titleType": node.get("title_type"),
                     "fields": node.get("fields"),
                 },
                 style_as_rule=True,

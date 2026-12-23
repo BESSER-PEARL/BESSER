@@ -115,8 +115,8 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   the authors of the files the deploy does not write, and ``index.json`` lists
   every record. When GitHub cannot return them, the deploy still goes through
   but writes no record and no ``BESSER-Run`` trailer, leaving the repository's
-  records as they were. It also leaves them as they were when someone changed
-  them since the last deploy.
+  records as they were. When someone changed them since the last deploy, it
+  adds only its own ``.agent-trace/<id>.json``.
 - A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
   the model the run built from (``buml/`` and ``.besser/project.json``, as a
   push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",
@@ -258,11 +258,23 @@ for a standalone chatbot) follows the same rules through
 synced commit for the model, and the last deploy's own commit
 (``own_commit_sha``), which holds the code as BESSER generated it, for the
 generated files. An edit someone made to a generated file is therefore merged
-even after the editor synced it. When no earlier deploy is known (an older
-project, another browser), files the repository lacks are added, but a deploy
-that would replace a file with different content goes on a
-``besser/update-<id>`` branch with ``status: "conflict"``, because without a
-base nothing tells a colleague's edit from older generated code.
+even after the editor synced it.
+
+When the editor remembers no deploy (an older project, another browser), the
+last one is found in the repository: the newest commit that changed
+``.agent-trace/`` (one page of history, ten deploys at most) whose
+``BESSER-Run`` record names the same generator and whose ``.besser/project.json``
+shares a diagram with the project. BESSER writes that record since 8.11.0. A
+deploy holding a model change of someone else that this editor has not loaded is
+passed over for an older one, since the editor's model would remove that change.
+
+The record also lists the files the deploy wrote, with their line hashes. A
+generated file that would replace one the deploy did not write, or one that no
+longer matches the record (a squash merge), may replace someone's work. Then,
+and when no deploy is found and a file with different content would be replaced,
+the deploy goes on a ``besser/update-<id>`` branch with ``status: "conflict"``,
+because without a base nothing tells a colleague's edit from older generated
+code.
 
 Merging
 -------

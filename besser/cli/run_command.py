@@ -510,25 +510,26 @@ def _plan(request: _Request, generator_id: str | None) -> App:
     raise _CannotRun(f"{folder} holds nothing 'besser run' starts: it starts the output of {', '.join(_PLANS)}")
 
 
-def _find_output(output: str | None, config_path: str) -> tuple[Path, str | None]:
-    """The folder to run and the generator besser.toml says wrote it: ``output`` is the name of an output of
-    besser.toml or a folder; without it, the only output that can be run."""
+def _find_output(output: str | None, config_path: str, command: str,
+                 is_for: Callable[[OutputConfig], bool]) -> tuple[Path, str | None]:
+    """The folder ``command`` works on and the generator besser.toml says wrote it: ``output`` is the name of an
+    output of besser.toml or a folder; without it, the only output that ``is_for`` the command."""
     outputs: list[OutputConfig] = []
     try:
         outputs = load_config(config_path)
     except ConfigError as exc:
         if output is None and not Path(config_path).exists():
-            raise _CannotRun(f"no {config_path} here: name the output folder to run") from None
+            raise _CannotRun(f"no {config_path} here: name the output folder to {command}") from None
         given = config_path != CONFIG_FILENAME or Path(config_path).exists()
         if output is None or (given and not Path(output).is_dir()):
             raise _CannotRun(str(exc)) from exc
     if output is None:
-        runnable = [entry for entry in outputs if _is_runnable(entry)]
-        if len(runnable) != 1:
-            names = ", ".join(f"{entry.name} ({entry.generator})" for entry in runnable or outputs)
-            raise _CannotRun(f"{config_path} has several outputs to run, name one: {names}" if runnable else
-                             f"{config_path} has no output 'besser run' starts: {names}")
-        named = runnable[0]
+        suitable = [entry for entry in outputs if is_for(entry)]
+        if len(suitable) != 1:
+            names = ", ".join(f"{entry.name} ({entry.generator})" for entry in suitable or outputs)
+            raise _CannotRun(f"{config_path} has several outputs to {command}, name one: {names}" if suitable else
+                             f"{config_path} has no output to {command}: {names}")
+        named = suitable[0]
     else:
         named = next((entry for entry in outputs if entry.name == output), None)
     if named is None:
@@ -930,7 +931,7 @@ def run(args: argparse.Namespace) -> Result:
     if args.say and not args.check:
         return failure("run", "--say is what --check says to an agent: give it with --check")
     try:
-        folder, generator_id = _find_output(args.output, args.config)
+        folder, generator_id = _find_output(args.output, args.config, "run", _is_runnable)
         generator_id = _generator_of(folder) or generator_id
         with _interruptible() as interrupt, _scratch(args.check) as scratch:
             request = _Request(folder, args.port, args.check, scratch)

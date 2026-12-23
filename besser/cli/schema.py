@@ -282,6 +282,16 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "conversation": {"type": "array", "description": "with --say: each message (say; null for what the agent says "
                                                          "first) and the replies to it (replies)"},
     },
+    "migrate": {
+        "output_dir": {"type": "string", "description": "the output whose database it is"},
+        "database": {"type": "string", "description": "the SQLite file; of a server its kind and name, never its "
+                                                      "address"},
+        "dry_run": {"type": "boolean"},
+        "changes": {**_STRINGS, "description": "what was changed, or with dry_run would be; empty when the database has "
+                                               "the tables of the model"},
+        "backup": {"type": ["string", "null"], "description": "the copy of the file as it was before"},
+        "sql": {**_STRINGS, "description": "for a database server, with --dry-run: the statements to run yourself"},
+    },
     "convert": {
         "input": {"type": "string"}, "inputs": _STRINGS, "output": {"type": "string"},
         "dry_run": {"type": "boolean"}, "would_write": _WOULD_WRITE,

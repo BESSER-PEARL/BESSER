@@ -65,6 +65,9 @@ writing a Python script for each step. ``python -m besser`` runs the same comman
    * - ``besser run [output]``
      - Starts what was generated, and with ``--check`` only verifies that it
        starts and answers: :doc:`cli/run`.
+   * - ``besser migrate [output]``
+     - Changes the SQLite database of a generated backend to the changed model
+       and keeps its rows (``besser[migrate]``): :doc:`cli/migrate`.
    * - ``besser push <owner/repo>``
      - Puts the project on GitHub, laid out as the web editor does:
        :doc:`cli/push`.
@@ -80,7 +83,8 @@ writing a Python script for each step. ``python -m besser`` runs the same comman
      - Prints the installed BESSER version.
 
 ``generate``, ``regenerate``, ``build``, ``convert`` and ``push`` take ``--dry-run``: they
-print the files they would write, change or send, and do nothing else.
+print the files they would write, change or send, and do nothing else. ``migrate --dry-run``
+prints what it would change in the database.
 
 These have a page of their own:
 
@@ -90,6 +94,7 @@ These have a page of their own:
    cli/install
    cli/view
    cli/run
+   cli/migrate
    cli/state_machine
    cli/model_elements
    cli/plantuml
@@ -1107,6 +1112,7 @@ files; at most 20 lines), so that nobody has to search for them or print them.
 When a build changes the tables of a backend and an SQLite file of the app is
 still beside it (``data/*.db``), a warning names the file: the generated app
 creates missing tables and never alters one, so it would answer 500 on it.
+:doc:`besser migrate <cli/migrate>` keeps its rows.
 In Git Bash on Windows, a route typed as ``/overview`` reaches the command
 rewritten as a Windows path; the command reads it as typed.
 Otherwise nothing is written: exit status 2 when a change does not apply

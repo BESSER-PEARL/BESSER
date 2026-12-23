@@ -27,7 +27,7 @@ const form = (fields, after, extra) => {
   for (const name of fields) el.append(Object.assign(document.createElement("input"), { name, required: true,
     type: name === "pages" ? "number" : "text" }));
   if (extra) el.append(extra(el));
-  el.append(Object.assign(document.createElement("button"), { textContent: "OK" }));
+  el.append(Object.assign(document.createElement("button"), { textContent: "Create book" }));
   el.onsubmit = async (event) => {
     event.preventDefault();
     const body = Object.fromEntries(new FormData(el));
@@ -37,17 +37,17 @@ const form = (fields, after, extra) => {
     if (answer.ok) { el.remove(); after(); }
   };
 };
-const addPages = (el) => Object.assign(document.createElement("button"), { type: "button", textContent: "+",
+const addPages = (el) => Object.assign(document.createElement("button"), { type: "button", textContent: "Add pages",
   onclick: () => el.prepend(Object.assign(document.createElement("input"), { name: "pages", type: "number" })) });
 load();
 if (route === "/") form(["title", "pages"], load);
 if (route === "/stale") form(["title", "pages"], () => {});
 if (route === "/incomplete") form(["title"], load);
 if (route === "/in-two-steps") form(["title"], load, addPages);
-if (route === "/behind-a-button") make("button", { textContent: "+", onclick: () => form(["title"], load) });
+if (route === "/behind-a-button") make("button", { textContent: "Add book", onclick: () => form(["title"], load) });
 if (route === "/behind-a-link") {
   if (location.search) form(["title"], load);
-  else make("a", { textContent: "+", href: "/behind-a-link?edit=new" });
+  else make("a", { textContent: "Add book", href: "/behind-a-link?edit=new" });
 }
 const cancel = (el) => Object.assign(document.createElement("button"), { type: "button", textContent: "x",
   onclick: () => el.remove() });
@@ -162,3 +162,80 @@ def test_a_failed_second_form_to_the_same_collection_warns(tmp_path):
     (issue,) = _about(report, "/two")
     assert "request has no 'pages'" in issue
     assert _classify_issue(issue).severity == "warning"
+
+
+def _safety_app(root, page, monkeypatch, ports=None):
+    """An audited backend: a record already exists before the browser opens."""
+    import json
+
+    (root / "backend").mkdir(parents=True)
+    (root / "backend" / "sql_alchemy.py").write_text("")
+    audit = root / "audit.jsonl"
+    (root / "backend" / "main_api.py").write_text('''
+from fastapi import FastAPI, Request
+from pydantic import BaseModel
+import json
+app = FastAPI()
+rows = [{"title": "Existing book", "pages": 1}]
+class Book(BaseModel):
+    title: str
+    pages: int
+@app.middleware("http")
+async def record(request: Request, call_next):
+    response = await call_next(request)
+    with open(AUDIT, "a") as out:
+        out.write(json.dumps({"method": request.method, "path": request.url.path,
+                              "rows": rows, "status": response.status_code}) + "\\n")
+    return response
+@app.get("/book/")
+def books(): return rows
+@app.post("/book/", status_code=201)
+def create(book: Book):
+    rows.append(book.model_dump())
+    return rows[-1]
+@app.delete("/book/{id}")
+def delete(id: int):
+    rows.clear()
+    return {}
+@app.api_route("/touched", methods=["GET", "POST"])
+def touched(): return {}
+'''.replace('app = FastAPI()', f'AUDIT = {str(audit)!r}\napp = FastAPI()'))
+    (root / "frontend" / "dist").mkdir(parents=True)
+    (root / "frontend" / "src").mkdir()
+    (root / "frontend" / "dist" / "index.html").write_text(page)
+    (root / "frontend" / "src" / "App.jsx").write_text('<Route path="/" element={<Home />} />')
+    if ports:
+        monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: ports)
+        report = ui_probe.collect_screen_report(str(root), ["frontend"])
+    else:
+        report = _run(root, monkeypatch)
+    return report, [json.loads(line) for line in audit.read_text().splitlines()]
+
+
+@needs_browser
+def test_only_clear_create_controls_are_exercised(tmp_path, monkeypatch):
+    page = '''<h1>Books</h1>
+<form role="search"><input name="search"><button>Search</button></form>
+<form><input type="email"><input type="password"><button>Login</button></form>
+<form><input name="filter"><button>Apply filter</button></form>
+<form><input name="title"><button>OK</button></form>
+<button id="delete">Delete book</button><button id="unknown">Continue</button>
+<form id="create"><input name="title" required><input name="pages" type="number" required>
+<button type="button" id="remove">Delete existing</button><button>Create book</button></form>
+<div id="rows"></div><script>
+const list = document.querySelector('#rows');
+async function load() { list.textContent = JSON.stringify(await fetch('/book/').then(r => r.json())); }
+load();
+for (const form of document.forms) form.onsubmit = e => { e.preventDefault(); fetch('/touched', {method:'POST'}); };
+for (const id of ['delete', 'remove', 'unknown']) document.getElementById(id).onclick = () => fetch('/book/1', {method:'DELETE'});
+document.querySelector('#create').onsubmit = async e => {
+ e.preventDefault(); const f = e.target;
+ await fetch('/book/', {method:'POST', headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({title:f.elements.title.value, pages:Number(f.elements.pages.value)})}); await load();
+};</script>'''
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert [(r['method'], r['path']) for r in audit if r['method'] != 'GET'] == [('POST', '/book/')]
+    assert all(any(row['title'] == 'Existing book' for row in r['rows']) for r in audit)
+    assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True
+    assert any('not checked: some create forms' in issue for issue in report['issues'])
+    assert not report['candidates']

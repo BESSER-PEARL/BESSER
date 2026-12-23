@@ -1,8 +1,8 @@
 // Fills in and submits the create forms of the screens ui_probe_driver.mjs opened, and records what
 // the backend answered and whether the page then showed the new record.
 //
-// It judges nothing by how a form looks or is worded: a form counts as a create form once submitting
-// it sent a POST to a collection of the backend (a path it also declares a GET for).
+// Only clearly labelled create controls are touched. A matching backend POST then confirms creation;
+// an uncertain control is left alone and reported as not checked.
 
 const QUIET_MS = 400;
 const MAX_OPENERS = 4;
@@ -13,16 +13,29 @@ const FORM_MS = 12000;
 
 // Defined in the page before each use. Values are set through the element's own setter and announced
 // with input/change events, which is what a controlled React or Vue field listens to.
-const PAGE_JS = `(() => {
+const PAGE_JS = String.raw`(() => {
   const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-  const forms = () => Array.from(document.forms).filter((f) => seen(f) && submitOf(f) && fieldsOf(f).length);
+  const label = (el) => [el?.getAttribute("aria-label"), el?.getAttribute("title"), el?.textContent,
+    el?.tagName === "INPUT" ? el.value : ""].filter(Boolean).join(" ").trim();
+  const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)\b/i.test(text);
+  const creates = (text) => !excluded(text) && /^(create|add|new)\b|^save\s+new\b/i.test(text.trim());
+  const candidates = () => Array.from(document.forms).filter((f) => seen(f) && submitOf(f) && fieldsOf(f).length);
+  const clearCreate = (f) => {
+    const context = [f.id, f.name, f.getAttribute("aria-label"), f.getAttribute("role")].filter(Boolean).join(" ");
+    return !excluded(context) && !f.querySelector('input[type="password"], input[type="search"]')
+      && (creates(label(submitOf(f))) || creates(f.getAttribute("aria-label") || ""));
+  };
+  const forms = () => candidates().filter(clearCreate);
   const submitOf = (f) => Array.from(f.elements).find((el) => el.type === "submit" && seen(el) && !el.disabled);
   const fieldsOf = (f) => Array.from(f.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)
     && !["submit", "button", "reset", "hidden", "image"].includes(el.type) && !el.disabled && !el.readOnly && seen(el));
   // Buttons, and links that only change the query of this page ("?edit=new"): other links lead to other screens.
-  const openers = () => Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
+  const buttons = () => Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
     .filter((el) => seen(el) && !el.disabled && !el.closest("form, table, nav, li")
       && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
+  const openers = () => buttons().filter((el) => creates(label(el)));
+  const extras = (f) => Array.from(f?.elements || [])
+    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled && creates(label(el)));
   const set = (el, value) => {
     const owner = { INPUT: HTMLInputElement, SELECT: HTMLSelectElement, TEXTAREA: HTMLTextAreaElement }[el.tagName];
     Object.getOwnPropertyDescriptor(owner.prototype, "value").set.call(el, value);
@@ -50,7 +63,8 @@ const PAGE_JS = `(() => {
     }
   };
   return {
-    counts: () => ({ forms: forms().length, openers: openers().length }),
+    counts: () => ({ forms: forms().length, openers: openers().length,
+      uncertain: candidates().some((f) => !clearCreate(f)) || buttons().some((el) => !creates(label(el))) }),
     open: (index) => { const el = openers()[index]; if (el) el.click(); return Boolean(el); },
     // The number of fields still without a value; a field kind it cannot fill counts as one.
     fill: (index, marker) => {
@@ -78,10 +92,8 @@ const PAGE_JS = `(() => {
         "[role=combobox], [role=listbox], [contenteditable=true], [aria-haspopup=listbox], [aria-haspopup=dialog]").length;
     },
     // Buttons of the form that do not submit it: one of them can add the part of the record that is missing.
-    extras: (index) => Array.from(forms()[index]?.elements || [])
-      .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled).length,
-    extra: (index, at) => Array.from(forms()[index]?.elements || [])
-      .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled)[at]?.click(),
+    extras: (index) => extras(forms()[index]).length,
+    extra: (index, at) => extras(forms()[index])[at]?.click(),
     submit: (index) => {
       const form = forms()[index];
       if (!form || !form.checkValidity()) return false;
@@ -249,8 +261,9 @@ export async function tryForms({ cdp, screens, collections, deadline, record }) 
     try {
       if (Date.now() + FORM_MS > deadline) return true;
       probe = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline));
-      const { forms = 0, openers = 0 } = (await probe.run("counts()")) || {};
+      const { forms = 0, openers = 0, uncertain = false } = (await probe.run("counts()")) || {};
       await probe.close();
+      if (uncertain || forms > MAX_FORMS || openers > MAX_OPENERS) left = true;
       if (!probe.quiet) { left = true; continue; }
       for (let index = 0; index < Math.min(forms, MAX_FORMS); index += 1) {
         if (Date.now() + FORM_MS > deadline) return true;

@@ -40,7 +40,10 @@ Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it ou
 - **Port**: set `PORT`, for example `PORT=8080 python main_api.py`.
 - **Your own code**: put it in `extensions.py` beside `main_api.py`
   ([guide](https://besser.readthedocs.io/en/latest/generators/backend.html#extending-the-generated-backend)).
-  Generating again overwrites the other files.
+  BESSER never changes that file.
+- **After a model change**: `generate()` overwrites the generated files, and
+  [`regenerate()`](https://besser.readthedocs.io/en/latest/generators/regenerating.html) merges the edits you made
+  in them. To keep this README as you wrote it, delete the comment on its last line.
 {% if tests %}
 - **Tests**: `pip install pytest httpx`, then `python -m pytest`.
 {% endif %}

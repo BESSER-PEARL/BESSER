@@ -152,6 +152,36 @@ def test_generating_again_updates_its_own_readme(tmp_path):
     assert "http://localhost:9100" in _generate(tmp_path, _library(), port=9100)
 
 
+def test_what_it_says_about_a_model_change_is_true(tmp_path):
+    pytest.importorskip("pygit2")
+    readme, schemas, extensions = (tmp_path / name for name in ("README.md", "pydantic_classes.py", "extensions.py"))
+
+    def add(path, line):
+        path.write_text(f"{line}\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    _regenerate(tmp_path, _library())
+    text = " ".join(readme.read_text(encoding="utf-8").split())
+    extensions.write_text("# mine\n", encoding="utf-8")
+
+    assert "[`regenerate()`](https://besser.readthedocs.io/en/latest/generators/regenerating.html) merges the edits" in text
+    add(schemas, "# edited")
+    _regenerate(tmp_path, _shelf("Atlas", "Book"))
+    assert schemas.read_text(encoding="utf-8").startswith("# edited\n")
+
+    assert "`generate()` overwrites the generated files" in text
+    _generate(tmp_path, _library())
+    assert "# edited" not in schemas.read_text(encoding="utf-8")
+
+    assert "delete the comment on its last line" in text
+    add(readme, "Ours.")
+    kept = readme.read_text(encoding="utf-8").rstrip().rsplit("\n", 1)[0]
+    readme.write_text(kept, encoding="utf-8")
+    assert _generate(tmp_path, _shelf("Atlas")) == kept
+
+    assert "BESSER never changes that file" in text
+    assert extensions.read_text(encoding="utf-8") == "# mine\n"
+
+
 OURS = "# Ours\n\nPrint labels with F8.\n"
 
 

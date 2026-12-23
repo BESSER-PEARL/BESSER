@@ -110,8 +110,9 @@ export async function apiRequest<R>(method: string, path: string, options: { que
   }
 }
 
-const apiSegment = (value: string | number): string => encodeURIComponent(String(value));
-{% macro params(route) %}{% for p in route.path_params %}[[ p.name ]]: [[ p.type | ts_type ]][[ ", " if not loop.last else "" ]]{% endfor %}{% endmacro %}
+const apiSegment = (value: string | number | boolean): string => encodeURIComponent(String(value));
+{% macro key_type(type) %}[[ "T." if type in api_contract.enums ]][[ type | ts_type ]]{% endmacro %}
+{% macro params(route) %}{% for p in route.path_params %}[[ p.name ]]: [[ key_type(p.type) ]][[ ", " if not loop.last else "" ]]{% endfor %}{% endmacro %}
 {% macro record_call(route, record, method, extra="") %}{% if route.response.kind == "wrapped_record" %}(await apiRequest<{ [[ route.response.key ]]: T.[[ record ]] }>("[[ method ]]", [[ route.path | ts_path ]][[ extra ]])).[[ route.response.key ]]{% else %}apiRequest<T.[[ record ]]>("[[ method ]]", [[ route.path | ts_path ]][[ extra ]]){% endif %}{% endmacro %}
 {% for entity in api_contract.entities %}
 {% set names = type_names[entity.name] %}
@@ -156,8 +157,8 @@ export const [[ entity.name | api_name ]] = {
 {% endif %}
 {% if crud.bulkCreate %}
   /** POST [[ crud.bulkCreate.path ]] */
-  bulkCreate: (items: T.[[ names.create ]][]): Promise<ApiBulkCreateResult<[[ entity.id_type | ts_type ]]>> =>
-    apiRequest<ApiBulkCreateResult<[[ entity.id_type | ts_type ]]>>("POST", "[[ crud.bulkCreate.path ]]", { body: items }),
+  bulkCreate: (items: T.[[ names.create ]][]): Promise<ApiBulkCreateResult<[[ key_type(entity.id_type) ]]>> =>
+    apiRequest<ApiBulkCreateResult<[[ key_type(entity.id_type) ]]>>("POST", "[[ crud.bulkCreate.path ]]", { body: items }),
 {% endif %}
 {% if update_route %}
   /** PUT [[ update_route.path ]]: replaces every attribute and each to-one relation whose key the record holds,
@@ -173,8 +174,8 @@ export const [[ entity.name | api_name ]] = {
 {% endif %}
 {% if crud.bulkDelete %}
   /** DELETE [[ crud.bulkDelete.path ]] */
-  bulkDelete: (ids: [[ entity.id_type | ts_type ]][]): Promise<ApiBulkDeleteResult<[[ entity.id_type | ts_type ]]>> =>
-    apiRequest<ApiBulkDeleteResult<[[ entity.id_type | ts_type ]]>>("DELETE", "[[ crud.bulkDelete.path ]]", { body: ids }),
+  bulkDelete: (ids: [[ key_type(entity.id_type) ]][]): Promise<ApiBulkDeleteResult<[[ key_type(entity.id_type) ]]>> =>
+    apiRequest<ApiBulkDeleteResult<[[ key_type(entity.id_type) ]]>>("DELETE", "[[ crud.bulkDelete.path ]]", { body: ids }),
 {% endif %}
 {% if routes.relations %}
   relations: {

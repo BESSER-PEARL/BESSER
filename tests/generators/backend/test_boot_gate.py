@@ -193,6 +193,11 @@ def test_classes_whose_lower_case_name_is_a_keyword(tmp_path):
         assert f"/{name.lower()}/" in routes
 
 
+def test_an_end_named_keys_stays_out_of_the_record(tmp_path):
+    """FastAPI's ``dict(record)`` read ``record.keys``, so every read answered the related record as well."""
+    assert failures(_ends(["keys"]), tmp_path) == []
+
+
 def test_classes_named_like_fastapi(tmp_path):
     names = ["Depends", "FastAPI", "APIRouter", "HTTPException", "JSONResponse"]
     assert failures(_classes(names), tmp_path) == []

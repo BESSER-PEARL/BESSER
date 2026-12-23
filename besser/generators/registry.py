@@ -275,8 +275,9 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 "http_methods": {
                     "type": "array",
                     "items": {"type": "string", "enum": _HTTP_METHODS},
-                    "description": "HTTP methods to generate endpoints for",
-                    # No default here: check_options would fill it in, and the constructor's (all five) applies.
+                    # PATCH stays accepted: recorded options may name it.
+                    "description": "HTTP methods to generate endpoints for (the backend has no PATCH routes: PATCH is ignored)",
+                    # No default here: check_options would fill it in, and the constructor's (all four) applies.
                 },
             },
         ),

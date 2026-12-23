@@ -1,11 +1,8 @@
 """
 OCL Constraint Utilities for Pydantic Generator
 
-This module uses the B-OCL parser infrastructure to extract validation
-information from OCL constraint expressions for use in Pydantic field validators.
-
-It leverages the bocl ANTLR-based visitor parser and traverses the parsed
-OCL expression tree.
+This module translates the text of OCL constraint expressions into validation
+information for use in Pydantic field and model validators.
 
 Three result shapes are produced:
 
@@ -34,19 +31,8 @@ import ast
 import logging
 import re
 from typing import Optional, Dict, Any, List
-from antlr4 import InputStream, CommonTokenStream
-from besser.BUML.notations.ocl.api import blank_comments
-from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
-from besser.BUML.notations.ocl.BOCLParser import BOCLParser
-from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
-from besser.BUML.notations.ocl.error_handling import BOCLErrorListener
 
-from besser.BUML.metamodel.ocl.ocl import (
-    OperationCallExpression, PropertyCallExpression,
-    IntegerLiteralExpression, RealLiteralExpression,
-    StringLiteralExpression, BooleanLiteralExpression,
-    DateLiteralExpression, InfixOperator
-)
+from besser.BUML.notations.ocl.api import blank_comments
 
 logger = logging.getLogger(__name__)
 
@@ -162,15 +148,11 @@ def format_enforced_at_commit_comment(name: Optional[str], expression: str,
 
 def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
     """
-    Parse an OCL constraint using the BESSER OCL parser and extract validation info.
-
-    This uses the ANTLR-based parser to properly parse OCL expressions,
-    similar to the B-OCL-Interpreter's update_logical_exp function, and falls
-    back to a regex-based translation when the tree cannot be exploited.
+    Translate the text of an OCL constraint into validation info, with this module's patterns.
 
     Args:
         constraint: A Constraint object from the domain model
-        domain_model: The DomainModel for context resolution
+        domain_model: Not used: the text is enough. Kept for the callers that pass it.
 
     Returns:
         A dict describing a field validator, a model validator, or a skipped
@@ -183,10 +165,7 @@ def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
     if not body or _is_untranslatable(body):
         return {'skipped': True}
 
-    result = _parse_with_antlr(constraint, domain_model)
-
-    if result is None:
-        result = _fallback_parse(expression)
+    result = _fallback_parse(expression)
 
     if result is None:
         result = _model_level_parse(body, constraint_name)
@@ -220,7 +199,7 @@ def get_constraints_for_class(
     Args:
         constraints: Set of Constraint objects from the domain model
         class_name: Name of the class to get constraints for
-        domain_model: The DomainModel for parsing context
+        domain_model: Passed on to :func:`parse_ocl_constraint`, which does not use it
         include_model_level: Include multi-property constraints, which need a
             model-level validator. Callers that only render per-field validators
             (e.g. the Django generator) leave this off.
@@ -400,138 +379,6 @@ def skip_rules_on_server_owned_attributes(constraints_map: Dict[str, List[Dict[s
                     parsed.get('constraint_name'), getattr(constraint, 'expression', ''),
                     _SERVER_OWNED_REASON.format(attribute=read[0])),
             }
-
-
-# ---------------------------------------------------------------------------
-# ANTLR-based extraction
-# ---------------------------------------------------------------------------
-
-def _parse_with_antlr(constraint, domain_model) -> Optional[Dict[str, Any]]:
-    """
-    Run the ANTLR visitor parser and try to extract validation info from the tree.
-
-    Returns None when the parser errors out or the tree yields nothing usable.
-    """
-    try:
-        input_stream = InputStream(blank_comments(constraint.expression))
-
-        lexer = BOCLLexer(input_stream)
-        lexer.removeErrorListeners()
-        error_listener = BOCLErrorListener()
-        lexer.addErrorListener(error_listener)
-
-        stream = CommonTokenStream(lexer)
-        parser = BOCLParser(stream)
-        parser.removeErrorListeners()
-        parser.addErrorListener(error_listener)
-
-        tree = parser.oclFile()
-
-        if error_listener.has_errors():
-            return None
-
-        visitor = BOCLVisitorImpl(domain_model, None, constraint.context)
-        root = visitor.visit(tree)
-
-        if root is None:
-            return None
-
-        return _extract_from_tree(root)
-    except Exception:
-        return None
-
-
-def _extract_from_tree(tree) -> Optional[Dict[str, Any]]:
-    """
-    Extract validation info from a parsed OCL expression tree.
-
-    Handles simple expressions of the form: self.property <operator> value
-    Similar to the update_logical_exp function in B-OCL-Interpreter.
-
-    Args:
-        tree: The root of the parsed OCL expression tree
-
-    Returns:
-        Dict with validation info or None
-    """
-    if isinstance(tree, OperationCallExpression):
-        result = _extract_from_operation(tree)
-        if result:
-            return result
-
-    # Check if we need to traverse source to find the operation
-    if hasattr(tree, 'source') and tree.source is not None:
-        return _extract_from_tree(tree.source)
-
-    return None
-
-
-def _extract_from_operation(op_exp: OperationCallExpression) -> Optional[Dict[str, Any]]:
-    """
-    Extract validation info from an OperationCallExpression.
-
-    Based on the B-OCL-Interpreter's handling in update_logical_exp.
-
-    Args:
-        op_exp: An OperationCallExpression node
-
-    Returns:
-        Dict with validation info or None
-    """
-    args = op_exp.arguments
-
-    property_name = None
-    operator = None
-    value = None
-    value_repr = None
-    value_type = None
-
-    for arg in args:
-        if isinstance(arg, PropertyCallExpression):
-            return None  # ``self.dept.budget``: a field of another class
-        elif isinstance(arg, InfixOperator):
-            operator = arg.get_infix_operator()
-        elif isinstance(arg, IntegerLiteralExpression):
-            value = arg.value
-            value_repr = str(arg.value)
-            value_type = 'int'
-        elif isinstance(arg, RealLiteralExpression):
-            value = arg.value
-            value_repr = str(arg.value)
-            value_type = 'float'
-        elif isinstance(arg, StringLiteralExpression):
-            value = arg.value
-            value_repr = repr(arg.value)
-            value_type = 'str'
-        elif isinstance(arg, BooleanLiteralExpression):
-            value = arg.value
-            value_repr = str(arg.value)
-            value_type = 'bool'
-        elif isinstance(arg, DateLiteralExpression):
-            value = arg.value
-            value_repr = repr(str(arg.value))
-            value_type = 'date'
-
-    # Also check the referredOperation for the operator
-    if operator is None and op_exp.referredOperation is not None:
-        if hasattr(op_exp.referredOperation, 'get_infix_operator'):
-            operator = op_exp.referredOperation.get_infix_operator()
-        elif hasattr(op_exp.referredOperation, 'operator'):
-            operator = op_exp.referredOperation.operator
-
-    if property_name is None or operator is None or value is None:
-        return None
-
-    python_operator = _OPERATOR_MAP.get(operator, operator)
-
-    return {
-        'property': property_name,
-        'operator': operator,
-        'python_operator': python_operator,
-        'value': value,
-        'value_repr': value_repr,
-        'value_type': value_type
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -727,8 +574,7 @@ def _unique_name(base: str, used: set) -> str:
 
 def _fallback_parse(expression: str) -> Optional[Dict[str, Any]]:
     """
-    Fallback regex-based parser for single-property OCL constraint expressions.
-    Used when the ANTLR parser doesn't produce usable results.
+    Regex-based parser for single-property OCL constraint expressions.
 
     Args:
         expression: The OCL constraint expression string
@@ -905,7 +751,7 @@ def _is_safe_expression(expression: str, allow_self: bool) -> bool:
             if node.id == 'self' and not allow_self:
                 return False
         elif isinstance(node, ast.Attribute):
-            # Only single-level attribute access on a white-listed name; ``v`` is a field's value, not a record.
+            # self.age or re.fullmatch; v.age reads an attribute of a related record, and v is only its id.
             if not isinstance(node.value, ast.Name) or node.value.id == 'v':
                 return False
         elif isinstance(node, ast.Call):

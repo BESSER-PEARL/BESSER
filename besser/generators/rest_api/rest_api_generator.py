@@ -1,16 +1,71 @@
 import functools
 import logging
 import os
+from typing import Optional
 
 from jinja2 import Environment, FileSystemLoader
-from besser.BUML.metamodel.structural import DomainModel
+from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators import GeneratorInterface
-from besser.generators.structural_utils import normalize_method_code
+from besser.generators.python_names import python_safe_model
+from besser.generators.structural_utils import get_pk_py_types, normalize_method_code
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.pydantic_classes import PydanticGenerator
 
 logger = logging.getLogger(__name__)
+
+HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+#: The routers of the full backend have no PATCH route.
+BACKEND_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
+
+
+def supported_http_methods(requested: Optional[list], allowed: tuple) -> list:
+    """The ``requested`` methods among ``allowed``, in upper case; all of them when none is requested.
+
+    A method that is not allowed is left out with a warning.
+
+    Raises:
+        ValueError: When no requested method is allowed, as the API would have no route.
+    """
+    if not requested:
+        return list(allowed)
+    methods = [method.upper() for method in requested]
+    invalid = [method for method in methods if method not in allowed]
+    if len(invalid) == len(methods):
+        raise ValueError(f"No supported HTTP method in {list(requested)}. Allowed methods are: {', '.join(allowed)}")
+    if invalid:
+        logger.warning("Invalid HTTP methods ignored: %s. Allowed methods are: %s", invalid, list(allowed))
+    return [method for method in methods if method in allowed]
+
+
+def _key_name(cls: Class) -> str:
+    """The field that identifies a record in ``pydantic_classes.py``; a class without one gets an ``id``."""
+    for owner in (cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)):
+        declared = next((attribute.name for attribute in owner.attributes if attribute.is_id), None)
+        if declared or any(attribute.name == "id" for attribute in owner.attributes):
+            return declared or "id"
+    return "id"
+
+
+def _related_ends(cls: Class) -> list:
+    """The ends of ``cls``, its parents' included, that name records of their own: the ids of a many-to-many
+    end, and the record of a many-to-one end."""
+    ends = {}
+    for owner in (cls, *cls.all_parents()):
+        for association in owner.associations:
+            if len(association.ends) != 2:
+                continue
+            for end in association.ends:
+                other = end.opposite_end()
+                if other.type.name == owner.name and other.multiplicity.max > 1:
+                    records = [f"*{kind.name.lower()}_list" for kind in (
+                        end.type, *sorted(end.type.all_specializations(), key=lambda kind: kind.name))]
+                    ends[end.name] = {
+                        "name": end.name, "type": end.type.name, "key": _key_name(end.type),
+                        "many": end.multiplicity.max > 1,
+                        "records": records[0][1:] if len(records) == 1 else f"[{', '.join(records)}]",
+                    }
+    return [ends[name] for name in sorted(ends)]
 
 
 class RESTAPIGenerator(GeneratorInterface):
@@ -36,16 +91,7 @@ class RESTAPIGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, backend: bool = False, port: int = None, output_dir: str = None):
         super().__init__(model, output_dir)
-        allowed_methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-        if not http_methods:
-            http_methods = allowed_methods
-        else:
-            invalid_methods = [method for method in http_methods if method not in allowed_methods]
-            if invalid_methods:
-                logger.warning("Invalid HTTP methods ignored: %s. Allowed methods are: %s",
-                               invalid_methods, allowed_methods)
-            http_methods = [method for method in http_methods if method in allowed_methods]
-        self.http_methods = http_methods
+        self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS if backend else HTTP_METHODS)
         self.backend = backend
         self.nested_creations = nested_creations
         self.port = port
@@ -119,12 +165,20 @@ class RESTAPIGenerator(GeneratorInterface):
                           trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
             env.globals.update(parse_bal=parse_bal, bal_to_rest=bal_to_rest,
                                normalize_code=normalize_method_code)
+            # The names pydantic_classes.py uses.
+            model, model_names = python_safe_model(self.model)
+            env.filters["model_name"] = lambda name: model_names.get(name, name)
+            classes = model.classes_sorted_by_inheritance()
+            key_types = get_pk_py_types(model)
             template = env.get_template('fast_api_template.py.j2')
             with open(file_path, mode="w", encoding="utf-8") as f:
                 generated_code = template.render(
-                    classes=self.model.classes_sorted_by_inheritance(),
+                    classes=classes,
                     http_methods=self.http_methods,
-                    model=self.model
+                    model=model,
+                    keys={cls.name: (_key_name(cls), key_types.get(cls.name, "int")) for cls in classes},
+                    # With nested creations a related record may be a new one.
+                    related_ends={cls.name: [] if self.nested_creations else _related_ends(cls) for cls in classes},
                 )
                 f.write(generated_code)
             logger.info("Code generated in the location: %s", file_path)

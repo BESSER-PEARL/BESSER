@@ -14,7 +14,7 @@ from __future__ import annotations
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel
 from besser.generators.backend.api_contract import relationship_routes
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
-from besser.generators.structural_utils import get_pk_py_types
+from besser.generators.structural_utils import get_pk_py_types, path_parameters
 
 # The attribute types ``/search/`` filters on, as ``router.py.j2`` names them.
 SEARCHABLE_TYPES = ("str", "string", "int", "integer", "float", "bool", "boolean")
@@ -32,9 +32,10 @@ def _item_path(cls: Class, pk_types: dict[str, str]) -> str:
     end name, with ``:int`` when the end's class has an integer primary key."""
     path = f"/{cls.name.lower()}/"
     if not isinstance(cls, AssociationClass):
-        return f"{path}{{{cls.name.lower()}_id}}/"
-    segments = [f"{{{end.name}_id{':int' if pk_types.get(getattr(end.type, 'name', None), 'int') == 'int' else ''}}}"
-                for end in sorted(cls.association.ends, key=lambda end: end.name)]
+        return f"{path}{{{path_parameters(f'{cls.name.lower()}_id')[0]}}}/"
+    ends = sorted(cls.association.ends, key=lambda end: end.name)
+    segments = [f"{{{name}{':int' if pk_types.get(getattr(end.type, 'name', None), 'int') == 'int' else ''}}}"
+                for end, name in zip(ends, path_parameters(*(f"{end.name}_id" for end in ends)))]
     return f"{path}{'/'.join(segments)}/"
 
 

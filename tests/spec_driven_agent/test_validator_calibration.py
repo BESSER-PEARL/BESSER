@@ -37,6 +37,10 @@ from types import SimpleNamespace
 import pytest
 
 import besser.spec_driven_agent.validation as validation_package
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Method, MethodImplementationType,
+    Multiplicity, Property, StringType,
+)
 from besser.spec_driven_agent.pipeline.constants import _RUNTIME_OK
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_change import compare_models, model_summary
@@ -76,12 +80,12 @@ def _orchestrator(workspace: Path, **models) -> LLMOrchestrator:
         **models)
 
 
-def _generated(workspace: Path, model) -> LLMOrchestrator:
+def _generated(workspace: Path, model, generator: str = GENERATOR) -> LLMOrchestrator:
     """Phase 1 of a FastAPI run: the scaffold, and the generator recorded as used."""
     orch = _orchestrator(workspace, domain_model=model)
-    result = json.loads(orch.executor.execute(GENERATOR, {}))
+    result = json.loads(orch.executor.execute(generator, {}))
     assert result["status"] == "ok", result
-    orch._generator_used = GENERATOR
+    orch._generator_used = generator
     return orch
 
 
@@ -126,6 +130,39 @@ def test_untouched_generator_output_gets_no_blocker(name, request, tmp_path):
         assert sorted(found[mode]) == expected[mode], (mode, found[mode])
     # The probe booted the backend and created a record of every class: no blocker is a verdict.
     assert orch._runtime_probe_verdict == _RUNTIME_OK
+
+
+@pytest.mark.parametrize("name", sorted(UNTOUCHED))
+def test_untouched_rest_api_output_gets_no_blocker(name, request, tmp_path):
+    """Every class was a blocker: its list and by-id routes were functions of one name (ruff F811)."""
+    orch = _generated(tmp_path, UNTOUCHED[name](request), "generate_rest_api")
+    for mode, found in _findings(orch).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
+
+
+MANY = Multiplicity(0, "*")
+
+
+def _accented_model(subject_name: str) -> DomainModel:
+    """Classes and association ends named outside ASCII, whose ids the handlers read through an alias."""
+    student = Class("Étudiant", attributes={Property("nom", StringType)}, methods={
+        Method("activer", implementation_type=MethodImplementationType.CODE, code="def activer(self):\n    return self.nom")})
+    group = Class("Équipe", attributes={Property("titre", StringType)})
+    subject = Class(subject_name, attributes={Property("code", StringType, is_id=True)})
+    member = BinaryAssociation("member", {Property("membres", student, multiplicity=MANY),
+                                          Property("équipes", group, multiplicity=MANY)})
+    enrolled = BinaryAssociation("enrolled", {Property("élève", student, multiplicity=MANY),
+                                              Property("matière", subject, multiplicity=MANY)})
+    grade = AssociationClass("Évaluation", {Property("note", IntegerType, is_optional=True)}, enrolled)
+    return DomainModel("Ecole", types={student, group, subject, grade}, associations={member, enrolled})
+
+
+@pytest.mark.parametrize("subject", ["Matière", "Annotated", "typing"])
+def test_untouched_output_of_names_outside_ascii_gets_no_blocker(subject, tmp_path):
+    """The id of ``Étudiant.activer`` (``étudiant_id``, read from ``{etudiant_id}``) was reported as a value the
+    caller must send; beside a class called Annotated, each alias was an undefined name as well."""
+    for mode, found in _findings(_generated(tmp_path, _accented_model(subject))).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
 
 
 def test_an_instance_method_that_runs_its_body_is_not_a_fake_success():

@@ -64,6 +64,7 @@ from besser.generators.structural_utils import (
     is_server_owned_attribute,
     is_shadowed_by_association_end,
     normalize_method_code,
+    path_parameters,
 )
 from besser.generators.template_names import TemplateNames
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name
@@ -130,6 +131,13 @@ def is_class_level(code: str) -> bool:
     """Whether a method runs on its class, not on one record: only when its code has no ``self`` parameter.
     A method without code is an instance method."""
     return bool(code) and re.search(r"\(\s*self", code) is None
+
+
+def sent_parameters(method) -> list:
+    """The parameters a client sends to the method's route: all but the ``database`` of a class-level method,
+    which its code declares to get the database session."""
+    injected = {"database"} if method.implementation_type.name == "CODE" and is_class_level(method.code) else ()
+    return [parameter for parameter in method.parameters if parameter.name not in injected]
 
 
 def method_body(code: str) -> str:
@@ -357,6 +365,9 @@ def generate_modular_api(
     register_table_names(env, model)
     # The name a client uses for a member the code has another name for.
     env.globals['renames_members'] = bool(renamed)
+    env.globals['path_parameters'] = path_parameters
+    env.globals['aliases_paths'] = not all(name.isascii() for name in (
+        *class_names, *(end["name"] for info in assoc_classes.values() for end in info["ends"])))
     env.filters['model_name'] = lambda name: renamed.get(name, name)
     env.filters['router_module'] = modules.__getitem__
     env.filters['orm'] = lambda name: orm_names.get(name, name)
@@ -373,6 +384,7 @@ def generate_modular_api(
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
     env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
     env.filters['method_body'] = method_body
+    env.filters['sent_parameters'] = sent_parameters
     env.tests['class_level'] = is_class_level
     env.tests['reserved_word'] = is_reserved_word
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)

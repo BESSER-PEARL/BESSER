@@ -27,7 +27,8 @@ To generate the complete backend for a B-UML model, follow the steps below. The 
     backend = BackendGenerator(model=library_model, http_methods=['GET', 'POST', 'PUT', 'DELETE'], nested_creations = True, docker_image = True)
     backend.generate()
 
-You can customize the code generation patterns by selecting specific HTTP methods such as ``GET``, ``POST``, ``PUT``, and ``DELETE``.
+You can customize the code generation patterns by selecting specific HTTP methods: ``GET``, ``POST``, ``PUT``, and ``DELETE``, in upper or lower case.
+Another value (the backend has no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when none is left.
 This selection allows for targeted code generation tailored to only the necessary components of the API.
 If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
 Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
@@ -83,7 +84,7 @@ Every valid model gives a backend that starts, or a ``ValueError`` that says wha
 file is written.
 
 The routes, the JSON and the database use the names of the model. Where Python, FastAPI, Pydantic or SQLAlchemy
-cannot use a name, only the generated Python code differs, by a trailing underscore:
+cannot use a name, only the generated Python code differs, mostly by a trailing underscore:
 
 .. list-table::
    :header-rows: 1
@@ -107,6 +108,9 @@ cannot use a name, only the generated Python code differs, by a trailing undersc
    * - Many-to-many association ``Global``
      - join table variable ``global_``
      - table ``global``
+   * - Class ``Étudiant``
+     - ``Étudiant``; the path parameter is ``{etudiant_id}``, as FastAPI reads only ASCII ones
+     - ``/étudiant/1/``
 
 The database differs from the model in three cases:
 
@@ -475,6 +479,10 @@ How the model shapes these endpoints:
   every answer keep the model's name, which ``PasswordFreeJSONResponse``
   restores in each answer. A model method or a route of your own that reads
   the record uses the mapped name.
+* A primary key (``is_id=True``) can have any plain type or be an enumeration: the
+  routes, schemas and foreign keys take its type (``GET /slot/2026-01-01/``). A
+  duration in a path is a number of seconds, as in a record, or ISO 8601
+  (``/slot/90/``, ``/slot/PT90S/``).
 * A required **text attribute** (a ``str`` that is not optional) refuses an
   empty or whitespace-only value with ``422``; the value is stored as sent.
   ``PUT`` takes the same schema as ``POST`` (but for a password), so a record stored blank before
@@ -494,9 +502,10 @@ Known limits:
   deleted (``409``) until the cycle is broken. In a one-to-many from a class to
   itself that is not a composition, deleting a record whose to-one end points
   at the record itself answers ``500``; clear that end with an update first.
-* With ``nested_creations=True``, a many-to-many end that carries a new object
-  instead of an id answers ``500``; create the related record first and send
-  its id.
+* With ``nested_creations=True``, only ``POST /x/`` creates the new objects of a
+  many-to-many end, with their attributes and not their own relations. ``PUT`` takes
+  ids there and answers ``500`` for an object: create the related record first
+  and send its id.
 
 .. versionchanged:: 8.0.0
    The request bodies of ``POST`` and ``PUT`` (the Pydantic ``<Class>Create``
@@ -592,9 +601,10 @@ For many-to-many relationships, additional endpoints are generated:
      - Remove a relationship
 
 When an association class carries the association, the ``POST`` body holds the link's attributes
-(``{"savedAt": "2026-12-09T10:00:00"}``). Each is parsed as the same field of
-``<AssocClass>LinkCreate``, as the create and update routes parse links: a date or time arrives as ISO
-text, and a value that does not parse is refused with ``422`` naming the attribute.
+(``{"savedAt": "2026-12-09T10:00:00"}``). It is read as ``<AssocClass>LinkCreate``, as the create and
+update routes read links: a date or time arrives as ISO text, an attribute left out takes its default, and
+a value that does not parse, or that breaks a rule or value range of the association class, is refused
+with ``422`` naming the attribute.
 
 
 Model Rules Across Associations

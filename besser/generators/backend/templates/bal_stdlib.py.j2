@@ -70,16 +70,23 @@ from enum import Enum as _Enum
 _UNSET = object()
 
 
-def link_target(link):
+def link_target(link, key_type=None):
     """Return the id of the entity a relationship link payload points to.
 
-    A payload is either a plain id, a mapping, or a model exposing a ``target`` field.
+    A payload is either a plain id, a mapping, or a model exposing a ``target`` field. ``key_type``: what to
+    read a ``target`` as that can also be the id of the other entity, which may have text ids.
     """
     if link is None or isinstance(link, (int, str)):
         return link
     if isinstance(link, dict):
         return link.get("target")
-    return getattr(link, "target", link)
+    target = getattr(link, "target", link)
+    if key_type is None or isinstance(target, key_type):
+        return target
+    try:
+        return _TypeAdapter(key_type).validate_python(target)
+    except _ValidationError as error:
+        raise _HTTPException(status_code=422, detail=f"target: {error.errors()[0]['msg']}") from None
 
 
 def link_attrs(link, names):
@@ -88,7 +95,7 @@ def link_attrs(link, names):
     Attributes the payload does not provide are left out, so they are neither
     inserted as NULL nor used to overwrite an existing link's stored values.
     """
-    if link is None or isinstance(link, (int, str)):
+    if not isinstance(link, dict) and not hasattr(link, "target"):  # a plain id
         return {}
     values = {}
     for name in names:
@@ -104,6 +111,19 @@ def link_attrs(link, names):
     return values
 
 
+def rows_by_key(query, key, keys):
+    """The rows of ``query``, each a ``key`` and a value, for the given ``keys``: ``{key: [value, ...]}``.
+
+    One query for 500 keys, since databases limit the values of an IN.
+    """
+    rows = {}
+    keys = [value for value in dict.fromkeys(keys) if value is not None]
+    for start in range(0, len(keys), 500):
+        for owner, value in query.filter(key.in_(keys[start:start + 500])).all():
+            rows.setdefault(owner, []).append(value)
+    return rows
+
+
 ############################################
 #
 #   Method parameter helpers
@@ -111,9 +131,21 @@ def link_attrs(link, names):
 ############################################
 # Method routes read their parameters from a free-form `params` body.
 from datetime import timedelta as _timedelta
+from typing import Annotated as _Annotated
 
 from fastapi import HTTPException as _HTTPException
-from pydantic import TypeAdapter as _TypeAdapter, ValidationError as _ValidationError
+from pydantic import BeforeValidator as _BeforeValidator, TypeAdapter as _TypeAdapter, ValidationError as _ValidationError
+
+
+def _path_seconds(value):
+    """A duration in a path, in seconds as the records hold it; other text is read as ISO 8601."""
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+DurationId = _Annotated[_timedelta, _BeforeValidator(_path_seconds)]
 
 
 def method_enum_param(enum_type, name, value):
@@ -147,16 +179,13 @@ def method_record_param(database, model, key, value):
 
 
 
-def link_body_attrs(link, names, schema):
-    """``link_attrs`` of a link sent as a free JSON body, each value parsed as the field of the same
-    name in ``schema`` (the ``<AssocClass>LinkCreate`` other routes read links with): an ISO date-time
-    becomes a datetime, as the column needs. 422 for a value that does not parse."""
-    values = link_attrs(link, names)
-    for name, value in values.items():
-        try:
-            value = _TypeAdapter(schema.model_fields[name].annotation).validate_python(value)
-        except _ValidationError as error:
-            raise _HTTPException(status_code=422, detail=f"{name}: {error.errors()[0]['msg']}") from None
-        values[name] = value.value if isinstance(value, _Enum) else value
-    return values
+def link_body_attrs(link, names, schema, target):
+    """``link_attrs`` of a link sent as a free JSON body, read as the link payload of the other routes:
+    ``schema`` (``<AssocClass>LinkCreate``) parses, completes and checks it. 422 when it refuses the body."""
+    try:
+        link = schema.model_validate({**(link or {}), "target": target})
+    except _ValidationError as error:
+        first = error.errors()[0]
+        raise _HTTPException(status_code=422, detail=": ".join([*map(str, first["loc"]), first["msg"]])) from None
+    return link_attrs(link, names)
 {%- endif %}

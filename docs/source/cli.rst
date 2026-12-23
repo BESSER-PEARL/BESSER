@@ -171,7 +171,10 @@ A ``<model>`` is one of:
 
    Nothing but the files you name is executed (and those ``besser.toml`` names
    for ``build``, the ``model.py`` that ``init`` finds, and, with
-   ``validate --exec-py``, the ``.py`` files found in a directory you name). A file's
+   ``validate --exec-py``, the ``.py`` files found in a directory you name). A
+   :ref:`generator of the project <cli-own-generator>` is imported when it runs;
+   ``besser model`` and ``info --class`` also ask the one that ``besser.toml``
+   gives the ``.py`` model they are executing. A file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
    ``PYTHONPATH`` yourself to import your own modules). Everything else at the
@@ -743,8 +746,9 @@ class and its table, the Pydantic create schema, the session dependency):
 In a project whose ``besser.toml`` gives an output to :ref:`a generator of its
 own <cli-own-generator>` that describes what it writes (``describe_class``),
 ``--class`` prints that generator's lines, named after it (``mine routes:``,
-``mine code:``), after those of BESSER's backend. When every output of the
-project is written by such a generator, the lines on BESSER's backend are left
+``mine code:``), after those of BESSER's backend; for a ``.json`` model the
+generator is not asked, as that runs its code. When every output of the
+project is written by generators of its own, the lines on BESSER's backend are left
 out, here and in the report of the whole model: they would name routes and
 files the project does not have.
 
@@ -1333,11 +1337,14 @@ The model kinds are ``domain`` (a ``DomainModel``, the class diagram), ``gui``,
 infrastructure the Terraform generator provisions) and ``uml_deployment`` (a
 UML deployment diagram).
 
-The list ends with the generators ``besser regenerate`` works with.
+The list ends with the generators ``besser regenerate`` works with. A
+:ref:`generator of the project <cli-own-generator>` is listed as ``besser.toml``
+declares it, without importing it, so whether it is one of them is not said.
 
 ``besser generators --json`` gives the same list with each option as a JSON
 Schema property (``type``, ``enum``, ``default``, ``description``), and
-``supports_regenerate`` (``true`` or ``false``) for each generator.
+``supports_regenerate`` (``true`` or ``false``; ``null`` for a generator of the
+project, whose class says it) for each generator.
 
 .. _cli-generate:
 
@@ -1735,7 +1742,10 @@ code.
 ``besser.generators.GeneratorInterface`` whose constructor takes the models
 ``models`` lists, in order, then ``output_dir`` and the options as keyword
 arguments. It is imported from ``path`` (a folder, relative to the file) when
-given, else from the installed packages, and only when the generator is used.
+given, else from the installed packages, and only when the generator is used:
+``build``, ``apply``, ``generate`` and ``regenerate`` run it, and ``besser model``
+and ``info --class`` ask it about a ``.py`` model, as described below. ``generators``,
+``guide``, ``init``, ``new`` and ``info`` of a ``.json`` model never import it.
 ``options`` declares the options an output may set, as JSON Schema properties:
 a ``type`` of ``boolean``, ``integer``, ``string`` or ``array`` (with
 ``items = { type = ... }``), and optionally ``default``, ``description`` and
@@ -1755,7 +1765,8 @@ themselves:
   where hand-written code goes, what the generated API looks like. ``{dir}``
   is replaced by the output's folder. A project whose outputs all bring their
   guide gets those texts alone; one that mixes them with BESSER's generators
-  gets BESSER's guide, then theirs.
+  gets BESSER's guide, then theirs. A build writes it, as it imports the class:
+  before the first one ``AGENTS.md`` and ``besser guide`` have BESSER's guide.
 
 Two optional class methods let the generator answer the commands that run
 before a build. Both have a default on ``GeneratorInterface`` (no check,
@@ -1773,7 +1784,8 @@ take the options of the output as keyword arguments, as the constructor does.
   model); it is repeated as a warning. A check that raises is a warning too,
   and the change is made.
 - ``describe_class(model, class_, **options)`` returns what the generator
-  writes for one class, for ``besser info --class``: lists of short texts by
+  writes for one class, for ``besser info --class`` on the ``.py`` model its
+  output names: lists of short texts by
   label, such as ``{"routes": ["GET /book/"], "code": ["models.Book"]}``
   (routes as ``"METHOD /path/"``), or ``None``. See ``besser info`` above for
   how they are printed.

@@ -254,8 +254,8 @@ class GeneratedDir:
     # What the output's generator says of its own output (``GeneratorInterface.agent_guide``), in place of
     # the guide to BESSER's backend and web app; None: it has nothing of its own to say.
     guide: str | None = None
-    # The output's generator could not be read (unknown, or its class does not import): what the guide
-    # should say of it is not known.
+    # The output's generator was not read (unknown, not importable, or the project's own before a build): what
+    # the guide should say of it is not known.
     unknown: bool = False
     # The file of the output's frontend that is the user's (``GeneratorInterface.frontend_extension_file``).
     frontend_extension_file: str | None = None
@@ -340,6 +340,15 @@ def ignored_dirs(folder: Path) -> list[str]:
     return [line[1:-2] for line in block[0].splitlines() if line.startswith("/") and line.endswith("/*")] if block else []
 
 
+def written_guide(folder: Path) -> str | None:
+    """The guide in the ``AGENTS.md`` of ``folder``; None when it has none."""
+    try:
+        block = _block_pattern(_GUIDE_BEGIN, _GUIDE_END).search(read_lf(folder / AGENTS_FILENAME))
+    except (OSError, UnicodeDecodeError):
+        return None
+    return block[0][len(_GUIDE_BEGIN):-len(_GUIDE_END)].lstrip("\n") if block else None
+
+
 def _guide_block(generated: Sequence[GeneratedDir]) -> str:
     return f"{_GUIDE_BEGIN}\n{guide_for(generated)}{_GUIDE_END}"
 
@@ -348,20 +357,23 @@ def write_agent_files(folder: Path, generated: Sequence[GeneratedDir], warnings:
     """Write or update the guide in ``AGENTS.md``, the import of it in ``CLAUDE.md``, and ``.ignore``.
 
     What people wrote in those files is kept: the guide and the ignore rules are blocks between
-    markers, replaced in place. A block that cannot be replaced is a warning in ``warnings``. Returns the
-    files that changed.
+    markers, replaced in place; one that exists stays when an output is ``unknown``, as a build wrote what is
+    not known here. A block that cannot be replaced is a warning in ``warnings``. Returns the files that changed.
 
     Raises:
         OSError, UnicodeDecodeError: A file cannot be read or written.
     """
     changed: list[str] = []
-    _update_block(folder / AGENTS_FILENAME, _GUIDE_BEGIN, _GUIDE_END, _guide_block(generated), changed, warnings)
+    unknown = any(output.unknown for output in generated)
+    if not (unknown and _has_block(folder / AGENTS_FILENAME, _GUIDE_BEGIN)):
+        _update_block(folder / AGENTS_FILENAME, _GUIDE_BEGIN, _GUIDE_END, _guide_block(generated), changed, warnings)
     claude = folder / CLAUDE_FILENAME
     claude_text = read_lf(claude)
     if CLAUDE_IMPORT not in claude_text.split():
         update_file(claude, f"{claude_text.rstrip()}\n\n{CLAUDE_IMPORT}\n" if claude_text.strip()
                     else f"{CLAUDE_IMPORT}\n", changed)
-    _update_block(folder / IGNORE_FILENAME, _IGNORE_BEGIN, _IGNORE_END, ignore_block(generated), changed, warnings)
+    if not (unknown and _has_block(folder / IGNORE_FILENAME, _IGNORE_BEGIN)):
+        _update_block(folder / IGNORE_FILENAME, _IGNORE_BEGIN, _IGNORE_END, ignore_block(generated), changed, warnings)
     return changed
 
 

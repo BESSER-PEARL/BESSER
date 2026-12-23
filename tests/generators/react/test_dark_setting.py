@@ -109,6 +109,7 @@ DEFAULT_SCREEN = (
     ".screen-content{padding-top:40px;background-color:rgb(245, 245, 245)}\n"
     ".screen-title{color:%s;font-size:32px}\n"
     ".screen-intro{color:rgb(102, 102, 102)}\n"
+    ".screen-charts > *{background-color:var(--ds-surface, #ffffff)}\n"
     ".mine{color:rgb(51, 51, 51);background-color:rgb(245, 245, 245)}\n"
 )
 
@@ -128,6 +129,7 @@ def test_the_editors_default_screens_go_dark(build_app, tmp_path):
     assert ".screen-content{padding-top:40px;background-color:var(--bsr-page, rgb(245, 245, 245))}" in css
     assert ".screen-title{color:var(--bsr-text, rgb(51, 51, 51));font-size:32px}" in css
     assert ".screen-intro{color:var(--bsr-muted, rgb(102, 102, 102))}" in css
+    assert ".screen-charts > *{background-color:var(--ds-surface, var(--bsr-surface, rgb(255, 255, 255)))}" in css
 
 
 def test_a_colour_the_user_chose_stays(build_app, tmp_path):

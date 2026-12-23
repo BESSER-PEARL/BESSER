@@ -127,6 +127,7 @@ examples:
   besser model add-attribute Contact source:str? phone:str
   besser model add-attribute Contact email:str --unique        (also set-attribute; add-class ... --unique email)
   besser model add-association invoice_customer invoices:Invoice[*] customer:Contact[1]
+  besser model add-association-class Enrollment students:Student[*] courses:Course[*] grade:int?
   besser model set-enum Stage LEAD WON LOST
   besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."
   besser model add-constraint Deal "self.amount >= 0" --name amount_positive
@@ -239,6 +240,12 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. invoices:Invoice[*]"}),
         (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. customer:Contact[1]"}),
         (("--composite",), {"action": "store_true", "help": "the first end is the whole, the second its parts"}),
+    ],
+    "add-association-class": [
+        (("name",), {"help": "the class name; its association takes it in lower case"}),
+        (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. students:Student[*]"}),
+        (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. courses:Course[*]"}),
+        (("attributes",), {"nargs": "*", "metavar": "ATTRIBUTE", "help": "name:type, name:type? or name:type=default"}),
     ],
     "add-method": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
@@ -765,7 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
         "rest of the file, comments and layout, stays as it is. The file is written only when\n"
         "the result loads, holds the change and is as valid as before; one line says what changed.\n"
         "With a GUI model in the file, a class's tables follow its attributes; the line says so.\n\n"
-        "operations:\n" + "".join(f"  {name:<16} {summary}\n" for name, summary in OPERATIONS.items())
+        "operations:\n" + "".join(f"  {name:<22} {summary}\n" for name, summary in OPERATIONS.items())
         + "  batch            several operations, one per line of a file (- reads standard input), "
         "written together\n\n" + _MODEL_EDIT_EXAMPLES + "\n" + _EXECUTES_PYTHON,
     )

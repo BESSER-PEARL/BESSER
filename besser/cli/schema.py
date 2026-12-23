@@ -216,7 +216,8 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                    "a domain model's classes (attributes with name, "
                                                    "type, optional, default, derived, read_only, max_length when it has one, and "
                                                    "unique when it is: the attributes unique together, itself "
-                                                   "included), "
+                                                   "included; an association class has association, the name of "
+                                                   "its association), "
                                                    "enumerations, associations, "
                                                    "constraints and backend_endpoints (per class, 'METHOD /path/'); a GUI "
                                                    "model's screens (name, route, main, tables with name, class "
@@ -225,6 +226,7 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "generators": {**_STRINGS, "description": "the ids of the generators that can run on the file"},
         "classes": {"type": "array", "description": "with --class: per domain model holding it, the class's "
                                                     "model, name, is_abstract, parents, attributes, "
+                                                    "association (of an association class: its association), "
                                                     "inherited_attributes, methods, ends, inherited_ends, constraints, "
                                                     "backend_endpoints, backend_code and pages (the screens with a "
                                                     "table of the class); generators (id -> label -> texts) when "

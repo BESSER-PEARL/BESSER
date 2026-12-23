@@ -2045,6 +2045,16 @@ def _rename_in_bindings(editor: ModelEditor, element: Any, new: str) -> None:
     left on the old name would show nothing."""
     if not isinstance(element, (Class, Property)):
         return
+    for _, metric in _metrics(editor):  # a chart grouped over a link: label_field_path="customer.name"
+        binding = getattr(metric, "data_binding", None)
+        followed = _label_path(binding) if binding is not None else None
+        if followed is None or not any(member is element for member in followed):
+            continue
+        path = ".".join(new if member is element else member.name for member in followed)
+        call = editor.call_of(metric)
+        for node in ast.walk(call) if call is not None else ():
+            if isinstance(node, ast.keyword) and node.arg == "label_field_path":
+                editor.src.replace(editor.src.start(node.value), editor.src.end(node.value), _q(path))
     for call in ast.walk(editor.src.tree):
         function = _callee(call)
         if function == "bind_association_end" and isinstance(element, Property) and editor.association_of(element):
@@ -2569,8 +2579,13 @@ def set_multiplicity(editor: ModelEditor, path: str, multiplicity: str) -> Edite
         held = multiplicity_text(found.multiplicity.min, found.multiplicity.max) if found is not None else "missing"
         return None if held == new_text else f"{path} is {held}"
 
+    if high > 1:
+        editor.warnings += [
+            f"{_metric_text(metric)} groups by {metric.data_binding.label_field_path}, over a link that leads to several "
+            "objects now: each object counts under the first only" for _, metric in _metrics(editor)
+            if metric.data_binding is not None and end in (_label_path(metric.data_binding) or ())]
     return Edited(editor.finish(), f"changed {holder.name}.{end.name} ({association.name}) from {old_text} to "
-                                   f"{new_text}", check)
+                                   f"{new_text}", check, editor.warnings)
 
 
 def set_abstract(editor: ModelEditor, class_name: str, abstract: str) -> Edited:
@@ -3436,9 +3451,33 @@ def _field_variables(editor: ModelEditor, attributes: Sequence[Property]) -> dic
     return {key: var for owner in owners.values() for key, var in _attribute_variables(editor, owner).items()}
 
 
+def _linked_attribute(cls: Class, path: str, why: str) -> tuple[Property, Property]:
+    """The association end and the attribute ``path`` (``customer.name``) leads to from ``cls``; ``why`` the
+    end must lead to one object, for the refusal."""
+    end_name, _, attribute_name = path.partition(".")
+    ends = {end.name: end for end in cls.all_association_ends()}
+    if end_name not in ends or not attribute_name:
+        to_one = sorted(name for name, end in ends.items() if end.multiplicity.max == 1)
+        raise EditError(f"'{path}' is not end.attribute of {cls.name}: write an association end that leads to "
+                        f"one object ({', '.join(to_one) or 'it has none'}), then an attribute of its class")
+    end = ends[end_name]
+    if end.multiplicity.max != 1:
+        raise EditError(f"{cls.name}.{end_name} is {multiplicity_text(end.multiplicity.min, end.multiplicity.max)}: "
+                        f"{why}, so the end must be [1] or [0..1]")
+    return end, _attribute_named(end.type, attribute_name)
+
+
+def _label_path(binding: DataBinding) -> tuple[Property, Property] | None:
+    """The end and the attribute a chart groups by over a link (``label_field_path``: ``customer.name``)."""
+    if not binding.label_field_path or not isinstance(binding.domain_concept, Class):
+        return None
+    end_name, _, attribute_name = binding.label_field_path.partition(".")
+    return next(((end, attribute) for end in binding.domain_concept.all_association_ends() if end.name == end_name
+                 for attribute in end.type.all_attributes() if attribute.name == attribute_name), None)
+
+
 def add_column(editor: ModelEditor, class_name: str, path: str, label: str | None) -> Edited:
     cls = editor.find_type(class_name, Class)
-    end_name, _, attribute_name = path.partition(".")
     own = next((attribute for attribute in cls.all_attributes() if attribute.name == path), None)
     if own is not None:  # an attribute of the class itself: add-attribute adds this column already
         tables = [table for table in editor.tables_of(cls)
@@ -3450,16 +3489,7 @@ def add_column(editor: ModelEditor, class_name: str, path: str, label: str | Non
         names = _add_columns(editor, tables, [(own.name, _field_variables(editor, [own])[id(own)])])
         return Edited(editor.finish(), f"added column {_label(own.name)} to table {', '.join(names)}",
                       lambda model: None, editor.warnings)
-    ends = {end.name: end for end in cls.all_association_ends()}
-    if end_name not in ends or not attribute_name:
-        to_one = sorted(name for name, end in ends.items() if end.multiplicity.max == 1)
-        raise EditError(f"'{path}' is not end.attribute of {class_name}: write an association end that leads to "
-                        f"one object ({', '.join(to_one) or 'it has none'}), then an attribute of its class")
-    end = ends[end_name]
-    if end.multiplicity.max != 1:
-        raise EditError(f"{class_name}.{end_name} is {multiplicity_text(end.multiplicity.min, end.multiplicity.max)}: "
-                        "a column shows one object, so the end must be [1] or [0..1]")
-    attribute = _attribute_named(end.type, attribute_name)
+    end, attribute = _linked_attribute(cls, path, "a column shows one object")
     tables = [table for table in editor.tables_of(cls) if not any(
         isinstance(column, LookupColumn) and column.path is end and column.field is attribute
         for column in table.columns)]
@@ -3627,7 +3657,8 @@ def _find_screen(editor: ModelEditor, name: str) -> Screen:
 
 def _add_bound(editor: ModelEditor, screen_name: str, title: str, kind: type, constructor: str, title_argument: str,
                options: Sequence[str], how: str, cls: Class, attribute: Property | None, label: Property | None,
-               where: str | None) -> tuple[str, str, Callable[[list[Any]], str | None]]:
+               where: str | None,
+               label_path: str | None = None) -> tuple[str, str, Callable[[list[Any]], str | None]]:
     """Add to a screen an element that shows data of a class (a card or a chart, built by ``constructor``):
     after what the screen shows already. Returns the screen's name, the element's and the check."""
     screen = _find_screen(editor, screen_name)
@@ -3639,6 +3670,8 @@ def _add_bound(editor: ModelEditor, screen_name: str, title: str, kind: type, co
     binding = [f"domain_concept={editor.type_code(cls.name, (Class,))}"]
     if label is not None:
         binding.append(f"label_field={fields[id(label)]}")
+    if label_path is not None:
+        binding.append(f"label_field_path={_q(label_path)}")
     if attribute is not None:
         binding.append(f"data_field={fields[id(attribute)]}")
     binding.append(f"aggregation={editor._gui('DataAggregation')}.{_AGGREGATIONS[how]}")
@@ -3723,9 +3756,13 @@ def add_link(editor: ModelEditor, screen: str, label: str, url: str) -> Edited:
 def add_chart(editor: ModelEditor, screen: str, title: str, value: str, by: str, kind: str,
               where: str | None) -> Edited:
     how, cls, attribute = _parse_value(editor, value)
-    label = _attribute_named(cls, by)
+    linked = "." in by or by in {end.name for end in cls.all_association_ends()}
+    if linked:
+        _linked_attribute(cls, by, "a chart groups each object under one value")
+    label = None if linked else _attribute_named(cls, by)
     screen_name, _, gui_check = _add_bound(editor, screen, title, Chart, _CHARTS[kind], "title",
-                                           [_classes(_PANEL_CLASSES)], how, cls, attribute, label, where)
+                                           [_classes(_PANEL_CLASSES)], how, cls, attribute, label, where,
+                                           by if linked else None)
     return Edited(editor.finish(), f"added {kind} chart '{title}' to screen {screen_name} "
                                    f"({_computed(how, cls, attribute, where)} by {by})",
                   lambda model: None, editor.warnings, gui_check=gui_check)
@@ -3929,7 +3966,8 @@ def _computed_from(element: Any, classes: Sequence[Class], properties: Sequence[
     concept = binding.domain_concept
     if any(concept is cls for cls in classes):
         return True
-    if any(field is attribute for field in (binding.data_field, binding.label_field) for attribute in properties):
+    fields_shown = (binding.data_field, binding.label_field, *(_label_path(binding) or ()))
+    if any(field is attribute for field in fields_shown for attribute in properties):
         return True
     # A filter names its attributes as text: "pages > 100 and lent == false" (see _filter_expression).
     conditions = [_CONDITION.match(part.strip()) for part in re.split(r"\s+and\s+", binding.filter_expression or "")]

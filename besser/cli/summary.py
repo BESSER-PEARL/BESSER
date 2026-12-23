@@ -202,6 +202,8 @@ def _computed(element: Any) -> str:
         text += f".{_name(binding.data_field)}"
     if getattr(binding, "label_field", None) is not None:
         text += f" by {_name(binding.label_field)}"
+    elif getattr(binding, "label_field_path", None):
+        text += f" by {binding.label_field_path}"
     if getattr(binding, "filter_expression", None):
         text += f" where {binding.filter_expression}"
     return text

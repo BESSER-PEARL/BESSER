@@ -1387,3 +1387,24 @@ def test_a_rename_is_followed_by_a_gui_converted_from_the_editor(starter, change
     info = besser("info", "back.py").stdout
     assert "screen Tomes, /Tomes: Tome table book_table (heading, pages); menu" in info
     assert 'MenuItem(label="Tomes", url="/Tomes")' in (starter.parent / "back.py").read_text(encoding="utf-8")
+
+
+def test_a_chart_groups_over_a_link_and_follows_its_renames(starter, change, besser):
+    change("add-class", "Doctor", "name:str")
+    change("add-class", "Visit", "cost:float")
+    change("add-association", "visit_doctor", "visits:Visit[*]", "doctor:Doctor[1]")
+    change("add-page", "Overview")
+    assert change("add-chart", "Overview", "Visits", "count:Visit", "--by", "doctor.name").endswith(
+        "(count of Visit by doctor.name)")
+    for value, by, message in (
+            ("count:Visit", "doctor", "write an association end that leads to one object (doctor)"),
+            ("count:Doctor", "visits.cost", "Doctor.visits is [*]: a chart groups each object under one value")):
+        refused = besser("model", "add-chart", "Overview", "Other", value, "--by", by)
+        assert refused.returncode == 2 and message in refused.stderr
+    change("rename", "Doctor.name", "label")
+    change("rename", "Visit.doctor", "physician")
+    assert 'label_field_path="physician.label"' in starter.read_text(encoding="utf-8")
+    assert "count:Visit by physician.label" in besser("info", "model.py").stdout
+    several = besser("model", "set-multiplicity", "Visit.physician", "[*]")
+    assert several.returncode == 0 and "chart 'Visits' groups by physician.label" in several.stderr
+    assert "chart 'Visits'" in change("remove", "Doctor.label")

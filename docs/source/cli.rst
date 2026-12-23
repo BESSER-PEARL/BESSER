@@ -924,6 +924,9 @@ name one of each).
    * - ``add-chart SCREEN TITLE VALUE --by ATTRIBUTE [--kind bar|line|pie] [--where CONDITION]``
      - A chart with one bar, point or slice per value of ``ATTRIBUTE``, each
        showing ``VALUE`` over the objects that have it; ``bar`` by default.
+       ``--by doctor.name`` groups by an attribute over a link to one object
+       (``[1]`` or ``[0..1]``). The values of a date are in the order of time,
+       those of another attribute in the order of the objects.
    * - ``remove-card SCREEN TITLE``, ``remove-chart SCREEN TITLE``, ``remove-link SCREEN LABEL``
      - Removes from a screen the card or chart with that title, or the link
        with that text (the case of the title is ignored when no title matches

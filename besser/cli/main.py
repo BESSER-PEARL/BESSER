@@ -293,7 +293,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("title",), {"help": "the chart's title"}),
         (("value",), {"help": "sum:Class.attribute (also avg, min, max, median) or count:Class"}),
         (("--by",), {"required": True, "metavar": "ATTRIBUTE", "help": "the attribute of the class with one bar, "
-                                                                      "point or slice per value"}),
+                                                                      "point or slice per value, or that of a "
+                                                                      "to-one link (doctor.name)"}),
         (("--kind",), {"choices": ["bar", "line", "pie"], "default": "bar", "help": "the chart (default: bar)"}),
         (("--where",), {"metavar": "CONDITION", "help": "only the objects where attribute == value (also != > >= < "
                                                         "<=), several joined by 'and'"}),

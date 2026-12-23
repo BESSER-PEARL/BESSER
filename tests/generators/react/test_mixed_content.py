@@ -172,14 +172,16 @@ def test_a_link_without_a_target_opens_nothing(build_app, caplog):
     assert "Link 'Sign in' has no target page or address" in caplog.text
 
 
-@pytest.mark.parametrize("tag", ["nav", "ul"])
-def test_a_bar_that_holds_only_links_keeps_their_look_and_order(build_app, tmp_path, tag):
+@pytest.mark.parametrize("tag, space", [("nav", False), ("nav", True), ("ul", False)])
+def test_a_bar_that_holds_only_links_keeps_their_look_and_order(build_app, tmp_path, tag, space):
     """Such a bar became a list of plain links in alphabetical order."""
     names = ("Home", "Contact", "About")
     links = [_el("a", name, element_id=f"l{name}", classes=["ds-link"] + (["active"] if name == "Home" else []),
                  attributes={"href": f"/{name.lower()}"}) for name in names]
     if tag == "ul":
         links = [_el("li", link) for link in links]
+    if space:
+        links = [links[0], " ", links[1], " ", links[2]]
     app = build_app(CLASSES, {**{name: [] for name in names}, "Home": [_el(tag, *links, element_id="bar")]})
 
     for page in (app.page("Home"), _again(app.gui_model, tmp_path)):

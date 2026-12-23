@@ -690,7 +690,9 @@ class PageBuilderMixin:
             if self._is_link(element):
                 links.append(element)
                 return True
-            children = element.get("children") or []
+            # The spaces between the links are no content
+            children = [child for child in element.get("children") or []
+                        if child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip()]
             return bool(children) and element.get("type") == "container" and all(map(only_links, children))
 
         if not only_links(node):

@@ -198,7 +198,8 @@ def _separates_words(node: Dict[str, Any], parent: Dict[str, Any]) -> bool:
     index = next(i for i, sibling in enumerate(siblings) if sibling is node)
     beside = siblings[max(index - 1, 0):index] + siblings[index + 1:index + 2]
     return len(beside) == 2 and all(
-        _INLINE & {str(sibling.get(key) or "").lower() for key in ("tagName", "type")} for sibling in beside)
+        isinstance(sibling, dict) and _INLINE & {str(sibling.get(key) or "").lower() for key in ("tagName", "type")}
+        for sibling in beside)
 
 
 def is_traced_component(component: Dict[str, Any]) -> bool:

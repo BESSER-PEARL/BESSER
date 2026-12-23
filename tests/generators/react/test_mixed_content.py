@@ -109,13 +109,13 @@ def test_a_table_keeps_its_tags(build_app):
         "table",
         _el("caption", "Prices"),
         _el("thead", _el("tr", _el("th", "Size"), _el("th", _el("b", "Price")))),
-        _el("tbody", _el("tr", _el("td", "Both", attributes={"colspan": "2"}))),
+        _el("tbody", _el("tr", _el("td", "Both", attributes={"colspan": "2", "rowspan": 3, "headers": "h"}))),
         element_id="prices")]})
     page = app.page("Home")
 
     assert _html(page, "prices") == (
         '<table><caption>{"Prices"}</caption><thead><tr><th>{"Size"}</th><th><b>{"Price"}</b></th></tr></thead>'
-        '<tbody><tr><td {...{"colSpan": "2"}}>{"Both"}</td></tr></tbody></table>')
+        '<tbody><tr><td {...{"headers": "h", "colSpan": 2, "rowSpan": 3}}>{"Both"}</td></tr></tbody></table>')
 
 
 @pytest.mark.parametrize("tag", ["blockquote", "figure", "fieldset", "details", "dl", "h2", "p"])
@@ -200,12 +200,12 @@ def _button(**attributes):
             "attributes": {"id": "go", "button-label": "Go", "action-type": "navigate", **attributes}}
 
 
-def test_a_button_that_opens_a_page_asks_first_when_told_to(build_app, jsx):
+def test_a_button_that_opens_a_page_asks_first_when_told_to(build_app, tmp_path, jsx):
     app = build_app(CLASSES, {"Home": [
         _button(**{"target-screen": "page-about", "confirmation-required": "true",
                    "confirmation-message": 'Leave "this" page?'})], "About": []})
-    button = jsx(app.page("Home"), "button", 'id="go"')
-    assert r'() => { if (window.confirm("Leave \"this\" page?")) navigate("/about"); }' in button
+    for page in (app.page("Home"), _again(app.gui_model, tmp_path)):
+        assert r'() => { if (window.confirm("Leave \"this\" page?")) navigate("/about"); }' in jsx(page, "button", 'id="go"')
 
 
 def test_a_button_opens_an_address_of_its_own(build_app, tmp_path, jsx, caplog):
@@ -218,7 +218,62 @@ def test_a_button_opens_an_address_of_its_own(build_app, tmp_path, jsx, caplog):
     assert "A button opens an https:, http: or mailto: address" in caplog.text
 
 
+@pytest.mark.parametrize("typed, opened", [
+    ("www.example.org", "https://www.example.org"), (" example.org:8080/a?b=c:d ", "https://example.org:8080/a?b=c:d"),
+    ("ann@example.org", "mailto:ann@example.org"), ("HTTP://example.org", "HTTP://example.org"),
+])
+def test_an_address_typed_without_its_scheme_opens(build_app, jsx, typed, opened):
+    app = build_app(CLASSES, {"Home": [_button(**{"target-screen": "custom", "target-url": typed})]})
+    assert f'() => window.location.assign("{opened}")' in jsx(app.page("Home"), "button", 'id="go"')
+
+
 def test_the_address_set_in_the_editor_wins_over_an_older_attribute(build_app, jsx):
     button = _button(**{"target-screen": "custom", "target-url": "https://example.org/old"})
     app = build_app(CLASSES, {"Home": [{**button, "target-url": "https://example.org/new"}]})
     assert 'window.location.assign("https://example.org/new")' in jsx(app.page("Home"), "button", 'id="go"')
+
+
+ICON = _el("svg", _el("path"), type="svg")
+
+
+@pytest.mark.parametrize("children, expected", [
+    ((ICON, " Buy ", _el("b", "now")), '<svg><path /></svg>{" Buy "}<b>{"now"}</b>'),
+    ((_image(),), '<img src="/logo.png" alt="Logo" />'),
+])
+def test_an_icon_or_image_in_a_button_is_drawn(build_app, tmp_path, children, expected):
+    """The picture was left out, and a button with nothing but a picture showed the word "Button"."""
+    button = _el("button", *children, element_id="go", classes=["ds-btn"], attributes={"data-target-screen": "page-about"})
+    app = build_app(CLASSES, {"Home": [button], "About": []})
+
+    for page in (app.page("Home"), _again(app.gui_model, tmp_path)):
+        assert _html(page, "go").startswith('<button className="ds-btn" onClick={() => navigate("/about")}')
+        assert _html(page, "go").endswith(f"}}>{expected}</button>")
+
+
+def test_an_icon_in_a_button_that_changes_records_is_drawn(build_app):
+    app = build_app(CLASSES, {"Home": [
+        {"type": "table", "attributes": {"id": "orders", "data-source": "cls-Order"}},
+        _el("button", ICON, " Add", element_id="add", attributes={
+            "data-action-type": "create", "data-entity-class": "cls-Order"})]})
+    assert re.search(r'<CrudButton id="add" label="Add" [^>]*><svg [^>]*><path [^>]*></svg>\{" Add"\}</CrudButton>',
+                     re.sub(r"\n\s*", "", app.page("Home")))
+
+
+def test_a_button_with_only_a_picture_is_named_after_it(build_app):
+    app = build_app(CLASSES, {"Home": [_el("button", _image())]})
+    screen, = next(iter(app.gui_model.modules)).screens
+    assert [button.label for button in screen.view_elements] == ["Logo"]
+
+
+def test_the_palettes_own_button_shows_its_label(build_app):
+    """The canvas draws only the label of an ``action-button``."""
+    app = build_app(CLASSES, {"Home": [{**_button(), "components": [ICON]}]})
+    assert re.search(r'<button id="go"[^\n]*>\{"Go"\}</button>', app.page("Home"))
+
+
+def test_an_alert_shows_its_icon_beside_the_text(build_app):
+    """The class ds-field of the editor's alert block stacks its content."""
+    alert = {"type": "gui-alert", "classes": ["gui-alert", "ds-field"],
+             "attributes": {"id": "a", "data-gui-type": "Alert", "data-content": "Closed"}}
+    blocks = build_app(CLASSES, {"Home": [alert]}).file("components", "InputComponents.tsx")
+    assert 'flexDirection: "row"' in blocks[blocks.index('role="alert"'):][:200]

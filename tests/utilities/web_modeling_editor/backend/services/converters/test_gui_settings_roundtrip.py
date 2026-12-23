@@ -172,6 +172,18 @@ def test_a_chart_on_an_attribute_named_like_a_key_of_the_diagram(attribute):
         or f'labelField="{attribute}"' in "".join(_app(again).values())
 
 
+@pytest.mark.parametrize("name", ["bind_domain_class", "bind_domain_field", "bind_class_members", "bind_data_source",
+                                  "bind_association_end", "build_data_binding", "DataBinding", "datetime"])
+def test_a_page_or_component_named_like_a_name_the_file_uses(name):
+    table = {"type": "table", "attributes": {"id": name, "data-source": "cls-Book"}}
+    for project in (_project((name, name, [table])), _project(("p", "P", [{**table, "name": name}]))):
+        page_id = _gui(project)["pages"][0]["id"]
+        for _ in range(2):
+            project = _trip(project)
+            assert [page["id"] for page in _gui(project)["pages"]] == [page_id]
+            assert _components(project)[0]["attributes"]["id"] == name
+
+
 # --- components ----------------------------------------------------------------------------------------------
 
 def test_a_link_keeps_its_text_and_not_its_title():
@@ -206,6 +218,27 @@ def test_a_button_names_its_method_by_name():
         button = next(e for m in _model(project).models if isinstance(m, GUIModel) for module in m.modules
                       for s in module.screens for e in s.view_elements if e.component_id == "run")
         assert button.method_btn.name == "print_all"
+
+
+@pytest.mark.parametrize("component", [
+    {"type": "action-button", "classes": ["shop-btn"], "attributes": {"id": "b", "type": "button"}, "style": {}},
+    {"type": "action-button", "attributes": {"id": "b"}, "style": ""},
+    {"tagName": "button", "classes": ["shop-btn"], "attributes": {"id": "b"}},
+    {"type": "embedded-content", "attributes": {"id": "e", "src": "https://example.org/"}, "style": {}},
+    {"type": "table", "classes": ["shop-table"], "attributes": {"id": "t", "data-source": "cls-Book"}, "style": {}},
+    {"type": "bar-chart", "attributes": {"id": "c", "data-source": "cls-Book"}, "style": {}},
+])
+def test_a_component_without_a_style_does_not_get_the_look_of_its_block(component):
+    """The editor gives a component without the key ``style`` the look of a new block."""
+    project = _project(("p", "P", [component]))
+    for _ in range(2):
+        project = _trip(project)
+        assert _components(project)[0]["style"] == {}
+
+
+def test_a_button_of_a_hand_written_file_looks_like_the_block():
+    code = _python(_project(("p", "P", [{"type": "action-button", "attributes": {"id": "b"}}])))
+    assert "style" not in _components(_import(re.sub(r'component_type="[^"]*",?\s*', "", code)))[0]
 
 
 def test_buttons_that_open_a_page_or_change_records():
@@ -285,12 +318,71 @@ def test_the_model_wins_over_a_stored_binding():
     assert _components(imported)[0]["attributes"]["data-field"] == _ids(imported, "Book")["version"]
 
 
+@pytest.mark.parametrize("component, old, new, attribute", [
+    ({"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-label": "Old"}}, 'label="Old"', 'label="New"', "data-label"),
+    ({"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-placeholder": "Old"}},
+     'placeholder="Old"', 'placeholder="New"', "data-placeholder"),
+    ({"type": "gui-alert", "attributes": {"data-gui-type": "Alert", "data-content": "Old"}}, 'content="Old"', 'content="New"', "data-content"),
+    ({"type": "gui-alert", "attributes": {"data-gui-type": "Alert", "data-title": "Old", "data-content": "Hi"}},
+     'title="Old"', 'title="New"', "data-title"),
+    ({"type": "table", "attributes": {"chart-title": "Old", "data-source": "cls-Book"}}, 'title="Old"', 'title="New"', "chart-title"),
+    ({"type": "bar-chart", "attributes": {"chart-title": "Old"}}, 'title="Old"', 'title="New"', "chart-title"),
+    ({"type": "metric-card", "attributes": {"metric-title": "Old", "data-source": "cls-Book"}},
+     'metric_title="Old"', 'metric_title="New"', "metric-title"),
+    ({"type": "image", "attributes": {"src": "Old", "alt": "A"}}, 'source="Old"', 'source="New"', "src"),
+    ({"type": "image", "attributes": {"src": "a.png", "alt": "Old"}}, 'description="Old"', 'description="New"', "alt"),
+    ({"type": "embedded-content", "attributes": {"src": "https://example.org/Old"}},
+     'source="https://example.org/Old"', 'source="https://example.org/New"', "src"),
+    ({"type": "link", "attributes": {"href": "https://example.org/Old"}, "content": "Go"},
+     'url="https://example.org/Old"', 'url="https://example.org/New"', "href"),
+    ({"type": "gui-input-slider", "attributes": {"data-gui-type": "Slider", "data-max": "50"}}, "max_value=50.0", "max_value=70.0", "data-max"),
+])
+def test_a_text_or_address_changed_in_the_file_is_imported(component, old, new, attribute):
+    component["attributes"]["id"] = "c"
+    code = _python(_project(("p", "P", [component])))
+    assert code.count(old) == 1
+    before, after = (_components(_import(text))[0]["attributes"] for text in (code, code.replace(old, new)))
+    assert before == {**before, **component["attributes"]}
+    assert after == {**before, attribute: before[attribute].replace("Old", "New").replace("50", "70")}
+
+
+@pytest.mark.parametrize("component", [
+    {"type": "link", "attributes": {"href": "/"}, "content": "Home"},
+    {"type": "link", "attributes": {"href": "#", "data-navigate-to": "q"}, "content": "Other"},
+    {"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-label": "", "data-field-name": "title"}},
+    {"type": "bar-chart", "attributes": {"chart-title": "", "data-source": "cls-Book"}},
+    {"type": "metric-card", "attributes": {"metric-title": "", "data-source": "cls-Book"}},
+    {"type": "gui-input-slider", "attributes": {"data-gui-type": "Slider", "data-min": "0.50", "data-max": "1e3"}},
+])
+def test_a_setting_nobody_changed_stays_as_it_is_stored(component):
+    component["attributes"]["id"] = "c"
+    attributes = _components(_trip(_project(("p", "P", [component]), ("q", "Q", []))))[0]["attributes"]
+    assert attributes == {**attributes, **component["attributes"]}
+
+
+def test_an_alert_with_only_a_text_on_the_canvas_has_no_icon_in_its_message():
+    alert = {"type": "gui-alert", "attributes": {"id": "a", "data-gui-type": "Alert"}, "components": [{"components": [
+        {"tagName": "span", "type": "text", "components": [{"type": "textnode", "content": "\u2139\ufe0f"}]},
+        {"type": "text", "components": [{"type": "textnode", "content": "Closed on Monday"}]}]}]}
+    assert _components(_trip(_project(("p", "P", [alert]))))[0]["attributes"]["data-content"] == "Closed on Monday"
+
+
+@pytest.mark.parametrize("value, written", [(1234567.0, "1234567"), (0.1234567, "0.1234567"), (-3.0, "-3")])
+def test_a_number_of_a_hand_written_file_is_not_rounded(value, written):
+    slider = {"type": "gui-input-slider", "attributes": {"id": "s", "data-gui-type": "Slider", "data-max": "50"}}
+    code = re.sub(r'"data-max": "50",?\s*', "", _python(_project(("p", "P", [slider]))))
+    imported = _import(code.replace("max_value=50.0", f"max_value={value}"))
+    assert _components(imported)[0]["attributes"]["data-max"] == written
+
+
 def test_embedded_content():
     embed = {"type": "embedded-content", "attributes": {"id": "e", "src": "https://example.org/", "title": "Tour"}}
     project = _project(("p", "P", [embed]))
     imported = _components(_trip(project))[0]
     assert (imported["type"], imported["tagName"], imported["attributes"]) == ("embedded-content", "iframe", embed["attributes"])
-    assert all('<iframe' in "".join(_app(p).values()) for p in (project, _trip(project)))
+    for app in (_app(project), _app(_trip(project))):
+        # Without it the page in the frame, such as a video, cannot fill the screen
+        assert re.search(r"<iframe [^>]*allowFullScreen", app["pages/P.tsx"])
 
 
 # --- styles --------------------------------------------------------------------------------------------------
@@ -303,6 +395,8 @@ STYLE = {
     "line-height": "1.4", "text-align": "right", "color": "#112233", "background-color": "#ffffff",
     "border": "1px solid #ccc", "border-radius": "12px", "border-bottom": "2px solid red", "box-shadow": "0 1px 4px rgba(0,0,0,0.1)",
     "opacity": "0.8", "position": "relative", "top": "3px", "z-index": "0",
+    "border-top-left-radius": "0", "object-fit": "cover", "aspect-ratio": "16 / 9", "row-gap": "4px", "column-gap": "6px",
+    "float": "left", "outline": "1px dotted red", "grid-column": "span 2", "vertical-align": "middle",
 }
 
 

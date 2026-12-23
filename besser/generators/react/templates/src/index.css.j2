@@ -51,13 +51,13 @@ code {
   }
 }
 
-/* The columns of the editor's column blocks take the full width on a phone,
-   whatever width each was given, and grow with their content. */
+/* The columns of the editor's column blocks stand below each other on a phone
+   (a rule of the design) and grow with their content there. Their width stays
+   the one the design gives them. */
 @media (max-width: 768px) {
   .gjs-row > .gjs-cell {
     height: auto;
     min-height: 75px;
-    min-width: 100%;
   }
 }
 

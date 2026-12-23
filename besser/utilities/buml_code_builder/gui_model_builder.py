@@ -39,6 +39,11 @@ from besser.BUML.metamodel.gui.events_actions import Transition, Create, Read, U
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
 
 
+# The functions of ``common`` the written code calls.
+_HELPERS = ("bind_association_end", "bind_class_members", "bind_data_source", "bind_domain_class", "bind_domain_field",
+            "build_data_binding")
+
+
 def _escape_string(value: str | None) -> str:
     """Escape a string for safe interpolation into generated Python source code."""
     if not value:
@@ -194,10 +199,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write("    Event, EventType, Transition, Create, Read, Update, Delete, Parameter\n")
         f.write(")\n")
         f.write("from besser.BUML.metamodel.gui.binding import DataBinding\n")
-        f.write("from besser.utilities.buml_code_builder.common import (\n")
-        f.write("    bind_association_end, bind_class_members, bind_data_source, bind_domain_class, bind_domain_field,\n")
-        f.write("    build_data_binding\n")
-        f.write(")\n")
+        f.write(f"from besser.utilities.buml_code_builder.common import (\n    {', '.join(_HELPERS)}\n)\n")
         f.write("\n")
 
         if domain_model_var != "domain_model":
@@ -206,7 +208,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         modules = sorted(model.modules, key=lambda m: m.name)
         # Screens and modules get their variables first: other elements refer to
         # them, so no component may take one of these names.
-        reserved = {model_var_name, "domain_model", "set", *reserved_names}
+        reserved = {model_var_name, "domain_model", "set", *_HELPERS, *reserved_names}
         names = NameDispenser(reserved=reserved)
         screen_vars = {id(screen): names.unique(safe_var_name(screen.name))
                        for module in modules for screen in sort_screens(module.screens)}
@@ -493,6 +495,10 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
 
     if button.target_url:
         params.append(f'target_url="{_escape_string(button.target_url)}"')
+
+    if button.content:
+        parts = [_write_component(f, part, created_vars, var_name, pending_button_events) for part in button.content]
+        params.append(f'content=[{", ".join(parts)}]')
 
     # Don't write targetScreen here - deferred to after all screens are defined
     # to avoid forward reference issues

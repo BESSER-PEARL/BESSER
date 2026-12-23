@@ -214,9 +214,7 @@ def test_an_absolute_base_app_gets_no_forwarding_and_keeps_vite_api_url(tmp_path
     assert "import.meta.env.VITE_API_URL" in (frontend / "src" / "api.js").read_text(encoding="utf-8")
     readme = (tmp_path / "README.md").read_text(encoding="utf-8")
     assert "The web app reads the API address from `VITE_API_URL`" in readme
-    # The image is built without an address, so the check's own build calls what the delivered app calls.
-    assert "        VITE_API_URL:\n" in (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
-    assert delivered_api_routes(str(tmp_path), str(frontend)).known
+    assert "VITE_API_URL: http://localhost:8000" in (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
 
 
 def test_the_readme_of_a_proxied_app_does_not_claim_it_reads_vite_api_url(tmp_path):

@@ -2141,8 +2141,8 @@ Each command adds its own:
    * - ``info``
      - ``model``, ``models`` (each with ``current``: the diagram the editor
        project marks as current; for a domain model also ``constraints`` and
-       ``backend_endpoints``) and ``generators``; with ``--class``,
-       ``classes``: per domain model holding it, the class's ``model``,
+       ``backend_endpoints``) and ``generators``; with ``--class``, ``model``
+       and, in their place, ``classes``: per domain model holding it, the class's ``model``,
        ``name``, ``is_abstract``, ``parents``, ``attributes``,
        ``inherited_attributes``, ``methods``, ``ends``, ``inherited_ends``,
        ``constraints``, ``backend_endpoints``, ``backend_code`` and ``pages``
@@ -2194,6 +2194,8 @@ Each command adds its own:
      - ``input`` (the first of ``inputs``), ``inputs``, ``output``,
        ``dry_run`` and ``models`` (per model written its ``name``, ``kind``
        and ``type``); with ``--dry-run``, ``would_write``, as for ``generate``.
+   * - ``run``, ``migrate``, ``view``, ``open``, ``push``, ``spec-driven``
+     - ``besser schema result`` lists them, each with its meaning.
    * - ``completion``
      - ``shell`` and ``script``.
    * - ``--version``

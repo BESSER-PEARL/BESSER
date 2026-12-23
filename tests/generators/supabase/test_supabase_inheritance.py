@@ -98,6 +98,18 @@ def test_what_only_the_parent_of_the_user_is_linked_to_belongs_to_the_user(tmp_p
     assert tables["user"]["name"] == "TEXT"  # nullable: the trigger inserts the key alone
 
 
+def test_the_same_model_gives_the_same_file(tmp_path):
+    """Associations and the ends of a junction table came in the order of a set, which differs per run."""
+    bodies = set()
+    for index in range(8):
+        model = _organisation()
+        (tmp_path / str(index)).mkdir()
+        SupabaseGenerator(model, output_dir=str(tmp_path / str(index))).generate()
+        sql = next((tmp_path / str(index)).glob("*.sql")).read_text(encoding="utf-8")
+        bodies.add(sql.split("-- Tables\n")[1])
+    assert len(bodies) == 1
+
+
 def test_the_key_is_the_own_identifier_or_the_inherited_one(tmp_path):
     asset = Class("Asset", attributes={_text("code", is_id=True)})
     machine, vehicle = Class("Machine"), Class("Vehicle", attributes={_text("plate", is_id=True)})

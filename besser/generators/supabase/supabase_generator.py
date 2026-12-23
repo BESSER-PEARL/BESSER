@@ -254,10 +254,10 @@ class SupabaseGenerator(GeneratorInterface):
         FK columns is already named ``user_id``, in which case it does
         double duty).
         """
-        for assoc in self.model.associations:
+        for assoc in sorted(self.model.associations, key=lambda association: association.name):
             if len(assoc.ends) != 2:
                 continue
-            ends = list(assoc.ends)
+            ends = sorted(assoc.ends, key=lambda end: end.name)
             if not all(e.multiplicity.max > 1 for e in ends):
                 continue  # not M:N
 
@@ -303,7 +303,7 @@ class SupabaseGenerator(GeneratorInterface):
         because the denormalized ``user_id`` already covers that relationship.
         An FK the user-root holds is nullable, like its other columns.
         """
-        for assoc in self.model.associations:
+        for assoc in sorted(self.model.associations, key=lambda association: association.name):
             if len(assoc.ends) != 2:
                 continue
             entry = fkeys.get(assoc.name)

@@ -1601,6 +1601,8 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
         with _alone("generate", output_dir, data), _generator_said() as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
+            if data["recorded"]:
+                regeneration.remove_leftovers(output_dir)
     except _Stopped as stopped:
         return stopped.result
     except regeneration.RegenerationError as exc:
@@ -1726,6 +1728,8 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
         with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log():
             report = regenerate_generator(spec.id, given.models, output_dir, given.options, adopt=adopt,
                                           dry_run=dry_run)
+            if not dry_run:
+                regeneration.remove_leftovers(output_dir)
     except _Stopped as stopped:
         return stopped.result
     except regeneration.RegenerationError as exc:

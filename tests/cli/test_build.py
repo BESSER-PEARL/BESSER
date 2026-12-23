@@ -233,3 +233,16 @@ def test_a_build_after_a_stopped_first_one_writes_the_files_it_left_out(besser, 
     assert run.returncode == 0, run.stderr
     assert (tmp_path / "api/main_api.py").is_file()
     assert "is up to date" in besser("build").stdout
+
+
+def test_a_build_removes_the_temporary_files_a_killed_one_left(besser, config, tmp_path):
+    besser("build")
+    left = [tmp_path / "generated/classes/.besser_tmp_0123456789abcdef", tmp_path / "generated/db/.besser_tmp_0123456789abcdef"]
+    mine = [tmp_path / "generated/classes/.besser_tmp_notes", tmp_path / ".besser_tmp_0123456789abcdef"]
+    for path in left + mine:
+        path.write_text("half", encoding="utf-8")
+    besser("build", "--dry-run")
+    assert all(path.exists() for path in left)
+    assert besser("build").returncode == 0
+    assert not any(path.exists() for path in left)
+    assert all(path.exists() for path in mine)

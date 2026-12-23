@@ -34,6 +34,7 @@ from besser.utilities.workspace_fs import (
     is_text,
     open_plain,
     read_plain_text,
+    remove_leftover_temps,
     walk_plain,
     write_atomic_plain,
     write_atomic_plain_bytes,
@@ -595,6 +596,14 @@ def move_output(folder: str, output_dir: str, inside: str, generator_name: str) 
                      [f"{inside}/{rel}" for rel in record["binaries"]],
                      [f"{inside}/{rel}" for rel in record["conflicted"]], generator_name)
         os.remove(os.path.join(target, RECORD_FILENAME))
+
+
+def remove_leftovers(folder: str) -> None:
+    """Remove the temp files a killed generation left beside the files the record of ``folder`` lists. No other
+    generation may be writing there."""
+    record = _load_record(folder, recorded_generator(folder)) or {"files": {}, "binaries": []}
+    for inside in sorted({"", *(rel.rpartition("/")[0] for rel in (*record["files"], *record["binaries"]))}):
+        remove_leftover_temps(os.path.join(folder, *inside.split("/")), root=folder)
 
 
 def _inside(rel: str) -> bool:

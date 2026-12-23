@@ -494,6 +494,7 @@ class Agent:
         serve(talk, "localhost", PORT).serve_forever()
 
 def main(agent):
+    open("application.log", "w").close()
     agent.run()
 
 main(Agent())
@@ -510,12 +511,13 @@ def chatbot(project):
     return port
 
 
-def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, capsys):
+def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, project, capsys):
     """Before: a session that wanted to try the chatbot it built wrote a server and a client for it, in 8 calls."""
     assert main(["run", "bot", "--check", "--say", "Hello", "--say", "for 4"]) == 0
     printed = capsys.readouterr().out
     assert printed.split("\n", 1)[1].splitlines() == [
         "Welcome!", "> Hello", "You said: Hello", '["Yes", "No"]', "> for 4", "You said: for 4", '["Yes", "No"]']
+    assert not (project / "bot" / "application.log").exists()
     talk = run_json(capsys, "bot", "--check", "--say", "Hello")["conversation"]
     assert talk == [{"say": None, "replies": ["Welcome!"]},
                     {"say": "Hello", "replies": ["You said: Hello", '["Yes", "No"]']}]

@@ -801,6 +801,8 @@ class _Run:
         data = app.cwd / "data"
         # The generated database.py makes this folder for any SQLite database, also for the check's own.
         made_data = self.args.check and app.lists_classes and not data.exists()
+        log = app.cwd / "application.log"  # BAF's
+        made_log = self.args.check and app.scheme == "ws" and not log.exists()
         process = self._start(app.argv)
         try:
             result = self._watch(process, started)
@@ -809,6 +811,8 @@ class _Run:
             if made_data:
                 with contextlib.suppress(OSError):  # it was not made, or holds something
                     data.rmdir()
+            if made_log:
+                log.unlink(missing_ok=True)
             if app.cleanup:
                 self._clean_up(app.cleanup)
         return result

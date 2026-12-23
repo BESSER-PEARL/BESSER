@@ -177,7 +177,7 @@ class LoadedModels:
 
 def _project_name(path: Path) -> str:
     """The file's name as a model's: the metamodel refuses a space or a hyphen in one."""
-    return _STDIN_PROJECT_NAME if path == _STDIN_PATH else path.stem.replace(" ", "_").replace("-", "_")
+    return _STDIN_PROJECT_NAME if path == _STDIN_PATH else path.absolute().stem.replace(" ", "_").replace("-", "_")
 
 
 def model_kind(value: Any) -> str | None:

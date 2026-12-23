@@ -181,6 +181,14 @@ def test_python_data_classes_are_read_without_running_them(besser, write, tmp_pa
     assert not (tmp_path / "ran.txt").exists()
 
 
+def test_the_code_of_the_current_folder_is_named_after_it(besser, write):
+    """Before: "Name cannot be empty", the name of the folder '.' being empty."""
+    write("app/models.py", "from dataclasses import dataclass\n\n@dataclass\nclass Book:\n    title: str\n")
+    run = besser("convert", ".", "-o", "app.py", "--from", "code")
+    assert run.returncode == 0, run.stderr
+    assert _classes(besser, "app.py") == ["Book"]
+
+
 def test_what_an_import_only_logs_is_a_warning_of_the_result(monkeypatch, tmp_path, capsys):
     from besser.cli.main import main
     from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import code_reverse

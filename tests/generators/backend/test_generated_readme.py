@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +18,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 URL = "http://localhost:8000"
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _class(name, /, **attributes):
@@ -30,8 +32,8 @@ def _requires(source, target):
         Property(name=target.name.lower(), type=target, multiplicity=Multiplicity(1, 1))})
 
 
-def _library():
-    return DomainModel(name="Library", types={_class("Book", title=StringType, pages=IntegerType)})
+def _library(**more):
+    return DomainModel(name="Library", types={_class("Book", title=StringType, pages=IntegerType, **more)})
 
 
 def _first_class_needs_another():
@@ -118,6 +120,16 @@ def test_its_commands_create_a_record_and_read_it_back(tmp_path, model, nested_c
     assert ("POST", route) in {(entry["method"], entry["path"]) for entry in contract["routes"]}
 
 
+def test_a_single_quote_in_the_record_does_not_end_the_shell_word(tmp_path):
+    book = _class("Book", title=StringType)
+    rule = Constraint(name="title", context=book, language="OCL", expression="context Book inv: self.title = \"Joe's\"")
+    readme = _generate(tmp_path, DomainModel(name="Library", types={book}, constraints={rule}), tests=True)
+    create, read = _command_blocks(readme)[1]
+    with booted(tmp_path) as (client, _):
+        _curl(client, create)
+        assert [record["title"] for record in _curl(client, read)] == ["Joe's"]
+
+
 def test_its_install_and_start_commands_name_files_that_are_there(tmp_path):
     readme = _generate(tmp_path, _library())
     assert _command_blocks(readme)[0] == [
@@ -187,14 +199,20 @@ def test_what_it_says_about_a_model_change_is_true(tmp_path):
     def add(path, line):
         path.write_text(f"{line}\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
 
-    _regenerate(tmp_path, _library())
-    text = " ".join(readme.read_text(encoding="utf-8").split())
+    text = " ".join(_generate(tmp_path, _library()).split())  # as the quickstart does: no record to merge from
     extensions.write_text("# mine\n", encoding="utf-8")
 
-    assert "can merge those edits instead: call [`regenerate()`](" in text
+    # The steps are in the guide: adopt the folder with the old model, then regenerate with the new one.
+    page, section = re.search(r"can merge those edits instead: follow \[these steps\]\(\S+/(\w+)\.html#([\w-]+)\)\.",
+                              text).groups()
+    guide = (REPO_ROOT / f"docs/source/generators/{page}.rst").read_text(encoding="utf-8")
+    steps = guide.split(f"\n{section.replace('-', ' ').capitalize()}\n---", 1)[1].split("\n---", 1)[0]
+    assert steps.index(".regenerate(adopt=True)") < steps.index(".regenerate()")
     add(schemas, "# edited")
-    _regenerate(tmp_path, _shelf("Atlas", "Book"))
-    assert schemas.read_text(encoding="utf-8").startswith("# edited\n")
+    assert _regenerate(tmp_path, _library(), adopt=True).differs_from_model == ["pydantic_classes.py"]
+    assert not _regenerate(tmp_path, _library(isbn=StringType)).conflicted
+    merged = schemas.read_text(encoding="utf-8")
+    assert merged.startswith("# edited\n") and "isbn: str" in merged
 
     assert "generate the backend again. This replaces the generated files, with any edits you made in them" in text
     _generate(tmp_path, _library())
@@ -208,6 +226,21 @@ def test_what_it_says_about_a_model_change_is_true(tmp_path):
 
     assert "BESSER never changes that file" in text
     assert extensions.read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_what_it_says_about_the_old_data_is_true(tmp_path):
+    readme = _generate(tmp_path, _library(), tests=True)
+    assert "A data file made by the old model may no longer fit; deleting it deletes its records." in readme
+    with booted(tmp_path) as (client, _):
+        _curl(client, _command_blocks(readme)[1][0])
+
+    create, read = _command_blocks(_generate(tmp_path, _library(isbn=StringType), tests=True))[1]
+    with booted(tmp_path) as (client, _):
+        assert client.get("/book/").status_code == 500
+    (tmp_path / "boot_gate.db").unlink()
+    with booted(tmp_path) as (client, _):
+        assert _curl(client, read) == []
+        assert _curl(client, create)["isbn"]
 
 
 OURS = "# Ours\n\nPrint labels with F8.\n"

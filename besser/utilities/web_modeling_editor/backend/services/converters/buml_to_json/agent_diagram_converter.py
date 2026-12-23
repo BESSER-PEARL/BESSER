@@ -1349,6 +1349,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
 
                         call_chain = node.value.func.value
                         custom_conditions: list[str] = []
+                        unread_conditions = False
 
                         while isinstance(call_chain, ast.Call) and isinstance(call_chain.func, ast.Attribute):
                             chain_attr = call_chain.func.attr
@@ -1357,6 +1358,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                 if call_chain.args and isinstance(call_chain.args[0], ast.Name):
                                     condition_func_name = call_chain.args[0].id
                                     custom_conditions.insert(0, _resolve_condition_source(condition_func_name))
+                                else:
+                                    unread_conditions = True
                                 call_chain = call_chain.func.value
                                 continue
 
@@ -1393,8 +1396,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                         transition_payload["operator"] = operator_map.get(operator_name, operator_name)
                                     elif kw.arg == "var_name" and isinstance(kw.value, ast.Constant):
                                         transition_payload["variable"] = kw.value.value
-                                    elif kw.arg == "target" and isinstance(kw.value, ast.Constant):
-                                        transition_payload["targetValue"] = kw.value.value
+                                    elif kw.arg == "target":
+                                        transition_payload["targetValue"] = ast.literal_eval(kw.value)
                             elif chain_attr == "when_file_received":
                                 condition_name = "when_file_received"
                                 _reverse_mime = {
@@ -1457,6 +1460,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                 if call_chain.args and isinstance(call_chain.args[0], ast.Name):
                                     condition_func_name = call_chain.args[0].id
                                     custom_conditions.insert(0, _resolve_condition_source(condition_func_name))
+                                else:
+                                    unread_conditions = True
 
                                 transition_payload = {
                                     "event": "None",
@@ -1473,6 +1478,14 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                             )
 
                             transition_type = "custom" if condition_name == "custom_transition" else "predefined"
+                            if warnings is not None and (
+                                unread_conditions or (custom_conditions and transition_type == "predefined")
+                            ):
+                                warnings.append(
+                                    f"The transition from '{states[source_state]['name']}' to "
+                                    f"'{states[target_state]['name']}' combines a predefined condition with others, "
+                                    "which the diagram cannot show; only part of its conditions was imported."
+                                )
                             edge_data: Dict[str, Any] = {"name": event_name or "", "transitionType": transition_type}
                             if transition_type == "custom":
                                 custom_block = {

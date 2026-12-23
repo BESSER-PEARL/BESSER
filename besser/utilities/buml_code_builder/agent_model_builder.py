@@ -9,7 +9,7 @@ import logging
 import os
 import tempfile
 import textwrap
-from typing import Optional
+from typing import Callable, Optional
 
 from besser.BUML.metamodel.state_machine.agent import (
     Agent, AgentReply, LLMReply, LLMChatReply, RAGReply, DBReply,
@@ -18,9 +18,9 @@ from besser.BUML.metamodel.state_machine.agent import (
     WebSocketReplyOptions, WebSocketReplyLocation,
     WebSocketReplyFile, WebSocketReplyImage, WebSocketReplyDataframe, WebSocketReplyPlotly,
     GUIReplyAction, GUIEvent, ReceiveMessageEvent,
-    Auto, FileTypeMatcher, FormSubmitMatcher, IntentMatcher, VariableOperationMatcher,
+    Auto, FileTypeMatcher, FormSubmitMatcher, Intent, IntentMatcher, VariableOperationMatcher,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Action, Body, CustomCodeAction, Event
+from besser.BUML.metamodel.state_machine.state_machine import Action, Body, Condition, CustomCodeAction, Event
 from besser.utilities.buml_code_builder.common import (
     NameDispenser, _comment_safe, _escape_python_string, buml_header, safe_var_name, sole_function_name,
 )
@@ -58,6 +58,12 @@ _SCRIPT_IMPORTS = (
     "ReceiveMessageEvent, WildcardEvent, DummyEvent, GUIEvent\n"
     "from besser.BUML.metamodel.structural import Metadata\n"
     "import operator\n"
+)
+
+# Written before the first transition that names a predefined condition's constructor.
+_CONDITION_IMPORTS = (
+    "from besser.BUML.metamodel.state_machine.agent import "
+    "Auto, FileTypeMatcher, FormSubmitMatcher, Intent, IntentMatcher, VariableOperationMatcher\n"
 )
 
 _PARAMETERLESS_WS_REPLIES = (
@@ -248,6 +254,64 @@ def _custom_conditions(model: Agent):
                     yield condition
 
 
+def _target_expr(target) -> str:
+    """Python source of the value a session variable is compared with."""
+    if isinstance(target, str):
+        return f"'{_escape_python_string(target)}'"
+    try:
+        ast.literal_eval(repr(target))
+    except (ValueError, SyntaxError):
+        raise ValueError(
+            f"The transition target {target!r} ({type(target).__name__}) cannot be written to B-UML code.") from None
+    return repr(target)
+
+
+def _file_types_expr(file_types) -> str:
+    if isinstance(file_types, list):
+        return "[" + ", ".join(f"'{_escape_python_string(t)}'" for t in file_types) + "]"
+    return f"'{_escape_python_string(str(file_types))}'" if file_types else ""
+
+
+def _transition_start(event: Optional[Event], conditions: list, intent_ref: Callable[[Intent], str]) -> str:
+    """``when_...(...)`` for the event and first condition one ``when_*`` method sets together, else ``""``."""
+    condition = conditions[0] if conditions else None
+    event_class = type(event).__name__ if event else None
+    if event_class == "ReceiveTextEvent" and isinstance(condition, IntentMatcher):
+        if condition.intent.name == "fallback_intent":
+            return "when_no_intent_matched()"
+        return f"when_intent_matched({intent_ref(condition.intent)})"
+    if event is None and isinstance(condition, VariableOperationMatcher):
+        return (
+            "when_variable_matches_operation(\n"
+            f"    var_name='{_escape_python_string(condition.var_name)}',\n"
+            f"    operation=operator.{condition.operation.__name__},\n"
+            f"    target={_target_expr(condition.target)}\n"
+            ")"
+        )
+    if event_class == "ReceiveFileEvent" and isinstance(condition, FileTypeMatcher):
+        return f"when_file_received({_file_types_expr(condition.allowed_types)})"
+    if (event_class == "GUIEvent" and isinstance(condition, FormSubmitMatcher)
+            and event.message_id == condition.form_id):
+        return f"when_form_submitted({f'form_id={condition.form_id!r}' if condition.form_id else ''})"
+    return ""
+
+
+def _condition_expr(condition: Condition, intent_ref: Callable[[Intent], str]) -> str:
+    """Constructor of a predefined condition that no ``when_*`` method sets for its transition."""
+    if isinstance(condition, IntentMatcher):
+        if condition.intent.name == "fallback_intent":
+            return "IntentMatcher(Intent('fallback_intent'))"
+        return f"IntentMatcher({intent_ref(condition.intent)})"
+    if isinstance(condition, VariableOperationMatcher):
+        return (f"VariableOperationMatcher('{_escape_python_string(condition.var_name)}', "
+                f"operator.{condition.operation.__name__}, {_target_expr(condition.target)})")
+    if isinstance(condition, FileTypeMatcher):
+        return f"FileTypeMatcher({_file_types_expr(condition.allowed_types)})"
+    if isinstance(condition, FormSubmitMatcher):
+        return f"FormSubmitMatcher({repr(condition.form_id) if condition.form_id else ''})"
+    return "Auto()"
+
+
 class _FunctionWriter:
     """Writes user code as module-level functions, each name bound to one function.
 
@@ -355,7 +419,7 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
         file_path += '.py'
 
     # Names of the script that no user function may replace.
-    script_names = _bound_names(_SCRIPT_IMPORTS) | {model_var_name, "default_llm"}
+    script_names = _bound_names(_SCRIPT_IMPORTS + _CONDITION_IMPORTS) | {model_var_name, "default_llm"}
     tool_names = set().union(*(_bound_names(tool.code or "") for tool in model.tools))
     user_code = [condition.code for condition in _custom_conditions(model)] + [
         action.to_code() for state in model.states for body in (state.body, state.fallback_body) if body
@@ -396,6 +460,9 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
                 f"'{_escape_python_string(prop.name)}', {repr(prop.value)}))\n"
             )
         f.write("\n")
+
+        def intent_ref(intent: Intent) -> str:
+            return intent_var_names.get(intent.name, safe_var_name(intent.name))
 
         # Write intents
         f.write("# INTENTS\n")
@@ -593,6 +660,7 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
             f.write("\n")
 
         # Write bodies for states
+        condition_imports_written = False
         for state in model.states:
             state_var = state_var_names[state.name]
             f.write(f"# {_comment_safe(state.name)} state\n")
@@ -608,87 +676,24 @@ def agent_model_to_code(model: Agent, file_path: str, model_var_name: str = "age
 
                 event = transition.event
                 conditions = transition.conditions or []
-                event_class = event.__class__.__name__ if event else None
-
-                # Predefined transitions are recognized only when there is exactly one condition.
-                if len(conditions) == 1:
-                    condition = conditions[0]
-                    condition_class = condition.__class__.__name__
-
-                    if event_class == "ReceiveTextEvent" and condition_class == "IntentMatcher":
-                        intent_name = condition.intent.name
-                        intent_var = intent_var_names.get(intent_name, safe_var_name(intent_name))
-                        if intent_name == "fallback_intent":
-                            f.write(f"{state_var}.when_no_intent_matched().go_to({dest_var})\n")
-                        else:
-                            f.write(f"{state_var}.when_intent_matched({intent_var}).go_to({dest_var})\n")
-
-                    elif event is None and condition_class == "VariableOperationMatcher":
-                        var_name = condition.var_name
-                        op_name = condition.operation.__name__
-                        target = condition.target
-                        f.write(f"{state_var}.when_variable_matches_operation(\n")
-                        f.write(f"    var_name='{_escape_python_string(var_name)}',\n")
-                        f.write(f"    operation=operator.{op_name},\n")
-                        f.write(f"    target='{_escape_python_string(str(target))}'\n")
-                        f.write(f").go_to({dest_var})\n")
-
-                    elif event_class == "ReceiveFileEvent" and condition_class == "FileTypeMatcher":
-                        file_type = condition.allowed_types
-                        if file_type:
-                            if isinstance(file_type, list):
-                                list_literal = "[" + ", ".join(
-                                    f"'{_escape_python_string(t)}'" for t in file_type
-                                ) + "]"
-                                f.write(f"{state_var}.when_file_received({list_literal}).go_to({dest_var})\n")
-                            else:
-                                file_type_literal = f"'{_escape_python_string(str(file_type))}'"
-                                f.write(f"{state_var}.when_file_received({file_type_literal}).go_to({dest_var})\n")
-                        else:
-                            f.write(f"{state_var}.when_file_received().go_to({dest_var})\n")
-
-                    elif event_class == "GUIEvent" and condition_class == "FormSubmitMatcher":
-                        if condition.form_id:
-                            f.write(
-                                f"{state_var}.when_form_submitted(form_id={condition.form_id!r})"
-                                f".go_to({dest_var})\n"
-                            )
-                        else:
-                            f.write(f"{state_var}.when_form_submitted().go_to({dest_var})\n")
-
-                    elif event is None and condition_class == "Auto":
-                        f.write(f"{state_var}.go_to({dest_var})\n")
-
-                    else:
-                        # Custom transition with a single condition.
-                        if event:
-                            transition_chain = f"{state_var}.when_event({_event_expr(event)})"
-                            transition_chain += f".with_condition({condition_vars[condition.name, condition.code]})"
-                        else:
-                            transition_chain = f"{state_var}.when_condition({condition_vars[condition.name, condition.code]})"
-                        transition_chain += f".go_to({dest_var})"
-                        f.write(f"{transition_chain}\n")
-
-                elif len(conditions) > 1:
-                    # Custom transition with multiple conditions.
-                    condition_names = [condition_vars[c.name, c.code] for c in conditions]
-                    if event:
-                        transition_chain = f"{state_var}.when_event({_event_expr(event)})"
-                        for condition_name in condition_names:
-                            transition_chain += f".with_condition({condition_name})"
-                    else:
-                        transition_chain = f"{state_var}.when_condition({condition_names[0]})"
-                        for condition_name in condition_names[1:]:
-                            transition_chain += f".with_condition({condition_name})"
-                    transition_chain += f".go_to({dest_var})"
-                    f.write(f"{transition_chain}\n")
-
+                if event is None and len(conditions) == 1 and isinstance(conditions[0], Auto):
+                    conditions = []
+                start = _transition_start(event, conditions, intent_ref)
+                calls = [start] if start else []
+                if start:
+                    conditions = conditions[1:]
                 elif event:
-                    # Event-only custom transition.
-                    f.write(f"{state_var}.when_event({_event_expr(event)}).go_to({dest_var})\n")
-                else:
-                    # No event and no conditions -> simple transition.
-                    f.write(f"{state_var}.go_to({dest_var})\n")
+                    calls.append(f"when_event({_event_expr(event)})")
+                for condition in conditions:
+                    if isinstance(condition, _PREDEFINED_CONDITIONS):
+                        reference = _condition_expr(condition, intent_ref)
+                    else:
+                        reference = condition_vars[condition.name, condition.code]
+                    calls.append(f"{'with_condition' if calls else 'when_condition'}({reference})")
+                if not condition_imports_written and any(isinstance(c, _PREDEFINED_CONDITIONS) for c in conditions):
+                    f.write(_CONDITION_IMPORTS)
+                    condition_imports_written = True
+                f.write(".".join([state_var, *calls, f"go_to({dest_var})"]) + "\n")
 
                 f.write("\n")
 

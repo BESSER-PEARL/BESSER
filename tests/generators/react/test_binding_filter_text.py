@@ -67,3 +67,21 @@ def test_what_worked_before_still_does(kept):
         '{"t": ["Smith, John", "O\'Brien"]}': [2, 4],
     }
     assert kept(list(expected)) == expected
+
+
+def test_a_condition_in_parentheses_is_applied(kept):
+    """The parentheses were taken for a value list, so no operator was found and the condition was dropped:
+    "(n > 2)" let every row through and a metric card counted them all."""
+    expected = {
+        "(n > 2)": [3, 4, 5],
+        "(n > 2) and s = Draft": [4],
+        "(s = 'Draft') && (n > 2)": [4],
+        "((n > 2) and (s in (Draft, Sold)))": [3, 4],
+        "(s=Draft)&&(n=1)": [1],
+        "(s = 'x (a, b)')": [5],
+        # Not part of the syntax: no row, never all of them.
+        "(n > 2) or (s = Draft)": [],
+        "(n != 2) or (s = Draft)": [],
+        "not (n > 2)": [],
+    }
+    assert kept(list(expected)) == expected

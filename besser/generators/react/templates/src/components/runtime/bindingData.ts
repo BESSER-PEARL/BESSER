@@ -57,10 +57,18 @@ const parseScalar = (value: string): any => {
 
 // `text` with its quoted values and lists blanked out, at the same length: what is left holds the operators
 // and separators. A quote opens only where a value starts, so the apostrophe of O'Brien is text.
-const maskValues = (text: string): string =>
-  text
-    .replace(/((?:^|[=<>~:,;([]|&&|\b(?:in|contains|and)\b)\s*)('[^']*'|"[^"]*")/gi, (_, before, quoted) => before + "_".repeat(quoted.length))
-    .replace(/\([^()]*\)|\[[^[\]]*\]/g, (list) => "_".repeat(list.length));
+const maskValues = (text: string): string => {
+  let masked = text.replace(
+    /((?:^|[=<>~:,;([]|&&|\b(?:in|contains|and)\b)\s*)('[^']*'|"[^"]*")/gi,
+    (_, before, quoted) => before + "_".repeat(quoted.length)
+  );
+  // The innermost lists first, until none is left.
+  for (let previous = ""; masked !== previous; ) {
+    previous = masked;
+    masked = masked.replace(/\([^()]*\)|\[[^[\]]*\]/g, (list) => "_".repeat(list.length));
+  }
+  return masked;
+};
 
 const splitOutsideValues = (text: string, separator: RegExp): string[] => {
   const parts: string[] = [];
@@ -115,7 +123,7 @@ const parseFilterObject = (obj: any): FilterCondition[] => {
 };
 
 const isLikelyQueryString = (raw: string): boolean => {
-  if (!raw.includes("=")) return false;
+  if (!raw.includes("=") || raw.startsWith("(")) return false;
   if (/==|!=|>=|<=|>|<|~/.test(raw)) return false;
   if (/\s/.test(raw)) return false;
   return true;
@@ -141,15 +149,17 @@ const parseConditionString = (expr: string): FilterCondition | null => {
   const trimmed = expr.trim();
   if (!trimmed) return null;
 
-  const masked = maskValues(trimmed);
-  const match =
-    masked.match(/^([^=<>!~:]+?)\s+(not\s+in|in|contains)\s+(.+)$/i) ||
-    masked.match(/^(.+?)\s*(==|=|!=|>=|<=|>|<|~=|~|:)\s*(.+)$/);
-  if (!match) return null;
+  const findOperator = (text: string) =>
+    text.match(/^([^=<>!~:]+?)\s+(not\s+in|in|contains)\s+(.+)$/i) ||
+    text.match(/^(.+?)\s*(==|=|!=|>=|<=|>|<|~=|~|:)\s*(.+)$/);
+  const match = findOperator(maskValues(trimmed));
+  // A comparison this syntax cannot read, such as "(a > 1) or (b > 2)", lets no row through instead of all.
+  if (!match) return findOperator(trimmed) ? { field: trimmed, op: "in", value: [] } : null;
 
   const op = normalizeOperator(match[2] === ":" ? "=" : match[2].replace(/\s+/g, " "));
   const value = trimmed.slice(-match[3].length);
-  return { field: match[1].trim(), op, value: op === "in" || op === "notin" ? parseList(value) : parseScalar(value) };
+  const field = trimmed.slice(0, match[1].length).trim();
+  return { field, op, value: op === "in" || op === "notin" ? parseList(value) : parseScalar(value) };
 };
 
 const parseExpressionConditions = (raw: string): FilterCondition[] => {
@@ -158,6 +168,10 @@ const parseExpressionConditions = (raw: string): FilterCondition[] => {
     .filter(Boolean);
   const conditions: FilterCondition[] = [];
   parts.forEach((part) => {
+    if (part.startsWith("(") && /^_+$/.test(maskValues(part))) {
+      conditions.push(...parseExpressionConditions(part.slice(1, -1)));
+      return;
+    }
     const condition = parseConditionString(part);
     if (condition) conditions.push(condition);
   });

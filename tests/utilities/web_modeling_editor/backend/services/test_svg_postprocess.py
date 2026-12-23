@@ -55,3 +55,15 @@ def test_malformed_input_returned_unchanged():
     broken = '<svg width="10" height="10"><rect></svg>'  # unbalanced tags
     # Must never raise, even on unparseable markup.
     assert isinstance(fit_svg_viewbox_to_content(broken), str)
+
+
+def test_xml_declaration_and_own_viewbox_are_kept():
+    """The React Flow renderer writes an XML declaration and a viewBox whose origin is not 0,0."""
+    svg = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-300 -500 200 600" width="200" height="600">'
+           '<text x="-290" y="{y}">Library</text></svg>')
+    fitting = svg.format(y=-400)
+    assert fit_svg_viewbox_to_content(fitting) == fitting
+    overflowing = fit_svg_viewbox_to_content(svg.format(y=300))
+    assert overflowing.startswith('<?xml version="1.0" encoding="UTF-8"?>\n<svg ')
+    assert _viewbox(overflowing) == [-308.0, -508.0, 216.0, 832.0]

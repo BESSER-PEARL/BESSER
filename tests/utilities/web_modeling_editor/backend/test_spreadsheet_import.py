@@ -145,10 +145,19 @@ def test_a_far_cell_does_not_blow_up_the_file_on_the_server(monkeypatch):
     assert _attributes(_import_workbook({"A1048576": 3})) == ["id", "name"]
     assert written[0] < 100
 
-    monkeypatch.setattr(conversion_router, "_MAX_XLSX_CELLS", 1000)
+    monkeypatch.setattr(conversion_router, "_MAX_XLSX_EMPTY_CELLS", 1000)
     response = _import_workbook({"A1048576": 3})
     assert response.status_code == 400
     assert "too large to import" in response.text and "far to the right of or below" in response.text
+
+
+def test_the_cells_of_a_full_table_do_not_count_as_far_content(monkeypatch):
+    """A workbook of 210,000 rows and 10 filled columns, within the upload limit, was refused with the
+    advice to delete content far from the table: filled cells counted like the gaps before a far cell."""
+    for name in ("_MAX_XLSX_CELLS", "_MAX_XLSX_EMPTY_CELLS"):
+        monkeypatch.setattr(conversion_router, name, 1000, raising=False)
+    header = [f"c{i}" for i in range(10)]
+    assert _attributes(_import_workbook({}, rows=[header] + [[1] * 10] * 200)) == header
 
 
 @pytest.mark.parametrize("limit", ["_MAX_XLSX_XML_SIZE", "_MAX_XLSX_CSV_SIZE"])

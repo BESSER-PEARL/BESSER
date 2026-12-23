@@ -156,10 +156,10 @@ from besser.utilities.web_modeling_editor.backend.services.validators.legacy_for
 logger = logging.getLogger(__name__)
 
 
-# What a workbook within MAX_CSV_SIZE may unpack to: its XML, the cells read (the gaps in a row and
-# the rows before a far cell count too), and the CSV written.
+# What a workbook within MAX_CSV_SIZE may unpack to: its XML, which bounds the cells it holds, the
+# empty cells read before a far cell (up to 16,384 a row, not in the XML), and the CSV written.
 _MAX_XLSX_XML_SIZE = 20 * MAX_CSV_SIZE
-_MAX_XLSX_CELLS = 2_000_000
+_MAX_XLSX_EMPTY_CELLS = 20_000_000
 _MAX_XLSX_CSV_SIZE = 10 * MAX_CSV_SIZE
 
 
@@ -211,14 +211,14 @@ def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
         # Rows end at their last cell, not at the width the file declares.
         worksheet.reset_dimensions()
         columns: list[int] = []
-        cells_read = csv_size = 0
+        empty_cells = csv_size = 0
         with open(csv_path, "w", encoding="utf-8", newline="") as fh:
             writer = _csv.writer(fh)
             for row_number, row in enumerate(worksheet.iter_rows(values_only=True), start=1):
-                cells_read += max(len(row), 1)
-                if cells_read > _MAX_XLSX_CELLS:
-                    raise too_large
                 filled = [index for index, cell in enumerate(row) if cell is not None and str(cell).strip()]
+                empty_cells += max(len(row), 1) - len(filled)
+                if empty_cells > _MAX_XLSX_EMPTY_CELLS:
+                    raise too_large
                 if not filled:
                     continue
                 if not columns:

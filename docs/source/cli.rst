@@ -287,8 +287,10 @@ that imports it (``@AGENTS.md``); and a block of ``.ignore`` that keeps the
 generated folders of ``besser.toml`` out of searches. Elsewhere it writes the
 model alone and a note says why: the guide sends the agent to ``besser apply``
 and ``besser model``, which read ``besser.toml``. What people wrote in those
-files is kept: each block sits between markers and is replaced in place, and a
-file already up to date is not rewritten. ``--no-agent-files`` writes the model
+files is kept, and so are their line endings: each block sits between markers and
+is replaced in place, and a file already up to date is not rewritten. A block
+whose end marker is missing is left as it is, with a warning naming the marker to
+put back. ``--no-agent-files`` writes the model
 alone.
 
 The guide's block sits between ``<!-- besser-guide:begin -->`` and

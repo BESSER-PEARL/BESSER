@@ -123,6 +123,54 @@ def test_what_people_wrote_in_the_agent_files_is_kept(besser, write, tmp_path):
     assert again.json["files"] == ["other.py"]  # the guide was up to date
 
 
+@pytest.mark.parametrize("command", ["init", "apply"])
+def test_a_block_without_its_end_marker_is_left_alone_with_a_warning(command, besser, tmp_path):
+    """Before: a second block was appended, and the next build replaced all from the open marker to its end,
+    the user's rules in between included."""
+    besser("init")
+    agents, ignore = tmp_path / "AGENTS.md", tmp_path / ".ignore"
+    agents.write_text(agents.read_text().replace("<!-- besser-guide:end -->\n", "\n# Team\nNever deploy on Friday.\n"))
+    ignore.write_text(ignore.read_text().replace("# besser:end\n", "/mine/\n"))
+    before = agents.read_text(), ignore.read_text()
+
+    first, second = besser(command, output=None), besser(command, output=None)
+
+    assert (agents.read_text(), ignore.read_text()) == before
+    for run in (first, second):
+        assert run.returncode == 0
+        assert ("AGENTS.md was not updated: its '<!-- besser-guide:begin -->' has no '<!-- besser-guide:end -->' "
+                "after it; put that line back where BESSER's block ends") in run.stderr
+        assert ".ignore was not updated: its '# besser:begin' has no '# besser:end' after it" in run.stderr
+
+
+def test_an_open_marker_before_a_whole_block_does_not_take_the_text_between(besser, tmp_path):
+    """What an earlier version left of a file whose end marker was missing."""
+    besser("init")
+    agents = tmp_path / "AGENTS.md"
+    whole = agents.read_text()
+    kept = "<!-- besser-guide:begin -->\nold guide\n\nNever deploy on Friday.\n\n"
+    agents.write_text(kept + whole.replace("## BESSER", "## Old BESSER"))
+
+    assert besser("init").returncode == 0
+    assert agents.read_text() == kept + whole
+
+
+def test_the_agent_files_keep_their_line_endings(besser, write, tmp_path):
+    files = {name: f"# {name}\r\nmine\r\n".encode() for name in ("AGENTS.md", "CLAUDE.md", ".ignore")}
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+
+    besser("init")
+    written = {name: (tmp_path / name).read_bytes() for name in files}
+    again = besser("init", "--json")
+
+    for name, content in files.items():
+        assert written[name].startswith(content) and len(written[name]) > len(content)
+        assert written[name].count(b"\n") == written[name].count(b"\r\n"), name
+    assert again.json["files"] == []
+    assert {name: (tmp_path / name).read_bytes() for name in files} == written
+
+
 def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
     run = besser("init", "shop", output=None)
     applied = besser("apply", "-c", "shop/besser.toml", output=None)

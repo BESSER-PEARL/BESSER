@@ -46,7 +46,8 @@ not stripped. Optional ``str`` attributes accept any value, and the classes gene
 ``backend`` are unchanged.
 
 With ``backend=True``, ``nested_creations=True`` (off by default) lets the many-to-many association
-ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one; see :doc:`backend`.
+ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one. The generated backend does not store
+such an object in every request: see the known limits in :doc:`backend`.
 
 OCL Constraint Validation
 -------------------------

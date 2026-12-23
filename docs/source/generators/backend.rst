@@ -31,7 +31,8 @@ You can customize the code generation patterns by selecting specific HTTP method
 This selection allows for targeted code generation tailored to only the necessary components of the API.
 If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
 Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
-the linking of existing entities via identifiers and the nested creation of new entities. If set to False, the API only permits linking existing 
+the linking of existing entities via identifiers and, for many-to-many ends and within the known limits listed below, the nested
+creation of new entities. If set to False, the API only permits linking existing 
 entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the 
 ``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
 

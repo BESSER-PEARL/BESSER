@@ -967,8 +967,10 @@ class GitHubService:
         repo_name: str = "",
         deployment_type: str = "webapp",
         description: Optional[str] = "",
+        run_instructions: str = "",
     ) -> str:
-        """Generate README.md content; ``description`` is the project's."""
+        """Generate README.md content; ``description`` is the project's, ``run_instructions`` the sections of the
+        web app's own README that say how to run it."""
         about = readme_about(description, "Generated")
         if deployment_type == "chatbot":
             readme = f"""<div align=\"center\">
@@ -1042,7 +1044,8 @@ A full-stack web application generated from visual models using the [BESSER Web 
 """
 
         if deploy_instructions:
-            readme += """## Project Structure
+            local_run = f"{run_instructions.strip()}\n\n" if run_instructions else ""
+            readme += f"""## Project Structure
 
 ```
 frontend/          React + TypeScript frontend (Vite)
@@ -1059,24 +1062,7 @@ Click the **Deploy to Render** button above to launch your app for free.
 Render will automatically set up your frontend, backend, and agent services.
 After the first deploy, pushing updates to this repo will auto-redeploy.
 
-## Local Development
-
-**Frontend:**
-```bash
-cd frontend && npm install && npm start
-```
-
-**Backend:**
-```bash
-cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload
-```
-
-**Full stack (Docker):**
-```bash
-docker-compose up
-```
-
-## Tech Stack
+{local_run}## Tech Stack
 
 | Layer | Technology |
 |-------|-----------|

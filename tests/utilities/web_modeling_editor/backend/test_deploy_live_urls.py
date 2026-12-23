@@ -5,11 +5,13 @@ render.yaml gave a service suffix, so a first deploy never told the user where t
 The URL must be the service named in the render.yaml pushed by that same deploy.
 """
 
+import copy
 import re
 from types import SimpleNamespace
 
 import pytest
 
+from besser.generators.web_app import WebAppGenerator
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly import CLASS_DIAGRAM_MODEL
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import SESSION, _call, _write
@@ -94,6 +96,40 @@ def test_a_first_web_app_deploy_returns_the_frontend_and_backend_urls(github, mo
     assert data["is_first_deploy"] is True
     assert data["deployment_urls"]["live_backend"] == f"https://{backend}.onrender.com"
     assert data["deployment_urls"]["live_frontend"] == f"https://{frontend}.onrender.com"
+
+
+def test_a_web_app_deploy_fixes_no_localhost_address(github, monkeypatch):  # noqa: F811
+    """The pushed frontend/.env set http://localhost:8000 and ws://localhost:8765, so a phone that opened the app at
+    the computer's network address called itself, and the README's backend command answered that computer only."""
+    gui = copy.deepcopy(GUI_DIAGRAM)
+    gui["model"]["pages"][0]["frames"][0]["component"]["components"].append(
+        {"type": "agent-component", "attributes": {"id": "chat", "agent-name": "Q&A Agent"}})
+    diagrams = {"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
+                "GUINoCodeDiagram": [gui], "AgentDiagram": [{**AGENT_DIAGRAM, "title": "Q&A Agent"}]}
+    monkeypatch.setattr(github_deploy_api, "get_generator_info",
+                        lambda _name: SimpleNamespace(generator_class=WebAppGenerator))
+
+    r = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
+        "name": "library", "diagrams": diagrams, "currentDiagramIndices": {key: 0 for key in diagrams},
+        "deploy_config": {"target": "webapp", "repo_name": "library"},
+    })
+
+    assert r.status_code == 200, r.text
+    pushed = github.files(github.repos["ana/library"])
+    settings = [line for line in pushed["frontend/.env"][1].decode().splitlines() if not line.startswith("#")]
+    assert settings == []
+    # The README of the repository gives the commands of the generated app's own.
+    readme = pushed["README.md"][1].decode()
+    assert "\ncd backend\npip install -r requirements.txt\npython main_api.py\n" in readme
+    assert '\npython "Q&A_Agent.py"\n' in readme and "\nnpm run dev\n" in readme
+    assert "http://<address of this computer>:3000" in readme
+    headings = [line for line in readme.splitlines() if line.startswith("## ")]
+    assert headings.index("## Deploy") < headings.index("## Run it") < headings.index("## Tech Stack")
+    assert len(headings) == len(set(headings))
+
+
+def test_the_local_settings_of_a_deployed_web_app_hold_no_address():
+    assert [line for line in github_deploy_api._LOCAL_ENV.splitlines() if not line.startswith("#")] == []
 
 
 def test_a_web_app_deploy_keeps_the_ignore_files_of_the_repo(github, monkeypatch):  # noqa: F811

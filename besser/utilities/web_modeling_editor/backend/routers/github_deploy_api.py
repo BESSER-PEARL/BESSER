@@ -521,6 +521,7 @@ async def deploy_webapp_to_github(
             # Add README before push so everything lands in one commit
             write_generation_provenance(temp_dir, "web_app", {"target": deploy_target})
             readme_path = os.path.join(temp_dir, "README.md")
+            run_instructions = _run_instructions(_read_text(readme_path))
             with open(readme_path, "w", encoding="utf-8") as f:
                 f.write(github.generate_readme_content(
                     body.get("name", repo_name),
@@ -529,6 +530,7 @@ async def deploy_webapp_to_github(
                     repo_name=repo_name,
                     deployment_type="webapp",
                     description=body.get("description", ""),
+                    run_instructions=run_instructions,
                 ))
             records_read = not reused_repo or await repo_model.fetch_attribution_records(
                 github, username, repo_name, default_branch, temp_dir)
@@ -1064,6 +1066,21 @@ async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: s
     return None
 
 
+# ``frontend/.env``, read by ``npm run dev``. It sets no address: the app finds its backend and agents on the host
+# it was opened on, and a ``localhost`` here would send a phone to itself. Still written, because a push to a repo
+# keeps the files it does not replace, and an earlier deploy put localhost addresses in this one.
+_LOCAL_ENV = """# Local development needs no address here. The app calls port 8000 of the host it was opened on, and each
+# chat its agent's port there, from docker-compose.yml. To use another backend:
+# VITE_API_URL=https://api.example.com
+"""
+
+
+def _run_instructions(app_readme: Optional[str]) -> str:
+    """The sections of a generated web app's README (how to run it, its data), without its title and introduction."""
+    _, heading, sections = (app_readme or "").partition("\n## ")
+    return heading.strip("\n") + sections
+
+
 def _add_deployment_configs(
     directory: str,
     app_name: str,
@@ -1198,10 +1215,8 @@ def _add_deployment_configs(
     # before lookup, so one canonical key per agent is enough.
     # ``VITE_AGENT_URL`` stays as a back-compat pointer at the first agent.
     prod_agent_urls: dict[str, str] = {}
-    local_agent_urls: dict[str, str] = {}
-    for i, (agent, svc_name) in enumerate(zip(agent_models, agent_service_names)):
+    for agent, svc_name in zip(agent_models, agent_service_names):
         prod_agent_urls[agent.name] = f"wss://{svc_name}.onrender.com"
-        local_agent_urls[agent.name] = f"ws://localhost:{8765 + i}"
 
     env_production = f"""# Production environment variables
 # Backend API URL - Update this with your deployed backend URL
@@ -1217,28 +1232,13 @@ VITE_AGENT_URL={prod_agent_urls[first_agent]}
 VITE_AGENT_URLS='{json.dumps(prod_agent_urls)}'
 """
 
-    env_production += """
-# For local development, use: http://localhost:8000 (backend) and ws://localhost:8765+ (agents)
-"""
-
     env_prod_path = os.path.join(directory, "frontend", ".env.production")
     with open(env_prod_path, "w") as f:
         f.write(env_production)
 
-    # Create .env for local development
-    env_local = """# Local development environment variables
-VITE_API_URL=http://localhost:8000
-"""
-
-    if has_agent:
-        first_agent = agent_models[0].name
-        env_local += f"""VITE_AGENT_URL={local_agent_urls[first_agent]}
-VITE_AGENT_URLS='{json.dumps(local_agent_urls)}'
-"""
-
     env_local_path = os.path.join(directory, "frontend", ".env")
     with open(env_local_path, "w") as f:
-        f.write(env_local)
+        f.write(_LOCAL_ENV)
 
 
 # ============================================================================

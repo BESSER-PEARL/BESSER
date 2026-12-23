@@ -58,7 +58,7 @@ def test_modular_file_layout_and_router_wiring(library_book_author_model, tmp_pa
         assert os.path.isfile(router_file), f"Missing router file for {class_name}"
         with open(router_file, "r", encoding="utf-8") as f:
             router_code = f.read()
-        assert "router = APIRouter()" in router_code
+        assert "router = APIRouter(dependencies=[Depends(one_write_at_a_time)])" in router_code
         assert f'@router.get("/{class_name}/"' in router_code
         assert f'@router.post("/{class_name}/"' in router_code
 

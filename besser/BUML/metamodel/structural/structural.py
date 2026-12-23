@@ -2731,6 +2731,7 @@ class DomainModel(Model):
         self._validate_abstract_classes_without_concrete_subclass(warnings)
         self._validate_shared_composite_parts(warnings)
         self._validate_composite_whole_multiplicity(warnings)
+        self._validate_constraint_names(warnings)
 
         result = {"success": len(errors) == 0, "errors": errors, "warnings": warnings}
         if errors and raise_exception:
@@ -3360,8 +3361,7 @@ class DomainModel(Model):
         external context class is flagged the same way an invariant would be.
         """
         classes = self.get_classes()
-
-        def _check(constraint: "Constraint", label: str):
+        for label, constraint in self._labelled_constraints():
             if constraint.context not in classes:
                 errors.append(ValidationIssue(
                     f"{label} '{constraint.name}' references context class "
@@ -3370,14 +3370,43 @@ class DomainModel(Model):
                     constraint,
                 ))
 
+    def _labelled_constraints(self):
+        """Yield ``(label, constraint)`` for every invariant, precondition and postcondition."""
         for constraint in self.__constraints:
-            _check(constraint, "Constraint")
-        for cls in classes:
+            yield "Constraint", constraint
+        for cls in self.get_classes():
             for method in cls.methods:
                 for pre in method.pre:
-                    _check(pre, f"Precondition on {cls.name}::{method.name}")
+                    yield f"Precondition on {cls.name}::{method.name}", pre
                 for post in method.post:
-                    _check(post, f"Postcondition on {cls.name}::{method.name}")
+                    yield f"Postcondition on {cls.name}::{method.name}", post
+
+    def _validate_constraint_names(self, warnings: list[str]):
+        """Warn about an OCL constraint that names a property or literal the model does not have.
+
+        No generator can enforce it. An ``OCLConstraint`` holds a parsed tree, whose names were
+        resolved when it was parsed; the text of any other constraint is parsed here.
+        """
+        # Deferred: the OCL notation is built on this module.
+        from besser.BUML.metamodel.ocl.ocl import OCLConstraint
+        from besser.BUML.notations.ocl.api import parse_ocl
+        from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
+
+        for label, constraint in sorted(self._labelled_constraints(), key=lambda item: (item[0], item[1].name)):
+            if isinstance(constraint, OCLConstraint) or (constraint.language or "").upper() != "OCL":
+                continue
+            text = constraint.expression
+            if not text.lstrip().startswith("context"):
+                text = f"context {constraint.context.name} inv: {text}"
+            try:
+                parse_ocl(text, self, context_class=constraint.context)
+            except BOCLSyntaxError as error:
+                if error.missing_element is not None:
+                    warnings.append(ValidationIssue(
+                        f"{label} '{constraint.name}' of class '{constraint.context.name}' cannot be enforced "
+                        f"by generated code: {error}.",
+                        constraint, constraint.context,
+                    ))
 
     def _validate_circular_inheritance(self, errors: list[str]):
         """Detect circular inheritance in the class hierarchy.

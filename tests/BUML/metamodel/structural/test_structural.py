@@ -1148,6 +1148,20 @@ def test_an_association_class_is_a_cycle_when_both_ends_require_a_list(link, cre
     assert any("Mandatory creation cycle" in warning for warning in warnings) is not creatable
 
 
+@pytest.mark.parametrize("child_required, creatable", [((1, 1), False), ((0, 1), True)])
+def test_a_subclass_needs_what_its_parent_needs(child_required, creatable):
+    """A Person holds the key of its Badge, so a Clerk needs a Badge; the Badge needs a Clerk."""
+    badge, clerk, person = (Class(name=name, attributes=set()) for name in ("Zbadge", "Clerk", "Person"))
+    model = DomainModel(name="Office", types={badge, clerk, person}, associations={
+        _assoc("wears", person, "person", (1, 1), badge, "badge", (1, 1)),
+        _assoc("issued", clerk, "issuer", child_required, badge, "issued", (0, 9999)),
+    }, generalizations={Generalization(general=person, specific=clerk)})
+
+    warnings = model.validate(raise_exception=False)["warnings"]
+
+    assert any("Mandatory creation cycle" in warning for warning in warnings) is not creatable
+
+
 def test_a_chain_of_mandatory_ends_is_not_a_cycle():
     """Bill needs Booking needs Person is a valid creation ORDER, not a cycle."""
     person = Class(name="Person", attributes=set())

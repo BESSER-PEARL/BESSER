@@ -2831,7 +2831,7 @@ class DomainModel(Model):
         self._validate_attribute_types(errors)
         self._validate_enumeration_defaults(errors)
         self._validate_inherited_attribute_clashes(warnings, hierarchy)
-        self._validate_mandatory_cycles(warnings)
+        self._validate_mandatory_cycles(warnings, hierarchy)
         self._validate_duplicate_associations(warnings)
         self._validate_attribute_end_collisions(warnings, hierarchy)
         self._validate_python_keyword_names(warnings)
@@ -2939,13 +2939,13 @@ class DomainModel(Model):
                     f"Class '{cls.name}' has more than one attribute marked as 'id': {listed}.", *identifiers, cls,
                 ))
 
-    def _mandatory_dependencies(self) -> dict[str, set[str]]:
+    def _mandatory_dependencies(self, hierarchy: _ValidationHierarchy | None = None) -> dict[str, set[str]]:
         """``{class: classes it needs to exist before it can be created}``.
 
         An end with ``min >= 1`` says every instance of the classes at the
         OTHER ends must be linked to at least one instance of this end's type.
-        Those classes depend on this one when the link is made as they are
-        created (:meth:`_linked_at_creation`).
+        Those classes, and their subclasses, depend on this one when the link
+        is made as they are created (:meth:`_linked_at_creation`).
         """
         needs: dict[str, set[str]] = {}
         link_associations = {
@@ -2965,6 +2965,13 @@ class DomainModel(Model):
                             end, other, association.name in link_associations):
                         continue
                     needs.setdefault(other.type.name, set()).add(end.type.name)
+        if needs:
+            hierarchy = hierarchy or _ValidationHierarchy()
+            own = {name: set(classes) for name, classes in needs.items()}
+            for class_ in self.get_classes():
+                for parent in hierarchy.ancestors(class_):
+                    if parent.name in own:
+                        needs.setdefault(class_.name, set()).update(own[parent.name])
         return needs
 
     @staticmethod
@@ -2985,8 +2992,8 @@ class DomainModel(Model):
             return other.type.name < end.type.name
         return True
 
-    def _validate_mandatory_cycles(self, warnings: list[str]):
-        """Flag a set of classes that can never be instantiated.
+    def _validate_mandatory_cycles(self, warnings: list[str], hierarchy: _ValidationHierarchy):
+        """Flag a set of classes that cannot all be created with the links they require.
 
         Example: ``Booking`` requires a ``Guest`` and ``Guest`` requires a
         ``Booking``, through two DIFFERENT associations — so no per-association
@@ -2999,7 +3006,7 @@ class DomainModel(Model):
         the model is about to be turned into a CRUD API, which is where the
         Spec-Driven Agent promotes this to a blocker.
         """
-        needs = self._mandatory_dependencies()
+        needs = self._mandatory_dependencies(hierarchy)
         reported: set[frozenset] = set()
         # Iterative DFS keeping the path, so the message can name the cycle.
         for start in sorted(needs):

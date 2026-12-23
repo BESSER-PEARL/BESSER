@@ -1,0 +1,104 @@
+// The values of a table: what a column shows of a row, and how a column's values are filtered and ordered.
+import { getNestedValue, parseIsoDate } from "../runtime/bindingData";
+
+export interface DataColumn {
+  field: string;
+  type?: string;
+  columnType?: string;
+  lookupField?: string;
+  relationshipKey?: string;
+}
+
+/** The value a column shows of a row; for a relation, the lookup field of the related record(s). */
+export const getCellValue = (row: any, column: DataColumn): any => {
+  if (column.columnType !== "lookup" || !column.lookupField) {
+    return row[column.field];
+  }
+  if (column.type === "list") {
+    const related = row[column.field];
+    return Array.isArray(related)
+      ? related.map((item) => item?.[column.lookupField!]).filter((value) => value !== null && value !== undefined).join(", ")
+      : "";
+  }
+  return (
+    (column.relationshipKey ? getNestedValue(row, `${column.relationshipKey}.${column.lookupField}`) : undefined) ??
+    getNestedValue(row, `${column.field}.${column.lookupField}`)
+  );
+};
+
+const isEmpty = (value: any): boolean =>
+  value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);
+
+const toNumber = (value: any, type?: string): number | null => {
+  if (typeof value === "number" || typeof value === "boolean") return Number(value);
+  if (typeof value !== "string") return null;
+  return parseIsoDate(type === "time" ? `1970-01-01T${value}` : value);
+};
+
+// Negative, 0 or positive. Only an ISO date or time counts as a date: "Room 5" is text, which some browsers
+// read as May 2001. Numbers inside a text order by their value ("Room 9" before "Room 12").
+const compareValues = (left: any, right: any, type?: string): number => {
+  const a = toNumber(left, type);
+  const b = toNumber(right, type);
+  if (a !== null && b !== null) return a - b;
+  return String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: "accent" });
+};
+
+/** The rows ordered by a column's values, empty ones last in both directions. */
+export const sortRows = (rows: any[], column: DataColumn, direction: "asc" | "desc"): any[] =>
+  rows
+    .map((row) => ({ row, value: getCellValue(row, column) }))
+    .sort((a, b) => {
+      if (isEmpty(a.value) || isEmpty(b.value)) {
+        return Number(isEmpty(a.value)) - Number(isEmpty(b.value));
+      }
+      return compareValues(a.value, b.value, column.type) * (direction === "asc" ? 1 : -1);
+    })
+    .map(({ row }) => row);
+
+/** Whether a value passes a column filter: "operator:value", "empty", "not_empty" or a text to contain. */
+export const matchesFilter = (cellValue: any, filter: string, type?: string): boolean => {
+  if (filter === "empty") return isEmpty(cellValue);
+  if (filter === "not_empty") return !isEmpty(cellValue);
+
+  const separator = filter.indexOf(":");
+  const operator = separator < 0 ? "" : filter.slice(0, separator);
+  const searchValue = filter.slice(separator + 1);
+  if (!operator || !searchValue) {
+    return String(cellValue ?? "").toLowerCase().includes(filter.toLowerCase());
+  }
+  if (isEmpty(cellValue)) return false;
+
+  const cellText = String(cellValue).toLowerCase();
+  const searchText = searchValue.toLowerCase();
+  switch (operator) {
+    case "contains":
+      return cellText.includes(searchText);
+    case "equals":
+      return cellText === searchText;
+    case "starts_with":
+      return cellText.startsWith(searchText);
+    case "ends_with":
+      return cellText.endsWith(searchText);
+  }
+
+  // The filter's value is text: a number's column compares it as a number.
+  const wanted = typeof cellValue === "number" ? Number(searchValue) : searchValue;
+  const order = compareValues(typeof cellValue === "boolean" ? cellText : cellValue, wanted, type);
+  switch (operator) {
+    case "eq":
+      return order === 0;
+    case "ne":
+      return order !== 0;
+    case "gt":
+      return order > 0;
+    case "gte":
+      return order >= 0;
+    case "lt":
+      return order < 0;
+    case "lte":
+      return order <= 0;
+    default:
+      return false;
+  }
+};

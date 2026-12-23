@@ -184,6 +184,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                 "TableComponent.css.j2",
                 "ColumnFilter.tsx.j2",
                 "ColumnSort.tsx.j2",
+                "tableData.ts",
             ],
             "MetricCard": ["MetricCardComponent.tsx.j2"],
         }

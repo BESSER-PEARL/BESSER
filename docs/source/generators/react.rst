@@ -63,8 +63,11 @@ TableComponent
 
 Dynamic data tables with:
 
-- Sorting and filtering; an enumeration column is filtered by choosing one of
-  its literals
+- Sorting and filtering (``components/table/tableData.ts``) by the value a cell
+  shows: numbers and dates by value, text without regard to case and with the
+  numbers inside it in order ("Room 9" before "Room 12"), a relation column by the
+  related record's shown attribute, empty cells last. An enumeration column is
+  filtered by choosing one of its literals
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
 - Values shown by their attribute's type (``formatValue`` in

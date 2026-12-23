@@ -225,7 +225,7 @@ export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
 // ISO 8601 date or date-time, as the backend serialises date and datetime attributes.
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
-const parseIsoDate = (text: string): number | null => {
+export const parseIsoDate = (text: string): number | null => {
   if (!ISO_DATE_PATTERN.test(text)) return null;
   const parsed = Date.parse(text);
   return Number.isNaN(parsed) ? null : parsed;

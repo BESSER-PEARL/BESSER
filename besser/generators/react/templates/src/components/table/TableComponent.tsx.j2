@@ -11,6 +11,7 @@ import { formatValue, humanize } from "../runtime/humanize";
 import { recordPath } from "../runtime/recordPath";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
+import { type DataColumn, getCellValue, matchesFilter, sortRows } from "./tableData";
 import "./TableComponent.css";
 
 // Attribute of an association class carried by an N:M relationship
@@ -360,119 +361,13 @@ export const TableComponent: React.FC<Props> = ({
       return normalizedRows;
     }
 
-    return normalizedRows.filter((row) => {
-      return Object.entries(columnFilters).every(([field, filterValue]) => {
+    return normalizedRows.filter((row) =>
+      Object.entries(columnFilters).every(([field, filterValue]) => {
         if (!filterValue) return true;
-
-        // Find the column definition to check if it's a lookup
-        const column = columns.find(col => col.field === field);
-        let cellValue;
-
-        // Handle lookup columns
-        if (column?.columnType === 'lookup' && column.lookupField) {
-          if (column.type === 'list') {
-            // For list lookups (e.g., books array), get array of nested values
-            const relatedArray = row[column.field];
-            if (Array.isArray(relatedArray)) {
-              // Extract all lookup field values and join them for filtering
-              cellValue = relatedArray
-                .map(item => item[column.lookupField!])
-                .filter(val => val !== null && val !== undefined)
-                .join(', ');
-            } else {
-              cellValue = '';
-            }
-          } else {
-            // For single lookups (e.g., library.name), get nested value
-            if (column.relationshipKey) {
-              cellValue = getNestedValue(row, `${column.relationshipKey}.${column.lookupField}`);
-            }
-            if (!cellValue) {
-              cellValue = getNestedValue(row, `${column.field}.${column.lookupField}`);
-            }
-          }
-        } else {
-          cellValue = row[field];
-        }
-
-        // Special operators that don't need a value
-        if (filterValue === "empty") {
-          return cellValue === null || cellValue === undefined || cellValue === "";
-        }
-        if (filterValue === "not_empty") {
-          return cellValue !== null && cellValue !== undefined && cellValue !== "";
-        }
-
-        // Parse operator and value (format: "operator:value")
-        const parts = filterValue.split(":");
-        const operator = parts[0];
-        const searchValue = parts.slice(1).join(":");
-
-        if (!searchValue && operator !== "empty" && operator !== "not_empty") {
-          // Backward compatibility: no operator means contains
-          return String(cellValue || "").toLowerCase().includes(filterValue.toLowerCase());
-        }
-
-        // Handle null/undefined
-        if (cellValue === null || cellValue === undefined) {
-          return false;
-        }
-
-        const cellStr = String(cellValue).toLowerCase();
-        const searchStr = searchValue.toLowerCase();
-
-        // String operators
-        if (operator === "contains") {
-          return cellStr.includes(searchStr);
-        }
-        if (operator === "equals") {
-          return cellStr === searchStr;
-        }
-        if (operator === "starts_with") {
-          return cellStr.startsWith(searchStr);
-        }
-        if (operator === "ends_with") {
-          return cellStr.endsWith(searchStr);
-        }
-
-        // Numeric/Date operators
-        const cellNum = Number(cellValue);
-        const searchNum = Number(searchValue);
-
-        // Try numeric comparison first
-        if (!isNaN(cellNum) && !isNaN(searchNum)) {
-          if (operator === "eq") return cellNum === searchNum;
-          if (operator === "ne") return cellNum !== searchNum;
-          if (operator === "gt") return cellNum > searchNum;
-          if (operator === "gte") return cellNum >= searchNum;
-          if (operator === "lt") return cellNum < searchNum;
-          if (operator === "lte") return cellNum <= searchNum;
-        }
-
-        // Try date comparison
-        const cellDate = new Date(cellValue);
-        const searchDate = new Date(searchValue);
-        
-        if (!isNaN(cellDate.getTime()) && !isNaN(searchDate.getTime())) {
-          if (operator === "eq") return cellDate.getTime() === searchDate.getTime();
-          if (operator === "ne") return cellDate.getTime() !== searchDate.getTime();
-          if (operator === "gt") return cellDate.getTime() > searchDate.getTime();
-          if (operator === "gte") return cellDate.getTime() >= searchDate.getTime();
-          if (operator === "lt") return cellDate.getTime() < searchDate.getTime();
-          if (operator === "lte") return cellDate.getTime() <= searchDate.getTime();
-        }
-
-        // String comparison as fallback
-        if (operator === "eq") return cellStr === searchStr;
-        if (operator === "ne") return cellStr !== searchStr;
-        if (operator === "gt") return cellStr > searchStr;
-        if (operator === "gte") return cellStr >= searchStr;
-        if (operator === "lt") return cellStr < searchStr;
-        if (operator === "lte") return cellStr <= searchStr;
-
-        return false;
-      });
-    });
+        const column: DataColumn = columns.find((col) => col.field === field) ?? { field };
+        return matchesFilter(getCellValue(row, column), filterValue, column.type);
+      })
+    );
   }, [normalizedRows, columnFilters, columns]);
 
   const handleFilterChange = (field: string, value: string) => {
@@ -505,45 +400,9 @@ export const TableComponent: React.FC<Props> = ({
       return filteredRows;
     }
 
-    const sorted = [...filteredRows].sort((a, b) => {
-      const aValue = a[sortConfig.field];
-      const bValue = b[sortConfig.field];
-
-      // Handle null/undefined
-      if (aValue === null || aValue === undefined) return 1;
-      if (bValue === null || bValue === undefined) return -1;
-
-      // Detect type and sort accordingly
-      const aNum = Number(aValue);
-      const bNum = Number(bValue);
-
-      // If both are valid numbers, sort numerically
-      if (!isNaN(aNum) && !isNaN(bNum)) {
-        return sortConfig.direction === 'asc' ? aNum - bNum : bNum - aNum;
-      }
-
-      // Try date parsing
-      const aDate = new Date(aValue);
-      const bDate = new Date(bValue);
-      if (!isNaN(aDate.getTime()) && !isNaN(bDate.getTime())) {
-        return sortConfig.direction === 'asc' 
-          ? aDate.getTime() - bDate.getTime() 
-          : bDate.getTime() - aDate.getTime();
-      }
-
-      // Default to string comparison
-      const aStr = String(aValue).toLowerCase();
-      const bStr = String(bValue).toLowerCase();
-      
-      if (sortConfig.direction === 'asc') {
-        return aStr < bStr ? -1 : aStr > bStr ? 1 : 0;
-      } else {
-        return bStr < aStr ? -1 : bStr > aStr ? 1 : 0;
-      }
-    });
-
-    return sorted;
-  }, [filteredRows, sortConfig]);
+    const column: DataColumn = columns.find((col) => col.field === sortConfig.field) ?? { field: sortConfig.field };
+    return sortRows(filteredRows, column, sortConfig.direction);
+  }, [filteredRows, sortConfig, columns]);
 
   const pageSize = Math.max(
     1,
@@ -1785,39 +1644,8 @@ export const TableComponent: React.FC<Props> = ({
                   }}
                 >
                   {columns.map((column) => {
-                    // For lookup columns, get nested value using the API relationship key
-                    let cellValue;
-                    if (column.columnType === 'lookup' && column.lookupField) {
-                      // Check if this is a list type (1:N or N:M relationship)
-                      if (column.type === 'list') {
-                        // Get the array of related objects using the field name
-                        const relatedArray = row[column.field];
-                        if (Array.isArray(relatedArray) && column.lookupField) {
-                          // Extract the field values from each object and join them
-                          cellValue = relatedArray
-                            .map(item => item[column.lookupField!])
-                            .filter(val => val !== null && val !== undefined)
-                            .join(', ');
-                        } else {
-                          cellValue = '';
-                        }
-                      } else {
-                        // Single value lookup (N:1 relationship)
-                        // Try the relationship key first (e.g., customer.name)
-                        if (column.relationshipKey) {
-                          const nestedPath = `${column.relationshipKey}.${column.lookupField}`;
-                          cellValue = getNestedValue(row, nestedPath);
-                        }
-                        // Fallback to direct path (e.g., customer.name)
-                        if (!cellValue) {
-                          const nestedPath = `${column.field}.${column.lookupField}`;
-                          cellValue = getNestedValue(row, nestedPath);
-                        }
-                      }
-                    } else {
-                      cellValue = row[column.field];
-                    }
-                    
+                    const cellValue = getCellValue(row, column);
+
                     return (
                       <td
                         key={`${id}-row-${rowIndex}-cell-${column.field}`}

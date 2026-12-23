@@ -481,7 +481,7 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
       const bounds = L.latLngBounds([]);
       handles.forEach((handle) => handle.bounds?.isValid() && bounds.extend(handle.bounds));
       if (mapConfig?.fitToData && !fitted.current && bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [40, 40], maxZoom: 14 });
+        map.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 }); // a pin is 41 px high
         fitted.current = true;
       }
     })();

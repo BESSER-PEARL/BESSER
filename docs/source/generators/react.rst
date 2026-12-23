@@ -309,7 +309,7 @@ Visualization components including:
   are grouped by day without it, and a line chart shows the periods in between
   (0 for a count or a sum; the line of an average, minimum... passes over them)
 - Labels are written as in a table: an enumeration literal ``in_progress`` as
-  "In progress", a date in the format of the browser
+  "In progress", a date in the format of the browser and a week in its language
 - Pie and radial bar charts give each label its own colour, from the palette of
   the first series (``Styling.color.color_palette``), else its colour followed by
   the default ones

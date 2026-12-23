@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from besser.cli import run_command
+from besser.cli import processes, run_command
 from besser.cli.main import main
 from besser.generators.regeneration import RECORD_FILENAME
 
@@ -110,6 +110,32 @@ def assert_nothing_left(folder: Path) -> None:
     assert [pid for pid in pids if is_running(pid)] == []
 
 
+@contextlib.contextmanager
+def running(folder: Path, *args: str, env: dict | None = None, **streams):
+    """'besser run ARGS' in ``folder``, once it has started. It ends with this test, and with a test run that is
+    killed, and stops its application."""
+    # A test runner started in the background ignores SIGINT, and its children with it.
+    process = subprocess.Popen(
+        [sys.executable, "-m", "besser", "run", *args], cwd=folder, text=True, start_new_session=True,
+        env={**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]), **(env or {})},
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
+        **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams})
+    with processes.guarded(process.pid, folder, {}):
+        try:
+            process.started = next((line for line in process.stderr if line.startswith("Started")), None)
+            assert process.started
+            yield process
+        finally:
+            process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(30)
+            process.kill()
+            process.wait()
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    stream.close()
+
+
 # ── --check ─────────────────────────────────────────────────────────────────
 
 def test_check_passes_once_the_app_answers_and_leaves_no_process(project, capsys):
@@ -187,17 +213,10 @@ def test_a_run_names_the_database_file_to_delete(project, exists):
     write(project / "api" / "old.txt", "")
     if exists:
         write(project / "api" / "data" / "Shop.db", "")
-    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2])}
-    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "api", "--port", str(free_port()), "--json"],
-                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=project)
-    try:
-        assert any(line.startswith("Started") for line in process.stderr)
+    with running(project, "api", "--port", str(free_port()), "--json") as process:
         process.send_signal(signal.SIGTERM)
-        # Not communicate(): it passes over what the loop above left in the buffer of stderr.
+        # Not communicate(): it passes over what reading a line left in the buffer of stderr.
         out, printed = process.stdout.read(), process.stderr.read()
-    finally:
-        process.kill()
-        process.communicate()
     warnings = json.loads(out)["warnings"]
     assert [warning.partition(",")[0] for warning in warnings] == (
         ["api/data/Shop.db was made from an earlier version of the model"] if exists else [])
@@ -249,19 +268,20 @@ def test_only_the_error_of_an_import_is_a_missing_package(project, capsys):
 @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_a_signal_stops_the_app_and_everything_it_started(project, name):
     port = free_port()
-    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2])}
-    # A test runner started in the background ignores SIGINT, and its children with it.
-    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "api", "--port", str(port)], env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=project,
-                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
-    try:
-        started = next((line for line in process.stderr if line.startswith("Started")), None)
-        assert started == f"Started: http://localhost:{port}/docs (Ctrl-C stops it)\n"
+    with running(project, "api", "--port", str(port)) as process:
+        assert process.started == f"Started: http://localhost:{port}/docs (Ctrl-C stops it)\n"
         process.send_signal(getattr(signal, name))
         out, _ = process.communicate(timeout=60)
-    finally:
-        process.kill()
     assert (process.returncode, out) == (0, "Stopped the FastAPI backend.\n")
+    assert_nothing_left(project / "api")
+
+
+@posix_only
+def test_an_app_does_not_outlive_a_run_that_is_killed(project):
+    """A test run or a coding agent that is timed out kills its commands, which then can stop nothing themselves."""
+    with running(project, "api", "--port", str(free_port())) as process:
+        process.kill()
+        process.wait()
     assert_nothing_left(project / "api")
 
 
@@ -681,22 +701,20 @@ def test_a_check_waits_for_no_udp_port(tmp_path, monkeypatch):
 
 
 @posix_only
-def test_the_containers_are_removed_when_the_terminal_is_gone(tmp_path):
+@pytest.mark.parametrize("end", ["SIGHUP", "SIGKILL"])
+def test_the_containers_are_removed_when_the_terminal_is_gone_or_the_run_is_killed(tmp_path, end):
     port, log = free_port(), tmp_path / "docker.log"
     write(tmp_path / "bin" / "docker", FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port))
     (tmp_path / "bin" / "docker").chmod(0o755)
     write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
-    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]),
-           "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "web"], env=env, cwd=tmp_path, text=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    try:
-        assert any(line.startswith("Started") for line in process.stderr)
+    env = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    with running(tmp_path, "web", env=env, stdout=subprocess.DEVNULL) as process:
         process.stderr.close()
-        process.send_signal(signal.SIGHUP)
+        process.send_signal(getattr(signal, end))
         process.wait(60)
-    finally:
-        process.kill()
+    deadline = time.monotonic() + 30
+    while not log.read_text().endswith("compose down\n") and time.monotonic() < deadline:
+        time.sleep(0.1)
     assert log.read_text().splitlines()[-1] == "None compose down"
 
 

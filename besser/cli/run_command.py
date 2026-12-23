@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from besser.cli.config import CONFIG_FILENAME, ConfigError, OutputConfig, load_config
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure
-from besser.cli.processes import ANSI, OWN_GROUP, STOPPED_OUTPUT_SECONDS, stop_process_tree
+from besser.cli.processes import ANSI, GRACE_SECONDS, OWN_GROUP, STOPPED_OUTPUT_SECONDS, guarded, stop_process_tree
 
 VENV = ".venv"
 # Seconds --check waits for an answer. An agent imports its libraries and trains its classifier before it
@@ -36,8 +36,6 @@ VENV = ".venv"
 _CHECK_TIMEOUT = 120
 _CHECK_TIMEOUT_OF_AGENT = 300
 _CHECK_TIMEOUT_WITH_BUILD = 900
-# Seconds an application may take to stop by itself before it is killed.
-_GRACE_SECONDS = 10
 # 'docker compose down' waits up to 10 s for each container, then removes the containers and the network.
 _COMPOSE_DOWN_SECONDS = 180
 _POLL_SECONDS = 0.1
@@ -612,6 +610,10 @@ class _Process:
                     sys.stderr.flush()
 
     @property
+    def pid(self) -> int:
+        return self._popen.pid
+
+    @property
     def exit_code(self) -> int | None:
         return self._popen.poll()
 
@@ -629,7 +631,7 @@ class _Process:
         if os.name != "nt":
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self._popen.pid, signal.SIGTERM)
-            self.wait(timeout=_GRACE_SECONDS)
+            self.wait(timeout=GRACE_SECONDS)
         stop_process_tree(self._popen)
         self._popen.wait()
         self._reader.join(STOPPED_OUTPUT_SECONDS)
@@ -780,10 +782,11 @@ class _Run:
     def step(self, argv: Sequence[str], installing: bool = False) -> Result | None:
         """Run a command to its end; the result to return when it fails or the run is stopped."""
         process = self._start(argv)
-        try:
-            code = process.wait(self.interrupt)
-        finally:
-            process.stop()
+        with guarded(process.pid, self.app.cwd, self.app.env):
+            try:
+                code = process.wait(self.interrupt)
+            finally:
+                process.stop()
         if code is None:
             return self._stopped()
         return self._ended(process, f"'{_command_line(argv)}' failed", installing) if code else None
@@ -804,17 +807,18 @@ class _Run:
         log = app.cwd / "application.log"  # BAF's
         made_log = self.args.check and app.scheme == "ws" and not log.exists()
         process = self._start(app.argv)
-        try:
-            result = self._watch(process, started)
-        finally:
-            process.stop()
-            if made_data:
-                with contextlib.suppress(OSError):  # it was not made, or holds something
-                    data.rmdir()
-            if made_log:
-                log.unlink(missing_ok=True)
-            if app.cleanup:
-                self._clean_up(app.cleanup)
+        with guarded(process.pid, app.cwd, app.env, app.cleanup):
+            try:
+                result = self._watch(process, started)
+            finally:
+                process.stop()
+                if made_data:
+                    with contextlib.suppress(OSError):  # it was not made, or holds something
+                        data.rmdir()
+                if made_log:
+                    log.unlink(missing_ok=True)
+                if app.cleanup:
+                    self._clean_up(app.cleanup)
         return result
 
     def _watch(self, process: _Process, started: float) -> Result:

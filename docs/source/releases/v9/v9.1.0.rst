@@ -176,3 +176,9 @@ PlantUML
 
 A class or an enumeration can have a member on the line of its ``{`` or of its ``}``: ``class Order { status : str`` with
 the other attributes on the next lines. The class was lost, and an attribute became a class.
+
+FastAPI backend
+---------------
+
+``POST /{entity}/bulk/`` answers 422 for a record that gives the end of a one-to-one association from a class to itself
+that has no column (``mentee`` of ``mentor``). It answered 200 and stored no link. ``POST /{entity}/`` stores it.

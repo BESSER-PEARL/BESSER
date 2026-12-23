@@ -263,9 +263,15 @@ ONE_TO_ONE_SCRIPT = """
         with_mentee = client.get("/person/", params={"detailed": True}).json()
         client.put(f"/person/{ada['id']}/", json={"name": "Ada", "mentor": alan["id"]})
         circular = client.get("/person/", params={"detailed": True})
+        before = client.get("/person/count/").json()
+        bulk = client.post("/person/bulk/", json=[{"name": "Tim"}, {"name": "Vint", "mentee": ada["id"]}])
+        after = client.get("/person/count/").json()
+        bulk_mentor = client.post("/person/bulk/", json=[{"name": "Tim", "mentor": edsger["id"]}]).json()
+        tim = client.get(f"/person/{bulk_mentor['created_ids'][0]}/").json()["person"]
         print(json.dumps({"ada": ada, "alan": alan, "grace": grace, "edsger": edsger, "chained": chained,
                           "ada_mentored": ada_mentored, "moved": moved, "with_mentee": with_mentee,
-                          "circular_status": circular.status_code, "circular": circular.json()}))
+                          "circular_status": circular.status_code, "circular": circular.json(),
+                          "bulk": [bulk.status_code, bulk.json(), before == after], "tim": tim}))
 """
 
 
@@ -290,6 +296,14 @@ def test_one_to_one_end_without_the_column_is_stored_on_the_other_record(one_to_
     assert one_to_one["moved"] == {"ada": None, "edsger": grace}
     listed = next(item for item in one_to_one["with_mentee"] if item["id"] == grace)
     assert listed["mentee"]["id"] == one_to_one["edsger"]["id"]
+
+
+def test_a_bulk_create_refuses_the_end_without_the_column(one_to_one):
+    """It answered 200 and stored no link."""
+    status, body, nothing_stored = one_to_one["bulk"]
+    assert (status, nothing_stored) == (422, True)
+    assert "use POST /person/" in body["detail"]
+    assert one_to_one["tim"]["mentor_id"] == one_to_one["edsger"]["id"]
 
 
 def test_one_to_one_records_pointing_at_each_other_can_be_listed(one_to_one):

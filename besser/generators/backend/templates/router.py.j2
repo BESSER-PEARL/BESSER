@@ -914,6 +914,9 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
     {% for x in ns.one_to_many %}
         {% do bulk_relations.fields.append(x[2]) %}
     {% endfor %}
+    {% for x in ns.reverse_one %}
+        {% do bulk_relations.fields.append(x[1]) %}
+    {% endfor %}
     {% if bulk_relations.required %}
     if items:
         raise HTTPException(status_code=422, detail="Bulk creation of {{ class.name }} with required relationships is not supported; use POST /{{ class.name | lower }}/ to validate and persist its relationships")

@@ -5,14 +5,17 @@ read again, and two objects such as ``Alice`` and ``alice`` were written to one 
 the second one replaced the first.
 """
 import datetime
+import enum
 import runpy
+from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
 from besser.BUML.metamodel.object import ObjectModel
 from besser.BUML.metamodel.project import Project
 from besser.BUML.metamodel.structural import (
-    AnyType, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, Multiplicity,
+    AnyType, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Multiplicity,
     Property, StringType, TimeDeltaType,
 )
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
@@ -97,6 +100,65 @@ def test_a_value_without_a_python_form_is_refused(tmp_path):
 
     with pytest.raises(ValueError, match="cannot be written to B-UML code"):
         _run(DomainModel(name="Boxes", types={box}), objects, tmp_path)
+
+
+class _Level(enum.IntEnum):
+    HIGH = 3
+
+
+class _Measure(float):
+    """Prints as ``numpy.float64`` does."""
+
+    def __repr__(self):
+        return f"np.float64({float(self)})"
+
+
+NUMBERS = {
+    "float-subclass": (lambda: _Measure(1.5), 1.5), "int-enum": (lambda: _Level.HIGH, 3),
+    "decimal": (lambda: Decimal("1.5"), 1.5), "fraction": (lambda: Fraction(3, 2), 1.5),
+    "bool": (lambda: True, True),
+    "np.float64": (lambda: pytest.importorskip("numpy").float64(1.5), 1.5),
+    "np.float32": (lambda: pytest.importorskip("numpy").float32(1.5), 1.5),
+    "np.int64": (lambda: pytest.importorskip("numpy").int64(4), 4),
+    "np.bool": (lambda: pytest.importorskip("numpy").bool_(True), True),
+}
+
+
+@pytest.mark.parametrize("name", NUMBERS)
+def test_a_number_of_another_type_is_written_as_the_plain_number(name, tmp_path):
+    """A number whose ``repr`` is not a literal was refused, although its text was one."""
+    make, expected = NUMBERS[name]
+    box = Class(name="Box", attributes={Property(name="size", type=AnyType, default_value=make())})
+    objects = ObjectModel(name="Boxes", objects={box("first").attributes(size=make()).build()})
+
+    ran, content = _run(DomainModel(name="Boxes", types={box}), objects, tmp_path)
+
+    [attribute] = ran["domain_model"].get_class_by_name("Box").attributes
+    [attribute_read] = parse_buml_content(content).get_class_by_name("Box").attributes
+    for value in (_slot_values(ran["object_model"])["first"]["size"], attribute.default_value,
+                  attribute_read.default_value):
+        assert (type(value), value) == (type(expected), expected)
+
+
+@pytest.mark.parametrize("name", ["float-subclass", "int-enum", "np.float64"])
+def test_a_range_bound_of_another_type_is_written_as_the_plain_number(name, tmp_path):
+    """The bound was written with its ``repr``: ``name 'np' is not defined``."""
+    make, expected = NUMBERS[name]
+    box = Class(name="Box", attributes={Property(name="size", type=FloatType, min_value=make(), max_value=make())})
+
+    ran, _ = _run(DomainModel(name="Boxes", types={box}), None, tmp_path)
+
+    [attribute] = ran["domain_model"].get_class_by_name("Box").attributes
+    assert (attribute.min_value, attribute.max_value) == (expected, expected)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), _Measure("inf"), Decimal("NaN"), Decimal("Infinity")],
+                         ids=str)
+def test_a_number_without_a_literal_is_refused(value, tmp_path):
+    box = Class(name="Box", attributes={Property(name="size", type=AnyType, default_value=value)})
+
+    with pytest.raises(ValueError, match="cannot be written to B-UML code"):
+        _run(DomainModel(name="Boxes", types={box}), None, tmp_path)
 
 
 @pytest.mark.parametrize("names", [("Alice", "alice"), ("x y", "x-y"), ("bob", "carol")], ids="/".join)

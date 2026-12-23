@@ -4,7 +4,6 @@ Domain Model Builder
 This module generates Python code for BUML domain models and object models.
 """
 
-import ast
 import datetime
 import keyword
 import logging
@@ -30,6 +29,7 @@ from besser.utilities.buml_code_builder.common import (
     _escape_python_string,
     attribute_var_name,
     identifier_part,
+    literal_expr,
     method_var_name,
     safe_class_name,
     safe_var_name,
@@ -76,11 +76,7 @@ def _value_expr(value) -> str:
     if isinstance(value, EnumerationLiteral):
         literal_name = _require_identifier(value.name, "Enumeration literal")
         return f"{safe_class_name(value.owner.name)}.{literal_name}"
-    try:
-        ast.literal_eval(repr(value))
-    except (ValueError, SyntaxError):
-        raise ValueError(f"The value {value!r} ({type(value).__name__}) cannot be written to B-UML code.") from None
-    return repr(value)
+    return literal_expr(value)
 
 
 def _attribute_kwargs(attr) -> str:
@@ -105,9 +101,9 @@ def _attribute_kwargs(attr) -> str:
     if attr.default_value is not None:
         kwargs += f", default_value={_value_expr(attr.default_value)}"
     if attr.min_value is not None:
-        kwargs += f", min_value={attr.min_value!r}"
+        kwargs += f", min_value={literal_expr(attr.min_value)}"
     if attr.max_value is not None:
-        kwargs += f", max_value={attr.max_value!r}"
+        kwargs += f", max_value={literal_expr(attr.max_value)}"
     return kwargs
 
 

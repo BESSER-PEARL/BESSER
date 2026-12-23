@@ -7,6 +7,7 @@ text, so ``18`` came back as ``'18'``.
 """
 import operator
 import runpy
+from decimal import Decimal
 
 import pytest
 
@@ -105,3 +106,12 @@ def test_the_target_of_a_variable_condition_keeps_its_type_in_python(target, tmp
 def test_a_target_without_a_python_form_is_refused(tmp_path):
     with pytest.raises(ValueError, match="cannot be written to B-UML code"):
         agent_model_to_code(_agent(None, [_age(object())]), str(tmp_path / "agent.py"))
+
+
+def test_a_numeric_target_of_another_type_is_written_as_the_plain_number(tmp_path):
+    """It was refused, because the ``repr`` of a ``Decimal`` is not a literal."""
+    path = str(tmp_path / "agent.py")
+    agent_model_to_code(_agent(None, [_age(Decimal("18.5"))]), path)
+
+    [condition] = runpy.run_path(path)["agent"].states[0].transitions[0].conditions
+    assert condition.target == 18.5

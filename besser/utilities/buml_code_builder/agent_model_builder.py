@@ -22,7 +22,7 @@ from besser.BUML.metamodel.state_machine.agent import (
 )
 from besser.BUML.metamodel.state_machine.state_machine import Action, Body, Condition, CustomCodeAction, Event
 from besser.utilities.buml_code_builder.common import (
-    NameDispenser, _comment_safe, _escape_python_string, buml_header, safe_var_name, sole_function_name,
+    NameDispenser, _comment_safe, _escape_python_string, buml_header, literal_expr, safe_var_name, sole_function_name,
 )
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
 
@@ -258,12 +258,7 @@ def _target_expr(target) -> str:
     """Python source of the value a session variable is compared with."""
     if isinstance(target, str):
         return f"'{_escape_python_string(target)}'"
-    try:
-        ast.literal_eval(repr(target))
-    except (ValueError, SyntaxError):
-        raise ValueError(
-            f"The transition target {target!r} ({type(target).__name__}) cannot be written to B-UML code.") from None
-    return repr(target)
+    return literal_expr(target, "transition target")
 
 
 def _file_types_expr(file_types) -> str:

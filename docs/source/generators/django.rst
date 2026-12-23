@@ -116,6 +116,20 @@ If you have generated the full web app, you can also check the home page and dif
 
 `http://localhost:8000 <http://localhost:8000>`_
 
+Attributes
+----------
+
+Each attribute becomes a model field:
+
+- ``str`` is a ``CharField``, ``int`` an ``IntegerField``, ``float`` a ``FloatField``, ``bool`` a ``BooleanField``,
+  ``date`` a ``DateField``, ``datetime`` a ``DateTimeField``, ``time`` a ``TimeField``, ``timedelta`` a
+  ``DurationField``, ``any`` a ``JSONField``, and an enumeration a ``CharField`` with its literals as choices.
+  An attribute whose type is a class has no field: generation stops and asks for an association instead.
+- An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
+- A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
+  (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
+  ``1 day, 2:00:00``.
+
 Value Ranges
 ------------
 

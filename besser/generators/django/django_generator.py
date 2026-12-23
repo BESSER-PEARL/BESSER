@@ -9,7 +9,8 @@ import shutil
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
-from besser.BUML.metamodel.structural import DomainModel, PrimitiveDataType, Enumeration
+from besser.BUML.metamodel.structural import DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.settings import subprocess_timeout
@@ -30,6 +31,37 @@ logger = logging.getLogger(__name__)
 # then formats its files): the record is a file, so it must not supply code.
 _SECRET_KEY_LINE = re.compile(rb"""^SECRET_KEY = (?:'[^'\\\r\n]*'|"[^"\\\r\n]*")(?=\r?$)""", re.MULTILINE)
 _RECORDED_SECRET_KEY = b"SECRET_KEY = 'not-in-the-record'"
+
+#: The Django field of each B-UML primitive type.
+_FIELD_CLASSES = {
+    "str": "CharField", "int": "IntegerField", "float": "FloatField", "bool": "BooleanField", "date": "DateField",
+    "datetime": "DateTimeField", "time": "TimeField", "timedelta": "DurationField", "any": "JSONField",
+}
+
+
+def _field_class(attribute: Property) -> str:
+    """The class of the model field that stores ``attribute``.
+
+    Raises:
+        ValueError: The attribute's type is a class: a model field cannot hold one.
+    """
+    if isinstance(attribute.type, Enumeration):
+        return "CharField"
+    if attribute.type.name not in _FIELD_CLASSES:
+        raise ValueError(f"Attribute '{attribute.owner.name}.{attribute.name}' has type '{attribute.type.name}', "
+                         "which no Django field stores: draw an association to that class instead.")
+    return _FIELD_CLASSES[attribute.type.name]
+
+
+def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
+    """The default of a date, time or duration as a Python expression, with ``datetime`` imported as ``_datetime``:
+    a field of the model may be called ``datetime``."""
+    return repr(temporal_default(raw, type_name, owner=owner)).replace("datetime.", "_datetime.")
+
+
+def _has_temporal_default(model: DomainModel) -> bool:
+    return any(attribute.type.name in TEMPORAL_TYPES and has_default(attribute)
+               for cls in model.get_classes() for attribute in cls.attributes)
 
 
 class DjangoGenerator(GeneratorInterface):
@@ -70,6 +102,8 @@ class DjangoGenerator(GeneratorInterface):
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp)
+        self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
+                                temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -77,6 +111,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_ModelElement'] = self.is_model_element
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
+        self.env.tests['has_default'] = has_default
 
     @property
     def gui_model(self) -> GUIModel:

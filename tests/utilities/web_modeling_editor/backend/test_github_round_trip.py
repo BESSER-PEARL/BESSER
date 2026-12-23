@@ -8,6 +8,7 @@ paging) and assert on the files GitHub would hold afterwards.
 import asyncio
 import json
 import os
+import threading
 import time
 import uuid
 
@@ -20,7 +21,8 @@ from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
-from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
+from besser.utilities.web_modeling_editor.backend.models.spec_driven import PushSmartToGitHubRequest
+from besser.utilities.web_modeling_editor.backend.services.deployment import github_service, repo_model
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
@@ -1869,3 +1871,80 @@ def test_a_run_is_pushed_to_an_existing_repo_under_its_exact_name(github):
 
     assert r.status_code == 200, r.text
     assert github.files(repo)["src/app.py"][1] == b"print('v2')\n"
+
+
+# ---------------------------------------------------------------------
+# A push does its file work off the event loop
+# ---------------------------------------------------------------------
+
+
+def test_a_push_reads_and_writes_the_tree_off_the_event_loop(github, monkeypatch):
+    """Copying, scanning, hashing and converting ran on the event loop: every other request, live run
+    streams included, waited while one user saved a large app."""
+    repo = github.create_repo("shop", files={"src/app.py": "print('v1')\n", ".gitignore": "*.log\n"})
+    imported = _import("ana", "shop")
+
+    def edit(workdir):
+        _write(workdir, "src/app.py", "print('v2')\n")
+        _write(workdir, "debug.log", "x\n")
+
+    run_id = _modify_run(imported["run_id"], edit)
+    # Someone added a class since, so the model is merged as data and the merged repo imported.
+    _teammate_saves(github, repo, _with_class(CLASS_DIAGRAM_MODEL, "Member"))
+    on_loop = {}
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+
+        def watched(*args, **kwargs):
+            on_loop[name] = on_loop.get(name, False) or threading.current_thread() is threading.main_thread()
+            return real(*args, **kwargs)
+        monkeypatch.setattr(owner, name, staticmethod(watched) if isinstance(owner, type) else watched)
+
+    steps = ("copytree_plain", "_gitignored_files", "copy_results", "_remove_too_large", "_scrub_secret_env_files",
+             "_set_aside", "_push_writes", "add_readme_block", "_plain_file_hashes")
+    for name in steps:
+        watch(github_sync, name)
+    model_steps = ("write_model_files", "run_model_record", "write_run_model_record", "model_files")
+    for name in model_steps:
+        watch(repo_model, name)
+    watch(GitHubService, "_collect_push_files")
+    watch(github_service, "content_hash")
+
+    r = _push(run_id, "shop", base_commit_sha=imported["commit_sha"])
+
+    assert r.status_code == 200, r.text
+    assert set(on_loop) == {*steps, *model_steps, "_collect_push_files", "content_hash"}
+    assert [name for name, was_on_loop in on_loop.items() if was_on_loop] == []
+
+
+def test_a_cancelled_push_waits_for_its_thread_then_removes_its_directory(github, monkeypatch):
+    """A thread cannot be stopped: a directory removed under it would be written again and stay."""
+    github.create_repo("shop", files={"src/app.py": "print('v1')\n"})
+    imported = _import("ana", "shop")
+    entry = asyncio.run(current_runtime().registry.get(imported["run_id"]))
+    request = PushSmartToGitHubRequest(run_id=imported["run_id"], projectExport=_envelope(),
+                                       deploy_config={"repo_name": "shop", "use_existing": True})
+    started, release, used = threading.Event(), threading.Event(), []
+
+    def slow_copy(_source, workdir, *_args, **_kwargs):
+        started.set()
+        release.wait(5)
+        _write(workdir, "late/file.txt", "x")
+        used.append(workdir)
+
+    monkeypatch.setattr(github_sync, "copytree_plain", slow_copy)
+
+    async def scenario():
+        task = asyncio.create_task(github_sync.push_run_to_github(
+            entry, request, github.token, "shop", current_runtime().registry))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # still waiting for the thread
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert used and not os.path.exists(used[0])

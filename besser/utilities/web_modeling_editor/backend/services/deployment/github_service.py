@@ -4,6 +4,7 @@ GitHub Service for Repository Creation and Code Push.
 Handles creating GitHub repositories and pushing generated code.
 """
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -433,7 +434,7 @@ class GitHubService:
             ``total_files`` (paths added, changed or deleted), ``uploaded_files``,
             ``deleted_files`` and the ``commit_tree`` outcome.
         """
-        local = self._collect_push_files(directory_path)
+        local = await asyncio.to_thread(self._collect_push_files, directory_path)
         if not local:
             raise RuntimeError("No files found to upload.")
         # A plain file, so the contents API's 100644 is its mode.
@@ -444,13 +445,18 @@ class GitHubService:
         parent = await self.get_tree_entries(owner, repo_name, parent_sha) if parent_sha else {}
         base_hashes = base_hashes or {}
 
+        def as_in_parent() -> set[str]:
+            return {path for path, (content, _) in local.items() if (old := parent.get(path))
+                    and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))}
+
+        same = await asyncio.to_thread(as_in_parent)
         tree_entries = []
         uploaded = []
         for path, (content, executable) in local.items():
             old = parent.get(path)
             kept_mode = old["mode"] if old and old["mode"] in _FILE_MODES else None
             mode = kept_mode or (_EXECUTABLE_MODE if executable else _FILE_MODE)
-            unchanged = old and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))
+            unchanged = path in same
             if not unchanged and old and path == MODEL_FILE:
                 # A new export stamp alone is no change: it would make a commit with no work in it.
                 try:
@@ -686,7 +692,8 @@ class GitHubService:
             if merged_head is not None:
                 base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=parent_sha)
                 theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
-                merged = model_merge.merge(
+                merged = await asyncio.to_thread(
+                    model_merge.merge,
                     base_file and base_file.get("content"), theirs_file and theirs_file.get("content"),
                 )
             if merged is None:

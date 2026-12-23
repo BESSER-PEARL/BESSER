@@ -214,10 +214,11 @@ Phones and dark mode
 On a screen 640 px wide or narrower, a table shows each record as a card with a
 label and a value per line and its Edit and Delete buttons on a line below them, one
 under the other in a card too narrow for both; "Sort and filter" opens the column
-headers. The Add/Edit dialog has one column. There, and on any touch screen, buttons, icons and fields are at least 44 x 44 px, and so are the
-links in tables, forms, navigation bars and the footer. Any other link keeps the
-height of its text. The rules that size a design's own elements are in the ``base``
-layer, so the design's own rules win.
+headers. The Add/Edit dialog has one column. There, and on any touch screen, buttons,
+icons and fields are at least 44 x 44 px, and so are the links in tables, forms,
+navigation bars and the footer. Any other link keeps the height of its text. The rules
+that size a design's own elements are in the ``base`` layer, so the design's own rules
+win.
 
 A table wider than its card scrolls sideways; on a touch screen each row's Edit and
 Delete stay in view at its end.

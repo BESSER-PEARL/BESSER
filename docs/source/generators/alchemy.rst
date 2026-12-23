@@ -77,10 +77,12 @@ A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) 
 unique or foreign-key ``str`` column uses its own ``max_length`` when it has one, and ``String(255)`` otherwise;
 a foreign key keeps the length of the key it references.
 
-A length the database cannot hold is not written, and the generator logs a warning. Above 4000 characters on
-MySQL, MariaDB and Oracle, and above 8000 on SQL Server, the column gets the type of a ``str`` without a length: the
-application checks the length, and Oracle still holds 4000 characters at most. A key or unique column gets the
-longest length the database can index: 768 characters on MySQL and MariaDB, 900 on SQL Server, 4000 on Oracle.
+A length a database cannot hold is not used there. Above 4000 characters on MySQL and MariaDB, and above 8000 on
+SQL Server, the column gets the type of a ``str`` without a length, so only the application checks it; Oracle holds
+4000 characters at most. A key or unique column gets the longest length the database can index: 768 characters on
+MySQL and MariaDB, 900 on SQL Server, 4000 on Oracle. These limits are written in the column type
+(``with_variant``), so they hold for every database the module is used with, and the generator logs a warning when
+the one given as ``dbms`` has to shorten a length.
 
 An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
 mapped attribute takes a trailing underscore (``metadata_``, another one while the model already

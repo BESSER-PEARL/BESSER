@@ -8,8 +8,9 @@ import importlib.util
 import os
 import sys
 
+import pytest
 from sqlalchemy import String, Text
-from sqlalchemy.dialects import mysql, oracle, postgresql
+from sqlalchemy.dialects import mssql, mysql, oracle, postgresql
 from sqlalchemy.schema import CreateTable
 
 from besser.BUML.metamodel.structural import (
@@ -47,9 +48,9 @@ def _library_model() -> DomainModel:
                        constraints={not_draft})
 
 
-def _import_generated(tmpdir, module_name: str):
+def _import_generated(tmpdir, module_name: str, model: DomainModel = None):
     output_dir = tmpdir.mkdir(module_name)
-    SQLAlchemyGenerator(model=_library_model(), output_dir=str(output_dir)).generate(
+    SQLAlchemyGenerator(model=model or _library_model(), output_dir=str(output_dir)).generate(
         dbms="sqlite", ocl_check_constraints=True)
     spec = importlib.util.spec_from_file_location(module_name, os.path.join(str(output_dir), "sql_alchemy.py"))
     module = importlib.util.module_from_spec(spec)
@@ -175,3 +176,28 @@ def test_max_length_applies_on_oracle_too(tmpdir):
     author = str(CreateTable(tables["author"]).compile(dialect=oracle.dialect()))
     bio = next(line for line in author.splitlines() if line.strip().startswith("bio "))
     assert "VARCHAR2(4000" in bio
+
+
+@pytest.mark.parametrize("dialect, code, body", [
+    (mysql, "VARCHAR(768)", "TEXT"),
+    (mssql, "VARCHAR(900)", "TEXT"),  # VARCHAR(max) once connected to SQL Server 2012 or later
+    (oracle, "VARCHAR2(4000 CHAR)", "VARCHAR2(4000 CHAR)"),
+    (postgresql, "VARCHAR(5000)", "VARCHAR(20000)"),
+])
+def test_a_length_a_database_cannot_hold_is_limited_there_whatever_the_dbms(tmpdir, dialect, code, body):
+    """A backend generated with the default dbms can be pointed at MySQL with DATABASE_URL."""
+    note = Class(name="Note", attributes={
+        Property(name="code", type=StringType, is_id=True, max_length=5000),
+        Property(name="body", type=StringType, max_length=20000)})
+    page = Class(name="Page", attributes={Property(name="number", type=IntegerType)})
+    pages = BinaryAssociation(name="Pages", ends={
+        Property(name="note", type=note, multiplicity=Multiplicity(1, 1)),
+        Property(name="pages", type=page, multiplicity=Multiplicity(0, "*"))})
+    module = _import_generated(tmpdir, f"string_limit_{dialect.__name__.rpartition('.')[2]}", DomainModel(
+        name="Notes", types={note, page}, associations={pages}))
+    tables = module.Base.metadata.tables
+
+    ddl = "".join(str(CreateTable(tables[name]).compile(dialect=dialect.dialect())) for name in ("note", "page"))
+    assert f"code {code} NOT NULL" in ddl
+    assert f"note_id {code} NOT NULL" in ddl
+    assert f"body {body} NOT NULL" in ddl

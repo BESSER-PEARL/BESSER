@@ -231,18 +231,25 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 and (cls.name not in keys or any(parent.name not in tableless for parent in cls.parents()))}
 
     def get_string_type(self, attribute: Property, is_key: bool, dbms: str) -> str:
-        """The column type of a ``str`` attribute: ``String(max_length)`` as far as ``dbms`` can hold it."""
-        default = self.KEY_STRING_TYPE if is_key else self.TYPES["str"]
+        """The column type of a ``str`` attribute: ``String(max_length)``, with a variant for each database that
+        cannot hold it, because the module can be used with another database than ``dbms``."""
         length = attribute.max_length
         if length is None:
-            return default
-        limit = (self.MAX_KEY_LENGTH if is_key else self.MAX_STRING_LENGTH).get(dbms, length)
-        if length <= limit:
-            return f"String_({length})"
-        logger.warning("The max_length of %s.%s is %d, more than a %s %s holds. The column gets %s.",
-                       attribute.owner.name, attribute.name, length, dbms, "key column" if is_key else "VARCHAR column",
-                       f"{limit} characters" if is_key else "the type of a str without a max_length")
-        return f"String_({limit})" if is_key else default
+            return self.KEY_STRING_TYPE if is_key else self.TYPES["str"]
+        column = f"String_({length})"
+        limits = self.MAX_KEY_LENGTH if is_key else self.MAX_STRING_LENGTH
+        for database, limit in limits.items():
+            if length > limit:
+                # Oracle's TEXT is a CLOB, which cannot be compared.
+                variant = f"String_({limit})" if is_key or database == "oracle" else "Text_()"
+                column += f'.with_variant({variant}, "{database}")'
+        if length > limits.get(dbms, length):
+            logger.warning("The max_length of %s.%s is %d, more than a %s %s holds: %s.",
+                           attribute.owner.name, attribute.name, length, dbms,
+                           "key column" if is_key else "VARCHAR column",
+                           f"the column gets {limits[dbms]} characters" if is_key or dbms == "oracle"
+                           else "the column gets no length")
+        return column
 
     def get_classes_linked_to_an_ancestor(self) -> set[str]:
         """Classes with a foreign key to or from the table of an ancestor (a folder that contains items and is

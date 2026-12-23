@@ -13,7 +13,7 @@ from typing import Sequence
 
 # Read when the provider's own variable is not set: the commands call different vendors, so with both set, the
 # vendor's own variable holds the key that is meant for it.
-API_KEY_ENV = "BESSER_API_KEY"
+SHARED_VARIABLE = "BESSER_API_KEY"
 
 
 class _RefusedKeyOption(argparse.Action):
@@ -21,7 +21,7 @@ class _RefusedKeyOption(argparse.Action):
 
     def __call__(self, parser, namespace, values, option_string=None):
         parser.error(f"{option_string} is not an option: put the key in the environment (the provider's own variable "
-                     f"or {API_KEY_ENV}), where it stays out of the shell history")
+                     f"or {SHARED_VARIABLE}), where it stays out of the shell history")
 
 
 def refuse_key_option(parser: argparse.ArgumentParser) -> None:
@@ -36,7 +36,7 @@ def find_key(provider_variables: Sequence[str]) -> tuple[str, str] | None:
     Raises:
         ValueError: No request header can carry it. The HTTP libraries say so too, but repeat the key.
     """
-    for name in (*provider_variables, API_KEY_ENV):
+    for name in (*provider_variables, SHARED_VARIABLE):
         key = os.environ.get(name, "").strip()
         if key:
             if not (key.isascii() and key.isprintable() and " " not in key):

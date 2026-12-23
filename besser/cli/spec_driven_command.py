@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
 from besser.cli import commands
-from besser.cli.language_model import API_KEY_ENV, find_key, refuse_key_option
+from besser.cli.language_model import SHARED_VARIABLE, find_key, refuse_key_option
 from besser.cli.loading import LoadedModels, ModelLoadError, load_models
 from besser.cli.output import (
     EXIT_FAILED,
@@ -121,7 +121,7 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "  besser spec-driven run --model model.py --spec \"A REST API with a statistics page\" -o app\n"
         "  besser spec-driven run --model model.py --spec @spec.md -o app --max-cost 1\n"
         "  besser spec-driven run --model model.py --spec \"Add a search page\" -o app --modify\n\n"
-        f"The API key is read from the provider's own variable, else from {API_KEY_ENV}:\n"
+        f"The API key is read from the provider's own variable, else from {SHARED_VARIABLE}:\n"
         + "".join(f"  {provider:<10} {' or '.join(names)}\n" for provider, names in _KEY_VARIABLES.items())
         + f"  {LOCAL_PROVIDER:<10} none needed: an OpenAI-compatible server of yours (default: Ollama at\n"
         f"             {LOCAL_BASE_URL}); --base-url names another\n\n"
@@ -248,7 +248,7 @@ def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     except ValueError as exc:
         raise _Refused(str(exc)) from exc
     if found is None and provider != LOCAL_PROVIDER:
-        names = [*_KEY_VARIABLES.get(provider, ())[:1], API_KEY_ENV]
+        names = [*_KEY_VARIABLES.get(provider, ())[:1], SHARED_VARIABLE]
         raise _Refused(f"no API key for {provider}: set {' or '.join(names)} in the environment")
     key, key_from = found or (_NO_KEY, None)
 

@@ -13,7 +13,7 @@ from typing import Sequence
 
 from besser.cli import commands
 from besser.cli.importing import PICTURE_SUFFIXES, ImportFormat, import_format
-from besser.cli.language_model import API_KEY_ENV, find_key
+from besser.cli.language_model import SHARED_VARIABLE, find_key
 from besser.cli.output import EXIT_FAILED, EXIT_OK, EXIT_USAGE, Result, failure
 
 NAME = "image"
@@ -39,7 +39,7 @@ def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False
         return failure("convert", str(exc), data=data)
     if found is None:
         return failure("convert", f"--from image asks an OpenAI model and needs an API key: set {_KEY_VARIABLE} or "
-                                  f"{API_KEY_ENV} in the environment", data=data)
+                                  f"{SHARED_VARIABLE} in the environment", data=data)
 
     from besser.llm import DEFAULT_OPENAI_MODEL, LLMUpstreamError
     from besser.utilities.image_to_buml import request_plantuml

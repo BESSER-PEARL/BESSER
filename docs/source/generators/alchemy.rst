@@ -28,6 +28,21 @@ external-id key or unique through an OCL invariant (below) becomes ``String(255)
 these long types; foreign keys that reference it get the same type. To index or constrain another
 ``str`` column as unique, give it ``String(255)`` first.
 
+The primary key of a table is the ``is_id`` attribute of its class, else an attribute named ``id``, else a
+surrogate integer ``id``. An abstract class without parents or associations has no table: its columns are
+copied into the table of each direct subclass, and it is read as the union of these tables, which therefore
+share one primary key. That is the identifier of the abstract class when it has one, else the surrogate
+``id``. An ``is_id`` attribute of such a subclass is then a ``unique=True`` column beside that key; the
+routes of the :doc:`backend` and the foreign keys to the subclass use it, unless the abstract class has an
+identifier too.
+
+The table of a class below one with a table is keyed by ``id``, the foreign key to the parent's table. An
+``is_id`` attribute of that class is a ``unique=True`` column beside it, which the routes and the foreign keys
+to the class use. A class can extend one class with a table only: the generator refuses a second one, two
+abstract classes without a table, and an abstract class with an identifier beside one with a table, unless that is
+an ``id`` of the type of its key. When a class extends a class with a table and an
+abstract one without, a query for the abstract class gives its record as a plain object of the abstract class.
+
 The external ids (``is_external_id``) a class declares together form its key; an external id that is
 also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique
 together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` (capped at 30 characters) in the
@@ -63,6 +78,18 @@ attribute (``min_value`` / ``max_value``) becomes an inclusive ``CheckConstraint
 
 Both can also be given to the generator when you create it, which is how
 :doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is a ``String(n)`` column
+(``VARCHAR(n)``) on every database, Oracle included, instead of the unbounded ``Text`` type. A primary key,
+unique or foreign-key ``str`` column uses its own ``max_length`` when it has one, and ``String(255)`` otherwise;
+a foreign key keeps the length of the key it references.
+
+A length a database cannot hold is not used there. Above 4000 characters on MySQL and MariaDB, and above 8000 on
+SQL Server, the column gets the type of a ``str`` without a length, so only the application checks it; Oracle holds
+4000 characters at most. A key or unique column gets the longest length the database can index: 768 characters on
+MySQL and MariaDB, 900 on SQL Server, 4000 on Oracle. These limits are written in the column type
+(``with_variant``), so they hold for every database the module is used with, and the generator logs a warning when
+the one given as ``dbms`` has to shorten a length.
 
 An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
 mapped attribute takes a trailing underscore (``metadata_``, another one while the model already

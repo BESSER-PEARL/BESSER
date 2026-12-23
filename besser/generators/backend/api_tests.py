@@ -257,6 +257,11 @@ def _unique(values: list) -> list:
     return seen
 
 
+def _fitted(text: str, attribute: Property) -> str:
+    """``text`` cut to the ``max_length`` of ``attribute``, keeping its end: the number that tells objects apart."""
+    return text if attribute.max_length is None else text[-attribute.max_length:]
+
+
 def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     """The values tried for ``attribute`` of an object numbered ``ordinal``, the likeliest first; None for a
     type no value is generated for."""
@@ -271,7 +276,8 @@ def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list
         first = (f"{cls.name.lower()}-{attribute.name.lower()}-{ordinal}" if attribute.is_id
                  else f"{cls.name} {attribute.name} {ordinal}")
         samples = [_regex_sample(pattern, ordinal + shift) for pattern in patterns for shift in range(4)]
-        return _unique([*(s for s in samples if s is not None), first, *strings, f"{first}x", "x" * 10, ""])
+        options = [*(s for s in samples if s is not None), first, *strings, f"{first}x", "x" * 10, ""]
+        return _unique([_fitted(option, attribute) for option in options])
     if kind in ("int", "integer"):
         ints = [int(n) for n in numbers]
         derived = [v for n in ints for v in (n + ordinal, n, n + 1, n - 1, n * 2, n + 10, n - 10, n + 100)]
@@ -579,7 +585,7 @@ def _update(shape: _ApiShape, planner: _Planner, obj: _Object) -> tuple[str, Any
         expressions = [c.source for c in constraints if attribute.name in c.attributes]
         options = list(_candidates(obj.cls, attribute, len(planner.objects) + 1, expressions) or [])
         if isinstance(current, str):
-            options.insert(0, f"{current} updated")
+            options.insert(0, _fitted(f"{current} updated", attribute))
         for option in options:
             if type(option) is type(current) and option == current:
                 continue
@@ -709,7 +715,8 @@ def _numbered_source(cls: Class, attribute: Property) -> str | None:
     if kind in ("str", "string"):
         text = (f"{cls.name.lower()}-{attribute.name.lower()}-" if attribute.is_id
                 else f"{cls.name} {attribute.name} ")
-        return f"{text!r} + str(n)"
+        source = f"{text!r} + str(n)"
+        return source if attribute.max_length is None else f"({source})[-{attribute.max_length}:]"
     if kind in ("int", "integer"):
         return "n"
     if kind == "float":

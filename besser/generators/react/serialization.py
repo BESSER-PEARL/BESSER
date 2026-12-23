@@ -49,7 +49,9 @@ from besser.generators.structural_utils import (
     display_attribute,
     form_parent_ends,
     get_foreign_keys,
+    is_alternate_key,
     is_server_owned_attribute,
+    key_attribute,
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
@@ -327,7 +329,7 @@ class GuiSerializationMixin:
                                     param_data["input_kind"] = "lookup"
                                     param_data["entity"] = param_type_name
                                     param_data["target_field"], param_data["target_type"] = (
-                                        self._target_key(target_attrs))
+                                        self._target_key(param_type, target_attrs))
                                     if lookup_field:
                                         param_data["lookup_field"] = lookup_field
                                 elif isinstance(param_type, Enumeration):
@@ -846,10 +848,10 @@ class GuiSerializationMixin:
         return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False
 
     @staticmethod
-    def _target_key(attributes: List[Any]) -> Tuple[str, str]:
-        """The name and type of the attribute identifying a record of the class with these ``attributes``:
-        the declared ``is_id`` one, else the surrogate integer ``id``."""
-        name = next((attr.name for attr in attributes if getattr(attr, "is_id", False)), "id")
+    def _target_key(cls, attributes: List[Any]) -> Tuple[str, str]:
+        """The name (see ``_identifier_name``) and type of the attribute identifying a record of ``cls``,
+        whose ``attributes`` include the inherited ones; the surrogate ``id`` is an integer."""
+        name = GuiSerializationMixin._identifier_name(cls, attributes)
         attribute = next((attr for attr in attributes if attr.name == name), None)
         return name, getattr(getattr(attribute, "type", None), "name", "int")
 
@@ -864,7 +866,7 @@ class GuiSerializationMixin:
         lookup_field = lookup_field or self._select_display_field(target_attrs)
         # Option values, payload ids and edit prefill use the key, while
         # lookup_field stays the human-readable label source.
-        target_field, target_type = self._target_key(target_attrs)
+        target_field, target_type = self._target_key(target, target_attrs)
 
         max_mult = getattr(getattr(end, "multiplicity", None), "max", None)
         # One association-class row always selects exactly one entity
@@ -1156,8 +1158,14 @@ class GuiSerializationMixin:
         attributes = list(domain.all_attributes()) if hasattr(domain, "all_attributes") else list(
             getattr(domain, "attributes", None) or []
         )
-        id_attr = next((attr.name for attr in sort_by_timestamp(attributes) if getattr(attr, "is_id", False)), None)
-        return [id_attr or "id"]
+        return [GuiSerializationMixin._identifier_name(domain, sort_by_timestamp(attributes))]
+
+    @staticmethod
+    def _identifier_name(cls, attributes: list) -> str:
+        """The name of the first ``is_id`` attribute of ``attributes`` (those of ``cls``, inherited ones
+        included), else the surrogate ``id``. An alternate key counts only when the API addresses ``cls`` by it."""
+        return next((attr.name for attr in attributes if getattr(attr, "is_id", False)
+                     and (not is_alternate_key(attr) or key_attribute(cls) is attr)), "id")
 
     def _serialize_chart_series(self, series_list) -> Optional[List[Dict[str, Any]]]:
         """Serialize chart series with their data bindings."""

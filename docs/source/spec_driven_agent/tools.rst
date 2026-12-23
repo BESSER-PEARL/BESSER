@@ -476,6 +476,13 @@ environment, without the server's keys.
    * - ``generate_tensorflow``
      - :doc:`TensorFlow <../generators/tensorflow>`
 
+``generate_web_app`` personalizes the agent of the web app as its configuration
+asks. Its texts are rewritten by OpenAI: with the run's own key when the provider
+is OpenAI, else with the server's (see :doc:`../web_editor_backend`; a separate
+worker has none unless its environment sets one). These calls are not part of the
+run's cost. When there is no key, or the call is refused or fails, the agent is
+generated with its texts as modeled, and the *generate* phase of the run says so.
+
 The whole-application generators (``generate_web_app``, ``generate_django``,
 ``generate_fastapi_backend``, ``generate_rest_api``) run
 at most once per application. Once one of them has built the app (in Phase 1,

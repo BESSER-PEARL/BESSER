@@ -9,7 +9,9 @@ service. To support another engine, add an adapter and extend
 ``create_text2speech``.
 
 The platform operator picks the provider and model in the backend's environment.
-The browser cannot override the provider, service URL, voice or credentials.
+The browser cannot override the provider, service URL, model or voice. A request may bring
+its own OpenAI key; using the server's needs a GitHub session and is limited, see
+:doc:`../web_editor_backend`.
 
 Where it is used
 ----------------
@@ -62,7 +64,7 @@ Configuration
      - Language of the deployed Piper voice (e.g. ``lb``). Without it, a request that names a language fails, because the voice cannot be matched.
    * - ``OPENAI_API_KEY``
      - unset
-     - Key of the OpenAI provider (required for it). The web app export also accepts one per request.
+     - Key of the OpenAI provider (required for it). The preview and the web app export also accept one per request.
 
 Unset variables that have a default are logged at INFO with the default used. An
 invalid or incomplete configuration is logged as a warning, without secrets, and

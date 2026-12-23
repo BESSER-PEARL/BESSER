@@ -30,7 +30,7 @@ from sqlalchemy.ext.declarative import AbstractConcreteBase
 {%- endif %}
 from sqlalchemy.orm import (
     column_property, DeclarativeBase, Mapped, Mapped as Mapped_, mapped_column,
-    relationship
+    relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
 from uuid import uuid4 as _uuid4
@@ -128,6 +128,33 @@ class {{ class.name }}(
     {%- if class | discriminator_name != "type" %}
     _concrete_discriminator_name = "{{ class | discriminator_name }}"
     {%- endif %}
+    {%- if class.name in deep_unions %}
+    {%- set specialized = deep_unions[class.name].specialized %}
+
+    # SQLAlchemy would add the table of every descendant. A record of a deeper subclass has its row in the table
+    # of a direct one{% if specialized %}, whose type_spec names its class{% endif %}.
+    @classmethod
+    def _create_polymorphic_union(cls, mappers, discriminator_name="type"):
+        {%- if specialized %}
+        from sqlalchemy import case, select
+        {%- endif %}
+        from sqlalchemy.orm import polymorphic_union
+        tables = {mapper.polymorphic_identity: mapper.local_table
+                  for mapper in mappers if cls in mapper.class_.__bases__}
+        rows = polymorphic_union(tables, discriminator_name, "{{ "each_table" if specialized else "pjoin" }}")
+        {%- if specialized %}
+        kind = case({name: rows.c.type_spec for name in {{ specialized }}},
+                    value=rows.c[discriminator_name], else_=rows.c[discriminator_name])
+        rows = select(*(kind.label(column.key) if column.key == discriminator_name else column
+                        for column in rows.c)).subquery("pjoin")
+        {%- endif %}
+        {%- if deep_unions[class.name].elsewhere %}
+        rows.c[discriminator_name].primary_key = True  # two plain {{ class.name }} records can have the same id
+        rows.primary_key.add(rows.c[discriminator_name])
+        {%- endif %}
+        return rows
+{# A blank line before the columns #}
+    {%- endif %}
     {%- else -%}
     __tablename__ = "{{class.name.lower()}}"
     {%- if check_constraints.get(class.name) or composite_keys.get(class.name) %}
@@ -146,7 +173,8 @@ class {{ class.name }}(
     {%- endif -%}
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
-    id: Mapped_[{{ helper.mapped_type(pk_types.get(parent.name, 'int')) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ids.get(parent.name, 'id') | column}}"), primary_key=True)
+    {%- set key_column, key_type = table_keys[parent.name] %}
+    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 
@@ -200,13 +228,16 @@ class {{ class.name }}(
     {#- An association between the class and an ancestor is a second foreign key between their tables. #}
     {%- set inherit_condition %}{% for parent in class.parents() if class.name in linked_to_ancestor and parent.name not in concrete_parents %}
 
-        "inherit_condition": id == {{ parent.name }}.{{ ids.get(parent.name, 'id') | orm }},{% endfor %}{% endset %}
+        "inherit_condition": id == {{ parent.name }}.{{ table_keys[parent.name][0] | orm }},{% endfor %}{% endset %}
     {%- if (class.specializations()|length > 0
        and class.name not in concrete_parents) %}
     type_spec: Mapped_[str] = mapped_column(String_(50))
     __mapper_args__ = {
         "polymorphic_identity": "{{ class.name.lower() }}",
         "polymorphic_on": "type_spec",{{ inherit_condition }}
+        {%- if class.parents() and class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0 %}
+        "concrete": True,
+        {%- endif %}
     }
     {%- elif (class.parents() | rejectattr("name", "in", concrete_parents) | list | length > 0) %}
     __mapper_args__ = {
@@ -230,6 +261,14 @@ class {{ class.name }}(
 
 {{ normalize_code(method.code, method.name) | indent(4, first=true) }}{% endtrace %}
     {%- endfor %}
+{%- if deep_unions.get(class.name, {}).elsewhere %}
+
+@_sa_event.listens_for({{ mapper_name }}, "after_configured")
+def _{{ class.name.lower() }}_rows():
+    # These also extend a class with a table, and SQLAlchemy maps a class below one parent only:
+    # a query for {{ class.name }} reads their rows as plain {{ class.name }} records.
+    {{ class.name }}.__mapper__.polymorphic_map.update(dict.fromkeys({{ deep_unions[class.name].elsewhere }}, {{ class.name }}.__mapper__))
+{%- endif %}
 {% endtrace %}{% endfor %}
 
 {#- Association Classes #}

@@ -145,6 +145,10 @@ In a rule over several attributes, an ordering comparison, a calculation or a ``
 empty value leaves the rule undefined, so it is not applied; ``=`` and ``<>`` treat an empty value as
 ``null``.
 
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is typed
+``Annotated[str, Field(max_length=n)]``, so a longer value is refused by Pydantic (HTTP 422 in the FastAPI
+:doc:`backend <backend>`). An optional attribute left empty (``None``) passes.
+
 OCL constraint support details
 ------------------------------
 

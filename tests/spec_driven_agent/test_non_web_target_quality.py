@@ -11,6 +11,7 @@ that measures a web app's entities does not read a native one.
 import json
 import os
 import shutil
+from types import SimpleNamespace
 
 import pytest
 
@@ -292,6 +293,117 @@ def test_the_web_app_ships_the_agent_only_when_a_screen_uses_it(tmp_path, screen
                             gui_model=_gui(screen_uses_agent), agent_model=_agent())
     assert executor.execute_typed("generate_web_app", {}).payload["status"] == "ok"
     assert (tmp_path / "web_app" / "agents").is_dir() is screen_uses_agent
+
+
+# Personalizing the agent's texts is an extra: OpenAI refusing it must not cost the run its web app.
+
+FRENCH = {"presentation": {"agentLanguage": "french"}, "content": {"adaptContentToUserProfile": True},
+          "system": {"agentPlatform": "streamlit"}, "userProfileModel": {"name": "p"}}
+
+
+@pytest.fixture
+def openai_calls(monkeypatch):
+    """The key of each personalization call; ``answer.check`` may refuse one."""
+    from besser.generators.agents import agent_personalization
+
+    calls = []
+
+    def answer(system_prompt, user_prompt, model=None, openai_api_key=None, config=None):
+        calls.append(openai_api_key)
+        answer.check(len(calls))
+        lines = [line for line in user_prompt.splitlines() if line[:1].isdigit()]
+        return "\n".join(f"{i}. bonjour {i}" for i, _ in enumerate(lines, 1))
+
+    answer.check = lambda number: None
+    monkeypatch.setattr(agent_personalization, "call_openai_chat", answer)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    return SimpleNamespace(keys=calls, answer=answer)
+
+
+def _talking_agent():
+    from besser.BUML.metamodel.state_machine.agent import AgentReply
+    from besser.BUML.metamodel.state_machine.state_machine import Body
+    agent = _agent()
+    agent.states[0].set_body(Body("hello", actions=[AgentReply("How can I help?")]))
+    return agent
+
+
+def _personalized_web_app(tmp_path, **kwargs):
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+
+    executor = ToolExecutor(workspace=str(tmp_path), domain_model=_web_model(), gui_model=_gui(True),
+                            agent_model=_talking_agent(), agent_config=FRENCH, **kwargs)
+    result = executor.execute_typed("generate_web_app", {}).payload
+    text = "\n".join(p.read_text("utf-8") for p in sorted((tmp_path / "web_app").rglob("*"))
+                     if p.is_file() and p.suffix in (".py", ".json", ".yaml", ".txt", ".js", ".env", ".yml"))
+    return result, text, executor
+
+
+def test_the_runs_own_openai_key_personalizes_the_agent_and_is_not_written(tmp_path, openai_calls):
+    result, text, executor = _personalized_web_app(tmp_path, openai_api_key="sk-run")
+    assert result["status"] == "ok" and "note" not in result
+    assert openai_calls.keys and set(openai_calls.keys) == {"sk-run"}
+    assert "bonjour 1" in text and "How can I help?" not in text
+    assert "sk-run" not in str(executor.agent_config)
+    assert not [p for p in tmp_path.rglob("*") if p.is_file() and b"sk-run" in p.read_bytes()]
+
+
+def test_without_a_key_the_web_app_ships_the_agent_as_modeled_and_says_so(tmp_path, openai_calls):
+    result, text, _ = _personalized_web_app(tmp_path)
+    assert result["status"] == "ok", result
+    assert openai_calls.keys == []
+    assert "How can I help?" in text and "streamlit" in text  # the rest of its config still counts
+    assert "personalization" in result["note"] and "OpenAI key" in result["note"]
+
+
+@pytest.mark.parametrize("refused_call", [1, 2])
+def test_a_refused_personalization_leaves_no_half_translated_agent(tmp_path, openai_calls, monkeypatch, refused_call):
+    from besser.llm.environment_key import EnvironmentKeyRefused
+
+    def check(number):
+        if number >= refused_call:
+            raise EnvironmentKeyRefused("AI usage limit reached.")
+
+    openai_calls.answer.check = check
+    monkeypatch.setenv("OPENAI_API_KEY", "server")
+    result, text, executor = _personalized_web_app(tmp_path)
+    assert result["status"] == "ok", result
+    assert "How can I help?" in text and "bonjour" not in text
+    assert executor.agent_model.intents[0].training_sentences == ["greet"]
+    assert "AI usage limit reached." in result["note"]
+
+
+def test_a_failed_openai_call_is_reported_without_its_text(tmp_path, openai_calls):
+    def check(number):
+        raise ValueError("Incorrect API key provided: sk-r**un")
+
+    openai_calls.answer.check = check
+    result, _, _ = _personalized_web_app(tmp_path, openai_api_key="sk-run")
+    assert result["status"] == "ok", result
+    assert "personalization" in result["note"] and "sk-r" not in str(result)
+
+
+def test_an_incomplete_translation_leaves_the_agent_as_modeled(tmp_path, openai_calls, monkeypatch):
+    from besser.generators.agents import agent_personalization
+
+    monkeypatch.setattr(agent_personalization, "call_openai_chat", lambda *a, **k: "1. bonjour")
+    result, text, _ = _personalized_web_app(tmp_path, openai_api_key="sk-run")
+    assert result["status"] == "ok" and "personalization" in result["note"]
+    assert "bonjour" not in text
+
+
+def test_a_failure_that_is_not_the_personalization_still_fails(tmp_path, openai_calls, monkeypatch):
+    from besser.generators.web_app import WebAppGenerator
+
+    def fail(self):
+        raise ValueError("no pages")
+
+    monkeypatch.setattr(WebAppGenerator, "generate", fail)
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    executor = ToolExecutor(workspace=str(tmp_path), domain_model=_web_model(), gui_model=_gui(True),
+                            agent_model=_talking_agent(), agent_config=FRENCH, openai_api_key="sk-run")
+    assert "no pages" in str(executor.execute_typed("generate_web_app", {}).payload["error"])
+    assert not (tmp_path / "web_app").exists()
 
 
 def _web_app_orch(tmp_path, generated_with_agent):

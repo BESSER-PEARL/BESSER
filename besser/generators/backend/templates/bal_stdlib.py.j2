@@ -176,6 +176,56 @@ def method_record_param(database, model, key, value):
     if record is None:
         raise _HTTPException(status_code=404, detail=f"{model.__name__} not found")
     return record
+{%- if abstract_routes %}
+
+
+############################################
+#
+#   Records of an abstract class without a table
+#
+############################################
+# Each direct subclass has its own table and numbers its records itself, so one id can belong to several of them.
+from sqlalchemy import inspect as _inspect
+
+
+def record_type(record, name):
+    """The class of ``record`` as the answers of its abstract class carry it, under ``name``."""
+    return _inspect(record).mapper.polymorphic_identity or getattr(record, name)
+
+
+def with_type(record, name):
+    """``record``, answered with its class under ``name``."""
+    vars(record)[name] = record_type(record, name)
+    return record
+
+
+def abstract_record(database, abstract_class, subclasses, key, value, name, kind=None):
+    """The record of ``abstract_class`` whose ``key`` is ``value``, or None; ``subclasses`` are its direct ones.
+
+    409 when several have that key, unless ``kind``, the class of one as the answers carry it, tells which is meant.
+    """
+    records = [record for subclass in subclasses
+               for record in database.query(subclass).filter(getattr(subclass, key) == value)]
+    if kind is not None:
+        records = [record for record in records
+                   if kind in {mapper.polymorphic_identity for mapper in _inspect(record).mapper.iterate_to_root()}]
+    if len(records) > 1:
+        kinds = " or ".join(f"{name}={record_type(record, name)}" for record in records)
+        raise _HTTPException(status_code=409, detail=f"Several {abstract_class} records have the {key} {value}: "
+                                                     f"say which one with {kinds}")
+    return records[0] if records else None
+
+
+def method_abstract_param(database, model, subclasses, key, name, value):
+    """``method_record_param`` for an abstract class: an id, or ``{key: id, name: class}`` where it is ambiguous."""
+    if value is None or isinstance(value, model):
+        return value
+    value, kind = (value.get(key), value.get(name)) if isinstance(value, dict) else (value, None)
+    record = abstract_record(database, model.__name__, subclasses, key, value, name, kind)
+    if record is None:
+        raise _HTTPException(status_code=404, detail=f"{model.__name__} not found")
+    return record
+{%- endif %}
 {%- if link_routes %}
 
 

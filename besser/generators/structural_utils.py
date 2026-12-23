@@ -4,7 +4,7 @@ import keyword
 import logging
 import re
 import unicodedata
-from typing import Collection, Dict, List, Optional
+from typing import Collection, Dict, List, Optional, Tuple
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.utilities import sort_by_timestamp
@@ -171,7 +171,8 @@ def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
     association class. Mirrors the pydantic template: a to-many end is a
     list field; a to-one end (N:1 or 1:1) only on the side that holds the
     foreign key, so the non-owning side of a 1:1 has no field and a value
-    sent for it is dropped.
+    sent for it is dropped. The backend is generated from the model of
+    ``python_names.with_required_ends_navigable``.
     """
     association = end.owner
     ends = list(association.ends)
@@ -379,6 +380,63 @@ def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
     return set()
 
 
+def is_tableless(cls: Class) -> bool:
+    """Whether ``cls`` has no table of its own: an abstract class without parents or association ends.
+
+    SQLAlchemy's concrete table inheritance copies its columns into the table of each direct subclass.
+    """
+    return cls.is_abstract and not cls.parents() and not cls.association_ends()
+
+
+def _tableless_parent(cls: Class) -> Optional[Class]:
+    """The only parent of ``cls`` when it has no table of its own, else None."""
+    parents = list(cls.parents())
+    return parents[0] if len(parents) == 1 and is_tableless(parents[0]) else None
+
+
+def _parent_with_table(cls: Class) -> Optional[Class]:
+    """The parent whose table the table of ``cls`` extends, else None."""
+    return next((parent for parent in sorted(cls.parents(), key=lambda p: p.name) if not is_tableless(parent)), None)
+
+
+def _declared_key(cls: Class) -> Optional[Property]:
+    """The key ``cls`` itself declares: its ``is_id`` attribute, else one literally named ``id``."""
+    attributes = sort_by_timestamp(cls.attributes)
+    return (next((a for a in attributes if a.is_id), None)
+            or next((a for a in attributes if a.name == "id"), None))
+
+
+def key_attribute(cls: Class) -> Optional[Property]:
+    """The attribute that identifies a record of ``cls`` in routes and foreign keys.
+
+    The key of its parent when that has no table (the column is in the table of ``cls``), else the one it
+    declares. None for a class identified by an ``id`` column that is no attribute of the model: a surrogate,
+    or the foreign key to the table of its parent.
+    """
+    parent = _tableless_parent(cls)
+    return (_declared_key(parent) if parent else None) or _declared_key(cls)
+
+
+def is_alternate_key(attribute: Property) -> bool:
+    """Whether an ``is_id`` attribute is a unique column beside the primary key of its table.
+
+    The table of a class below one with a table is keyed by ``id``, the foreign key to it. A parent without a
+    table is read as the union of its subclasses' tables, so these share one primary key: the parent's, else a
+    surrogate ``id``. SQLAlchemy leaves the rows of a table keyed differently out of the union. The identifier
+    either subclass declares itself is therefore unique, not (a part of) the primary key.
+    """
+    owner = attribute.owner
+    if not attribute.is_id or not isinstance(owner, Class):
+        return False
+    if _parent_with_table(owner):
+        return True
+    parent = _tableless_parent(owner)
+    if parent is None:
+        return False
+    parent_key = _declared_key(parent)
+    return attribute.name != (parent_key.name if parent_key else "id")
+
+
 # Model type name -> python type used for primary keys and the foreign keys
 # that reference them. Anything not listed keeps the historical integer
 # surrogate. Shared by the SQLAlchemy and backend generators so a ForeignKey
@@ -388,51 +446,43 @@ _PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "
                 "timedelta": "timedelta"}
 
 
+def _key_type(key: Property) -> str:
+    """The python type of an identifier; an enumeration keeps its own name."""
+    if isinstance(key.type, Enumeration):
+        return key.type.name
+    return _PK_PY_TYPES.get((getattr(key.type, "name", "") or "").lower(), "int")
+
+
+def _table_key(cls: Class) -> Tuple[str, Optional[str]]:
+    """The primary key of the table of ``cls``: its column, and its python type (None for the integer surrogate)."""
+    parent = _parent_with_table(cls)
+    if parent:
+        return "id", _table_key(parent)[1]
+    key = key_attribute(cls)
+    if key is None or is_alternate_key(key):
+        return "id", None
+    return key.name, _key_type(key)
+
+
+def get_table_keys(model: DomainModel) -> Dict[str, Tuple[str, str]]:
+    """Class name -> (column, python type) a subclass's table references to join the class's own table."""
+    keys = {cls.name: _table_key(cls) for cls in model.get_classes()}
+    return {name: (column, key_type or "int") for name, (column, key_type) in keys.items()}
+
+
 def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
-    """Class name -> python type of its primary key (default 'int').
+    """Class name -> python type of the key its records are addressed by (default 'int').
 
-    The PK selection mirrors the SQLAlchemy generator: the ``is_id``
-    attribute, else one literally named ``id``. Classes with neither get the
-    integer surrogate and are simply absent from the mapping (callers use
-    ``.get(name, 'int')``). An enumeration keeps its own name.
+    The key is the one of ``key_attribute``, else the primary key of its table. In joined-table inheritance that
+    is the foreign key to the parent's table, so a subclass has the type of the parent's key. Classes with the
+    integer surrogate are absent from the mapping (callers use ``.get(name, 'int')``).
     """
-    def _own_pk(cls):
-        """The PK declared on this class itself, if any."""
-        return (next((a for a in cls.attributes if a.is_id), None)
-                or next((a for a in cls.attributes if a.name == "id"), None))
-
-    def _resolve(cls, seen):
-        """The PK type, following inheritance.
-
-        A subclass in joined-table inheritance has no id attribute of its
-        own -- its PK IS the parent's, emitted as a ForeignKey to it. Looking
-        only at the class's own attributes therefore missed every subclass,
-        which then fell back to the 'int' default while the parent carried a
-        string uuid. Every FK pointing at Guest or Employee came out
-        Mapped_[int] against a String PK: the schema is inconsistent, the API
-        rejects the real id with 422, and nothing catches it because SQLite
-        creates the tables anyway.
-        """
-        if cls.name in seen:          # defensive: a cycle in parents()
-            return None
-        seen.add(cls.name)
-        own = _own_pk(cls)
-        if own is not None:
-            if isinstance(own.type, Enumeration):
-                return own.type.name
-            type_name = (getattr(own.type, "name", "") or "").lower()
-            return _PK_PY_TYPES.get(type_name, "int")
-        for parent in cls.parents():
-            inherited = _resolve(parent, seen)
-            if inherited is not None:
-                return inherited
-        return None
-
     pk_types: Dict[str, str] = {}
     for cls in model.get_classes():
-        resolved = _resolve(cls, set())
-        if resolved is not None:
-            pk_types[cls.name] = resolved
+        key = key_attribute(cls)
+        key_type = _key_type(key) if key else _table_key(cls)[1]
+        if key_type is not None:
+            pk_types[cls.name] = key_type
     return pk_types
 
 

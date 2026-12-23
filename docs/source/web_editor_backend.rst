@@ -96,6 +96,8 @@ by a dependency in ``dependencies.py``:
 - ``app.state.agent_simulator`` (``AgentSimulatorDep``) -- the agent simulator's
   rate limiter, session registry and background tasks
   (``services/agent_simulation.py``);
+- ``app.state.server_ai_limiter`` -- the per-account rate limiter of requests that
+  use the server's OpenAI key (see `AI features and the server's OpenAI key`_);
 - ``app.state.kg_consistency_slots`` (``KgConsistencySlotsDep``) -- the
   ``KG_CONSISTENCY_MAX_CONCURRENT`` cap on knowledge graph consistency checks;
 - ``app.state.sdmx_import_slots`` (``SdmxImportSlotsDep``) -- the
@@ -572,10 +574,11 @@ Four middlewares wrap every request, outermost first:
   ``X-Frame-Options: DENY``, ``Referrer-Policy``, ``Permissions-Policy``,
   HSTS, and a Content-Security-Policy on every response.
 
-Per-client rate limits apply to the agent simulator (see `Agent Simulation`_).
-A client is its address as uvicorn
-reports it: behind a reverse proxy, that is the proxy's address, shared by every
-user, unless ``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
+Per-client rate limits apply to the agent simulator (see `Agent Simulation`_) and,
+per GitHub account, to `AI features and the server's OpenAI key`_ (per client
+where they are open to everyone). A client is its address as uvicorn reports it:
+behind a reverse proxy, that is the proxy's address, shared by every user, unless
+``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
 The other throughput controls are
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
@@ -584,6 +587,44 @@ on the runs of one client IP address (IPv6 by ``/64``), which answers ``429``
 past that share. The per-client cap is off unless ``BESSER_TRUSTED_PROXIES``
 names the reverse proxies whose ``X-Forwarded-For`` the backend may believe.
 Starting or resuming a run that is already in flight answers ``409``. See
+:doc:`spec_driven_agent/configuration`.
+
+AI features and the server's OpenAI key
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+GUI page personalization, read-aloud audio, agent personalization and the LLM
+recommendation call OpenAI. They use the key sent with the request when there is one
+(``openaiApiKey``, ``openai_api_key``, ``OPENAI_API_KEY`` or ``apiKey``, at the top
+level or under ``system``, of the body or of the generator's ``config``). Otherwise they
+use the server's ``OPENAI_API_KEY``, and the request then needs:
+
+- a GitHub session in the ``X-GitHub-Session`` header, else **401**, or **403** on a
+  server without GitHub sign-in (no ``GITHUB_CLIENT_ID``);
+- the default model when it names one (``SERVER_KEY_MODELS`` in
+  ``services/server_ai_key.py``), else **400**;
+- at most ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` characters of model input over all its
+  calls, else **413**;
+- a place under the rate limit of its GitHub account
+  (``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` per
+  ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``), else **429** with ``Retry-After``. A
+  request counts once, however many calls it makes.
+
+An installation without GitHub sign-in sets ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true``
+to serve requests without a session too: anyone who can reach the server then spends its
+key. The model and size limits stay, and the rate limit counts per client address. The
+all-in-one image sets it. The backend logs a warning at startup when it has a key that
+nobody can use: no GitHub sign-in and this setting off.
+
+The web app export answers **409** when the key is refused for its read-aloud audio, so
+that the editor offers the export without audio; an expired session is a **401** there too.
+
+None of this applies to a request with its own key, or to one that calls no model (an
+agent without personalization, for example). The check runs where a client is about to be
+built with the server's key (``check_environment_key`` in ``besser/llm/environment_key.py``).
+The application-level dependency ``guard_server_ai_key`` puts it on every route, so a new
+route is covered too. Code that calls OpenAI with the environment's key must call
+``check_environment_key`` first. The library and the command line install no guard and are not limited.
+The Spec-Driven Agent's own model calls have separate credentials and limits, see
 :doc:`spec_driven_agent/configuration`.
 
 API Endpoints
@@ -746,8 +787,9 @@ and return a structured agent configuration.
 .. note::
    The three ``*-agent-config-*`` endpoints below require a signed-in GitHub
    session: they read the ``X-GitHub-Session`` header and answer **401** when
-   it is missing or expired. ``/personalize-gui-page`` and
-   ``/transform-agent-model-json`` are open.
+   it is missing or expired. ``/personalize-gui-page``, ``/generate-gui-audio`` and
+   ``/transform-agent-model-json`` need the session only to use the server's OpenAI
+   key, see `AI features and the server's OpenAI key`_.
 
 - ``POST /recommend-agent-config-llm`` -- LLM-based recommendation. Body:
   ``{userProfileModel, userProfileName?, currentConfig?, model?}``. Requires an
@@ -795,9 +837,10 @@ and return a structured agent configuration.
   one clip per text block, ``audio`` being base64 WAV, ``path`` the block's
   place in ``guiPage``. Labels, headings, forms, tables, code and bound content
   are skipped. A page is limited to 128 text blocks and 80000 characters; beyond
-  that the answer is a 400. The provider, model, voice and credentials come only
-  from the server's environment (``BESSER_GUI_TTS_*``, ``OPENAI_API_KEY``,
-  see :doc:`generators/gui_tts`), never from the request. The response is
+  that the answer is a 400. The provider, model and voice come only from the
+  server's environment (``BESSER_GUI_TTS_*``, see :doc:`generators/gui_tts`), never
+  from the request. The OpenAI provider's key may be sent as ``openaiApiKey``; the
+  server's needs a GitHub session. The response is
   ``Cache-Control: no-store`` and nothing is stored on the server. A provider
   failure is a 500.
 
@@ -815,12 +858,12 @@ all pages of all personalization versions together. Its ``config``
 accepts:
 
 - ``openaiApiKey`` -- The key for the speech calls (OpenAI provider); without it
-  the server's ``OPENAI_API_KEY`` is used.
+  the server's ``OPENAI_API_KEY`` is used, for a request with a GitHub session.
 - ``readAloudAudio`` -- ``false`` generates the app without audio: the texts
   stay plain text and no speech call is made.
 
-When the audio cannot be produced (no key for the TTS provider, or a page over
-the limits), the export answers **409** with the reason in ``detail`` instead of
+When the audio cannot be produced (no key for the TTS provider, no GitHub session
+to use the server's, or a page over the limits), the export answers **409** with the reason in ``detail`` instead of
 failing the whole generation; the web editor then asks whether to generate again
 with ``readAloudAudio: false``. The GitHub deploy and Spec-Driven runs generate
 the web app without audio.
@@ -978,13 +1021,17 @@ GitHub Integration
 How the pieces fit (sign-in, sync, the push and merge rules, pull requests,
 testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 
-- ``GET /github/auth/login`` -- Initiate GitHub OAuth flow
-- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with the session in the URL fragment (``#github_session=...``), which is never sent to a server, or with ``?error=<code>`` when the sign-in failed or was cancelled on GitHub (``access_denied``)
+- ``GET /github/auth/login`` -- Initiate GitHub OAuth flow. ``challenge`` is the unpadded base64url SHA-256 of a verifier the editor tab keeps
+- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with a one-time code in the URL fragment (``#github_code=...``), or with ``?error=<code>`` when the sign-in failed or was cancelled on GitHub (``access_denied``)
+- ``POST /github/auth/session`` -- Exchange that code and the verifier (JSON body ``{"code": ..., "verifier": ...}``) for ``{session_id, username, avatar_url}``. A code works once, for two minutes; anything else answers 400
 - ``GET /github/auth/status`` -- Check authentication status
 - ``POST /github/auth/logout`` -- End the session (JSON body ``{"session_id": ...}``) and revoke its GitHub token
 - ``GET /github/star/status``, ``PUT /github/star``, ``DELETE /github/star`` -- Read / set / clear the signed-in user's star on the BESSER repository
 - ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository. With ``use_existing`` the
-  repository is addressed by its exact name (``shop.app``); the name of a new one is sanitized
+  repository is addressed by its exact name (``shop.app``); the name of a new one is sanitized. ``deploy_config.base_commit_sha`` (the commit the editor last
+  synced) and ``deploy_config.deploy_commit_shas`` (the ``own_commit_sha`` of the last deploys, newest
+  first) let it merge the commits made since. ``status`` is ``pushed``, ``merged`` or ``conflict``; on a
+  conflict ``success`` is false and the deploy is on ``conflict_branch``
 - ``GET /github/repos``, ``GET /github/branches``, ``GET /github/commits``, ``GET /github/contents``, ``GET /github/file/exists`` -- Repository browsing for the editor's save/load flow. ``/repos`` lists every repository the user can open (own, collaborator and organization), most recently updated first, across GitHub's pages up to 1,000, with each one's topics and ``can_push``; ``truncated`` says the account has more. ``/branches`` follows the pages too. ``/commits`` marks each commit's ``origin``.
 - ``GET /github/file?url=`` -- A file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repository's model. ``url`` must be a ``https://github.com/<owner>/<repo>/blob/<ref>/<path>`` or ``https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` link; any other host answers 400, so the backend only calls the GitHub API. A branch name may hold slashes, so the ref/path split is tried from the shortest ref on, at most ``MAX_FILE_REF_SPLITS`` times. Returns ``{path, ref, content}``; 404 when no split names a file the account can read, 401 without a session
 - ``POST /github/project/save``, ``GET /github/project/load``, ``GET /github/project/load-commit``, ``POST /github/project/create-repo`` -- Store and retrieve a BESSER project in a repository (including loading it back from a specific commit). ``create-repo`` makes the first commit with the model files and a README holding the project's description and the date it was created. A save takes an optional ``legacy_file_path`` (a relative ``.json`` path without ``..``; default ``besser-project.json``): the project file the old editor sidebar saved, removed in the same commit when it holds a BESSER project. A merged save lists anything the user should know in ``warnings``
@@ -1098,8 +1145,7 @@ backends, built-in agents) is refused with ``422`` and the reason; an existing
 ``render.yaml`` carries it, every agent push regenerates both files for the
 pushed tree and keeps the service names, so the URLs stay the same. Render's
 build filter skips rebuilds for saves that only touch ``buml/`` or
-``.besser/``. The classic ``/github/deploy-webapp`` is unchanged and shares the
-same service writer.
+``.besser/``. The classic ``/github/deploy-webapp`` shares the same service writer.
 
 Agent Simulation
 ^^^^^^^^^^^^^^^^
@@ -1276,8 +1322,8 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   request from one of them is taken to come from the right-most address in
   ``X-Forwarded-For`` that is not itself trusted, so a client cannot choose its own
   address by sending the header. The agent simulator's per-client limit (`Agent
-  Simulation`_) keys on that address. Set it to where your proxy connects from: in
-  ``docker-compose.prod.yml`` the backend sees its proxy at an address of
+  Simulation`_) and the one of ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` key on that address.
+  Set it to where your proxy connects from: in ``docker-compose.prod.yml`` the backend sees its proxy at an address of
   ``besser_network`` (``docker network inspect besser_network`` shows the subnet),
   plus the address of any proxy in front of that one, if it sets ``X-Forwarded-For``.
   Never ``*`` on a server the internet reaches directly.
@@ -1427,6 +1473,18 @@ The import does not use the environment's HTTP proxies (a proxy would resolve th
 host itself, which the pinning prevents); it does use the CA bundle of
 ``REQUESTS_CA_BUNDLE`` or ``CURL_CA_BUNDLE``, for servers behind a TLS-inspecting
 gateway.
+
+**AI features on the server's OpenAI key** (read once at startup; see
+`AI features and the server's OpenAI key`_):
+
+- ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` (``false``) -- Serve requests without a GitHub
+  session on the server's key too. For an installation without GitHub sign-in that only
+  trusted people can reach.
+- ``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` / ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``
+  -- Requests one GitHub account, or one client address without a session, may make on the
+  server's key per window (default: ``60`` per ``3600`` seconds).
+- ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` -- Characters one request may send to the model
+  on the server's key, over all its calls (default: ``300000``).
 
 **Agent simulation** (read once at startup, except the token):
 

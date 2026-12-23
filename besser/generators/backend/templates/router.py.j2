@@ -19,6 +19,9 @@
 {#- Integer keys match digits only, so /<link>/{id}/<relationship>/ routes of the same
     association class are not captured by the pair route (and answered 422). #}
 {%- macro int_segment(end) -%}{% if pk_types.get(end.type_name, 'int') == 'int' %}:int{% endif %}{%- endmacro -%}
+{#- A path parameter in the route, and as the argument `name` of the handler (see path_parameters) #}
+{%- macro path_segment(param, converter='') -%}{{ '{' }}{{ param }}{{ converter }}{{ '}' }}{%- endmacro -%}
+{%- macro path_argument(name, param, type) -%}{{ name }}: {% if param == name %}{{ type }}{% else %}Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
 {#- `name`, a link attribute in the code, as the client names it #}
 {% macro link_attr_shown(assoc_class_name) %}{% set shown = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | model_name) != attribute.name %}{% do shown.update({attribute.name: attribute.name | model_name}) %}{% endfor %}{% if shown %}{{ shown }}.get(name, name){% else %}name{% endif %}{% endmacro %}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
@@ -33,7 +36,10 @@
    `pk` filter yields each class's real primary-key attribute name, and link_target /
    link_attrs (from bal_stdlib) read the {target, <attrs>} link payloads. #}
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members %}, Query{% endif %}
+{% if aliases_paths %}
+from typing import Annotated
+{% endif %}
+from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
 
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
@@ -70,6 +76,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 {% set pk = class.name | pk %}
+{% set own_id = class.name | lower ~ '_id' %}
+{% set own_path = path_segment(path_parameters(own_id)[0]) %}
+{% set own_argument = path_argument(own_id, path_parameters(own_id)[0], pk_types.get(class.name, 'int')) %}
 {% set is_assoc_class = class.name in assoc_classes %}
 {% set ns = namespace(end_name_one=[], end_name_multiple=[], one_to_many=[], assoc_links=[], lower_bound_guards=[], reverse_one=[], parts=[]) %}
 {% set all_parents = class.all_parents() | sort(attribute='name') %}
@@ -414,10 +423,11 @@ def search_{{ class.name | lower}}(
 
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
+{% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
 {# An association class is keyed by the foreign keys of its two association ends, so it is
    addressed as /{{ class.name | lower }}/{<{{ ac_ends[0].name }} id>}/{<{{ ac_ends[1].name }} id>}/ #}
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def get_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+@router.get("/{{ class.name | lower}}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+async def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Get the {{ class.name }} link between a {{ ac_ends[0].type_name }} and a {{ ac_ends[1].type_name }}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -427,8 +437,8 @@ async def get_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.get(
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
     return db_{{ class.name | lower}}
 {% else %}
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def get_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+@router.get("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+async def get_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
@@ -1045,8 +1055,9 @@ class {{ class.name }}Update({{ class.name }}Create):
 {% set put_body = class.name ~ ('Update' if put_password_fields else 'Create') %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
-@router.put("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+{% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
+@router.put("/{{ class.name | lower }}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Update the attributes of the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -1062,8 +1073,8 @@ async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.
     database.refresh(db_{{ class.name | lower }})
     return db_{{ class.name | lower }}
 {% else %}
-@router.put("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ class.name | lower }}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_types.get(class.name, 'int') }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+@router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first()
     if db_{{ class.name | lower }} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
@@ -1325,8 +1336,9 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
 {% if "DELETE" in http_methods %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def delete_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, database: Session = Depends(get_db)):
+{% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
+@router.delete("/{{ class.name | lower}}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+async def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, database: Session = Depends(get_db)):
     """Delete the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -1354,8 +1366,8 @@ async def delete_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.g
     database.commit()
     return deleted_{{ class.name | lower}}
 {% else %}
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def delete_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.delete("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+async def delete_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
@@ -1380,9 +1392,11 @@ async def delete_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types
 {% for x in ns.end_name_multiple %}
 {# Handle self-referential relationships by using different parameter names #}
 {% set related_param_name = 'related_' ~ x[1]|lower ~ '_id' if class.name|lower == x[1]|lower else x[1]|lower ~ '_id' %}
-{% set related_path_param = 'related_' ~ x[1]|lower ~ '_id' if class.name|lower == x[1]|lower else x[1]|lower ~ '_id' %}
-@router.post("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[3] | model_name }}/{% raw %}{{% endraw %}{{ related_path_param }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, database: Session = Depends(get_db)):
+{% set related_param = path_parameters(own_id, related_param_name)[1] %}
+{% set related_path = path_segment(related_param) %}
+{% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+@router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1409,8 +1423,8 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{
     return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
 
 
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[3] | model_name }}/{% raw %}{{% endraw %}{{ related_path_param }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, database: Session = Depends(get_db)):
+@router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1447,8 +1461,8 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_i
     return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
 
 
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1470,8 +1484,11 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{
 {% for x in ns.assoc_links %}
 {# Handle self-referential relationships by using different parameter names #}
 {% set related_param_name = 'related_' ~ x[1]|lower ~ '_id' if class.name|lower == x[1]|lower else x[1]|lower ~ '_id' %}
-@router.post("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[3] | model_name }}/{% raw %}{{% endraw %}{{ related_param_name }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, link: dict = Body(default=None), database: Session = Depends(get_db)):
+{% set related_param = path_parameters(own_id, related_param_name)[1] %}
+{% set related_path = path_segment(related_param) %}
+{% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+@router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, link: dict = Body(default=None), database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship.
 
     The request body carries the {{x[4]}} attributes ({% for attribute in assoc_classes[x[4]].attributes|sort(attribute='name') %}{{ attribute.name }}{% if not loop.last %}, {% endif %}{% endfor %}).
@@ -1518,8 +1535,8 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{
     return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
 
 
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[3] | model_name }}/{% raw %}{{% endraw %}{{ related_param_name }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, database: Session = Depends(get_db)):
+@router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1552,8 +1569,8 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_i
     return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
 
 
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}, with their {{x[4]}} links"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1575,8 +1592,8 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{
 
 {% if ns.one_to_many %}
 {% for x in ns.one_to_many %}
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{ x[2] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def get_{{x[2]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[2] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def get_{{x[2]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[0]}} entities related to this {{ class.name }} through {{x[2]}}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:

@@ -64,6 +64,7 @@ from besser.generators.structural_utils import (
     is_server_owned_attribute,
     is_shadowed_by_association_end,
     normalize_method_code,
+    path_parameters,
 )
 from besser.generators.template_names import TemplateNames
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name
@@ -364,6 +365,9 @@ def generate_modular_api(
     register_table_names(env, model)
     # The name a client uses for a member the code has another name for.
     env.globals['renames_members'] = bool(renamed)
+    env.globals['path_parameters'] = path_parameters
+    env.globals['aliases_paths'] = not all(name.isascii() for name in (
+        *class_names, *(end["name"] for info in assoc_classes.values() for end in info["ends"])))
     env.filters['model_name'] = lambda name: renamed.get(name, name)
     env.filters['router_module'] = modules.__getitem__
     env.filters['orm'] = lambda name: orm_names.get(name, name)

@@ -83,7 +83,7 @@ Every valid model gives a backend that starts, or a ``ValueError`` that says wha
 file is written.
 
 The routes, the JSON and the database use the names of the model. Where Python, FastAPI, Pydantic or SQLAlchemy
-cannot use a name, only the generated Python code differs, by a trailing underscore:
+cannot use a name, only the generated Python code differs, mostly by a trailing underscore:
 
 .. list-table::
    :header-rows: 1
@@ -107,6 +107,9 @@ cannot use a name, only the generated Python code differs, by a trailing undersc
    * - Many-to-many association ``Global``
      - join table variable ``global_``
      - table ``global``
+   * - Class ``Étudiant``
+     - ``Étudiant``; the path parameter is ``{etudiant_id}``, as FastAPI reads only ASCII ones
+     - ``/étudiant/1/``
 
 The database differs from the model in three cases:
 

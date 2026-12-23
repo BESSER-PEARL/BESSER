@@ -7,7 +7,11 @@
    target small and stops a botched rewrite taking the CRUD with it.
    Routes are unchanged: same paths, same tags, a second APIRouter that
    main_api includes alongside the CRUD one. #}
-from fastapi import APIRouter, Depends, HTTPException, Body
+{% if aliases_paths %}
+from typing import Annotated
+{% endif %}
+from fastapi import APIRouter, Depends, HTTPException, Body{% if aliases_paths %}, Path{% endif %}
+
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import joinedload
 from pydantic_classes import *
@@ -23,6 +27,8 @@ from bal_stdlib import *
 
 router = APIRouter()
 {% set pk = class.name | pk %}
+{% set own_id = class.name | lower ~ '_id' %}
+{% set own_param = path_parameters(own_id)[0] %}
 
 {# Generate endpoints for class methods #}
 {% if class.methods %}
@@ -172,9 +178,9 @@ async def {{ class.name | lower }}_{{ clean_name }}(
    the method's name or sits within three lines of one that does: a body-less
    stub must stay quotable by modify_file without "old_text occurs N times"
    (test_method_stubs_are_distinguishable). #}
-@router.post("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ class.name | lower }}_id{% raw %}}{% endraw %}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
+@router.post("/{{ class.name | lower }}/{{ '{' }}{{ own_param }}{{ '}' }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])
 async def execute_{{ class.name | lower }}_{{ clean_name }}(
-    {{ class.name | lower }}_id: {{ pk_types.get(class.name, 'int') }},  # the {{ class.name }} that {{ clean_name }} runs on
+    {{ own_id }}: {% if own_param == own_id %}{{ pk_types.get(class.name, 'int') }}{% else %}Annotated[{{ pk_types.get(class.name, 'int') }}, Path(alias="{{ own_param }}")]{% endif %},  # the {{ class.name }} that {{ clean_name }} runs on
     params: dict = Body(default=None, embed=True),
     database: Session = Depends(get_db)
 ):

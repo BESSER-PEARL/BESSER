@@ -1,7 +1,5 @@
 import logging
 import os
-import re
-import unicodedata
 from besser.BUML.metamodel.structural import DomainModel, AssociationClass
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
@@ -9,6 +7,7 @@ from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
 from besser.generators.python_names import attribute_type_names, python_safe_model
 from besser.generators.structural_utils import (
+    ascii_identifier,
     get_deferred_fk_associations,
     get_foreign_keys,
     is_server_owned_attribute,
@@ -102,14 +101,6 @@ class PydanticGenerator(GeneratorInterface):
         """Write ``pydantic_classes.py``; ``model_names`` has the JSON key of each field with another name."""
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
-        def ascii_identifier(name: str) -> str:
-            normalized = unicodedata.normalize("NFKD", name)
-            ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
-            ascii_name = re.sub(r"\W", "_", ascii_name)
-            if ascii_name and ascii_name[0].isdigit():
-                ascii_name = f"_{ascii_name}"
-            return ascii_name
-
         env = traced_environment(
             templates_path,
             trim_blocks=True,

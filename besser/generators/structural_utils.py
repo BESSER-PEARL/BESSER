@@ -3,6 +3,7 @@ from __future__ import annotations
 import keyword
 import logging
 import re
+import unicodedata
 from typing import Collection, Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
@@ -429,6 +430,28 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
         if resolved is not None:
             pk_types[cls.name] = resolved
     return pk_types
+
+
+def ascii_identifier(name: str) -> str:
+    """``name`` without its accents and other characters outside ASCII: ``Étudiant`` -> ``Etudiant``."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    ascii_name = re.sub(r"\W", "_", ascii_name)
+    return f"_{ascii_name}" if ascii_name[:1].isdigit() else ascii_name
+
+
+def path_parameters(*names: str) -> List[str]:
+    """The names, in the path of one route, of the parameters its handler calls ``names`` (``<something>_id``).
+
+    Starlette reads only an ASCII ``{name}`` as a parameter: ``{étudiant_id}`` is literal text, and no request
+    matches it. An ASCII name is unchanged, and the names of one route stay distinct.
+    """
+    parameters: List[str] = []
+    for name in names:
+        parameter = ascii_identifier(name)
+        while parameter in parameters:
+            parameter += "_"
+        parameters.append(parameter)
+    return parameters
 
 
 def normalize_method_code(code, method_name="method"):

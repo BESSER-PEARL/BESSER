@@ -5,7 +5,7 @@ from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.generators.association_classes import (
-    LinkAssociation, class_links, linked_rows, unlink_name, with_association_class_links,
+    LinkAssociation, class_links, link_owners, linked_rows, method_name, unused_name, with_association_class_links,
 )
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
@@ -40,7 +40,7 @@ def _template_environment() -> Environment:
     env = traced_environment(templates_path)
     env.globals.update(normalize_code=normalize_method_code, navigable_ends=_navigable_ends,
                        constructor_names=_constructor_names, class_links=class_links, linked_rows=linked_rows,
-                       unlink_name=unlink_name)
+                       link_owners=link_owners, method_name=method_name, unused_name=unused_name)
     register_default_literals(env)
     return env
 

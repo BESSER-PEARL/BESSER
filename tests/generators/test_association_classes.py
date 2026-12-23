@@ -105,9 +105,41 @@ def end_named_like_the_list_of_links() -> DomainModel:
                                         Property("loans", book, multiplicity=MANY), "Loan", Property("fee", IntegerType)))
 
 
+def names_the_generated_code_uses() -> DomainModel:
+    """Members and an end named like the methods and variables of the generated link."""
+    student = Class("Student", {Property("name", StringType)})
+    page = Class("Page", {Property("title", StringType)})
+    return _model(student, page, _linked(
+        Property("author", student, multiplicity=MANY), Property("link", page, multiplicity=MANY), "Citation",
+        *(Property(name, IntegerType) for name in ("check_link", "refused", "unlink"))))
+
+
+def attribute_named_link() -> DomainModel:
+    return _model(*_school(Property("link", StringType), Property("grade", IntegerType)))
+
+
+def list_named_like_a_keyword() -> DomainModel:
+    """``Throw`` and ``Extend`` give ``throws`` and ``extends`` in Java, ``Object`` the manager ``objects`` in Django."""
+    player, dice = Class("Player", {Property("name", StringType)}), Class("Dice", {Property("sides", IntegerType)})
+    return _model(player, dice, *(
+        _linked(Property(f"{name.lower()}_by", player, multiplicity=MANY),
+                Property(f"{name.lower()}_on", dice, multiplicity=MANY), name, Property("score", IntegerType))
+        for name in ("Throw", "Extend", "Object")))
+
+
+def link_of_a_link() -> DomainModel:
+    """``Audit`` inherits from an association class and is one: it holds four objects."""
+    student, course, link = _school()
+    room, teacher = Class("Room", {Property("number", IntegerType)}), Class("Teacher", {Property("name", StringType)})
+    audit = _linked(Property("room", room, multiplicity=MANY), Property("teacher", teacher, multiplicity=MANY),
+                    "Audit", Property("score", IntegerType))
+    return _model(student, course, link, room, teacher, audit, generalizations=[Generalization(link, audit)])
+
+
 SHAPES = [enrollment, self_association, in_a_hierarchy, related_ends, own_identifier, used_by_a_third_class,
           defaults_and_enumerations, to_one, attribute_named_like_an_end,
-          end_named_like_the_list_of_links]
+          end_named_like_the_list_of_links, names_the_generated_code_uses, attribute_named_link,
+          list_named_like_a_keyword, link_of_a_link]
 every_shape = pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.__name__)
 
 
@@ -120,7 +152,8 @@ def _load(path, name):
 
 
 def _link_class(model: DomainModel) -> AssociationClass:
-    return next(cls for cls in model.get_classes() if isinstance(cls, AssociationClass))
+    return min((cls for cls in model.get_classes() if isinstance(cls, AssociationClass)),
+               key=lambda cls: (len(cls.all_parents()), cls.name))
 
 
 # ---------------------------------------------------------------- Python
@@ -199,6 +232,60 @@ def test_python_class_of_every_shape_needs_both_objects(python, shape):
     link_class = getattr(python(model), _link_class(model).name)
     with pytest.raises(TypeError, match="missing"):
         link_class(**{attribute.name: None for attribute in _link_class(model).all_attributes()})
+
+
+def test_python_attribute_named_link_can_be_set(python):
+    """The method that links the objects was stored under the name of the attribute: ``'str' object is not callable``."""
+    code = python(attribute_named_link())
+    ana, maths = code.Student("Ana"), code.Course("Maths")
+    link = code.Enrollment(grade=1, link="http://x", student=ana, course=maths)
+    link.course = physics = code.Course("Physics")
+    assert (link.link, ana.course, maths.enrollments) == ("http://x", {physics}, set())
+
+
+def test_python_end_named_like_a_variable_allows_one_link(python):
+    code = python(names_the_generated_code_uses())
+    values = {"check_link": 1, "refused": 2, "unlink": 3, "author": code.Student("Ana"), "link": code.Page("p")}
+    first = code.Citation(**values)
+    with pytest.raises(ValueError, match="already linked"):
+        code.Citation(**values)
+    assert (first.check_link, first.refused, first.unlink) == (1, 2, 3)
+    first.linked_unlink()
+    assert values["author"].citations == set()
+
+
+@pytest.mark.parametrize("refused", ["own objects", "inherited objects"])
+def test_python_refused_link_of_a_link_leaves_nothing_behind(python, refused):
+    code = python(link_of_a_link())
+    ana, ben, maths, physics = code.Student("Ana"), code.Student("Ben"), code.Course("Maths"), code.Course("Physics")
+    room, lab, teacher = code.Room(1), code.Room(2), code.Teacher("T")
+    code.Audit(score=1, grade=1, student=ana, course=maths, room=room, teacher=teacher)
+    objects = ({"student": ben, "course": physics, "room": room} if refused == "own objects" else
+               {"student": ana, "course": maths, "room": lab})
+    with pytest.raises(ValueError, match="already linked by another"):
+        code.Audit(score=1, grade=1, teacher=teacher, **objects)
+    assert [len(links) for links in (ana.enrollments, ben.enrollments, physics.enrollments, lab.audits,
+                                     teacher.audits)] == [1, 0, 0, 0, 1]
+
+
+def test_python_class_with_two_association_class_parents(python):
+    """Its constructor calls one parent after the other, and it can only be taken off all of its objects."""
+    student, course, link = _school()
+    room = Class("Room", {Property("number", IntegerType)})
+    booking = _linked(Property("room", room, multiplicity=MANY), Property("booked_by", student, multiplicity=MANY),
+                      "Booking", Property("hour", IntegerType))
+    exam = Class("Exam", {Property("title", StringType)})
+    code = python(_model(student, course, link, room, booking, exam,
+                         generalizations=[Generalization(link, exam), Generalization(booking, exam)]))
+    ana, maths, hall = code.Student("Ana"), code.Course("Maths"), code.Room(1)
+    code.Enrollment(grade=1, student=ana, course=maths)
+    with pytest.raises(ValueError, match="already linked by another Enrollment"):
+        code.Exam(title="t", grade=1, hour=2, student=ana, course=maths, room=hall, booked_by=ana)
+    assert hall.bookings == ana.bookings == set()
+    physics = code.Course("Physics")
+    exam = code.Exam(title="t", grade=1, hour=2, student=ana, course=physics, room=hall, booked_by=ana)
+    exam.unlink()
+    assert (len(ana.enrollments), physics.enrollments, hall.bookings, ana.bookings) == (1, set(), set(), set())
 
 
 # ---------------------------------------------------------------- Pydantic and the standalone REST API
@@ -354,8 +441,6 @@ print(json.dumps(sorted(f.related_model.__name__ for f in {_link_class(model).na
 # ---------------------------------------------------------------- Java
 
 _JAVA_MAIN = """
-public class Main {
-    public static void main(String[] args) {
         Student ana = new Student("Ana");
         Student ben = new Student("Ben");
         Course maths = new Course("Maths");
@@ -367,8 +452,6 @@ public class Main {
             + " " + maths.getStudent().get(0).getName());
         link.unlink();
         System.out.print(" " + ben.getEnrollments().size() + " " + maths.getEnrollments().size());
-    }
-}
 """
 
 
@@ -376,6 +459,15 @@ def _compile(javac, folder):
     done = subprocess.run([javac, "-d", str(folder / "out"), *map(str, folder.rglob("*.java"))],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-3000:]
+
+
+def _run_java(folder, javac, body, expected):
+    main = f"public class Main {{ public static void main(String[] args) {{ {body} }} }}"
+    (folder / "Main.java").write_text(main, encoding="utf-8")
+    _compile(javac, folder)
+    java = re.sub(r"javac(\.exe)?$", r"java\1", javac)
+    done = subprocess.run([java, "-cp", str(folder / "out"), "Main"], capture_output=True, text=True, timeout=60)
+    assert done.stdout == expected, done.stderr
 
 
 @every_shape
@@ -390,11 +482,25 @@ def test_java_classes_of_every_shape_compile(tmp_path, javac, shape):
 
 def test_java_link_holds_both_objects_and_they_list_it(tmp_path, javac):
     JavaGenerator(enrollment(), output_dir=str(tmp_path)).generate()
-    (tmp_path / "Main.java").write_text(_JAVA_MAIN, encoding="utf-8")
-    _compile(javac, tmp_path)
-    java = re.sub(r"javac(\.exe)?$", r"java\1", javac)
-    done = subprocess.run([java, "-cp", str(tmp_path / "out"), "Main"], capture_output=True, text=True, timeout=60)
-    assert done.stdout == "true 0 Maths Ben 0 0", done.stderr
+    _run_java(tmp_path, javac, _JAVA_MAIN, "true 0 Maths Ben 0 0")
+
+
+def test_java_refused_link_of_a_link_leaves_nothing_behind(tmp_path, javac):
+    JavaGenerator(link_of_a_link(), output_dir=str(tmp_path)).generate()
+    _run_java(tmp_path, javac, """
+        Student ana = new Student("Ana"), ben = new Student("Ben");
+        Course maths = new Course("Maths"), physics = new Course("Physics");
+        Room room = new Room(1);
+        Teacher teacher = new Teacher("T");
+        new Audit(1, 1, room, teacher, maths, ana);
+        try {
+            new Audit(1, 1, room, teacher, physics, ben);
+        } catch (IllegalArgumentException refused) {
+            System.out.print(refused.getMessage() + ": ");
+        }
+        System.out.print(ana.getEnrollments().size() + " " + ben.getEnrollments().size() + " "
+            + physics.getEnrollments().size() + " " + teacher.getAudits().size());
+    """, "These objects are already linked by another Audit: 1 0 0 1")
 
 
 # ---------------------------------------------------------------- Spring

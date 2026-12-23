@@ -7,7 +7,7 @@ from jinja2 import Environment
 from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.association_classes import (
-    class_links, linked_rows, unlink_name, with_association_class_links,
+    class_links, linked_rows, method_name, unused_name, with_association_class_links,
 )
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.utilities import sort_by_timestamp
@@ -23,7 +23,7 @@ def _template_environment() -> Environment:
         os.path.abspath(__file__)), "templates")
     env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
     env.globals.update(sort_by_timestamp=sort_by_timestamp, class_links=class_links, linked_rows=linked_rows,
-                       unlink_name=unlink_name)
+                       method_name=method_name, unused_name=unused_name)
     return env
 
 

@@ -8,6 +8,10 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.python_names import is_reserved_word
 
+#: What a lower-case class name and an ``s`` can spell that a generated class cannot use: keywords of Java
+#: (``Throw``) and the manager of a Django model (``Object``).
+_NOT_A_LIST_NAME = frozenset({"extends", "implements", "this", "throws", "objects"})
+
 
 class LinkAssociation(BinaryAssociation):
     """The many-to-one association from an association class to one of the classes it links.
@@ -67,11 +71,11 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
         links = []
         for end in ends:
             rows_name = f"{link_class.name.lower()}s" + (f"_as_{end.name}" if shared else "")
-            name = _unused(f"{link_class.association.name}_{end.name}", association_names)
+            name = unused_name(f"{link_class.association.name}_{end.name}", association_names)
             association_names.add(name)
-            role_name = _unused(end.name, _member_names(link_class))
+            role_name = unused_name(end.name, _member_names(link_class))
             # The two ends of an association have different names: ``Loan`` on an association with an end ``loans``.
-            rows_name = _unused(rows_name, _member_names(end.type) | {role_name})
+            rows_name = unused_name(rows_name, _member_names(end.type) | {role_name} | _NOT_A_LIST_NAME)
             links.append(LinkAssociation(name, link_class, end, role_name, rows_name))
         links[0].other, links[1].other = links[1], links[0]
         direct = set() if keep_direct else {link_class.association}
@@ -96,9 +100,22 @@ def linked_rows(cls: Class) -> list[LinkAssociation]:
                   key=lambda link: link.rows.name)
 
 
-def unlink_name(cls: Class) -> str:
-    """The method that takes a link of the association class ``cls`` off the objects it links."""
-    return _unused("unlink", _member_names(cls))
+def link_owners(cls: Class) -> list[Class]:
+    """The association classes among ``cls`` and its parents, by name: each links two objects."""
+    return sorted((owner for owner in {cls, *cls.all_parents()} if class_links(owner)), key=lambda owner: owner.name)
+
+
+def method_name(cls: Class, name: str) -> str:
+    """``name`` for a method generators add to the association class ``cls``, changed when a member has it.
+
+    All classes that inherit from each other, however far, have the same: an overriding method calls its parent's.
+    """
+    family, pending = set(), {cls}
+    while pending:
+        member = pending.pop()
+        family.add(member)
+        pending |= {*member.all_parents(), *member.all_specializations()} - family
+    return unused_name(name, set().union(*map(_member_names, family)))
 
 
 def _member_names(cls: Class) -> set[str]:
@@ -109,7 +126,8 @@ def _member_names(cls: Class) -> set[str]:
             for member in (*owner.attributes, *owner.association_ends(), *owner.methods)}
 
 
-def _unused(name: str, taken: Collection[str]) -> str:
+def unused_name(name: str, taken: Collection[str]) -> str:
+    """``name``, with the prefix ``linked_`` while it is taken or a word Python reserves."""
     while name in taken or is_reserved_word(name):
         name = f"linked_{name}"
     return name

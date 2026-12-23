@@ -24,22 +24,23 @@
     }
 
     public void set{{ accessor(link.role.name) }}({{ link.role.type.name }} {{ link.role.name }}) {
-        this.link({% for other in links %}{{ "this." if other is not sameas link }}{{ other.role.name }}{{ ", " if not loop.last }}{% endfor %});
+        this.{{ method_name(class_obj, "link") }}({% for other in links %}{{ "this." if other is not sameas link }}{{ other.role.name }}{{ ", " if not loop.last }}{% endfor %});
     }
 {% endtrace %}{% endtrace %}
 {% endfor %}
 {% if links %}
+{% set link_ = unused_name("link", links | map(attribute="role.name") | list) %}
 
     /** Links these objects. All are required, and only one {{ class_obj.name }} links the same objects. */
-    private void link({% for link in links %}{{ link.role.type.name }} {{ link.role.name }}{{ ", " if not loop.last }}{% endfor %}) {
+    private void {{ method_name(class_obj, "link") }}({% for link in links %}{{ link.role.type.name }} {{ link.role.name }}{{ ", " if not loop.last }}{% endfor %}) {
         if ({% for link in links %}{{ link.role.name }} == null{{ " || " if not loop.last }}{% endfor %}) {
             throw new IllegalArgumentException("{{ class_obj.name }} needs {{ links | map(attribute='role.name') | join(' and ') }}");
         }
-        if ({{ links[0].role.name }}.{{ links[0].rows.name }}.stream().anyMatch(link -> link != this && link.get{{ accessor(links[1].role.name) }}() == {{ links[1].role.name }})) {
+        if ({{ links[0].role.name }}.{{ links[0].rows.name }}.stream().anyMatch({{ link_ }} -> {{ link_ }} != this && {{ link_ }}.get{{ accessor(links[1].role.name) }}() == {{ links[1].role.name }})) {
             throw new IllegalArgumentException("These objects are already linked by another {{ class_obj.name }}");
         }
 {% for link in links if link.is_unique %}
-        if ({{ link.role.name }}.{{ link.rows.name }}.stream().anyMatch(link -> link != this)) {
+        if ({{ link.role.name }}.{{ link.rows.name }}.stream().anyMatch({{ link_ }} -> {{ link_ }} != this)) {
             throw new IllegalArgumentException("This {{ link.role.type.name }} already has another {{ class_obj.name }}");
         }
 {% endfor %}
@@ -55,12 +56,12 @@
     }
 
     /** Removes this link from the objects it links. */
-    public void {{ unlink_name(class_obj) }}() {
+    public void {{ method_name(class_obj, "unlink") }}() {
 {% for link in links %}
         this.{{ link.role.name }}.{{ link.rows.name }}.remove(this);
 {% endfor %}
 {% if class_links(class_obj, inherited=true) | length > links | length %}
-        super.{{ unlink_name(class_obj) }}();
+        super.{{ method_name(class_obj, "unlink") }}();
 {% endif %}
     }
 {% endif %}

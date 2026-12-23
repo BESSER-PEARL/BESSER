@@ -248,7 +248,8 @@ and the generator logs a warning.
 
 A ``Button`` that navigates to a ``target_url`` opens that address, and one with a
 confirmation message asks for confirmation first. Its ``content``, such as an icon
-and words, is shown instead of its ``label``.
+and words, is shown instead of its ``label``; the submit button of a ``Form``
+shows its ``label``.
 
 A ``<nav>`` bar's fixed ``height`` is generated as its ``min-height``, except for a
 bar that scrolls inside its height (an ``overflow`` other than ``visible``), one

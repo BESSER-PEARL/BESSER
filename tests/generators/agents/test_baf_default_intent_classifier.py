@@ -21,8 +21,9 @@ import textwrap
 
 import pytest
 
-from besser.BUML.metamodel.state_machine.agent import LLMOpenAI
+from besser.BUML.metamodel.state_machine.agent import Agent, LLMOpenAI
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
+from besser.generators.docker_compose.docker_compose_generator import _a2a_descriptor_from_tags
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
     process_agent_diagram,
 )
@@ -118,3 +119,65 @@ def test_generated_library_agent_matches_its_training_sentences(tmp_path):
     assert results
     assert [(sentence, expected) for sentence, expected, _ in results] == \
         [(sentence, predicted) for sentence, _, predicted in results]
+
+
+def _agent_without_phrases():
+    agent = Agent("Quiet")
+    greeting = agent.new_intent("Greeting", description="The user says hello")
+    start, hello = agent.new_state("start", initial=True), agent.new_state("hello")
+    start.when_intent_matched(greeting).go_to(hello)
+    hello.go_to(start)
+    return agent
+
+
+@pytest.mark.parametrize("config", [None, {"intentRecognitionTechnology": "classical"}])
+def test_an_intent_without_a_phrase_is_known_by_its_name(config, tmp_path, caplog):
+    """BAF ended with ``num_samples=0`` when it trained a state whose intents have no phrase."""
+    with caplog.at_level(logging.WARNING, logger="besser.generators.agents.baf_generator"):
+        code = _generate(_agent_without_phrases(), tmp_path, config=config)
+
+    assert "Greeting = agent.new_intent('Greeting', [\n    'Greeting'," in code
+    assert any("no training phrase: Greeting. Add phrases" in record.getMessage() for record in caplog.records)
+    assert "\n- Greeting\n" in (tmp_path / "readme.txt").read_text(encoding="utf-8")
+
+
+def test_the_llm_classifier_gets_no_invented_phrase(tmp_path, caplog):
+    """It reads the description of the intent, so an agent without phrases works."""
+    agent = _agent_without_phrases()
+    LLMOpenAI(agent=agent, name="gpt-4o-mini", parameters={})
+
+    with caplog.at_level(logging.WARNING, logger="besser.generators.agents.baf_generator"):
+        code = _generate(agent, tmp_path)
+
+    assert "Greeting = agent.new_intent('Greeting', [\n    ]," in code
+    assert "training phrase" not in code + caplog.text + (tmp_path / "readme.txt").read_text(encoding="utf-8")
+
+
+def test_an_intent_the_classifier_never_reads_gets_no_phrase(tmp_path, caplog):
+    """One that no state waits for, and one that only another agent sends (A2A), which BAF leaves out of the training."""
+    agent = _agent_without_phrases()
+    agent.new_intent("Other")
+    agent._a2a = {"outbound": [], "inbound": [
+        {"peer": "Peer", "flow": "order", "source_state": "start", "target_state": "hello", "intent": "Greeting"}]}
+
+    BAFGenerator(agent, output_dir=str(tmp_path), config={"intentRecognitionTechnology": "classical"},
+                 a2a_descriptor=_a2a_descriptor_from_tags(agent, {"quiet", "peer"})).generate()
+
+    code = (tmp_path / "Quiet.py").read_text(encoding="utf-8")
+    assert "Greeting = agent.new_intent('Greeting', [\n    ]," in code
+    assert "Other = agent.new_intent('Other', [\n    ])" in code
+    assert "training phrase" not in caplog.text
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("baf") is None or importlib.util.find_spec("torch") is None,
+    reason="running a generated agent needs besser-agentic-framework and torch",
+)
+def test_an_agent_without_phrases_trains(tmp_path):
+    _generate(_agent_without_phrases(), tmp_path)
+
+    completed = subprocess.run([sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet"],
+                               capture_output=True, text=True, timeout=600, check=False)
+
+    assert completed.returncode == 0, completed.stderr
+    assert 'RESULTS [["Greeting", "Greeting", "Greeting"]]' in completed.stdout

@@ -128,7 +128,8 @@ Each attribute becomes a model field:
 - An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
 - A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
-  ``1 day, 2:00:00``.
+  ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
+  field holds one value.
 
 Value Ranges
 ------------

@@ -103,6 +103,26 @@ def test_a_default_that_is_no_value_of_its_type_is_refused(tmp_path, attribute_t
         _run(tmp_path, _model(Property("due", attribute_type, default_value=value)), "")
 
 
+def test_the_default_of_an_attribute_with_several_values_is_left_out(tmp_path, caplog):
+    """A list of numbers stopped the generation ("[1, 2] is not a valid int"), and the default of a text was the
+    Python text of the list."""
+    many = Multiplicity(0, "*")
+    status = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("DONE")})
+    model = _model(
+        Property("scores", IntegerType, multiplicity=many, default_value=[1, 2]),
+        Property("sizes", FloatType, multiplicity=many, default_value="1, 2"),
+        Property("tags", StringType, multiplicity=many, default_value=["a", "b"]),
+        Property("days", DateType, multiplicity=many, default_value=["2024-01-31"]),
+        Property("states", status, multiplicity=many, default_value=["OPEN"]),
+        Property("stock", IntegerType, default_value=3), types=[status])
+    result = _run(tmp_path, model, """
+print(json.dumps({field.name: field.has_default() for field in Item._meta.fields if field.name != "id"}))
+""")
+    assert result == {"scores": False, "sizes": False, "tags": False, "days": False, "states": False, "stock": True}
+    assert sorted(record.getMessage().split()[0] for record in caplog.records if "left out" in record.getMessage()) \
+        == ["Item.days", "Item.scores", "Item.sizes", "Item.states", "Item.tags"]
+
+
 def test_every_primitive_type_is_stored(tmp_path):
     """``time``, ``timedelta`` and ``any`` were written as ``name = None``: the table had no column for them."""
     primitives = [StringType, IntegerType, FloatType, BooleanType, DateType, DateTimeType, TimeType, TimeDeltaType,

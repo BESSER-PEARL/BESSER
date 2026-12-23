@@ -66,8 +66,14 @@ def _signature_types(model: DomainModel) -> list[str]:
     return sorted(TEMPORAL_TYPES & {type_.name for type_ in types if type_ is not None})
 
 
+def _has_field_default(attribute: Property) -> bool:
+    """Whether the field of ``attribute`` gets its default: a field holds one value, so it cannot take the default
+    of an attribute with several."""
+    return has_default(attribute) and attribute.multiplicity.max <= 1
+
+
 def _has_temporal_default(model: DomainModel) -> bool:
-    return any(attribute.type.name in TEMPORAL_TYPES and has_default(attribute)
+    return any(attribute.type.name in TEMPORAL_TYPES and _has_field_default(attribute)
                for cls in model.get_classes() for attribute in cls.attributes)
 
 
@@ -119,7 +125,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_ModelElement'] = self.is_model_element
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
-        self.env.tests['has_default'] = has_default
+        self.env.tests['has_field_default'] = _has_field_default
 
     @property
     def gui_model(self) -> GUIModel:
@@ -289,6 +295,12 @@ class DjangoGenerator(GeneratorInterface):
                     self.many_to_many[association.name] = ends[1].type.name
                 else:
                     self.many_to_many[association.name] = ends[0].type.name
+
+        for cls in self.model.classes_sorted_by_inheritance():
+            for attribute in sort_by_timestamp(cls.attributes):
+                if has_default(attribute) and not _has_field_default(attribute):
+                    logger.warning("%s.%s holds several values and its Django field one: its default is left out.",
+                                   cls.name, attribute.name)
 
         file_path = os.path.join(self._app_dir(), "models.py")
         template = self.env.get_template('models.py.j2')

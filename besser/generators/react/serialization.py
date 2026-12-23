@@ -50,6 +50,7 @@ from besser.generators.structural_utils import (
     display_attribute,
     form_parent_ends,
     get_foreign_keys,
+    ids_repeat_between_subclasses,
     is_server_owned_attribute,
 )
 from besser.utilities import sort_by_timestamp
@@ -741,6 +742,10 @@ class GuiSerializationMixin:
 
             if form_columns:
                 node["chart"]["formColumns"] = form_columns
+            if domain_concept is not None and domain_concept.is_abstract:
+                node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
+                if ids_repeat_between_subclasses(domain_concept):
+                    node["chart"]["actionButtons"] = False  # no route changes a record of it either
 
             # Remove raw GrapesJS columns from attributes - we use the processed columns in chart
             if "attributes" in node and isinstance(node["attributes"], dict) and "columns" in node["attributes"]:
@@ -885,8 +890,17 @@ class GuiSerializationMixin:
             # non-owning side of a 1:1) would be sent and silently dropped.
             if not is_association_row and not create_schema_accepts_end(end, fkeys, link_associations):
                 continue
+            if not is_association_row and self._takes_records_from_others(end):
+                continue
             settable.append(end)
         return settable
+
+    @staticmethod
+    def _takes_records_from_others(end: Property) -> bool:
+        """Whether every record at a to-many ``end`` already belongs to another one (the lines of an order,
+        each of exactly one order): choosing it here would take it away from there."""
+        near = next((other for other in end.owner.ends if other is not end), None)
+        return end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
 
     def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
         """The path the backend serves a method on, and whether that route is class-level."""
@@ -1684,6 +1698,8 @@ class GuiSerializationMixin:
                 if multiplicity and getattr(multiplicity, "min", 0) > 0:
                     required = True
             field_dict["required"] = required
+            if attr.is_optional and not attr.is_id:
+                field_dict["nullable"] = True
 
             fields.append(field_dict)
         return fields

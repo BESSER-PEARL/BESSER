@@ -1,0 +1,96 @@
+"""What the table's Add/Edit dialog offers and sends: only what the backend can store without a side effect."""
+import json
+
+import pytest
+
+from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
+from besser.BUML.metamodel.gui.dashboard import Table
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral,
+    FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
+)
+from besser.generators.react import ReactGenerator
+
+
+TABLE_APP = ({"A": [("x", "str")]}, {"P": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-A"}}]})
+
+
+def _end(name, cls, low, high):
+    return Property(name=name, type=cls, multiplicity=Multiplicity(low, high))
+
+
+def _chart(domain, class_name):
+    cls = domain.get_class_by_name(class_name)
+    table = Table(name="t", action_buttons=True, data_binding=DataBinding(domain_concept=cls), component_id="t")
+    gui = GUIModel(name="G", package="", versionCode="1", versionName="1", description="", modules={
+        Module(name="M", screens={Screen(name="S", description="S", view_elements={table}, is_main_page=True)})})
+    payload = json.loads(ReactGenerator(model=domain, gui_model=gui)._build_generation_context()["components_json"])
+    return payload["pages"][0]["components"][0]["chart"]
+
+
+@pytest.mark.parametrize("opposite, chosen_here", [((1, 1), False), ((0, 1), True), ((0, "*"), True)])
+@pytest.mark.parametrize("minimum", [0, 1])
+def test_a_form_does_not_take_records_from_their_owner(opposite, chosen_here, minimum):
+    """Ticking a line of order A while adding order B moved it to B without a word, and an order with 1..*
+    lines could not be added at all while no line was free."""
+    order, line = (Class(name=name, attributes={Property(name="code", type=StringType)}) for name in ("Order", "Line"))
+    lines = BinaryAssociation(name="lines", ends={_end("order", order, *opposite), _end("lines", line, minimum, "*")})
+    domain = DomainModel(name="Shop", types={order, line}, associations={lines})
+
+    assert ("lines" in [column["field"] for column in _chart(domain, "Order")["formColumns"]]) is chosen_here
+    # The line still names its order
+    assert "order" in [column["field"] for column in _chart(domain, "Line")["formColumns"]]
+
+
+@pytest.mark.parametrize("with_association", [True, False])
+def test_an_abstract_class_offers_only_what_its_routes_do(with_association):
+    """Add on the Person page always answered "Method Not Allowed"; without an association two subclasses can
+    both have the record 1, so Edit and Remove could change the wrong one."""
+    person = Class(name="Person", is_abstract=True, attributes={Property(name="name", type=StringType)})
+    student, teacher, club = Class(name="Student"), Class(name="Teacher"), Class(name="Club")
+    domain = DomainModel(name="School", types={person, student, teacher, club}, generalizations={
+        Generalization(general=person, specific=student), Generalization(general=person, specific=teacher)},
+        associations={BinaryAssociation(name="members", ends={
+            _end("members", person, 0, "*"), _end("clubs", club, 0, "*")})} if with_association else set())
+
+    assert (_chart(domain, "Person")["canCreate"], _chart(domain, "Person")["actionButtons"]) == (
+        False, with_association)
+    assert "canCreate" not in _chart(domain, "Student") and _chart(domain, "Student")["actionButtons"]
+
+
+def test_an_empty_optional_value_of_a_link_is_sent_as_null(build_app, run_ts, ts_function):
+    """An empty optional date of an enrollment was sent as "" and refused, an empty optional grade became 0."""
+    level = Enumeration(name="Level", literals={EnumerationLiteral(name="A")})
+    student, course = (Class(name=name, attributes={Property(name="name", type=StringType)})
+                       for name in ("Student", "Course"))
+    enrolled = BinaryAssociation(name="enrolled", ends={_end("students", student, 0, "*"), _end("courses", course, 0, "*")})
+    enrollment = AssociationClass(name="Enrollment", association=enrolled, attributes={
+        Property(name="grade", type=FloatType, is_optional=True), Property(name="until", type=DateType, is_optional=True),
+        Property(name="note", type=StringType, is_optional=True), Property(name="level", type=level, is_optional=True),
+        Property(name="year", type=IntegerType)})
+    domain = DomainModel(name="School", types={student, course, enrollment, level}, associations={enrolled})
+    column = next(c for c in _chart(domain, "Student")["formColumns"] if c["field"] == "courses")
+    fields = {field["name"]: field for field in column["association_class"]["fields"]}
+    assert {name for name, field in fields.items() if field.get("nullable")} == {"grade", "until", "note", "level"}
+
+    table = build_app(*TABLE_APP).file("components", "table", "TableComponent.tsx")
+    coerce = ts_function(table, "  const coerceLinkAttrValue = (")
+    values = [["grade", ""], ["until", ""], ["note", ""], ["level", ""], ["grade", 0], ["grade", "1.5"], ["year", ""],
+              ["until", "2026-01-02"]]
+    sent = run_ts(f"{coerce}\nconst fields: any = {json.dumps(fields)};\n"
+                  f"console.log(JSON.stringify({json.dumps(values)}.map(([name, value]: any) => "
+                  "({ sent: coerceLinkAttrValue(fields[name], value) }))));")
+    # A value without a key is not in the request, so the backend applies its default
+    assert sent == [{"sent": None}, {"sent": None}, {"sent": None}, {"sent": None}, {"sent": 0}, {"sent": 1.5}, {},
+                    {"sent": "2026-01-02"}]
+
+
+def test_a_row_opens_the_page_of_its_record(build_app, run_ts):
+    table = build_app(*TABLE_APP).file("components", "table", "TableComponent.tsx")
+    resolve = table[table.index("const getNestedValue = "):table.index("// Selection follows the record")]
+    link = table[table.index("    rowLink: options?.rowLink") + len("    rowLink: "):table.index("    rowScreenPath: options")]
+    code = (f"{resolve}\nconst link = (options: any, rowKeyFields?: string[]): string => {link.strip().rstrip(',')};\n"
+            'console.log(JSON.stringify([resolveRowLink(link({ rowScreenPath: "/order" }, ["id"]), { id: 7 }),'
+            'resolveRowLink(link({ rowScreenPath: "/enrollment" }, ["courses_id", "élèves_id"]), { "élèves_id": 2, courses_id: "A/1" }),'
+            "link({}, [\"id\"])]));")
+    assert run_ts(code) == ["/order/7", "/enrollment/A%2F1/2", ""]

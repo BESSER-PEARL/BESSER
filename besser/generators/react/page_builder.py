@@ -502,6 +502,9 @@ class PageBuilderMixin:
 
         # Embedded content (iframe)
         if comp_type == "embedded-content":
+            if not node.get("src"):
+                logger.warning("Embedded content %r has no address: the app leaves it out.", component_id)
+                return ""
             iframe_attrs = dict(attributes)
             iframe_attrs.pop("src", None)
             props = self._build_element_props(
@@ -540,6 +543,8 @@ class PageBuilderMixin:
         # Table
         if comp_type == "table":
             context.imports.add("TableBlock")
+            if style.get("minHeight") == "400px":  # the editor's former default: empty space below a few rows
+                del style["minHeight"]
             props = self._build_component_props(
                 component_id=component_id,
                 class_list=class_list,

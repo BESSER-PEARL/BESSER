@@ -470,7 +470,8 @@ class JSONSchemaGenerator(GeneratorInterface):
 
         # Add class attributes
         for attr in sort_by_timestamp(class_def.attributes):
-            example[attr.name] = self._get_example_value_for_attribute(attr)
+            value = self._get_example_value_for_attribute(attr)
+            example[attr.name] = [value] if attr.multiplicity.max > 1 else value
             if trace:
                 trace.drop_path((attr.name,))
                 trace.add(attr, "attribute", (attr.name,))
@@ -523,6 +524,11 @@ class JSONSchemaGenerator(GeneratorInterface):
                 elif isinstance(value, (int, float)):
                     normalized[key] = {
                         "type": "Number",
+                        "value": value
+                    }
+                elif isinstance(value, list):
+                    normalized[key] = {
+                        "type": "StructuredValue",
                         "value": value
                     }
                 else:

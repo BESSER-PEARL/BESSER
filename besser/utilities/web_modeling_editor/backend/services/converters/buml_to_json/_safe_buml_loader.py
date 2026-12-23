@@ -147,6 +147,28 @@ _STATEMENT_NAMES = {
 _MAX_FUNCTION_CALLS = 10_000
 _CALL_COUNTER_NAME = "_besser_count_call"
 
+# What a file may build at run time, per load: one unit per character, ten per container
+# item. ``a = a + a`` doubles a value per line, so the source caps do not bound it.
+_MAX_BUILT_SIZE = 20_000_000
+_ITEM_SIZE = 10
+_CONTAINER_TYPES = (list, tuple, set, frozenset, dict)
+
+# The methods a file may call on a built-in value. Others, such as ``str.ljust`` or
+# ``str.replace``, can return a value of any size in one call.
+_BUILTIN_METHODS: Dict[type, Set[str]] = {
+    str: {"capitalize", "casefold", "count", "endswith", "find", "index", "lower", "lstrip",
+          "rstrip", "startswith", "strip", "swapcase", "title", "upper"},
+    bytes: set(),
+    list: {"append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse"},
+    tuple: {"count", "index"},
+    set: {"add", "clear", "copy", "difference", "discard", "intersection", "pop", "remove", "union", "update"},
+    frozenset: {"copy", "difference", "intersection", "union"},
+    dict: {"clear", "copy", "get", "items", "keys", "pop", "setdefault", "update", "values"},
+}
+_BUILTIN_METHOD_KINDS = (types.BuiltinMethodType, types.MethodDescriptorType, types.ClassMethodDescriptorType)
+# Those that store each character of a string argument as an item.
+_ITERATING_METHODS = {"extend", "union", "update"}
+
 # Skipped script lines listed one by one; the rest are counted in one message.
 _MAX_SKIP_WARNINGS = 20
 
@@ -470,6 +492,86 @@ def _check_assignment_shapes(module: ast.Module) -> None:
                 )
 
 
+_CHARGE_NAME = "_besser_charge"
+_CALL_GUARD_NAME = "_besser_guarded_call"
+
+
+class _GuardGrowth(ast.NodeTransformer):
+    """Route every call, container display and binary operation through the run-time size guards."""
+
+    def visit_Call(self, node: ast.Call) -> ast.expr:
+        self.generic_visit(node)
+        return ast.copy_location(ast.Call(
+            func=ast.Name(id=_CALL_GUARD_NAME, ctx=ast.Load()),
+            args=[node.func, *node.args], keywords=node.keywords,
+        ), node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
+        self.generic_visit(node)
+        node.left, node.right = _charged(node.left), _charged(node.right)
+        return node
+
+    def _visit_display(self, node: ast.expr) -> ast.expr:
+        self.generic_visit(node)
+        # ``a, b = ...`` is a target, not a value.
+        return node if isinstance(getattr(node, "ctx", None), ast.Store) else _charged(node)
+
+    visit_List = visit_Tuple = visit_Set = visit_Dict = _visit_display
+
+
+def _charged(node: ast.expr) -> ast.expr:
+    return ast.copy_location(
+        ast.Call(func=ast.Name(id=_CHARGE_NAME, ctx=ast.Load()), args=[node], keywords=[]), node)
+
+
+def _make_growth_guards():
+    """The run-time side of ``_GuardGrowth``, with one budget per load: ``(charge, guarded call)``."""
+    built = 0
+
+    def _spend(size: int) -> None:
+        nonlocal built
+        built += size
+        if built > _MAX_BUILT_SIZE:
+            raise SafeBumlLoaderError(
+                "The B-UML file builds values that are too large (text or collections that grow line by line)"
+            )
+
+    def _charge(value: Any) -> Any:
+        """Count ``value`` and return it. A nested container counts every time it occurs, as its text would."""
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, (str, bytes)):
+                _spend(len(item))
+            elif isinstance(item, _CONTAINER_TYPES):
+                _spend(len(item) * _ITEM_SIZE)
+                pending.extend(item)
+                if isinstance(item, dict):
+                    pending.extend(item.values())
+        return value
+
+    def _guarded_call(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        iterates = isinstance(func, type) and func in _CONTAINER_TYPES
+        if isinstance(func, _BUILTIN_METHOD_KINDS):
+            owner = getattr(func, "__objclass__", None)
+            if owner is None:
+                owner = func.__self__ if isinstance(func.__self__, type) else type(func.__self__)
+            for base in owner.__mro__:
+                if base in _BUILTIN_METHODS and func.__name__ not in _BUILTIN_METHODS[base]:
+                    raise SafeBumlLoaderError(
+                        f"Calling {func.__name__!r} on a {base.__name__} is not allowed in BUML"
+                    )
+            iterates = func.__name__ in _ITERATING_METHODS
+        for value in (*args, *kwargs.values()):
+            if isinstance(value, _CONTAINER_TYPES):
+                _charge(value)
+            elif iterates and isinstance(value, (str, bytes)):
+                _spend(len(value) * _ITEM_SIZE)
+        return _charge(func(*args, **kwargs))
+
+    return _charge, _guarded_call
+
+
 class _GuardAttributeWrites(ast.NodeTransformer):
     """Rewrite ``obj.attr = value`` to ``_besser_guarded_setattr(obj, "attr", value)``."""
 
@@ -477,7 +579,7 @@ class _GuardAttributeWrites(ast.NodeTransformer):
         obj = target.value
         call = ast.Call(
             func=ast.Name(id=_SETATTR_GUARD_NAME, ctx=ast.Load()),
-            args=[_as_load(obj), ast.Constant(value=target.attr), value],
+            args=[_as_load(obj), ast.Constant(value=target.attr), _charged(value)],
             keywords=[],
         )
         return ast.copy_location(ast.Expr(value=call), stmt)
@@ -845,6 +947,8 @@ def safe_load_buml(
             raise SafeBumlLoaderError(f"line {stmt.lineno}: {error}") from None
     _check_assignment_shapes(tree)
 
+    # Calls and values go through the size guards; see _make_growth_guards.
+    tree = _GuardGrowth().visit(tree)
     # Every attribute write goes through a run-time check of the real target
     # object; see _make_guarded_setattr.
     tree = _GuardAttributeWrites().visit(tree)
@@ -874,6 +978,7 @@ def safe_load_buml(
             globals_ns[name] = make_safe_datetime_module()
     globals_ns[_SETATTR_GUARD_NAME] = _make_guarded_setattr(globals_ns)
     globals_ns[_CALL_COUNTER_NAME] = _make_call_counter()
+    globals_ns[_CHARGE_NAME], globals_ns[_CALL_GUARD_NAME] = _make_growth_guards()
     # One namespace, as in a module: a helper function sees the file's other
     # functions and variables. What the file bound is returned, not what was injected.
     injected = dict(globals_ns)

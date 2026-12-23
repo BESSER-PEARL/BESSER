@@ -580,3 +580,69 @@ def test_a_taken_shadowable_name_never_reaches_the_shared_object(allowed_names):
         safe_load_buml('Person.name = "x"\nPerson = Class(name="P")', allowed_names,
                        shadowable_names={"Person": _Shared})
     assert not hasattr(_Shared, "name")
+
+
+# ---------------------------------------------------------------------------
+# Values that grow at run time
+# ---------------------------------------------------------------------------
+# The caps on the source do not bound what it builds: ``a = a + a`` doubles a value
+# per line, so a 400-byte upload made the backend allocate gigabytes. Each source
+# below stays under 100 MB on a loader without the guard.
+
+_GROWING = [
+    ("string doubling", 'a = "xxxxxxxx"\n' + "a = a + a\n" * 22),
+    ("nested string addition", 'a = "xxxxxxxx"\n' + "a = a + a + a + a\n" * 11),
+    ("list doubling", "a = [1]\n" + "a = a + a\n" * 22),
+    ("list extend", "a = [1]\n" + "a.extend(a)\n" * 22),
+    ("copies kept in many variables", "a = [1]\n" + "a = a + a\n" * 16
+     + "".join(f"b{i} = list(a)\n" for i in range(60))),
+    ("method results kept in many variables", 'a = "xxxxxxxx"\n' + "a = a + a\n" * 17
+     + "".join(f"b{i} = a.upper()\n" for i in range(40))),
+    ("characters of a string as items", 'a = "xxxxxxxx"\n' + "a = a + a\n" * 18 + "b = list(a)\n"),
+    # Small in memory, but its text (an error message that quotes it) is not.
+    ("shared nested list", "a = [1]\n" + "a = [a, a]\n" * 22),
+    ("shared nested list, appended", "a = [1]\n" + "".join(
+        f"b{i} = []\nb{i}.append(a)\nb{i}.append(a)\na = b{i}\n" for i in range(22))),
+    ("list in a class attribute", "a = [1]\n" + "a = a + a\n" * 16 + "c = Class(name='A')\n"
+     + "c.synonyms = a\n" * 60),
+]
+
+
+@pytest.mark.parametrize("source", [s for _, s in _GROWING], ids=[name for name, _ in _GROWING])
+def test_a_small_file_cannot_build_a_huge_value(allowed_names, source):
+    with pytest.raises(SafeBumlLoaderError, match="too large"):
+        safe_load_buml(source, allowed_names)
+
+
+@pytest.mark.parametrize("call", [
+    "a.ljust(100)", "a.center(100)", "a.zfill(100)", 'a.replace("x", "yy")', "a.join([a, a])",
+    "a.expandtabs(100)", "a.translate({120: a})", "m(100)",
+])
+def test_string_methods_that_can_return_any_size_are_refused(allowed_names, call):
+    """``b = a.ljust(400000000)`` allocated 400 MB in one line, so a check of the result comes too late."""
+    with pytest.raises(SafeBumlLoaderError, match="is not allowed"):
+        safe_load_buml(f'a = "x"\nm = a.ljust\nb = {call}\n', allowed_names)
+
+
+def test_the_ordinary_use_of_built_in_values_still_loads(allowed_names):
+    source = (
+        "prefix = 'my '\n"
+        "name = (prefix + 'book').strip().title()\n"
+        "Book = Class(name='Book')\n"
+        "Page = Class(name='Page')\n"
+        "types = {Book}\n"
+        "types.add(Page)\n"
+        "types.update([Book], {Page})\n"
+        "names = ['a'] + ['b']\n"
+        "names.extend(('c',))\n"
+        "first, second = names[0], names[1]\n"
+        "options = {'x': {'y': [1, 2]}}\n"
+        "options.update(z=3)\n"
+        "inner = options.get('x')\n"
+        "model = DomainModel(name='Library', types=types)\n"
+    )
+    loaded = safe_load_buml(source, allowed_names)
+    assert loaded["name"] == "My Book"
+    assert loaded["names"] == ["a", "b", "c"] and (loaded["first"], loaded["second"]) == ("a", "b")
+    assert loaded["options"] == {"x": {"y": [1, 2]}, "z": 3} and loaded["inner"] == {"y": [1, 2]}
+    assert {t.name for t in loaded["model"].types} >= {"Book", "Page"}

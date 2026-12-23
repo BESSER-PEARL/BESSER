@@ -185,10 +185,10 @@ def process_state_machine(json_data):
             if body_name in body_objects:
                 state.set_fallback_body(body=body_objects[body_name])
 
-    # Create transitions.
-    for edge in edges:
-        if edge.get("type") != "StateTransition":
-            continue
+    # Create transitions. One without event or guard comes last: a state takes no transition after it.
+    transition_edges = [edge for edge in edges if edge.get("type") == "StateTransition"]
+    transition_edges.sort(key=lambda edge: not any((edge.get("data") or {}).get(key) for key in ("name", "guard")))
+    for edge in transition_edges:
         source_id = edge.get("source")
         target_id = edge.get("target")
 
@@ -234,15 +234,23 @@ def process_state_machine(json_data):
                 builder.go_to(target_state)
             except ValueError as e:
                 raise ConversionError(str(e)) from e
-            if params and source_state.transitions:
-                last_transition = source_state.transitions[-1]
-                last_transition._event_params = params
         elif guard_condition:
             try:
                 source_state.when_condition(guard_condition).go_to(target_state)
             except ValueError as e:
                 raise ConversionError(str(e)) from e
+        else:
+            try:
+                source_state.go_to(target_state)
+            except ValueError as e:
+                raise ConversionError(
+                    f"State '{source_state.name}' has two transitions without an event or a guard: only one of them "
+                    f"could ever fire. Name the event of the transition to '{target_state.name}', or remove it.",
+                    element_ids=(edge.get("id"),),
+                ) from e
 
+        if params:
+            source_state.transitions[-1]._event_params = params
         if len(source_state.transitions) == transitions_before + 1:
             editor_ids.assign(source_state.transitions[-1], edge.get("id"))
 

@@ -3,7 +3,8 @@
 Found on the shipped Traffic Light template and on machines drawn in the editor: an
 event with code was written with an argument ``Event`` did not accept, a guard
 expression became a bare statement of the file (``NameError``, or a file no import
-could parse), and names that sanitise alike shared one variable.
+could parse), names that sanitise alike shared one variable, and transitions without
+a label, transition parameters and the diagram comment were lost.
 """
 import runpy
 
@@ -16,8 +17,9 @@ from besser.BUML.metamodel.state_machine.state_machine import (
 from besser.utilities.buml_code_builder.project_builder import project_to_code
 from besser.utilities.buml_code_builder.state_machine_builder import state_machine_to_code
 from besser.utilities.web_modeling_editor.backend.services.converters import (
-    process_state_machine, project_to_json, state_machine_to_json,
+    process_state_machine, project_to_json, state_machine_object_to_json, state_machine_to_json,
 )
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 
 def _node(node_id, node_type, **data):
@@ -226,3 +228,46 @@ def test_a_file_written_by_an_older_version_still_imports():
     assert imported["states"] == [("A", ["body"], []), ("B", [], [])]
     assert imported["blocks"] == [("body", "def body(session: Session):\n    pass"), ("timer", TIMER)]
     assert ("A", "B", "timer", "ready", "") in imported["transitions"]
+
+
+def test_a_transition_without_event_or_guard_is_kept(tmp_path):
+    """Heating -> Done, drawn without a label, was dropped by the export without a message."""
+    diagram = _diagram([_state("Heating"), _state("Done")],
+                       [_edge("Heating", "Done"), _edge("Heating", "Heating", "tick")])
+
+    machine, content = _round_trip(diagram, tmp_path)
+
+    assert [t.is_auto() for t in machine.states[0].transitions] == [False, True]
+    assert content == _content(diagram["model"])
+    assert _content(state_machine_object_to_json(machine)) == content
+
+
+def test_a_second_transition_without_event_or_guard_is_refused():
+    """Only one of them could ever fire; the message names the state and the target."""
+    diagram = _diagram([_state("A"), _state("B"), _state("C")], [_edge("A", "B"), _edge("A", "C")])
+
+    with pytest.raises(ConversionError, match="State 'A'.*transition to 'C'") as error:
+        process_state_machine(diagram)
+
+    assert error.value.element_ids == (diagram["model"]["edges"][-1]["id"],)
+
+
+@pytest.mark.parametrize("params", [["{60}", "it's"], "{'seconds': 60}", {"seconds": 60}])
+def test_transition_parameters_are_kept(params, tmp_path):
+    """The parameters typed on a transition were not written to the file."""
+    diagram = _diagram([_state("A"), _state("B")],
+                       [_edge("A", "B", "tick", params=params), _edge("B", "A", guard="late", params=params)])
+
+    machine, content = _round_trip(diagram, tmp_path)
+
+    assert content == _content(diagram["model"])
+    assert _content(state_machine_object_to_json(machine)) == content
+
+
+def test_the_comment_of_the_diagram_is_kept(tmp_path):
+    """A comment linked to no state was written but not read back."""
+    diagram = _diagram([_state("A")], [], comment="Heats the water")
+
+    _, content = _round_trip(diagram, tmp_path)
+
+    assert content == _content(diagram["model"])

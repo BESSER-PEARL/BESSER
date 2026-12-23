@@ -134,6 +134,10 @@ def state_machine_to_code(model: StateMachine, file_path: str = None,
                 chain += f".when_condition({guards.pop(0)})"
             chain += "".join(f".with_condition({guard})" for guard in guards)
             code_lines.append(f"{chain}.go_to({state_vars[transition.dest]})")
+            # The parameters typed in the editor, which the metamodel has no field for.
+            params = getattr(transition, "_event_params", None)
+            if params:
+                code_lines.append(f"{state_vars[state]}.transitions[-1]._event_params = {params!r}")
 
     # Process metadata/comments
     for state in model.states:

@@ -86,8 +86,8 @@ def _guard_text(call: ast.Call, elements: dict):
 def _parse_transition_chain(go_to: ast.Call, elements: dict):
     """``(source variable, event name, guards, target variable)`` of a transition
     statement as the B-UML builder writes it -- ``s.when_event(e).go_to(t)``,
-    ``s.when_event(e).with_condition(c)...go_to(t)`` or
-    ``s.when_condition(c)...go_to(t)`` -- else ``None``."""
+    ``s.when_event(e).with_condition(c)...go_to(t)``,
+    ``s.when_condition(c)...go_to(t)`` or ``s.go_to(t)`` -- else ``None``."""
     target = go_to.args[0].id if go_to.args and isinstance(go_to.args[0], ast.Name) else None
     guards = []
     link = go_to.func.value
@@ -98,6 +98,8 @@ def _parse_transition_chain(go_to: ast.Call, elements: dict):
     ):
         guards.insert(0, _guard_text(link, elements))
         link = link.func.value
+    if isinstance(link, ast.Name) and not guards:
+        return link.id, None, [], target
     if not (
         isinstance(link, ast.Call)
         and isinstance(link.func, ast.Attribute)
@@ -240,17 +242,14 @@ def state_machine_object_to_json(sm: StateMachine) -> dict:
     for state in sm.states:
         source_id = state_id_map[state]
         for transition in state.transitions:
-            if not transition.event and not transition.conditions:
-                continue
             dest_id = state_id_map.get(transition.dest)
             if not dest_id:
                 continue
 
-            event_var = _sanitize_identifier(transition.event.name) if transition.event else ""
-            edge_data: dict = {"name": event_var, "points": []}
+            edge_data: dict = {"name": transition.event.name if transition.event else "", "points": []}
             event_params = getattr(transition, '_event_params', None)
             if event_params:
-                edge_data["params"] = str(event_params)
+                edge_data["params"] = event_params
             if transition.conditions:
                 cond = transition.conditions[0]
                 if cond.name in created_code_blocks:
@@ -331,6 +330,7 @@ def state_machine_to_json(content: str):
     functions: dict = {}
     state_comments: dict = {}
     sm_comment = None
+    sm_vars: set = set()
 
     elements: dict = {}  # variable -> the body, event or condition bound to it (_read_element)
     for node in ast.walk(tree):
@@ -345,6 +345,7 @@ def state_machine_to_json(content: str):
                     isinstance(node.value.func, ast.Name)
                     and node.value.func.id == "StateMachine"
                 ):
+                    sm_vars.update(target.id for target in node.targets if isinstance(target, ast.Name))
                     for kw in node.value.keywords:
                         if kw.arg == "metadata":
                             if isinstance(kw.value, ast.Call):
@@ -506,7 +507,7 @@ def state_machine_to_json(content: str):
                         if transition:
                             source_state, event_name, guards, target_state = transition
                             if source_state in states and target_state in states:
-                                data = {"name": event_name, "points": []}
+                                data = {"name": event_name or "", "points": []}
                                 if guards:
                                     # The editor keeps one guard per transition.
                                     data["guard"] = guards[0]
@@ -537,8 +538,13 @@ def state_machine_to_json(content: str):
                     state_var = target.value.id if isinstance(target.value, ast.Name) else None
                     if state_var and isinstance(node.value, ast.Call):
                         for kw in node.value.keywords:
-                            if kw.arg == "description":
+                            if kw.arg == "description" and state_var in sm_vars:
+                                sm_comment = ast.literal_eval(kw.value)
+                            elif kw.arg == "description":
                                 state_comments[state_var] = ast.literal_eval(kw.value)
+                elif isinstance(target, ast.Attribute) and target.attr == "_event_params":
+                    # ``s.transitions[-1]._event_params = ...`` follows the transition it is about.
+                    edges[-1]["data"]["params"] = ast.literal_eval(node.value)
 
     comment_x = -970
     comment_y = -300

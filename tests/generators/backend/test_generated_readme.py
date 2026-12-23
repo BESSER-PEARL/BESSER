@@ -1,0 +1,169 @@
+"""The generated backend has a README, and what it says to type works."""
+import json
+import logging
+import re
+import shlex
+
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, IntegerType,
+    Multiplicity, Property, StringType,
+)
+from besser.generators.backend import BackendGenerator
+from tests.generators.backend.generated_app import booted
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+URL = "http://localhost:8000"
+
+
+def _class(name, /, **attributes):
+    return Class(name=name, attributes={Property(name=key, type=kind) for key, kind in attributes.items()})
+
+
+def _requires(source, target):
+    """Each ``source`` needs one ``target``."""
+    return BinaryAssociation(name=f"{source.name}_{target.name}", ends={
+        Property(name=f"{source.name.lower()}s", type=source, multiplicity=Multiplicity(0, "*")),
+        Property(name=target.name.lower(), type=target, multiplicity=Multiplicity(1, 1))})
+
+
+def _library():
+    return DomainModel(name="Library", types={_class("Book", title=StringType, pages=IntegerType)})
+
+
+def _first_class_needs_another():
+    book, writer = _class("Book", title=StringType), _class("Writer", name=StringType)
+    return DomainModel(name="Library", types={book, writer}, associations={_requires(book, writer)})
+
+
+def _rules_enumeration_and_date():
+    level = Enumeration(name="Level", literals={EnumerationLiteral("GOLD"), EnumerationLiteral("SILVER")})
+    member = _class("Member", age=IntegerType, code=StringType, joined=DateType, level=level)
+    return DomainModel(name="Club", types={member, level}, constraints={
+        Constraint(name="adult", context=member, language="OCL", expression="context Member inv: self.age >= 18"),
+        Constraint(name="code_format", context=member, language="OCL",
+                   expression="context Member inv: self.code.matches('[A-Z]{3}-[0-9]{4}')")})
+
+
+def _accented_class():
+    return DomainModel(name="Ecole", types={_class("Élève", prénom=StringType)})
+
+
+def _generate(folder, model, **options):
+    BackendGenerator(model, output_dir=str(folder), **options).generate()
+    return (folder / "README.md").read_text(encoding="utf-8")
+
+
+def _command_blocks(readme):
+    return [block.splitlines() for block in re.findall(r"^```bash\n(.*?)^```", readme, re.S | re.M)]
+
+
+def _curl(client, command):
+    """What ``command`` gets from the API: the method, the body and the headers as a shell passes them to curl."""
+    program, *words = shlex.split(command)
+    assert program == "curl"
+    method, address, headers, body = "GET", None, {}, None
+    while words:
+        word = words.pop(0)
+        if word == "-X":
+            method = words.pop(0)
+        elif word == "-H":
+            headers.update([words.pop(0).split(": ")])
+        elif word == "-d":
+            body = words.pop(0)
+        else:
+            address = word
+    assert address.startswith(URL + "/")
+    answer = client.request(method, address[len(URL):], content=body, headers=headers)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+@pytest.mark.parametrize("nested_creations", [False, True])
+@pytest.mark.parametrize("model", [_library, _first_class_needs_another, _rules_enumeration_and_date, _accented_class])
+def test_its_commands_create_a_record_and_read_it_back(tmp_path, model, nested_creations):
+    readme = _generate(tmp_path, model(), nested_creations=nested_creations, tests=True)
+    create, read = _command_blocks(readme)[1]
+
+    with booted(tmp_path) as (client, _):
+        assert _curl(client, read) == []
+        created = _curl(client, create)
+        records = _curl(client, read)
+
+    assert len(records) == 1
+    assert created.get("id", next(iter(created.values()))) is not None
+    # The docs page lists the route under the name the README gives.
+    route = re.search(r"open `POST (.*?)` in the docs", readme).group(1)
+    contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
+    assert ("POST", route) in {(entry["method"], entry["path"]) for entry in contract["routes"]}
+
+
+def test_its_install_and_start_commands_name_files_that_are_there(tmp_path):
+    readme = _generate(tmp_path, _library())
+    assert _command_blocks(readme)[0] == [
+        "python3 -m venv .venv", "source .venv/bin/activate", "pip install -r requirements.txt", "python main_api.py"]
+    for file in ("requirements.txt", "main_api.py", "API.md"):
+        assert (tmp_path / file).is_file()
+        assert file in readme
+
+
+def test_it_names_the_api_its_address_and_its_data_file(tmp_path):
+    readme = _generate(tmp_path, _library(), port=9100, tests=True)
+    assert readme.startswith("# Library API\n")
+    assert "http://localhost:9100/docs" in readme and "8000" not in readme
+
+    # The same three facts, from the app itself.
+    with booted(tmp_path) as (client, _):
+        assert client.get("/openapi.json").json()["info"]["title"] == "Library API"
+    assert "9100" in (tmp_path / "main_api.py").read_text(encoding="utf-8")
+    data_file = re.search(r"a SQLite file, `(.*?)`", readme).group(1)
+    assert f"sqlite:///./{data_file}" in (tmp_path / "database.py").read_text(encoding="utf-8")
+
+
+def test_it_mentions_the_tests_only_when_there_are_some(tmp_path):
+    assert "python -m pytest" not in _generate(tmp_path / "without", _library())
+    assert "python -m pytest" in _generate(tmp_path / "with", _library(), tests=True)
+
+
+def test_it_promises_no_record_it_cannot_create(tmp_path):
+    """No POST route, or two classes that need each other first."""
+    assert "curl" not in _generate(tmp_path / "read_only", _library(), http_methods=["GET"])
+
+    hen, egg = _class("Hen", name=StringType), _class("Egg", size=IntegerType)
+    first = DomainModel(name="Farm", types={hen, egg}, associations={_requires(hen, egg), _requires(egg, hen)})
+    readme = _generate(tmp_path / "circle", first)
+    assert "curl" not in readme
+    assert "python main_api.py" in readme
+
+
+def test_your_own_readme_is_kept(tmp_path, caplog):
+    readme = tmp_path / "README.md"
+    readme.write_text("# Ours\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert _generate(tmp_path, _library()) == "# Ours\n"
+    assert "README.md was not written by BESSER and is kept as it is" in caplog.text
+
+
+def test_generating_again_updates_its_own_readme(tmp_path):
+    _generate(tmp_path, _library())
+    assert "http://localhost:9100" in _generate(tmp_path, _library(), port=9100)
+
+
+def test_the_web_app_and_its_backend_say_the_same(tmp_path):
+    from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
+    from besser.generators.web_app import WebAppGenerator
+
+    screen = Screen(name="Home", description="", view_elements={Text(name="hello", content="Hello")})
+    gui = GUIModel(name="LibraryGUI", package="", versionCode="1", versionName="1.0", description="",
+                   modules={Module(name="M", screens={screen})})
+    WebAppGenerator(model=_library(), gui_model=gui, output_dir=str(tmp_path), app_name="Reading").generate()
+    whole = (tmp_path / "README.md").read_text(encoding="utf-8")
+    backend = (tmp_path / "backend" / "README.md").read_text(encoding="utf-8")
+
+    assert whole.startswith("# Reading\n") and backend.startswith("# Reading API\n")
+    for fact in (f"{URL}/docs", "Python 3.11 or later", "pip install -r requirements.txt", "python main_api.py",
+                 "DATABASE_URL"):
+        assert fact in whole and fact in backend, fact

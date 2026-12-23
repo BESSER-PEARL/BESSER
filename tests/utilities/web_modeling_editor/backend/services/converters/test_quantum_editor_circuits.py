@@ -15,7 +15,7 @@ import pytest
 
 import besser.BUML.metamodel.quantum.quantum as quantum
 from besser.BUML.metamodel.quantum.quantum import (
-    ArithmeticGate, ControlState, CustomGate, CXGate, FunctionGate, GateDefinition, HadamardGate, InputGate,
+    ArithmeticGate, ComparisonGate, ControlState, CustomGate, CXGate, FunctionGate, GateDefinition, HadamardGate, InputGate,
     Measurement, ModularArithmeticGate, OrderGate, PauliXGate, QFTGate, QuantumCircuit, ScalarGate, SwapGate,
     TimeDependentGate,
 )
@@ -131,6 +131,16 @@ def test_imported_metadata_names_the_editors_gate_type():
     back = _import(SwapGate(0, 2), SwapGate(3, 1, [0]), quantum.ParametricGate("V", [1, 2], 1.5), qubits=4)
     assert back["gateMetadata"] == {
         "0_0": {"type": "SWAP", "height": 3}, "1_1": {"type": "SWAP", "height": 3}, "2_1": {"type": "X^½", "height": 2}}
+
+
+@pytest.mark.parametrize("operation", [
+    ComparisonGate("LessThan", [1]), OrderGate("Reverse", [1]), ArithmeticGate("Add", [1]), ArithmeticGate("AddAB", [0]),
+    QFTGate([0]), ModularArithmeticGate("Add", [2], 0),
+], ids=lambda op: op.name)
+def test_a_one_wire_gate_stays_on_one_wire(operation):
+    """The import left out a height of 1, and a gate without a height gets the one of the palette."""
+    [back] = _circuit(_import(operation)).operations
+    assert back.target_qubits == operation.target_qubits
 
 
 @pytest.mark.parametrize("operation", [QFTGate([0, 2]), QFTGate([1, 2, 3])])

@@ -19,7 +19,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     safe_load_buml,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.quantum_symbols import (
-    editor_gate_type, editor_symbol,
+    EDITOR_GATES, editor_gate_type, editor_symbol,
 )
 
 # Gates written as one cell on each of their wires.
@@ -128,7 +128,9 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
             metadata["nestedCircuit"] = quantum_circuit_to_json(circuit)["model"]
 
     col[first] = symbol
-    if height > 1 or "isFunctionGate" in metadata:
+    # Without a stored height a gate gets the one of the palette
+    palette_height = EDITOR_GATES[gate_type][1] if gate_type in EDITOR_GATES else 1
+    if height > 1 or height != palette_height or "isFunctionGate" in metadata:
         gate_metadata[f"{col_index}_{first}"] = metadata
 
     return col

@@ -61,6 +61,14 @@ body derived from the header keyword:
 * ``«pre» <method-name>`` — precondition (the box draws a link to the method it constrains)
 * ``«post» <method-name>`` — postcondition
 
+One header may hold several invariants; each becomes a constraint of its own:
+
+.. code-block:: text
+
+  context Account
+  inv not_negative: self.balance >= 0
+  inv limited: self.balance < 100000
+
 The optional **description** field next to the textbox accepts a plain-language
 explanation; the validator surfaces that text as the violation reason instead
 of the raw OCL when the constraint fails.

@@ -27,6 +27,8 @@ from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
 
 
 _CONTEXT_RE = re.compile(r"\bcontext\s+(\w+)\s+(?:inv|pre|post|init)\b")
+_INV_RE = re.compile(r"\binv\b")
+_LINE_COMMENT_RE = re.compile(r"--[^\n]*")
 
 
 def parse_ocl(text: str, model: DomainModel,
@@ -46,7 +48,8 @@ def parse_ocl(text: str, model: DomainModel,
         whose ``context`` is the resolved context class.
 
     Raises:
-        BOCLSyntaxError: if the text fails to lex or parse.
+        BOCLSyntaxError: if the text fails to lex or parse, or holds several
+            invariants (see :func:`split_invariants`).
         ValueError: if the context class cannot be located in the model.
     """
     if context_class is None:
@@ -63,18 +66,11 @@ def parse_ocl(text: str, model: DomainModel,
                 f"parse_ocl: context class {ctx_name!r} not found in domain model"
             )
 
-    input_stream = InputStream(text)
-    lexer = BOCLLexer(input_stream)
-    lexer.removeErrorListeners()
-    error_listener = BOCLErrorListener()
-    lexer.addErrorListener(error_listener)
-    stream = CommonTokenStream(lexer)
-    parser = BOCLParser(stream)
-    parser.removeErrorListeners()
-    parser.addErrorListener(error_listener)
-    tree = parser.oclFile()
-    if error_listener.has_errors():
-        raise BOCLSyntaxError(error_listener.errors)
+    tree = _parse_tree(text)
+    if len(_invariants(tree)) > 1:
+        raise BOCLSyntaxError([
+            "The text holds several invariants; parse each 'inv' with its own 'context <ClassName>' header"
+        ])
 
     visitor = WrappingVisitor(model, None, context_class)
     expression = visitor.visit(tree)
@@ -85,6 +81,52 @@ def parse_ocl(text: str, model: DomainModel,
         expression=expression,
         language="OCL",
     )
+
+
+def split_invariants(text: str) -> list[str]:
+    """Write a ``context`` block with several invariants as one block per invariant.
+
+    ``context Account inv a: self.n > 0 inv b: self.n < 100`` gives
+    ``context Account inv a: self.n > 0`` and ``context Account inv b: self.n < 100``.
+    A ``--`` comment stays with the invariant it follows. Any other text, also one that
+    does not parse, is returned as it is, in a list of one.
+    """
+    if len(_INV_RE.findall(text)) < 2:
+        return [text]
+    try:
+        # Blanked, not removed: the positions in the tree are positions in ``text``.
+        tree = _parse_tree(_LINE_COMMENT_RE.sub(lambda comment: " " * len(comment.group()), text))
+    except BOCLSyntaxError:
+        return [text]
+    invariants = _invariants(tree)
+    if len(invariants) < 2:
+        return [text]
+    starts = [invariant.start.start for invariant in invariants]
+    header = f"context {tree.contextDeclaration().ID().getText()} "
+    return [text[:starts[1]].rstrip()] + [
+        header + text[start:end].rstrip() for start, end in zip(starts[1:], [*starts[2:], len(text)])
+    ]
+
+
+def _parse_tree(text: str) -> BOCLParser.OclFileContext:
+    """The parse tree of ``text``; raises :class:`BOCLSyntaxError` when it does not lex or parse."""
+    error_listener = BOCLErrorListener()
+    lexer = BOCLLexer(InputStream(text))
+    lexer.removeErrorListeners()
+    lexer.addErrorListener(error_listener)
+    parser = BOCLParser(CommonTokenStream(lexer))
+    parser.removeErrorListeners()
+    parser.addErrorListener(error_listener)
+    tree = parser.oclFile()
+    if error_listener.has_errors():
+        raise BOCLSyntaxError(error_listener.errors)
+    return tree
+
+
+def _invariants(tree: BOCLParser.OclFileContext) -> list:
+    """The ``inv`` nodes of ``tree``, none for a precondition, a postcondition or an init."""
+    declaration = tree.contextDeclaration()
+    return declaration.constraint() if declaration is not None else []
 
 
 def _resolve_class(model: DomainModel, name: str):

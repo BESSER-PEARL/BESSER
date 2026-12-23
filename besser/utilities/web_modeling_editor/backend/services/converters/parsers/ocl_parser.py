@@ -31,7 +31,7 @@ from typing import Optional
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Method
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
-from besser.BUML.notations.ocl.api import parse_ocl
+from besser.BUML.notations.ocl.api import parse_ocl, split_invariants
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
 
@@ -250,9 +250,10 @@ def process_ocl_constraints(
     """Split a textarea blob on ``context`` boundaries and parse each block.
 
     The WME's OCL constraint element holds free text that may contain
-    several `context X (inv|pre|post) ...` blocks pasted together. Each is
-    parsed independently; failures are reported as warnings so one bad
-    block does not lose the rest of the document.
+    several `context X (inv|pre|post) ...` blocks pasted together, and one
+    block may hold several ``inv``. Each rule is parsed independently;
+    failures are reported as warnings so one bad block does not lose the
+    rest of the document.
 
     Natural-language explanations can be attached to a constraint by either
     passing ``default_description`` (applied to every constraint extracted
@@ -274,7 +275,10 @@ def process_ocl_constraints(
     routing: list[tuple[str, OCLConstraint, Optional[str], Optional[str]]] = []
     warnings: list[str] = []
 
-    blocks = re.split(r"(?i)(?=\bcontext\b)", ocl_text)
+    blocks = [
+        block for context_block in re.split(r"(?i)(?=\bcontext\b)", ocl_text)
+        for block in split_invariants(context_block)
+    ]
     block_idx = 0
 
     for block in blocks:

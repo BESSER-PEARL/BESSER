@@ -3389,7 +3389,7 @@ class DomainModel(Model):
         """
         # Deferred: the OCL notation is built on this module.
         from besser.BUML.metamodel.ocl.ocl import OCLConstraint
-        from besser.BUML.notations.ocl.api import parse_ocl
+        from besser.BUML.notations.ocl.api import parse_ocl, split_invariants
         from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
         for label, constraint in sorted(self._labelled_constraints(), key=lambda item: (item[0], item[1].name)):
@@ -3398,15 +3398,16 @@ class DomainModel(Model):
             text = constraint.expression
             if not text.lstrip().startswith("context"):
                 text = f"context {constraint.context.name} inv: {text}"
-            try:
-                parse_ocl(text, self, context_class=constraint.context)
-            except BOCLSyntaxError as error:
-                if error.missing_element is not None:
-                    warnings.append(ValidationIssue(
-                        f"{label} '{constraint.name}' of class '{constraint.context.name}' cannot be enforced "
-                        f"by generated code: {error}.",
-                        constraint, constraint.context,
-                    ))
+            for rule in split_invariants(text):
+                try:
+                    parse_ocl(rule, self, context_class=constraint.context)
+                except BOCLSyntaxError as error:
+                    if error.missing_element is not None:
+                        warnings.append(ValidationIssue(
+                            f"{label} '{constraint.name}' of class '{constraint.context.name}' cannot be enforced "
+                            f"by generated code: {error}.",
+                            constraint, constraint.context,
+                        ))
 
     def _validate_circular_inheritance(self, errors: list[str]):
         """Detect circular inheritance in the class hierarchy.

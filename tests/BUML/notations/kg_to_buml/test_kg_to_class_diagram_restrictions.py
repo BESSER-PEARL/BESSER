@@ -383,3 +383,34 @@ def test_negative_decimal_bounds_keep_the_invariant(tmp_path):
 def test_has_value_with_a_negative_number(tmp_path, value, xsd_range):
     _, bodies = _restricted_order(tmp_path, f"owl:hasValue {value}", xsd_range)
     assert any(f"->includes({value})" in body for body in bodies)
+
+
+_MIN_EMAIL = "a owl:Restriction ; owl:onProperty :email ; owl:minCardinality 1"
+_MAX_EMAIL = "a owl:Restriction ; owl:onProperty :email ; owl:maxCardinality 3"
+
+
+@pytest.mark.parametrize("axioms, joining_class", [
+    (f":Person rdfs:subClassOf [ {_MIN_EMAIL} ] , [ {_MAX_EMAIL} ] .", "Person"),
+    (""":Person rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :email ; owl:someValuesFrom xsd:string ] ,
+            [ a owl:Restriction ; owl:onProperty :email ; owl:allValuesFrom xsd:string ] .""", "Person"),
+    (f""":Person rdfs:subClassOf [ {_MIN_EMAIL} ] .
+        :Student a owl:Class ; rdfs:subClassOf :Person , [ {_MAX_EMAIL} ] .""", "Student"),
+], ids=["min and max", "some and all", "refined in a subclass"])
+def test_two_restrictions_on_one_data_property_give_a_valid_model(tmp_path: Path, axioms, joining_class):
+    """Each restriction is a parent class with its own ``email``. Validation called that an error,
+    and the editor generated nothing from the converted ontology."""
+    ttl = f"""
+    @prefix : <http://ex.org/> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+    :Person a owl:Class .
+    :email a owl:DatatypeProperty ; rdfs:domain :Person ; rdfs:range xsd:string .
+    {axioms}
+    """
+    result = kg_to_class_diagram(owl_file_to_knowledge_graph(_write_ttl(tmp_path, ttl)))
+    validation = result.domain_model.validate(raise_exception=False)
+
+    assert validation["errors"] == []
+    assert [w for w in validation["warnings"] if f"class '{joining_class}' inherits more than one attribute" in w]

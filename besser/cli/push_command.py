@@ -91,7 +91,7 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
     parser.add_argument("--public", action="store_true", help="with --create: make it public")
     parser.add_argument("--branch", metavar="NAME",
                         help="the branch to push to, created if missing (default: the repository's default branch)")
-    parser.add_argument("--message", metavar="TEXT", help="the commit message")
+    parser.add_argument("-m", "--message", metavar="TEXT", help="the commit message")
     parser.add_argument("--pull-request", action="store_true",
                         help="push to a new branch (named by --branch) and open a pull request to the default branch")
     parser.add_argument("--render", action="store_true",

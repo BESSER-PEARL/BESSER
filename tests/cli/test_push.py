@@ -583,7 +583,7 @@ def test_a_change_is_sent_and_a_deleted_file_is_deleted(github, project, push, p
     (project / "library.py").write_text(LIBRARY_MODEL_WITH_ISBN, encoding="utf-8")
 
     assert push("ana/shop", "--dry-run").json["would_delete"] == ["app/old.py"]
-    result = push("ana/shop", "--message", "Add the ISBN")
+    result = push("ana/shop", "-m", "Add the ISBN")
 
     assert result.status == 0, result.error
     assert result.json["removed"] == ["app/old.py"]

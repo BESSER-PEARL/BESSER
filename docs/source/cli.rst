@@ -7,11 +7,21 @@ generated code up to a changed model without losing hand edits, converts model
 files, draws them, starts what was generated and puts it on GitHub, without
 writing a Python script for each step. ``python -m besser`` runs the same command.
 
+From nothing to a running API:
+
 .. code-block:: console
 
-   $ besser --help
-   $ besser --version
-   besser 8.9.3
+   $ pip install besser
+   $ besser init shop && cd shop              # a starter model of a library, to change
+   $ besser model add-attribute Book "isbn:str(13)" --unique
+   $ besser apply                             # check the model, generate the code
+   $ besser run --install                     # install what it needs in .venv, start it
+
+``run`` prints the address; ``/docs`` there lists the routes, and Ctrl-C stops it. After the
+next change of the model, ``besser apply`` updates the code and keeps what you wrote in it, and
+``besser migrate`` updates the database and keeps its rows. ``besser init shop --kind gui``
+starts with web pages too, ``--kind agent`` with a chatbot. With ``pip install pytest fastapi httpx``
+before ``init``, ``apply`` also runs tests of the API it generated.
 
 .. list-table::
    :header-rows: 1
@@ -144,7 +154,7 @@ complete.
 .. code-block:: console
 
    $ besser build | cat
-   OK: 1 output, 0 failed: [backend] Generated 10 files in backend with the 'backend' generator
+   OK: 1 output, 0 failed: [backend] Generated 15 files in backend with the 'backend' generator
 
 What a pipe or a file receives, and what is read from one, is UTF-8 with ``\n`` line
 ends on every system, Windows included.
@@ -342,7 +352,7 @@ first ``besser apply`` reports the generated tests passing:
 .. code-block:: console
 
    $ besser apply
-   OK: 1 output, 0 failed: [backend] Generated 12 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
+   OK: 1 output, 0 failed: [backend] Generated 15 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
 
 In a project that has a ``backend/`` folder of its own (files BESSER did not
 generate), the output goes to ``generated/backend`` instead, and the report says
@@ -404,7 +414,7 @@ the generated code nor this documentation. The guide follows ``besser.toml``:
   (``web_app/backend/extensions.py``), when the project has one such file;
 
 * an output that reads a GUI model (``web_app``, ``react``, ``flutter``) adds
-  25 lines (about 2,400 bytes) on pages: ``add-screen``, ``add-menu``,
+  the lines on pages: ``add-screen``, ``add-menu``,
   ``add-column``, ``add-link``, ``add-page`` with its cards and charts and
   the commands that remove them, the
   tables that follow their class, and, for a ``web_app`` or ``react`` output,
@@ -1126,7 +1136,7 @@ what changed in them:
 .. code-block:: console
 
    $ besser model add-class Publisher name:str country:str --screen
-   model.py: added class Publisher with 2 attributes; added screen Publishers (table of Publisher: name, country; button on Authors)
+   model.py: added class Publisher with 2 attributes; added screen Publishers at /publishers (table of Publisher: name, country; button on Authors)
    $ besser model add-attribute Author bio:str?
    model.py: added Author.bio:str?; column added to table author_table
    $ besser model rename Author Writer
@@ -1590,7 +1600,7 @@ The command is refused with status 2, and nothing is written, when:
 
 * the generator does not take part (``besser generators`` lists those that
   do): its output differs from run to run for one model. Supabase, Flutter,
-  Terraform, the agent generator and Docker Compose do not;
+  Terraform and Docker Compose do not;
 * ``pygit2`` is not installed and a file you edited also changes in the new
   output: the error names the files and gives the ``pip install`` line above.
   Without edits to merge (a second ``besser build``, or a model change in files
@@ -1647,7 +1657,7 @@ all (``besser schema config`` prints this example):
 
    $ besser build
    [api] backend: model.py -> generated/api: ok
-     Generated 10 files in generated/api with the 'backend' generator:
+     Generated 15 files in generated/api with the 'backend' generator:
        ...
    [db] sqlalchemy: model.py -> generated/db: ok
      Generated 1 file in generated/db with the 'sqlalchemy' generator:
@@ -1677,7 +1687,7 @@ app by changing its ``generator`` and its ``dir`` to ``web_app``:
 .. code-block:: console
 
    $ besser build
-   OK: 1 output, 0 failed: [backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app' generator (57 written)
+   OK: 1 output, 0 failed: [backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app' generator (62 written)
 
 The old folder is the one the ``.ignore`` block lists from the last build; one
 that cannot be moved, as the new one has a backend already, is named in a warning.
@@ -2411,7 +2421,7 @@ and what ``besser guide`` prints:
    $ besser init                    # model.py, besser.toml, conftest.py, AGENTS.md, CLAUDE.md, .ignore
    $ # edit model.py
    $ besser apply
-   OK: 1 output, 0 failed: [backend] Generated 12 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
+   OK: 1 output, 0 failed: [backend] Generated 15 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
    $ besser info model.py           # the model and its routes, when the agent needs them
    $ # write extensions.py and its tests; for each model change, one shell call:
    $ besser model add-attribute Contact source:str? && besser apply

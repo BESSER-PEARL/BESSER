@@ -74,11 +74,11 @@ state.
    $ besser new infra/model.py --kind deployment
    $ besser generate terraform infra/model.py -o out
    Generated 5 files in out with the 'terraform' generator:
-     out/google_library/api.tf
-     out/google_library/app.tf
-     out/google_library/cluster.tf
-     out/google_library/setup.bat
-     out/google_library/version.tf
+     out/google_production/api.tf
+     out/google_production/app.tf
+     out/google_production/cluster.tf
+     out/google_production/setup.bat
+     out/google_production/version.tf
 
 A cluster's ``config_file`` is looked for beside the model file, wherever the
 command runs. When it is missing, nothing is generated and the exit status is 2:

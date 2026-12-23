@@ -55,6 +55,25 @@ export function AlertBlock({
   );
 }
 
+// ─── What the browser checks and submits for a control drawn with buttons ────────
+
+// The value of the control; empty when nothing is chosen, which a required control refuses
+function SubmittedValue({ name, value, required }: { name?: string; value: string; required?: boolean }) {
+  return (
+    <input
+      type="text"
+      name={name}
+      value={value}
+      required={required}
+      readOnly={!required}
+      tabIndex={-1}
+      aria-hidden="true"
+      onChange={() => undefined}
+      style={{ position: "absolute", bottom: 0, left: 0, width: "1px", height: "1px", padding: 0, border: 0, opacity: 0, pointerEvents: "none" }}
+    />
+  );
+}
+
 // ─── Toggle ───────────────────────────────────────────────────────────────────
 
 export interface ToggleInputProps {
@@ -140,20 +159,21 @@ export interface RatingInputProps {
   maxStars?: number;
   defaultValue?: number;
   disabled?: boolean;
+  required?: boolean;
 }
 
 export function RatingInput({
-  id, name, maxStars = 5, defaultValue = 0, disabled,
+  id, name, maxStars = 5, defaultValue = 0, disabled, required,
 }: RatingInputProps) {
   const [rating, setRating] = useState(defaultValue);
   const [hover, setHover] = useState(0);
   return (
-    <div id={id} style={{ display: "flex", gap: "2px" }}>
+    <div id={id} style={{ display: "flex", gap: "2px", position: "relative" }}>
+      <SubmittedValue name={name} value={rating ? String(rating) : ""} required={required} />
       {Array.from({ length: maxStars }, (_, i) => i + 1).map((star) => (
         <button
           key={star}
           type="button"
-          name={name}
           aria-label={`${star} star${star !== 1 ? "s" : ""}`}
           style={{
             background: "none", border: "none", padding: "0 2px",
@@ -177,14 +197,15 @@ export interface TagsInputProps {
   id?: string;
   name?: string;
   placeholder?: string;
+  defaultValue?: string;
   disabled?: boolean;
   required?: boolean;
 }
 
 export function TagsInput({
-  id, name, placeholder = "Add tags…", disabled, required,
+  id, name, placeholder = "Add tags…", defaultValue = "", disabled, required,
 }: TagsInputProps) {
-  const [tags, setTags] = useState<string[]>([]);
+  const [tags, setTags] = useState<string[]>(() => defaultValue.split(",").map((tag) => tag.trim()).filter(Boolean));
   const [inputValue, setInputValue] = useState("");
 
   const addTag = (raw: string) => {
@@ -220,9 +241,9 @@ export function TagsInput({
           >×</button>
         </span>
       ))}
+      <input type="hidden" name={name} value={tags.join(", ")} />
       <input
         type="text"
-        name={name}
         value={inputValue}
         placeholder={tags.length === 0 ? placeholder : undefined}
         disabled={disabled}
@@ -270,12 +291,12 @@ export function OTPInput({ id, name, length = 6, disabled }: OTPInputProps) {
 
   return (
     <div id={id} style={{ display: "flex", gap: "8px" }}>
+      <input type="hidden" name={name} value={values.join("")} />
       {values.map((v, i) => (
         <input
           key={i}
           ref={(r) => { refs.current[i] = r; }}
           type="text"
-          name={i === 0 ? name : undefined}
           inputMode="numeric"
           maxLength={1}
           value={v}
@@ -349,10 +370,12 @@ export interface MultiSelectInputProps {
   defaultValue?: string[];
   disabled?: boolean;
   required?: boolean;
+  // Shown when there is nothing to choose
+  emptyText?: string;
 }
 
 export function MultiSelectInput({
-  id, name, options = [], defaultValue = [], disabled,
+  id, name, options = [], defaultValue = [], disabled, required, emptyText,
 }: MultiSelectInputProps) {
   const [selected, setSelected] = useState<string[]>(defaultValue);
 
@@ -364,7 +387,7 @@ export function MultiSelectInput({
   };
 
   return (
-    <div id={id} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+    <div id={id} style={{ display: "flex", flexDirection: "column", gap: "6px", position: "relative" }}>
       {selected.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
           {selected.map((val) => {
@@ -391,13 +414,20 @@ export function MultiSelectInput({
         </div>
       )}
       <div style={{ border: "1px solid #cbd5e1", borderRadius: "4px", overflow: "hidden" }}>
+        {options.length === 0 && emptyText && (
+          <div style={{ padding: "6px 10px", color: "#64748b" }}>{emptyText}</div>
+        )}
         {options.map((o, i) => {
           const isSelected = selected.includes(o.value);
           return (
-            <div
+            <button
               key={i}
+              type="button"
+              aria-pressed={isSelected}
+              disabled={disabled}
               onClick={() => toggle(o.value)}
               style={{
+                width: "100%", border: 0, borderRadius: 0, font: "inherit", textAlign: "left",
                 padding: "6px 10px",
                 cursor: disabled ? "default" : "pointer",
                 background: isSelected ? "#dbeafe" : i % 2 === 0 ? "#fff" : "#f8fafc",
@@ -410,13 +440,50 @@ export function MultiSelectInput({
             >
               <span>{o.label}</span>
               {isSelected && <span style={{ color: "#2563eb", fontWeight: 700 }}>✓</span>}
-            </div>
+            </button>
           );
         })}
       </div>
       {/* hidden inputs for form submission */}
       {selected.map((val) => (
         <input key={val} type="hidden" name={name} value={val} />
+      ))}
+      {required && <SubmittedValue value={selected.join(",")} required />}
+    </div>
+  );
+}
+
+// ─── Color ────────────────────────────────────────────────────────────────────
+
+export interface ColorInputProps {
+  id?: string;
+  name?: string;
+  defaultValue?: string;
+  disabled?: boolean;
+  required?: boolean;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+/** A colour picker always shows a colour: an optional one is submitted only once it is chosen. */
+export function ColorInput({ id, name, defaultValue, disabled, required, className, style }: ColorInputProps) {
+  const [color, setColor] = useState(defaultValue || (required ? "#000000" : ""));
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <input
+        type="color"
+        id={id}
+        value={color || "#000000"}
+        disabled={disabled}
+        className={className}
+        style={{ width: "48px", height: "36px", padding: "2px", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer", ...style }}
+        onChange={(e) => setColor(e.target.value)}
+      />
+      <input type="hidden" name={name} value={color} />
+      {!required && (color ? (
+        <button type="button" disabled={disabled} onClick={() => setColor("")}>Clear</button>
+      ) : (
+        <span style={{ fontSize: "0.875em", color: "#64748b" }}>No colour chosen</span>
       ))}
     </div>
   );

@@ -12,6 +12,7 @@ from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
 from .routes import page_route
+from .serialization import readable_name
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +46,10 @@ _BUILT_WITH_BESSER = (
 _RESERVED_COMPONENT_NAMES = frozenset({
     "App", "React", "Routes", "Route", "Navigate", "TableProvider",
     "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
-    "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "CrudButton", "LookupSelect",
+    "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton", "LookupSelect",
+    "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
-    "MultiSelectInput",
+    "MultiSelectInput", "ColorInput",
 })
 
 
@@ -59,6 +61,9 @@ class _PageRenderContext:
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
+        # Whether the form being rendered saves its inputs, and whether it changes a record
+        self.form_is_bound: bool = False
+        self.form_is_edit: bool = False
 
 
 class PageBuilderMixin:
@@ -190,12 +195,13 @@ class PageBuilderMixin:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
         if "MethodButton" in context.imports:
             imports.append("import { MethodButton } from \"../components/MethodButton\";")
-        if "FormBlock" in context.imports:
-            imports.append("import { FormBlock } from \"../components/runtime/FormBlock\";")
+        for module, names in (("FormBlock", ("FormBlock", "FormSubmit")),
+                              ("LookupSelect", ("LookupMultiSelect", "LookupSelect"))):
+            used = [name for name in names if name in context.imports]
+            if used:
+                imports.append(f'import {{ {", ".join(used)} }} from "../components/runtime/{module}";')
         if "CrudButton" in context.imports:
             imports.append("import { CrudButton } from \"../components/runtime/CrudButton\";")
-        if "LookupSelect" in context.imports:
-            imports.append("import { LookupSelect } from \"../components/runtime/LookupSelect\";")
 
         # Specialized input / alert components
         all_input_components: List[str] = sorted(context.input_components)
@@ -418,51 +424,14 @@ class PageBuilderMixin:
 
         # Form
         if comp_type == "form":
-            inputs = node.get("inputs") or []
-            submit_label = node.get("submit_label") or "Submit"
-            binding = node.get("data_binding") or {}
-            # A form bound to a class posts the inputs bound to its attributes
-            fields = [
-                {"name": field["id"], "field": field["field"], "type": field.get("field_type") or "str"}
-                for field in inputs
-                if field.get("field") and field.get("id")
-            ]
-            bound = bool(binding.get("endpoint") and fields)
-            input_lines = []
-            for field in inputs:
-                input_lines.append(self._render_form_field(field, indent_str + "  ", context, named=bound))
-            inner = "\n".join(input_lines) if input_lines else ""
-            if bound:
-                context.imports.add("FormBlock")
-                props = self._build_component_props(
-                    component_id=component_id,
-                    class_list=class_list,
-                    style=style,
-                    extra_props={
-                        "endpoint": binding.get("endpoint"),
-                        "entity": binding.get("entity"),
-                        "fields": fields,
-                        "submitLabel": submit_label,
-                        "submitClassName": node.get("submit_class"),
-                    },
-                )
-                return (
-                    f"{indent_str}<FormBlock{props}>\n"
-                    + inner
-                    + f"\n{indent_str}</FormBlock>"
-                )
-            on_submit_expr = "(e) => { e.preventDefault(); }"
-            props = self._build_element_props(component_id, class_list, style, attributes, None)
-            props += " onSubmit={" + on_submit_expr + "}"
-            submit_expr = f"{{{json.dumps(submit_label, ensure_ascii=False)}}}"
-            submit_class = node.get("submit_class")
-            submit_props = f" className={json.dumps(submit_class)}" if submit_class else ""
-            return (
-                f"{indent_str}<form{props}>\n"
-                + inner
-                + f"\n{indent_str}  <button type=\"submit\"{submit_props}>{submit_expr}</button>\n"
-                + f"{indent_str}</form>"
-            )
+            return self._render_form(node, component_id, class_list, style, selector_style_map, context, indent)
+        if comp_type == "form-field":
+            return self._render_form_field(node, selector_style_map, context, indent)
+        if comp_type == "form-label":
+            return self._render_field_label(node["field"], selector_style_map, indent_str)
+        if comp_type == "form-submit":
+            context.imports.add("FormSubmit")
+            return f"{indent_str}<FormSubmit />"
 
         # Menu
         if comp_type == "menu":
@@ -669,12 +638,19 @@ class PageBuilderMixin:
         )
         return f"{indent_str}<AlertBlock{props} />"
 
-    # Look of a generated text input or select
-    _FORM_CONTROL_STYLE = {
-        "padding": "6px 10px", "border": "1px solid #cbd5e1",
-        "borderRadius": "4px", "fontFamily": "inherit",
-        "width": "100%", "boxSizing": "border-box",
-    }
+    @staticmethod
+    def _number(value: Any) -> Any:
+        """``value`` as a number, or None when it is none."""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return int(number) if number.is_integer() else number
+
+    @classmethod
+    def _whole_number(cls, value: Any) -> Optional[int]:
+        number = cls._number(value)
+        return int(number) if number is not None else None
 
     def _render_input(
         self,
@@ -695,16 +671,34 @@ class PageBuilderMixin:
         step = node.get("step")
         multiple = node.get("multiple", False)
         options = node.get("options") or []
-        default_value = node.get("default_value")
+        # The controls of an edit form start from the record: `initial` holds its values
+        initial = node.get("initial")
+        default_value = None if initial else node.get("default_value")
+        text_rules = {"maxLength": self._whole_number(node.get("max_length")),
+                      "minLength": self._whole_number(node.get("min_length")), "pattern": node.get("pattern")}
 
         base_attrs = dict(attributes)
         base_attrs.pop("type", None)
         base_attrs.pop("placeholder", None)
+        # Written as React props below
+        for key in ("value", "checked", "maxlength", "minlength", "pattern", "rows", "accept"):
+            base_attrs.pop(key, None)
 
         def ep(**kw: Any) -> Dict[str, Any]:
             return {k: v for k, v in kw.items() if v is not None and v is not False and v != ""}
 
-        input_style: Dict[str, Any] = {**self._FORM_CONTROL_STYLE, **style}
+        def defaults(props: str, prop: str = "defaultValue", value: Any = None, expression: str = "") -> str:
+            """``props`` with what the control starts from: ``value``, or ``expression`` in an edit form."""
+            if initial:
+                return f"{props} {prop}={{{expression or initial}}}"
+            return f"{props} {self._format_prop(prop, value)}" if value not in (None, "", False) else props
+
+        as_number = f'{initial} === "" ? undefined : Number({initial})'
+        is_checked = str(default_value).lower() in ("true", "1", "yes")
+        chosen = [item.strip() for item in str(default_value or "").split(",") if item.strip()]
+        name = base_attrs.get("name") or component_id or None
+        # The default look of a control without a class of its own (src/index.css)
+        control_classes = class_list or ["bsr-control"]
 
         def with_label(inner_jsx: str) -> str:
             """Wrap input in label+div when a label is present."""
@@ -729,53 +723,38 @@ class PageBuilderMixin:
         # Toggle — ToggleInput handles its own label inline
         if input_type == "Toggle":
             context.input_components.add("ToggleInput")
-            checked = str(default_value).lower() in ("true", "1", "yes") if default_value else False
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    label=label or None,
-                    defaultChecked=checked or None,
-                    required=required or None,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, label=label or None, required=required or None),
+            ), "defaultChecked", is_checked)
             return f"{indent_str}<ToggleInput{props} />"
 
         # Slider — shows live value next to thumb
         if input_type == "Slider":
             context.input_components.add("SliderInput")
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    min=min_value, max=max_value, step=step,
-                    defaultValue=default_value,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, min=min_value, max=max_value, step=step),
+            ), value=self._number(default_value), expression=as_number)
             return with_label(f"{indent_str}  <SliderInput{props} />") if label else f"{indent_str}<SliderInput{props} />"
 
         # Rating — interactive star buttons
         if input_type == "Rating":
             context.input_components.add("RatingInput")
             max_stars = int(max_value) if max_value is not None else 5
-            dv = int(default_value) if default_value is not None else None
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(name=component_id or None, maxStars=max_stars, defaultValue=dv),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, maxStars=max_stars, required=required or None),
+            ), value=self._whole_number(default_value), expression=as_number)
             return with_label(f"{indent_str}  <RatingInput{props} />") if label else f"{indent_str}<RatingInput{props} />"
 
         # Tags — chip-based text input
         if input_type == "Tags":
             context.input_components.add("TagsInput")
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    placeholder=placeholder or None,
-                    required=required or None,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, placeholder=placeholder or None, required=required or None),
+            ), value=default_value)
             return with_label(f"{indent_str}  <TagsInput{props} />") if label else f"{indent_str}<TagsInput{props} />"
 
         # OTP — segmented digit boxes
@@ -783,8 +762,8 @@ class PageBuilderMixin:
             context.input_components.add("OTPInput")
             length = int(max_value) if max_value is not None else 6
             props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(name=component_id or None, length=length),
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, length=length),
             )
             return with_label(f"{indent_str}  <OTPInput{props} />") if label else f"{indent_str}<OTPInput{props} />"
 
@@ -792,50 +771,41 @@ class PageBuilderMixin:
         if input_type == "DateRange":
             context.input_components.add("DateRangeInput")
             props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    required=required or None,
-                ),
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, required=required or None),
             )
             return with_label(f"{indent_str}  <DateRangeInput{props} />") if label else f"{indent_str}<DateRangeInput{props} />"
 
         # MultiSelect — click-to-toggle chip list
         if input_type == "MultiSelect":
             context.input_components.add("MultiSelectInput")
-            dv_list: List[str] = []
-            if isinstance(default_value, str) and default_value:
-                dv_list = [s.strip() for s in default_value.split(",") if s.strip()]
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    options=options or None,
-                    defaultValue=dv_list or None,
-                    required=required or None,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, options=options or None, required=required or None),
+            ), value=chosen or None)
             return with_label(f"{indent_str}  <MultiSelectInput{props} />") if label else f"{indent_str}<MultiSelectInput{props} />"
 
         # ── Pure-HTML types ───────────────────────────────────────────────────
 
         # TextArea / RichText
         if input_type in {"TextArea", "RichText"}:
-            textarea_style = {**input_style, "minHeight": "80px", "resize": "vertical"}
-            props = self._build_element_props(
-                component_id, class_list, textarea_style, base_attrs, None,
-                extra_props=ep(placeholder=placeholder or None, required=required or None),
-            )
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(placeholder=placeholder or None, required=required or None,
+                               rows=node.get("rows") or 3, **{**text_rules, "pattern": None}),
+            ), value=default_value)
             inner = f"{indent_str}<textarea{props}></textarea>"
             return with_label(inner) if label else inner
 
         # Dropdown
         if input_type == "Dropdown":
-            props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
+            literal = next((o["value"] for o in options if str(default_value) in (o["value"], o["label"])), None)
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
                 extra_props=ep(required=required or None),
-            )
-            placeholder_opt = f'{indent_str}  <option value="">— Select —</option>\n' if not required else ""
+            ), value=literal)
+            # Always one to start from, so that no choice is made for the user
+            placeholder_opt = f'{indent_str}  <option value="">— Select —</option>\n'
             opt_lines = "\n".join(
                 f'{indent_str}  <option value={json.dumps(o.get("value", ""))}>'
                 f'{{{json.dumps(o.get("label", ""))}}}</option>'
@@ -856,10 +826,13 @@ class PageBuilderMixin:
             lines = [f'{indent_str}<div role="radiogroup" id={json.dumps(component_id)} {grp_style}>']
             radio_required = " required" if required else ""
             for o in options:
+                value = json.dumps(o.get("value", ""))
+                checked = defaults("", "defaultChecked", str(default_value) in (o.get("value"), o.get("label")),
+                                   f"{initial} === {value}")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="radio" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))}'
-                    f'{radio_required} />'
+                    f'<input type="radio" name={json.dumps(name)} value={value}'
+                    f'{radio_required}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -872,9 +845,11 @@ class PageBuilderMixin:
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
             lines = [f'{indent_str}<div id={json.dumps(component_id)} {grp_style}>']
             for o in options:
+                value = json.dumps(o.get("value", ""))
+                checked = defaults("", "defaultChecked", o.get("value") in chosen, f"{initial}.includes({value})")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="checkbox" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))} />'
+                    f'<input type="checkbox" name={json.dumps(name)} value={value}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -883,7 +858,6 @@ class PageBuilderMixin:
 
         # Checkbox — inline [box] label layout
         if input_type == "Checkbox":
-            checked = str(default_value).lower() in ("true", "1", "yes") if default_value else False
             lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "#374151"})
             req_span = ""
             if required:
@@ -892,14 +866,10 @@ class PageBuilderMixin:
             lbl_text = f"{{{json.dumps(label)}}}{req_span}" if label else ""
             # One `name` only: a second one from the attributes spread is TS2783
             checkbox_attrs = {k: v for k, v in base_attrs.items() if k != "name"}
-            inner_props = self._build_element_props(
+            inner_props = defaults(self._build_element_props(
                 component_id, class_list, {}, checkbox_attrs, None,
-                extra_props=ep(
-                    name=base_attrs.get("name") or component_id or None,
-                    required=required or None,
-                    defaultChecked=checked or None,
-                ),
-            )
+                extra_props=ep(name=name, required=required or None),
+            ), "defaultChecked", is_checked)
             return (
                 f'{indent_str}<div>\n'
                 f'{indent_str}  <label htmlFor={json.dumps(component_id)} {lbl_style}>\n'
@@ -911,32 +881,27 @@ class PageBuilderMixin:
 
         # Range
         if input_type == "Range":
-            props = self._build_element_props(
+            props = defaults(self._build_element_props(
                 component_id, class_list, {"flex": "1", **style}, base_attrs, None,
-                extra_props=ep(min=min_value, max=max_value, step=step, defaultValue=default_value),
-            )
+                extra_props=ep(min=min_value, max=max_value, step=step),
+            ), value=default_value)
             inner = f'{indent_str}<input type="range"{props} />'
             return with_label(inner) if label else inner
 
         # Spinner (number with step)
         if input_type == "Spinner":
-            props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
-                extra_props=ep(
-                    min=min_value, max=max_value,
-                    step=step if step is not None else 1,
-                    required=required or None,
-                    defaultValue=default_value,
-                ),
-            )
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(min=min_value, max=max_value, step=step, required=required or None),
+            ), value=default_value)
             inner = f'{indent_str}<input type="number"{props} />'
             return with_label(inner) if label else inner
 
         # ImageUpload
         if input_type == "ImageUpload":
             props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
-                extra_props=ep(accept="image/*", multiple=multiple or None, required=required or None),
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(accept=node.get("accept") or "image/*", multiple=multiple or None, required=required or None),
             )
             inner = f'{indent_str}<input type="file"{props} />'
             return with_label(inner) if label else inner
@@ -944,29 +909,28 @@ class PageBuilderMixin:
         # File
         if input_type == "File":
             props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
-                extra_props=ep(multiple=multiple or None, required=required or None),
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(accept=node.get("accept"), multiple=multiple or None, required=required or None),
             )
             inner = f'{indent_str}<input type="file"{props} />'
             return with_label(inner) if label else inner
 
         # Color — small square swatch
         if input_type == "Color":
-            color_style = {"width": "48px", "height": "36px", "padding": "2px",
-                           "border": "1px solid #cbd5e1", "borderRadius": "4px", "cursor": "pointer"}
-            props = self._build_element_props(
-                component_id, class_list, color_style, base_attrs, None,
-                extra_props=ep(defaultValue=default_value),
-            )
-            inner = f'{indent_str}<input type="color"{props} />'
+            context.input_components.add("ColorInput")
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=class_list, style=style,
+                extra_props=ep(name=name, required=required or None),
+            ), value=default_value)
+            inner = f'{indent_str}<ColorInput{props} />'
             return with_label(inner) if label else inner
 
         # DateTime
         if input_type == "DateTime":
-            props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
                 extra_props=ep(required=required or None),
-            )
+            ), value=default_value)
             inner = f'{indent_str}<input type="datetime-local"{props} />'
             return with_label(inner) if label else inner
 
@@ -977,75 +941,152 @@ class PageBuilderMixin:
             "Search": "search", "Hidden": "hidden",
         }
         html_type = html_type_map.get(input_type, str(input_type).lower())
-        extra_kw = ep(placeholder=placeholder or None, required=required or None, defaultValue=default_value)
+        extra_kw = ep(placeholder=placeholder or None, required=required or None)
         if input_type == "Number":
             extra_kw.update(ep(min=min_value, max=max_value, step=step))
-        props = self._build_element_props(
-            component_id, class_list,
-            {} if input_type == "Hidden" else input_style,
+        elif input_type not in ("Date", "Time", "Hidden"):
+            extra_kw.update(ep(**text_rules))
+        props = defaults(self._build_element_props(
+            component_id, class_list if input_type == "Hidden" else control_classes, style,
             base_attrs, None,
             extra_props=extra_kw or None,
-        )
+        ), value=default_value)
         inner = f'{indent_str}<input type={json.dumps(html_type)}{props} />'
         return with_label(inner) if label else inner
 
-    def _render_form_field(self, field: Dict[str, Any], indent_str: str, context: _PageRenderContext,
-                           named: bool = False) -> str:
-        field_id = field.get("id") or ""
-        label = field.get("label") or field_id
-        field_type = field.get("type") or "Text"
-        placeholder = field.get("placeholder") or ""
-        required = field.get("required", False)
-        options = field.get("options") or []
-        min_value = field.get("min_value")
-        max_value = field.get("max_value")
-        step = field.get("step")
-        multiple = field.get("multiple", False)
-        default_value = field.get("default_value")
+    def _render_form(self, node: Dict[str, Any], component_id: str, class_list: List[str], style: Dict[str, Any],
+                     selector_style_map: Dict[str, Dict[str, Any]], context: _PageRenderContext, indent: int) -> str:
+        """A form: its content around a FormBlock, which saves the inputs that are bound to the class."""
+        indent_str = " " * indent
+        binding = node.get("data_binding") or {}
+        fields = [self._form_block_field(field, node.get("mode") == "edit") for field in node.get("inputs") or [] if field.get("field")]
+        bound = bool(binding.get("endpoint") and fields)
+        is_edit = bound and node.get("mode") == "edit"
+        children = list(node.get("children") or [])
+        # A submit button in the last place is the one FormBlock adds; a form whose buttons all do
+        # something else gets one only when it has something to save
+        ends_with_submit = bool(children) and children[-1]["type"] == "form-submit"
+        if ends_with_submit:
+            children.pop()
+        placed = not ends_with_submit and self._holds_submit(children)
+        append_submit = ends_with_submit or (not placed and (bound or not node.get("has_buttons")))
 
-        wrapper_style = self._format_prop("style", {"marginBottom": "16px"})
-        label_style = self._format_prop("style", {"display": "block", "marginBottom": "5px", "fontWeight": "500"})
-
-        label_inner = f"{{{json.dumps(label, ensure_ascii=False)}}}"
-        if required:
-            req_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
-            label_inner += f"<span {req_style}>*</span>"
-
-        label_jsx = f"{indent_str}<label htmlFor={json.dumps(field_id)} {label_style}>{label_inner}</label>"
-
-        field_node: Dict[str, Any] = {
-            "input_type": field_type,
-            "placeholder": placeholder,
-            "required": required,
-            "options": options,
-            "min_value": min_value,
-            "max_value": max_value,
-            "step": step,
-            "multiple": multiple,
-            "default_value": default_value,
-        }
-        lookup = field.get("lookup")
-        if lookup and named:
-            # A related record is chosen from the records of its class
-            context.imports.add("LookupSelect")
-            props = self._build_component_props(
-                component_id=field_id,
-                class_list=[],
-                style=self._FORM_CONTROL_STYLE,
-                extra_props={"name": field_id, **lookup, "required": required or None},
-            )
-            input_jsx = f"{indent_str}<LookupSelect{props} />"
-        else:
-            # A submitting form reads each control by its name (the field id)
-            field_attrs = {"name": field_id} if named and field_id else {}
-            input_jsx = self._render_input(field_node, field_id, [], {}, field_attrs, indent_str, context)
-
-        return (
-            f"{indent_str}<div {wrapper_style}>\n"
-            + label_jsx + "\n"
-            + input_jsx + "\n"
-            + f"{indent_str}</div>"
+        context.imports.add("FormBlock")
+        outer = context.form_is_bound, context.form_is_edit
+        context.form_is_bound, context.form_is_edit = bound, is_edit
+        inner = self._render_component_list(children, selector_style_map, context, indent + (6 if is_edit else 2))
+        context.form_is_bound, context.form_is_edit = outer
+        self._prop_indent = indent
+        props = self._build_component_props(
+            component_id=component_id,
+            class_list=class_list,
+            style=style,
+            extra_props={
+                "endpoint": binding.get("endpoint") if bound else None,
+                "entity": binding.get("entity") if bound else None,
+                "fields": fields if bound else None,
+                "mode": "edit" if is_edit else None,
+                "kept": node.get("kept") if is_edit else None,
+                "successPath": node.get("success_path"),
+                "successMessage": node.get("success_message"),
+                "submitLabel": node.get("submit_label"),
+                "submitId": node.get("submit_id"),
+                "submitClassName": node.get("submit_class"),
+                "submitStyle": selector_style_map.get(f"#{node.get('submit_id')}") or None,
+                "appendSubmit": None if append_submit else False,
+            },
         )
+        if is_edit:
+            inner = f"{indent_str}  {{(initial) => (\n{indent_str}    <>\n{inner}\n{indent_str}    </>\n{indent_str}  )}}"
+        return f"{indent_str}<FormBlock{props}>\n{inner}\n{indent_str}</FormBlock>"
+
+    @classmethod
+    def _holds_submit(cls, nodes: List[Dict[str, Any]]) -> bool:
+        return any(node["type"] == "form-submit" or cls._holds_submit(node.get("children") or []) for node in nodes)
+
+    @staticmethod
+    def _form_block_field(field: Dict[str, Any], is_edit: bool) -> Dict[str, Any]:
+        """What FormBlock needs to read one input."""
+        lookup = field.get("lookup") or {}
+        entry = {
+            "name": field["id"], "field": field["field"], "type": field.get("field_type") or "str",
+            # The runtime reads the name of the attribute as a label itself
+            "label": field["label"] if field["label"] != readable_name(field["field"]) else None,
+            "multiple": field.get("many"),
+            "target": lookup.get("targetField") if is_edit or field.get("many") else None,
+            "nullable": field.get("nullable") if is_edit else None,
+        }
+        return {key: value for key, value in entry.items() if value is not None}
+
+    def _render_field_label(self, field: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
+                            indent_str: str) -> str:
+        """The label of a form's input: as designed, else in the default look (src/index.css)."""
+        label_id = field.get("label_id")
+        props = self._build_element_props(
+            label_id, field.get("label_class") or ["bsr-label"], selector_style_map.get(f"#{label_id}") or {}, {}, None)
+        text = f"{{{json.dumps(field['label'], ensure_ascii=False)}}}"
+        if field.get("required"):
+            required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
+            text += f"<span {required_style}>*</span>"
+        return f"{indent_str}<label htmlFor={json.dumps(self._control_id(field))}{props}>{text}</label>"
+
+    @staticmethod
+    def _control_id(field: Dict[str, Any]) -> str:
+        """The id of the control: an editor block gives its own id to the box around the control."""
+        return field["id"] if field.get("is_block") else field.get("dom_id") or field["id"]
+
+    def _render_form_field(self, node: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
+                           context: _PageRenderContext, indent: int) -> str:
+        """An input of a form with its label, unless the form shows that elsewhere (``own_label``)."""
+        field = node["field"]
+        control_id = self._control_id(field)
+        style = selector_style_map.get(f"#{field.get('dom_id')}") or {}
+        class_list = field.get("class_list") or []
+        is_block = bool(field.get("is_block"))
+        has_label = node.get("own_label") is not False and not field.get("hidden_label")
+        # Inside a container of the design the input stands as it does there, without a box of its own
+        boxed = is_block or node.get("boxed") or has_label
+        inner_indent = indent + 2 if boxed else indent
+        indent_str = " " * inner_indent
+        initial = f"initial[{json.dumps(field['id'])}]" if context.form_is_edit and field.get("field") else None
+        control_classes = [] if is_block else class_list
+        control_style = {} if is_block else style
+
+        lookup = field.get("lookup")
+        if lookup and context.form_is_bound:
+            # Related records are chosen from the records of their class
+            component = "LookupMultiSelect" if field.get("many") else "LookupSelect"
+            context.imports.add(component)
+            props = self._build_component_props(
+                component_id=control_id,
+                class_list=control_classes or ["bsr-control"],
+                style=control_style,
+                include_class_name=component == "LookupSelect",
+                extra_props={"name": field["id"], **lookup, "required": field.get("required") or None},
+            )
+            if initial:
+                props += f" defaultValue={{{initial}}}"
+            control = f"{indent_str}<{component}{props} />"
+        else:
+            attributes = {"name": field["id"]}
+            if field.get("hidden_label"):
+                attributes["aria-label"] = field["label"]
+            control = self._render_input(
+                {"input_type": field.get("type"), "initial": initial,
+                 **{key: field.get(key) for key in (
+                     "placeholder", "required", "options", "min_value", "max_value", "step", "multiple",
+                     "default_value", "rows", "accept", "max_length", "min_length", "pattern")}},
+                control_id, control_classes, control_style, attributes, indent_str, context)
+
+        lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
+        lines.append(control)
+        if not boxed:
+            return control
+        box = self._build_element_props(
+            field.get("dom_id") if is_block else "", (class_list if is_block else []) or ["bsr-field"],
+            style if is_block else {}, {}, None)
+        outer = " " * indent
+        return f"{outer}<div{box}>\n" + "\n".join(lines) + f"\n{outer}</div>"
 
     def _render_button(
         self,

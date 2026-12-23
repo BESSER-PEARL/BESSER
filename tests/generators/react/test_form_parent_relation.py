@@ -79,7 +79,7 @@ def test_a_designed_parent_control_is_used_instead_of_a_second_one(build_app, js
     assert '{"Belongs to"}<span' in page  # the order is mandatory: its label is marked
     assert "required" not in jsx(page, "LookupSelect", 'entity="Product"')
     fields = _fields(jsx(page, "FormBlock"))
-    assert {"name": "line_order", "field": "order", "type": "int"} in fields
+    assert {"name": "line_order", "field": "order", "type": "int", "label": "Belongs to"} in fields
     assert {"name": "line_product", "field": "product", "type": "int"} in fields
 
 

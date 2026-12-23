@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -14,6 +15,7 @@ from besser.BUML.metamodel.gui import (
     Form,
     Image,
     InputField,
+    InputFieldType,
     Link,
     Menu,
     MenuItem,
@@ -48,12 +50,14 @@ from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
-    form_parent_ends,
+    form_ends,
     get_foreign_keys,
     is_server_owned_attribute,
+    needs_a_value,
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
+from besser.utilities.gui_forms import elements_in_order, field_labels, form_inputs, submit_button
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
@@ -94,7 +98,65 @@ def _value_range_keys(attribute: Any) -> Dict[str, Any]:
     return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
+_FRACTIONAL_TYPES = frozenset({"float", "double", "decimal"})
+_MULTIPLE_CHOICE = frozenset({InputFieldType.CheckboxGroup, InputFieldType.MultiSelect})
+# What an input without a label is called where the name of its type is no plain word
+_READABLE_TYPES = {
+    InputFieldType.TextArea: "Text", InputFieldType.RichText: "Text", InputFieldType.Spinner: "Number",
+    InputFieldType.Slider: "Number", InputFieldType.Range: "Number", InputFieldType.Dropdown: "Choice",
+    InputFieldType.RadioGroup: "Choice", InputFieldType.CheckboxGroup: "Choices",
+    InputFieldType.MultiSelect: "Choices", InputFieldType.Toggle: "Yes or no", InputFieldType.Checkbox: "Yes or no",
+    InputFieldType.DateTime: "Date and time", InputFieldType.DateRange: "Dates", InputFieldType.Tel: "Phone",
+    InputFieldType.URL: "Web address", InputFieldType.OTP: "Code", InputFieldType.ImageUpload: "Image",
+}
+
+
+def readable_name(name: str) -> str:
+    """A name of the model as a label: ``unit_price`` and ``unitPrice`` read "Unit price"."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z][a-z])", " ", name.replace("_", " "))
+    words = re.sub(r" ([A-Z])(?=[a-z])", lambda match: " " + match.group(1).lower(), words)
+    return words[:1].upper() + words[1:]
+
+
+def _default_text(value: Any) -> Any:
+    """The default value of an attribute as an input holds it."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return getattr(value, "name", None) or str(value)
+
+
+def _validation_rules(rules: Optional[str]) -> Dict[str, str]:
+    """``InputField.validationRules`` by rule name; the pattern may itself hold commas."""
+    parts = re.split(r",(?=(?:required|pattern|min|max|minlength|maxlength)(?:[:,]|$))", rules or "")
+    return dict(part.split(":", 1) for part in parts if ":" in part)
+
+
+def _is_label_around(container: ViewContainer) -> bool:
+    """Whether a container of a form is a text element around one input (``<label>Name <input></label>``)."""
+    inputs = [e for e in elements_in_order(container.view_elements) if isinstance(e, InputField)]
+    return (container.tag_name or "").lower() in ("label", "p", "span") and len(inputs) == 1
+
+
+def _insert_before_submit(nodes: List[Dict[str, Any]], extra: List[Dict[str, Any]]) -> bool:
+    """Put ``extra`` before the submit button and the buttons beside it, in the innermost container that also
+    holds an input."""
+    def holds(node, node_type) -> bool:
+        return node["type"] == node_type or any(holds(child, node_type) for child in node.get("children") or [])
+
+    for index, node in enumerate(nodes):
+        if holds(node, "form-submit"):
+            if not (holds(node, "form-field") and _insert_before_submit(node["children"], extra)):
+                while index and nodes[index - 1]["type"] == "button":
+                    index -= 1
+                nodes[index:index] = extra
+            return True
+    return False
+
+
 class GuiSerializationMixin:
+    # The nodes of the inputs, labels and submit button of the form being serialized
+    _form_parts: Dict[Any, Dict[str, Any]] = {}
+
     def _build_generation_context(self) -> Dict[str, Any]:
         components_payload, styles_payload, meta = self._serialize_gui_model()
 
@@ -200,6 +262,8 @@ class GuiSerializationMixin:
         return self._remember_element(self._clean_dict(node), screen)
 
     def _serialize_component(self, element: ViewComponent) -> Dict[str, Any]:
+        if element in self._form_parts:
+            return self._form_parts[element]
         component_type = self._map_component_type(element)
 
         # Use metadata from BUML metamodel (no getattr needed - these are real attributes!)
@@ -225,7 +289,7 @@ class GuiSerializationMixin:
         layout = None if isinstance(element, DataList) else getattr(element, "layout", None)
         self._register_component_style(component_id, element.styling, layout)
 
-        if isinstance(element, ViewContainer):
+        if isinstance(element, ViewContainer) and not isinstance(element, Form):
             # Sort children by display_order to preserve JSON ordering
             children_list = list(element.view_elements)
             children_list.sort(key=lambda e: (*display_order_key(e), e.name))
@@ -397,50 +461,7 @@ class GuiSerializationMixin:
                 node["dismissible"] = True
 
         if isinstance(element, Form):
-            inputs = []
-            # Document order (the processor numbers a form's inputs), then name
-            for input_field in sorted(
-                getattr(element, "inputFields", []),
-                key=lambda f: (
-                    f.display_order is None, f.display_order or 0, getattr(f, "name", "").lower()
-                ),
-            ):
-                field_options = getattr(input_field, "options", None)
-                # A plain <input placeholder="..."> keeps it as an attribute
-                placeholder = getattr(input_field, "placeholder", None) or (
-                    getattr(input_field, "custom_attributes", None) or {}
-                ).get("placeholder")
-                binding = self._form_input_binding(element, input_field)
-                inputs.append(
-                    self._clean_dict(
-                        {
-                            "id": getattr(input_field, "name", None),
-                            **binding,
-                            "label": (getattr(input_field, "label", None) or placeholder
-                                      or self._humanize(getattr(input_field, "name", ""))),
-                            "type": self._enum_value(getattr(input_field, "field_type", None)),
-                            "placeholder": placeholder,
-                            "required": getattr(input_field, "required", False) or binding.get("required"),
-                            "default_value": getattr(input_field, "default_value", None),
-                            "options": [{"value": o.value, "label": o.label} for o in field_options] if field_options else None,
-                            "min_value": getattr(input_field, "min_value", None),
-                            "max_value": getattr(input_field, "max_value", None),
-                            "step": getattr(input_field, "step", None),
-                            "multiple": getattr(input_field, "multiple", False) or None,
-                            "validation": getattr(input_field, "validationRules", None),
-                        }
-                    )
-                )
-            inputs.extend(self._required_parent_inputs(element, inputs))
-            if inputs:
-                node["inputs"] = inputs
-            node["submit_label"] = getattr(element, "submit_label", None) or "Submit"
-            node["submit_class"] = (attributes or {}).get("data-submit-class")
-            if element.mode != "create":
-                node["mode"] = element.mode
-            if element.success_screen is not None:
-                node["success_path"] = element.success_screen.route_path
-            node["success_message"] = element.success_message
+            self._serialize_form(element, node, attributes)
 
         if isinstance(element, Menu):
             items = []
@@ -954,10 +975,126 @@ class GuiSerializationMixin:
 
         return column_dict
 
+    def _serialize_form(self, form: Form, node: Dict[str, Any], attributes: Optional[Dict[str, Any]]) -> None:
+        """Add to ``node`` what a form asks for (``inputs``), how it shows it (``children``: its content with
+        the inputs, their labels and the submit button as nodes of their own) and what it does."""
+        fields = form_inputs(form)
+        inputs = {field: self._form_input(form, field) for field in fields}
+        automatic = self._required_end_inputs(form, list(inputs.values()))
+        submit = submit_button(form)
+
+        parts: Dict[Any, Dict[str, Any]] = {field: {"type": "form-field", "field": data} for field, data in inputs.items()}
+        if submit is not None:
+            submit_id = (submit.custom_attributes or {}).get("id")
+            if submit_id:
+                self._register_component_style(submit_id, submit.styling, None)
+            node["submit_id"] = submit_id
+            parts[submit] = {"type": "form-submit"}
+        top_level = sorted(form.view_elements, key=lambda e: (*display_order_key(e), e.name))
+        for label, field in field_labels(form.view_elements):
+            if field not in inputs or (label.content or "").strip() != inputs[field]["label"]:
+                continue
+            look = {"label_id": (label.custom_attributes or {}).get("id"), "label_class": label.css_classes}
+            if look["label_id"]:
+                self._register_component_style(look["label_id"], label.styling, None)
+            inputs[field].update(look)
+            position = top_level.index(label) if label in top_level else None
+            if position is not None and top_level[position + 1:position + 2] == [field]:
+                parts[label] = {"type": "form-nothing"}  # Drawn with its input
+            else:
+                parts[label] = {"type": "form-label", "field": inputs[field]}
+                parts[field]["own_label"] = False
+        for element in elements_in_order(form.view_elements):
+            # A label around its input is drawn as the label of the input
+            if isinstance(element, ViewContainer) and _is_label_around(element):
+                field = next((e for e in elements_in_order(element.view_elements) if e in inputs), None)
+                if field is not None:
+                    parts[element] = {**parts[field], "boxed": True}
+        for element in top_level:
+            if element in parts and parts[element]["type"] == "form-field":
+                parts[element]["boxed"] = True
+
+        outer_parts, self._form_parts = self._form_parts, parts
+        placed = set(elements_in_order(form.view_elements))
+        children = [self._serialize_component(element) for element in top_level]
+        self._form_parts = outer_parts
+        extra = [{"type": "form-field", "field": data, "boxed": True}
+                 for data in [*(inputs[f] for f in fields if f not in placed), *automatic]]
+        if not _insert_before_submit(children, extra):
+            children.extend(extra)
+
+        node["inputs"] = [*inputs.values(), *automatic]
+        node["children"] = [child for child in children if child["type"] != "form-nothing"]
+        node["has_buttons"] = any(isinstance(element, Button) for element in placed)
+        node["submit_label"] = form.submit_label or "Submit"
+        node["submit_class"] = (attributes or {}).get("data-submit-class")
+        if form.mode != "create":
+            node["mode"] = form.mode
+            node["kept"] = self._kept_values(form, node["inputs"])
+        if form.success_screen is not None:
+            node["success_path"] = form.success_screen.route_path
+        node["success_message"] = form.success_message
+
+    def _form_input(self, form: Form, input_field: InputField) -> Dict[str, Any]:
+        """One input of a form: its control, what it is called and what it saves."""
+        binding = self._form_input_binding(form, input_field)
+        custom = input_field.custom_attributes or {}
+        # A plain <input placeholder="..."> keeps it as an attribute
+        placeholder = input_field.placeholder or custom.get("placeholder")
+        attribute_label = binding.pop("label", None)
+        # The editor's blocks are drawn as a box around the control; any other input is the control
+        is_block = any(str(kind or "").startswith("gui-input-")
+                       for kind in (input_field.component_type, custom.get("data-gui-component")))
+        dom_id = custom.get("id")
+        if dom_id:
+            self._register_component_style(dom_id, input_field.styling, None)
+        rules = _validation_rules(input_field.validationRules)
+        attribute_range = binding.pop("range", {})
+        low, high = attribute_range.get("minValue"), attribute_range.get("maxValue")
+        min_value, max_value = input_field.min_value, input_field.max_value
+        if input_field.field_type == InputFieldType.Rating:
+            max_value = max_value if max_value is not None else high
+        else:
+            # The class decides which values can be saved; the field may narrow them
+            min_value = max((v for v in (min_value, low) if v is not None), default=None)
+            max_value = min((v for v in (max_value, high) if v is not None), default=None)
+        step = input_field.step
+        if binding.get("field_type") in _FRACTIONAL_TYPES and (
+                step is None or (input_field.field_type == InputFieldType.Spinner and step == 1)):
+            step = "any"  # Without it a browser refuses 2.5
+        default_value = input_field.default_value
+        if default_value is None:
+            default_value = binding.pop("default", None)
+        return self._clean_dict({
+            "id": input_field.name,
+            **{key: value for key, value in binding.items() if key != "default"},
+            "dom_id": dom_id,
+            "is_block": is_block or None,
+            "class_list": input_field.css_classes,
+            "label": input_field.label or (placeholder if not is_block else None) or attribute_label
+            or _READABLE_TYPES.get(input_field.field_type, self._enum_value(input_field.field_type)),
+            # A plain input without a <label> shows none in the design either
+            "hidden_label": (not input_field.label and not is_block and bool(placeholder)) or None,
+            "type": self._enum_value(input_field.field_type),
+            "placeholder": placeholder,
+            "required": input_field.required or binding.get("required"),
+            "default_value": default_value,
+            "options": [{"value": o.value, "label": o.label} for o in input_field.options],
+            "min_value": min_value,
+            "max_value": max_value,
+            "step": step,
+            "multiple": input_field.multiple or None,
+            "rows": input_field.rows,
+            "accept": input_field.accept,
+            "max_length": rules.get("maxlength"),
+            "min_length": rules.get("minlength"),
+            "pattern": rules.get("pattern"),
+        })
+
     def _form_input_binding(self, form: Form, input_field: InputField) -> Dict[str, Any]:
-        """The attribute a bound form's input posts (``field``) and its type; for
-        an association end, the related record it selects (``lookup``)."""
-        if getattr(form, "data_binding", None) is None:
+        """The attribute a bound form's input posts (``field``) and what the class says about its value;
+        for an association end, the related records it selects (``lookup``)."""
+        if form.data_binding is None:
             return {}
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
         if attribute is None or is_server_owned_attribute(attribute):
@@ -968,15 +1105,37 @@ class GuiSerializationMixin:
             )
             return {**self._form_lookup_binding(column), "required": column["required"] or None}
         attr_type = getattr(attribute, "type", None)
-        field_type = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
-        return {"field": attribute.name, "field_type": field_type}
+        type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
+        is_bool = type_name in ("bool", "boolean")
+        many = None
+        if attribute.multiplicity.max > 1:
+            many = "list"
+        elif input_field.field_type in _MULTIPLE_CHOICE and type_name == "str":
+            many = "text"
+        elif input_field.field_type in _MULTIPLE_CHOICE:
+            logger.warning("Field %r of the form %r offers several choices, but %s.%s holds one value: "
+                           "only one is saved", input_field.name, form.name, attribute.owner.name, attribute.name)
+        return self._clean_dict({
+            "field": attribute.name,
+            "field_type": type_name,
+            "label": readable_name(attribute.name),
+            # A box that is not ticked is a value: "no"
+            "required": (needs_a_value(attribute) and not is_bool) or None,
+            "nullable": attribute.is_optional or None,
+            "many": many,
+            "range": _value_range_keys(attribute),
+            "default": _default_text(attribute.default_value),
+        })
 
     @staticmethod
     def _form_lookup_binding(column: Dict[str, Any]) -> Dict[str, Any]:
-        """A lookup form column as a bound form posts it: the key of the chosen record."""
+        """A lookup form column as a bound form posts it: the key of the chosen record, or the keys of all."""
         return {
             "field": column["path"],
             "field_type": column["target_type"],
+            "label": readable_name(column["path"]),
+            "nullable": not column["required"] or None,
+            "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
                 "lookupField": column["lookup_field"],
@@ -985,28 +1144,53 @@ class GuiSerializationMixin:
             },
         }
 
-    def _required_parent_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """A select for each record a new one must reference (an order's customer)
+    def _required_end_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """A choice of records for each end a new record needs (an order's customer, a book's authors)
         that no input of the bound form supplies: without it every submit is refused."""
-        domain_class = getattr(getattr(form, "data_binding", None), "domain_concept", None)
-        if domain_class is None:
-            return []
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        if domain_class is None or form.mode == "edit":
+            return []  # The open record has its related records already
         is_association_row = isinstance(domain_class, AssociationClass)
         supplied = {field.get("field") for field in inputs}
         taken = {field.get("id") for field in inputs}
         selects = []
-        for end in form_parent_ends(domain_class, self.model):
+        for end in form_ends(domain_class, self.model):
             column = self._lookup_form_column(end, is_association_row=is_association_row)
             if not column["required"] or end.name in supplied:
                 continue
             selects.append({
                 "id": end.name if end.name not in taken else f"{end.name}_ref",
                 **self._form_lookup_binding(column),
-                "label": end.name[:1].upper() + self._humanize(end.name)[1:],
                 "type": "Dropdown",
                 "required": True,
             })
         return selects
+
+    def _kept_values(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """What the backend needs of a record besides the ``inputs`` of a form that changes it: an update
+        replaces the attributes and the to-one relations, so those the form does not show are sent back."""
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        if domain_class is None:
+            return []
+        shown = {field.get("field") for field in inputs}
+        kept = [
+            {"field": attribute.name}
+            for attribute in sort_by_timestamp(list(domain_class.all_attributes()))
+            if attribute.name not in shown and not is_server_owned_attribute(attribute)
+        ]
+        for end in self._settable_ends(domain_class):
+            column = self._lookup_form_column(end, is_association_row=isinstance(domain_class, AssociationClass))
+            many = column["type"] == "list"
+            if end.name in shown or (many and not column["required"]):
+                continue  # A list left out stays as it is
+            kept.append(self._clean_dict({
+                "field": end.name,
+                "target": column["target_field"],
+                "many": many or None,
+                "links": [f["name"] for f in column["association_class"]["fields"]]
+                if "association_class" in column else None,
+            }))
+        return kept
 
     def _crud_button_target(self, button: Button) -> Optional[Dict[str, Any]]:
         """The table a create/update/delete button acts through.
@@ -1729,6 +1913,8 @@ class GuiSerializationMixin:
 
     @staticmethod
     def _map_component_type(element: ViewComponent) -> str:
+        if isinstance(element, Form):
+            return "form"
         if isinstance(element, ViewContainer):
             return "container"
         if isinstance(element, Text):
@@ -1741,8 +1927,6 @@ class GuiSerializationMixin:
             return "button"
         if isinstance(element, InputField):
             return "input"
-        if isinstance(element, Form):
-            return "form"
         if isinstance(element, EmbeddedContent):
             return "embedded-content"
         if isinstance(element, Menu):

@@ -18,7 +18,7 @@ export const AgentComponent: React.FC<Props> = ({
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
@@ -170,9 +170,10 @@ export const AgentComponent: React.FC<Props> = ({
     };
   }, [agentName, agentUrl]);
 
-  // Scroll to bottom when new messages arrive
+  // Show the newest message: scrolls the list alone, not the page around it
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = messageListRef.current;
+    list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
   const sendMessage = () => {
@@ -322,7 +323,7 @@ export const AgentComponent: React.FC<Props> = ({
       </div>
 
       {/* Messages */}
-      <div style={messagesStyle}>
+      <div ref={messageListRef} style={messagesStyle}>
         {messages.length === 0 && (
           <div style={{ textAlign: "center", color: "var(--ds-muted, #999)", padding: "20px" }}>
             {isConnected
@@ -337,7 +338,6 @@ export const AgentComponent: React.FC<Props> = ({
             {msg.text}
           </div>
         ))}
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Input */}

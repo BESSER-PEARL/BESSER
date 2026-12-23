@@ -16,8 +16,8 @@ import re
 
 from antlr4 import InputStream, CommonTokenStream
 
-from besser.BUML.metamodel.ocl.ocl import OCLConstraint
-from besser.BUML.metamodel.structural import Class, DomainModel
+from besser.BUML.metamodel.ocl.ocl import OCLConstraint, OCLExpression, PropertyCallExpression, VariableExp
+from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import (
@@ -48,8 +48,8 @@ def parse_ocl(text: str, model: DomainModel,
         whose ``context`` is the resolved context class.
 
     Raises:
-        BOCLSyntaxError: if the text fails to lex or parse, or holds several
-            invariants (see :func:`split_invariants`).
+        BOCLSyntaxError: if the text fails to lex or parse, holds several
+            invariants (see :func:`split_invariants`) or is just ``null``.
         ValueError: if the context class cannot be located in the model.
     """
     if context_class is None:
@@ -74,6 +74,13 @@ def parse_ocl(text: str, model: DomainModel,
 
     visitor = WrappingVisitor(model, None, context_class)
     expression = visitor.visit(tree)
+    if isinstance(expression, Property):
+        # ``inv: active`` is ``self.active`` with an implicit ``self``.
+        navigation = PropertyCallExpression(expression.name, expression)
+        navigation.source = VariableExp("self", None)
+        expression = navigation
+    elif not isinstance(expression, OCLExpression):
+        raise BOCLSyntaxError(["A constraint needs a condition, and 'null' is not one"])
 
     return OCLConstraint(
         name="parsed",

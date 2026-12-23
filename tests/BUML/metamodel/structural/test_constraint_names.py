@@ -11,7 +11,8 @@ import importlib.util
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, DomainModel, IntegerType, Method, Multiplicity, Parameter, Property,
+    BinaryAssociation, BooleanType, Class, Constraint, DomainModel, IntegerType, Method, Multiplicity, Parameter,
+    Property,
 )
 from besser.BUML.notations.ocl import parse_ocl
 from besser.generators.pydantic_classes import PydanticGenerator
@@ -86,3 +87,19 @@ def test_a_rule_on_existing_attributes_is_still_enforced(tmp_path):
                       output_dir=str(tmp_path)).generate()
 
     assert "if not (v > 0)" in (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("text", [
+    "active",
+    "context Book inv: (active)",
+    "context Book inv: null",
+    "context Book inv a: active inv b: self.pages > 0",
+])
+def test_a_rule_that_is_a_bare_attribute_or_null_does_not_stop_validation(text):
+    """The parser gave no expression node for these, and the ``TypeError`` came out of ``validate()``."""
+    model = _library(text)
+    model.get_class_by_name("Book").add_attribute(Property("active", BooleanType))
+
+    result = model.validate(raise_exception=False)
+
+    assert result["success"] and not result["warnings"]

@@ -302,8 +302,9 @@ def test_an_edited_machine_opens_in_the_editor(shell, source):
 
     shell.edit("add-state", "lost")
     shell.edit("add-transition", "lost", "returned")
-    assert "model.json does not hold all of" in (err := shell("convert", "model.py", "-o", "model.json")[2])
-    assert "state lost: -> returned at once" in err
+    status, _, err = shell("convert", "model.py", "-o", "model.json")
+    assert (status, err) == (0, "")
+    assert shell.states("model.json") == shell.states()  # a transition without a trigger too
 
 
 def test_a_machine_joins_a_file(shell):

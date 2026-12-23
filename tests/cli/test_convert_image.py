@@ -143,11 +143,14 @@ def test_ctrl_c_while_the_model_reads_the_picture(openai, picture, capsys, monke
     assert (status, result["errors"]) == (1, ["stopped with Ctrl-C"])
 
 
-def test_the_key_of_besser_wins_over_openai_s(openai, picture, monkeypatch, capsys):
+def test_the_key_of_besser_is_sent_only_without_openai_s(openai, picture, monkeypatch, capsys):
+    """BESSER_API_KEY, set for spec-driven (Anthropic by default), went to OpenAI although its own key was set."""
     monkeypatch.setenv("BESSER_API_KEY", "sk-of-besser")
-
     assert convert(capsys, picture, "--from", "image", "-o", "model.py")[0] == 0
-    assert openai.posts[0][1]["Authorization"] == "Bearer sk-of-besser"
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert convert(capsys, picture, "--from", "image", "-o", "model.py")[0] == 0
+
+    assert [post[1]["Authorization"] for post in openai.posts] == [f"Bearer {KEY}", "Bearer sk-of-besser"]
 
 
 @pytest.mark.parametrize("arguments, message", [

@@ -13,8 +13,8 @@ photo of a whiteboard, when it is asked to with ``--from image``:
 
 .. warning::
 
-    The picture is sent to OpenAI, and the call costs money. The key is read from ``BESSER_API_KEY``, else from
-    ``OPENAI_API_KEY``; there is no option for it.
+    The picture is sent to OpenAI, and the call costs money. The key is read from ``OPENAI_API_KEY``, else from
+    ``BESSER_API_KEY``; there is no option for it.
 
 Without ``--from image`` a picture is refused, so no call is made by accident:
 

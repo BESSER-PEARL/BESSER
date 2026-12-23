@@ -11,7 +11,8 @@ import argparse
 import os
 from typing import Sequence
 
-# Read before the provider's own variable, so BESSER can be given a key of its own.
+# Read when the provider's own variable is not set: the commands call different vendors, so with both set, the
+# vendor's own variable holds the key that is meant for it.
 API_KEY_ENV = "BESSER_API_KEY"
 
 
@@ -19,8 +20,8 @@ class _RefusedKeyOption(argparse.Action):
     """Refuses a key given as an option, without repeating it."""
 
     def __call__(self, parser, namespace, values, option_string=None):
-        parser.error(f"{option_string} is not an option: put the key in the environment ({API_KEY_ENV} or the "
-                     "provider's own variable), where it stays out of the shell history")
+        parser.error(f"{option_string} is not an option: put the key in the environment (the provider's own variable "
+                     f"or {API_KEY_ENV}), where it stays out of the shell history")
 
 
 def refuse_key_option(parser: argparse.ArgumentParser) -> None:
@@ -35,7 +36,7 @@ def find_key(provider_variables: Sequence[str]) -> tuple[str, str] | None:
     Raises:
         ValueError: No request header can carry it. The HTTP libraries say so too, but repeat the key.
     """
-    for name in (API_KEY_ENV, *provider_variables):
+    for name in (*provider_variables, API_KEY_ENV):
         key = os.environ.get(name, "").strip()
         if key:
             if not (key.isascii() and key.isprintable() and " " not in key):

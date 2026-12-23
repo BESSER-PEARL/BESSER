@@ -5,6 +5,7 @@ import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
 import { humanize } from "./runtime/humanize";
 import { coerceLookupTarget } from "./runtime/lookup";
+import { useRecord } from "./runtime/recordContext";
 import { recordPath } from "./runtime/recordPath";
 
 export interface MethodParameter {
@@ -26,6 +27,8 @@ export interface MethodButtonProps {
   endpoint?: string;
   isInstanceMethod?: boolean;
   instanceSourceTableId?: string;
+  // Runs on the record of the record page it is on
+  onOpenRecord?: boolean;
   // Identifying attribute of the class when it is not `id`
   instanceKeyFields?: string[];
   // Asked before the method runs (the button's "Confirmation required")
@@ -87,6 +90,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   endpoint: endpointProp,
   isInstanceMethod = false,
   instanceSourceTableId,
+  onOpenRecord,
   instanceKeyFields,
   confirmMessage,
   entityType,
@@ -128,6 +132,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
   // Access table context to get selected row
   const tableContext = useTableContext();
+  const openRecord = useRecord();
 
   const formatMethodResult = (data: any): string => {
     if (data === null || data === undefined) {
@@ -242,6 +247,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         // New JSON-based configuration
         finalEndpoint = endpointProp;
         
+        if (onOpenRecord) {
+          if (openRecord?.status !== "ready") {
+            throw new Error("The record of this page is not loaded");
+          }
+          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => openRecord.id);
+        }
+
         // If this is an instance method, we need to replace {book_id} or similar placeholders
         if (isInstanceMethod && instanceSourceTableId) {
           const selectedRow = tableContext.getSelectedRow(instanceSourceTableId);

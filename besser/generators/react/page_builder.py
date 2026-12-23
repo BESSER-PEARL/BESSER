@@ -47,7 +47,7 @@ _RESERVED_COMPONENT_NAMES = frozenset({
     "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
     "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "CrudButton", "LookupSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
-    "MultiSelectInput",
+    "MultiSelectInput", "RecordDetails", "RecordProvider",
 })
 
 
@@ -148,6 +148,8 @@ class PageBuilderMixin:
                     "route_path": page.get("route_path") or "/",
                     "is_main": bool(page.get("is_main")),
                     "page_id": page.get("id"),
+                    "record_class": page.get("record_class"),
+                    "record_key_fields": page.get("record_key_fields") or ["id"],
                 }
             )
 
@@ -186,6 +188,8 @@ class PageBuilderMixin:
             imports.append("import { MapBlock } from \"../components/runtime/MapBlock\";")
         if "DataListBlock" in context.imports:
             imports.append("import { DataListBlock } from \"../components/runtime/DataListBlock\";")
+        if "RecordDetails" in context.imports:
+            imports.append("import { RecordDetails } from \"../components/runtime/RecordDetails\";")
         if "AgentComponent" in context.imports:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
         if "MethodButton" in context.imports:
@@ -522,8 +526,22 @@ class PageBuilderMixin:
             )
             return f"{indent_str}<DataListBlock{props} />"
 
-        # Record details and card list: their place in the page, without the editor settings as HTML attributes
-        if comp_type in {"record-details", "card-list"}:
+        if comp_type == "record-details":
+            context.imports.add("RecordDetails")
+            props = self._build_component_props(
+                component_id=component_id,
+                class_list=class_list,
+                style=style,
+                extra_props={
+                    "entity": (node.get("data_binding") or {}).get("entity"),
+                    "titleField": node.get("title_field"),
+                    "fields": node.get("fields"),
+                },
+            )
+            return f"{indent_str}<RecordDetails{props} />"
+
+        # Card list: its place in the page, without the editor settings as HTML attributes
+        if comp_type == "card-list":
             return f"{indent_str}<div{self._build_element_props(component_id, class_list, style, {}, None)} />"
 
         # Embedded content (iframe)
@@ -1143,6 +1161,7 @@ class PageBuilderMixin:
                     "parameters": parameters if parameters else None,
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
+                    "onOpenRecord": attributes.get("on-open-record"),
                     "instanceKeyFields": attributes.get("instance-key-fields"),
                     "confirmMessage": attributes.get("confirm-message"),
                 },
@@ -1433,6 +1452,21 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # App.tsx generation for page routing
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _route_pattern(page: Dict[str, Any]) -> str:
+        """The route of a page; a record page takes the key of its record ("/order/:id")."""
+        keys = page["record_key_fields"] if page["record_class"] else []
+        return "/".join([page["route_path"], *(f":id{index or ''}" for index in range(len(keys)))])
+
+    @staticmethod
+    def _page_element(page: Dict[str, Any]) -> str:
+        """The JSX of a page; a record page loads its record for everything on it."""
+        element = f"<{page['component_name']} />"
+        if not page["record_class"]:
+            return element
+        return (f"<RecordProvider cls={json.dumps(page['record_class'])} "
+                f"keyFields={{{json.dumps(page['record_key_fields'], ensure_ascii=False)}}}>{element}</RecordProvider>")
+
     def _write_app_tsx(self, page_infos: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
         if not page_infos:
             return
@@ -1461,7 +1495,7 @@ class PageBuilderMixin:
             [
                 _TRACED_TEXT.render(
                     element=p.get("element"), label="route",
-                    text=f"            <Route path={json.dumps(p['route_path'])} element={{<{p['component_name']} />}} />",
+                    text=f"            <Route path={json.dumps(self._route_pattern(p))} element={{{self._page_element(p)}}} />",
                 )
                 for p in page_infos
             ]
@@ -1471,7 +1505,9 @@ class PageBuilderMixin:
             "import React from \"react\";\n"
             "import { Routes, Route, Navigate } from \"react-router-dom\";\n"
             "import { TableProvider } from \"./contexts/TableContext\";\n"
-            "import { extensionRoutes } from \"./extensions.runtime\";\n"
+            + ("import { RecordProvider } from \"./components/runtime/recordContext\";\n"
+               if any(page["record_class"] for page in page_infos) else "")
+            + "import { extensionRoutes } from \"./extensions.runtime\";\n"
             + imports
             + "\n\n"
             "function App() {\n"

@@ -67,6 +67,7 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
         "const setError = (text: any) => { if (text) errors.push(text); };",
         "const tableContext = { getSelectedRow: () => selectedRow };",
         'const confirmMessage = ""; const isInstanceMethod = true; const instanceSourceTableId = "products";',
+        "const onOpenRecord = false; const openRecord: any = undefined;",
         "const isClassMethod = false; const paramValues = {}; const parameters: any[] = [{}];",
         'const entityType = "product"; const entityId = "A#1"; const methodName = "attach"; const label = "";',
         "const onSuccess: any = undefined; const onError: any = undefined; const formatMethodResult = () => '';",

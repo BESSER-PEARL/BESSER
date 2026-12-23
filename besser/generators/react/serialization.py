@@ -154,8 +154,10 @@ class GuiSerializationMixin:
                     main_page_name = screen_node.get("name")
 
         if main_page_id is None and pages:
-            main_page_id = pages[0]["id"]
-            main_page_name = pages[0].get("name")
+            # A record page needs a record, so the app cannot start on one
+            start = next((page for page in pages if "record_class" not in page), pages[0])
+            main_page_id = start["id"]
+            main_page_name = start.get("name")
 
         styles_payload = {"styles": list(self._style_map.values())}
         components_payload = {"pages": pages}
@@ -188,6 +190,10 @@ class GuiSerializationMixin:
         if screen.record_class is not None:
             node["record_class"] = screen.record_class.name
             node["record_key_fields"] = self._row_key_fields(screen.record_class)
+            if ids_repeat_between_subclasses(screen.record_class):
+                logger.warning("Page %r shows one %s, but its subclasses number their records separately: "
+                               "its address can name several records. Use a page per subclass.",
+                               node["name"], screen.record_class.name)
 
         self._register_component_style(screen_id, screen.styling, getattr(screen, "layout", None))
 
@@ -295,7 +301,12 @@ class GuiSerializationMixin:
                     # /book/{book_id}/methods/decrease_stock/, or /book/methods/count_books/
                     # for a class-level method, which runs on no row
                     attributes['endpoint'], class_level = self._method_route(class_name, clean_method_name)
-                    is_instance = getattr(element, "is_instance_method", False) and not class_level
+                    # Without a table to take the record from, a method of the page's class runs on the open record
+                    on_open_record = not class_level and not getattr(element, "instance_source", None) \
+                        and self._is_kind_of(self._current_screen.record_class, method_class)
+                    if on_open_record:
+                        attributes['on-open-record'] = True
+                    is_instance = (on_open_record or getattr(element, "is_instance_method", False)) and not class_level
                     attributes['is-instance-method'] = str(is_instance).lower()
 
                     # An association class has two key fields but one id in its method routes
@@ -504,6 +515,10 @@ class GuiSerializationMixin:
 
         if isinstance(element, RecordDetails):
             node["fields"] = self._record_detail_fields(element)
+            if element.data_binding is not None:
+                attributes_by_age = sort_by_timestamp(list(element.data_binding.domain_concept.all_attributes()))
+                node["title_field"] = "name" if any(attr.name == "name" for attr in attributes_by_age) \
+                    else self._select_display_field(attributes_by_age)
 
         if isinstance(element, LineChart):
             node["title"] = element.title or self._humanize(element.name)
@@ -853,7 +868,14 @@ class GuiSerializationMixin:
         columns = []
         for field in fields:
             if isinstance(field.type, Class):
-                columns.append(self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field)))
+                column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
+                column = {key: column[key] for key in ("column_type", "field", "type", "lookup_field", "target_field")}
+                record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
+                                      for screen in self._sorted_by_name(module.screens)
+                                      if screen.record_class is field.type), None)
+                if record_screen is not None:
+                    column["screen_path"] = record_screen.route_path
+                columns.append(column)
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
                 columns.append({"column_type": "field", "field": field.name, "type": type_name})
@@ -895,6 +917,11 @@ class GuiSerializationMixin:
                 continue
             settable.append(end)
         return settable
+
+    @staticmethod
+    def _is_kind_of(cls: Optional[Class], parent: Class) -> bool:
+        """Whether the records of ``cls`` are records of ``parent`` too."""
+        return cls is not None and (cls is parent or parent in cls.all_parents())
 
     @staticmethod
     def _is_linked_end(element: Any, end: Property) -> bool:
@@ -1880,6 +1907,8 @@ class GuiSerializationMixin:
                 used_types.add('Map')
             elif isinstance(element, AgentComponent):
                 used_types.add('AgentComponent')
+            elif isinstance(element, RecordDetails):
+                used_types.add('RecordDetails')
 
             # Recursively scan children if this is a ViewContainer
             if isinstance(element, ViewContainer):

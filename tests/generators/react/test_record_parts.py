@@ -63,13 +63,10 @@ def test_the_templates_get_the_new_values(build_app):
     assert _context(app)["currency"] == "USD"
 
 
-def test_the_new_components_are_empty_elements_without_their_editor_settings(build_app, jsx):
-    page = _library(build_app).page("Author")
-
-    for component_id in ("details", "books"):
-        element = jsx(page, "div", f'id="{component_id}"')
-        for setting in ("fields=", "layout=", "data-source", "title-field"):
-            assert setting not in element
+def test_a_card_list_is_an_empty_element_without_its_editor_settings(build_app, jsx):
+    element = jsx(_library(build_app).page("Author"), "div", 'id="books"')
+    for setting in ("layout=", "data-source", "title-field"):
+        assert setting not in element
 
 
 def test_a_list_layout_is_not_read_as_a_css_layout(build_app):

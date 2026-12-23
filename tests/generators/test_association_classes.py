@@ -1,0 +1,472 @@
+"""An association class carries the attributes of a link (the grade of an enrollment). Every generator below wrote it
+without the two objects it links, so an ``Enrollment`` was a grade of nobody in no course.
+
+The names, the required ends and the uniqueness of the pair are those of ``sql_alchemy.py``. The generated code is run.
+"""
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, Generalization,
+    IntegerType, Multiplicity, Property, StringType,
+)
+from besser.generators.django import DjangoGenerator
+from besser.generators.java_classes import JavaGenerator
+from besser.generators.json import JSONSchemaGenerator
+from besser.generators.pydantic_classes import PydanticGenerator
+from besser.generators.python_classes import PythonGenerator
+from besser.generators.rest_api import RESTAPIGenerator
+from besser.generators.spring import SpringBackendGenerator
+
+MANY, ONE, OPTIONAL = Multiplicity(0, "*"), Multiplicity(1, 1), Multiplicity(0, 1)
+
+
+def _linked(first: Property, second: Property, name: str, *attributes) -> AssociationClass:
+    return AssociationClass(name, set(attributes), BinaryAssociation(f"{name}_links", {first, second}))
+
+
+def _model(*types, associations=(), generalizations=()) -> DomainModel:
+    links = {cls.association for cls in types if isinstance(cls, AssociationClass)}
+    return DomainModel("M", types=set(types), associations=links | set(associations),
+                       generalizations=set(generalizations))
+
+
+def _school(*attributes) -> tuple[Class, Class, AssociationClass]:
+    student, course = Class("Student", {Property("name", StringType)}), Class("Course", {Property("title", StringType)})
+    return student, course, _linked(Property("student", student, multiplicity=MANY),
+                                    Property("course", course, multiplicity=MANY), "Enrollment",
+                                    *(attributes or [Property("grade", IntegerType)]))
+
+
+def enrollment() -> DomainModel:
+    return _model(*_school())
+
+
+def self_association() -> DomainModel:
+    course = Class("Course", {Property("title", StringType)})
+    return _model(course, _linked(Property("prerequisite", course, multiplicity=MANY),
+                                  Property("dependent", course, multiplicity=MANY),
+                                  "Requirement", Property("minimum", IntegerType)))
+
+
+def in_a_hierarchy() -> DomainModel:
+    student, course, link = _school()
+    record, audited = Class("Record", {Property("note", StringType)}), Class("Audited", {Property("by", StringType)})
+    return _model(student, course, link, record, audited,
+                  generalizations=[Generalization(record, link), Generalization(link, audited)])
+
+
+def related_ends() -> DomainModel:
+    person, mentor = Class("Person", {Property("name", StringType)}), Class("Mentor", {Property("title", StringType)})
+    link = _linked(Property("mentees", person, multiplicity=MANY), Property("mentors", mentor, multiplicity=MANY),
+                   "Mentoring", Property("since", IntegerType))
+    return _model(person, mentor, link, generalizations=[Generalization(person, mentor)])
+
+
+def own_identifier() -> DomainModel:
+    return _model(*_school(Property("code", StringType, is_id=True), Property("grade", IntegerType)))
+
+
+def used_by_a_third_class() -> DomainModel:
+    student, course, link = _school()
+    payment = Class("Payment", {Property("amount", IntegerType)})
+    pays = BinaryAssociation("Pays", {Property("payments", payment, multiplicity=MANY),
+                                      Property("enrollment", link, multiplicity=ONE)})
+    return _model(student, course, link, payment, associations=[pays])
+
+
+def defaults_and_enumerations() -> DomainModel:
+    status = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("DONE")})
+    return _model(*_school(Property("grade", IntegerType, default_value=1),
+                           Property("status", status, default_value="OPEN"),
+                           Property("remark", StringType, is_optional=True)), status)
+
+
+def to_one() -> DomainModel:
+    person, company = Class("Person", {Property("name", StringType)}), Class("Company", {Property("title", StringType)})
+    return _model(person, company, _linked(Property("employees", person, multiplicity=MANY),
+                                           Property("employer", company, multiplicity=OPTIONAL),
+                                           "Job", Property("salary", IntegerType)))
+
+
+def attribute_named_like_an_end() -> DomainModel:
+    return _model(*_school(Property("student", StringType), Property("grade", IntegerType)))
+
+
+SHAPES = [enrollment, self_association, in_a_hierarchy, related_ends, own_identifier, used_by_a_third_class,
+          defaults_and_enumerations, to_one, attribute_named_like_an_end]
+every_shape = pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.__name__)
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _link_class(model: DomainModel) -> AssociationClass:
+    return next(cls for cls in model.get_classes() if isinstance(cls, AssociationClass))
+
+
+# ---------------------------------------------------------------- Python
+
+@pytest.fixture
+def python(tmp_path):
+    def generate(model):
+        PythonGenerator(model, output_dir=str(tmp_path)).generate()
+        return _load(tmp_path / "classes.py", "generated_association_classes")
+    return generate
+
+
+def test_python_link_holds_both_objects_and_they_list_it(python):
+    code = python(enrollment())
+    ana, ben, maths = code.Student("Ana"), code.Student("Ben"), code.Course("Maths")
+    link = code.Enrollment(grade=5, student=ana, course=maths)
+    assert (link.student, link.course, link.grade) == (ana, maths, 5)
+    assert ana.enrollments == maths.enrollments == {link}
+    assert (ana.course, maths.student) == ({maths}, {ana})
+
+    link.student = ben
+    assert (ana.enrollments, ana.course, ben.course, maths.student) == (set(), set(), {maths}, {ben})
+    link.unlink()
+    assert ben.enrollments == maths.enrollments == set()
+
+
+def test_python_link_needs_both_objects_and_is_the_only_one(python):
+    code = python(enrollment())
+    ana, ben, maths = code.Student("Ana"), code.Student("Ben"), code.Course("Maths")
+    code.Enrollment(grade=5, student=ana, course=maths)
+    other = code.Enrollment(grade=4, student=ben, course=maths)
+    with pytest.raises(TypeError):
+        code.Enrollment(grade=5)
+    with pytest.raises(ValueError, match="needs course and student"):
+        code.Enrollment(grade=5, student=None, course=maths)
+    with pytest.raises(ValueError, match="already linked"):
+        code.Enrollment(grade=1, student=ana, course=maths)
+    with pytest.raises(ValueError, match="already linked"):
+        other.student = ana
+    assert (other.student, len(maths.enrollments)) == (ben, 2)  # a refused change leaves the link as it was
+
+
+def test_python_self_association_keeps_its_two_ends_apart(python):
+    code = python(self_association())
+    algebra, analysis = code.Course("Algebra"), code.Course("Analysis")
+    link = code.Requirement(minimum=10, prerequisite=algebra, dependent=analysis)
+    assert (algebra.requirements_as_prerequisite, analysis.requirements_as_dependent) == ({link}, {link})
+    assert (algebra.requirements_as_dependent, analysis.requirements_as_prerequisite) == (set(), set())
+    assert (analysis.prerequisite, algebra.dependent) == ({algebra}, {analysis})
+    itself = code.Requirement(minimum=1, prerequisite=algebra, dependent=algebra)
+    itself.unlink()
+    assert algebra.requirements_as_prerequisite == {link}
+
+
+def test_python_subclass_of_an_association_class_is_linked(python):
+    code = python(in_a_hierarchy())
+    ana, maths = code.Student("Ana"), code.Course("Maths")
+    link = code.Audited(note="n", grade=5, by="Eve", student=ana, course=maths)
+    assert (ana.enrollments, link.note, link.by) == ({link}, "n", "Eve")
+
+
+def test_python_to_one_end_allows_one_link(python):
+    code = python(to_one())
+    ana, first, second = code.Person("Ana"), code.Company("A"), code.Company("B")
+    job = code.Job(salary=1, employees=ana, employer=first)
+    with pytest.raises(ValueError, match="already has another Job"):
+        code.Job(salary=2, employees=ana, employer=second)
+    assert (ana.employer, first.employees) == (first, {ana})
+    job.employer = second
+    assert (ana.employer, first.employees) == (second, set())
+
+
+@every_shape
+def test_python_class_of_every_shape_needs_both_objects(python, shape):
+    model = shape()
+    link_class = getattr(python(model), _link_class(model).name)
+    with pytest.raises(TypeError, match="missing"):
+        link_class(**{attribute.name: None for attribute in _link_class(model).all_attributes()})
+
+
+# ---------------------------------------------------------------- Pydantic and the standalone REST API
+
+@pytest.mark.parametrize("nested", [False, True])
+@every_shape
+def test_pydantic_link_of_every_shape_needs_both_objects(tmp_path, shape, nested):
+    model = shape()
+    PydanticGenerator(model, output_dir=str(tmp_path), nested_creations=nested).generate()
+    code = _load(tmp_path / "pydantic_classes.py", f"generated_pydantic_{shape.__name__}")
+    link_class = _link_class(model)
+    taken = {attribute.name for attribute in link_class.all_attributes()}
+    ends = [f"linked_{end.name}" if end.name in taken else end.name for end in link_class.association.ends]
+    fields = getattr(code, link_class.name).model_fields
+    assert [fields[end].is_required() for end in ends] == [True, True]
+
+
+def test_pydantic_link_is_validated(tmp_path):
+    from pydantic import ValidationError
+    PydanticGenerator(enrollment(), output_dir=str(tmp_path)).generate()
+    code = _load(tmp_path / "pydantic_classes.py", "generated_pydantic")
+    link = code.Enrollment.model_validate(
+        {"id": 1, "grade": 5, "student": {"id": 1, "name": "Ana"}, "course": {"id": 1, "title": "Maths"}})
+    assert (link.student.name, link.course.title) == ("Ana", "Maths")
+    with pytest.raises(ValidationError) as refused:
+        code.Enrollment.model_validate({"id": 1, "grade": 5})
+    assert {error["loc"][0] for error in refused.value.errors()} == {"student", "course"}
+
+
+def test_standalone_rest_api_refuses_a_link_to_an_unknown_object(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    RESTAPIGenerator(enrollment(), output_dir=str(tmp_path)).generate()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setitem(sys.modules, "pydantic_classes", _load(tmp_path / "pydantic_classes.py", "pydantic_classes"))
+    client = TestClient(_load(tmp_path / "rest_api.py", "generated_rest_api").app)
+    student, course = {"id": 1, "name": "Ana"}, {"id": 1, "title": "Maths"}
+    link = {"id": 1, "grade": 5, "student": student, "course": course}
+    assert client.post("/student/", json=student).status_code == 200
+    assert client.post("/enrollment/", json=link).status_code == 400
+    assert client.post("/course/", json=course).status_code == 200
+    assert client.post("/enrollment/", json=link).json()["student"]["name"] == "Ana"
+
+
+# ---------------------------------------------------------------- JSON Schema
+
+def test_json_schema_link_needs_both_objects(tmp_path):
+    jsonschema = pytest.importorskip("jsonschema")
+    JSONSchemaGenerator(enrollment(), output_dir=str(tmp_path)).generate()
+    schema = json.loads((tmp_path / "json_schema.json").read_text(encoding="utf-8"))
+    validator = jsonschema.validators.validator_for(schema)(
+        {"$ref": "#/definitions/Enrollment", "definitions": schema["definitions"]})
+    link = {"grade": 5, "student": {"name": "Ana"}, "course": {"title": "Maths"}}
+    assert validator.is_valid(link)
+    assert validator.is_valid({**link, "student": {"name": "Ana", "enrollments": [link]}})
+    for end in ("student", "course"):
+        assert not validator.is_valid({name: value for name, value in link.items() if name != end})
+    assert not validator.is_valid({**link, "student": {"title": "Maths"}})
+
+
+def test_smart_data_schema_and_example_of_a_link_refer_to_both_objects(tmp_path):
+    JSONSchemaGenerator(enrollment(), output_dir=str(tmp_path), mode="smart_data").generate()
+    schema = (tmp_path / "Enrollment" / "schema.json").read_text(encoding="utf-8")
+    example = json.loads((tmp_path / "Enrollment" / "examples" / "example.json").read_text(encoding="utf-8"))
+    assert "Reference to Student" in schema and "Reference to Course" in schema
+    assert {"student", "course"} <= example.keys()
+
+
+# ---------------------------------------------------------------- Django
+
+_DJANGO = """
+import json, sys
+import django
+from django.conf import settings
+from django.core.management import call_command
+
+settings.configure(INSTALLED_APPS=["django.contrib.contenttypes", "django.contrib.auth", "shop"], USE_TZ=False,
+                   DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}})
+django.setup()
+call_command("check", stdout=sys.stderr)
+call_command("makemigrations", "shop", stdout=sys.stderr)
+call_command("migrate", stdout=sys.stderr)
+from django.db import IntegrityError, transaction
+from django.forms import modelform_factory
+from shop.models import *
+
+def refused(create):
+    try:
+        with transaction.atomic():
+            create()
+    except IntegrityError:
+        return True
+    return False
+"""
+
+
+def _django(tmp_path, model, code):
+    """The JSON ``code`` prints, run with the generated models on a migrated database."""
+    pytest.importorskip("django")
+    app = tmp_path / "site" / "shop"
+    app.mkdir(parents=True)
+    (app / "__init__.py").touch()
+    DjangoGenerator(model, project_name="site", app_name="shop", output_dir=str(tmp_path)).generate_models()
+    done = subprocess.run([sys.executable, "-c", _DJANGO + code], cwd=app.parent, capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr[-3000:]
+    return json.loads(done.stdout)
+
+
+def test_django_link_holds_both_objects(tmp_path):
+    assert _django(tmp_path, enrollment(), """
+ana, maths = Student.objects.create(name="Ana"), Course.objects.create(title="Maths")
+Enrollment.objects.create(grade=5, student=ana, course=maths)
+again = lambda: Enrollment.objects.create(grade=1, student=ana, course=maths)
+alone = lambda: Enrollment.objects.create(grade=1)
+form = modelform_factory(Enrollment, fields="__all__")({"grade": 1, "student": ana.pk, "course": maths.pk})
+seen = [ana.enrollments.get().grade, ana.course.get().title, maths.student.get().name,
+        refused(again), refused(alone), form.is_valid()]
+ana.delete()
+print(json.dumps(seen + [Enrollment.objects.count(), Course.objects.count()]))
+""") == [5, "Maths", "Ana", True, True, False, 0, 1]
+
+
+def test_django_self_association_keeps_its_two_ends_apart(tmp_path):
+    assert _django(tmp_path, self_association(), """
+algebra, analysis = Course.objects.create(title="Algebra"), Course.objects.create(title="Analysis")
+Requirement.objects.create(minimum=10, prerequisite=algebra, dependent=analysis)
+print(json.dumps([[c.title for c in found.all()] for found in
+                  (analysis.prerequisite, algebra.prerequisite, algebra.dependent, analysis.dependent)]))
+""") == [["Algebra"], [], ["Analysis"], []]
+
+
+def test_django_to_one_end_allows_one_link(tmp_path):
+    assert _django(tmp_path, to_one(), """
+ana, a, b = Person.objects.create(name="Ana"), Company.objects.create(title="A"), Company.objects.create(title="B")
+Job.objects.create(salary=1, employees=ana, employer=a)
+second = lambda: Job.objects.create(salary=1, employees=ana, employer=b)
+Job.objects.create(salary=1, employees=Person.objects.create(name="Ben"), employer=a)
+print(json.dumps([refused(second), a.jobs.count()]))
+""") == [True, 2]
+
+
+@every_shape
+def test_django_models_of_every_shape_migrate(tmp_path, shape):
+    model = shape()
+    fields = _django(tmp_path, model, f"""
+print(json.dumps(sorted(f.related_model.__name__ for f in {_link_class(model).name}._meta.fields
+                        if f.many_to_one and not f.null)))
+""")
+    assert fields == sorted(end.type.name for end in _link_class(model).association.ends)
+
+
+# ---------------------------------------------------------------- Java
+
+_JAVA_MAIN = """
+public class Main {
+    public static void main(String[] args) {
+        Student ana = new Student("Ana");
+        Student ben = new Student("Ben");
+        Course maths = new Course("Maths");
+        Enrollment link = new Enrollment(5, maths, ana);
+        boolean refused = false;
+        try { new Enrollment(1, maths, ana); } catch (IllegalArgumentException e) { refused = true; }
+        link.setStudent(ben);
+        System.out.print(refused + " " + ana.getEnrollments().size() + " " + ben.getCourse().get(0).getTitle()
+            + " " + maths.getStudent().get(0).getName());
+        link.unlink();
+        System.out.print(" " + ben.getEnrollments().size() + " " + maths.getEnrollments().size());
+    }
+}
+"""
+
+
+def _compile(javac, folder):
+    done = subprocess.run([javac, "-d", str(folder / "out"), *map(str, folder.rglob("*.java"))],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-3000:]
+
+
+@every_shape
+def test_java_classes_of_every_shape_compile(tmp_path, javac, shape):
+    model = shape()
+    JavaGenerator(model, output_dir=str(tmp_path)).generate()
+    _compile(javac, tmp_path)
+    code = (tmp_path / f"{_link_class(model).name}.java").read_text(encoding="utf-8")
+    for end in _link_class(model).association.ends:
+        assert re.search(rf"private {end.type.name} (linked_)?{end.name};", code)
+
+
+def test_java_link_holds_both_objects_and_they_list_it(tmp_path, javac):
+    JavaGenerator(enrollment(), output_dir=str(tmp_path)).generate()
+    (tmp_path / "Main.java").write_text(_JAVA_MAIN, encoding="utf-8")
+    _compile(javac, tmp_path)
+    java = re.sub(r"javac(\.exe)?$", r"java\1", javac)
+    done = subprocess.run([java, "-cp", str(tmp_path / "out"), "Main"], capture_output=True, text=True, timeout=60)
+    assert done.stdout == "true 0 Maths Ben 0 0", done.stderr
+
+
+# ---------------------------------------------------------------- Spring
+
+#: The annotations the entities use, so that they compile without the JPA and Jackson jars.
+_JPA = {
+    "jakarta.persistence": {
+        "Entity": "", "Id": "", "UniqueConstraint": "String[] columnNames();",
+        "Table": "String name(); UniqueConstraint[] uniqueConstraints() default {};",
+        "GeneratedValue": "GenerationType strategy();", "Enumerated": "EnumType value();",
+        "Column": "String name(); boolean nullable() default true;",
+        "JoinColumn": "String name(); boolean nullable() default true;",
+        "ManyToOne": "boolean optional() default true;",
+        "OneToMany": 'String mappedBy() default ""; CascadeType[] cascade() default {};',
+    },
+    "com.fasterxml.jackson.annotation": {"JsonIgnore": ""},
+}
+_JPA_ENUMS = {"GenerationType": "IDENTITY", "EnumType": "STRING", "CascadeType": "REMOVE"}
+
+
+def _entities(tmp_path, model):
+    SpringBackendGenerator(model, output_dir=str(tmp_path)).generate()
+    return tmp_path / "src" / "main" / "java" / "com" / "example" / "entity"
+
+
+@every_shape
+def test_spring_entities_of_every_shape_compile(tmp_path, javac, shape):
+    model = shape()
+    entities = _entities(tmp_path, model)
+    stubs = {name: f"package {package}; public @interface {name} {{ {members} }}"
+             for package, annotations in _JPA.items() for name, members in annotations.items()}
+    stubs.update({name: f"package jakarta.persistence; public enum {name} {{ {value} }}"
+                  for name, value in _JPA_ENUMS.items()})
+    (entities / "stubs").mkdir()
+    for name, code in stubs.items():
+        (entities / "stubs" / f"{name}.java").write_text(code, encoding="utf-8")
+    _compile(javac, entities)
+    code = (entities / f"{_link_class(model).name}.java").read_text(encoding="utf-8")
+    assert code.count("@ManyToOne(optional = false)") == 2
+
+
+def test_spring_link_has_two_required_foreign_keys_and_a_unique_pair(tmp_path):
+    entities = _entities(tmp_path, enrollment())
+    link, student = ((entities / f"{name}.java").read_text(encoding="utf-8") for name in ("Enrollment", "Student"))
+    for end in ("student", "course"):
+        assert f'@ManyToOne(optional = false)\n    @JoinColumn(name = "{end}_id", nullable = false)' in link
+    assert '@UniqueConstraint(columnNames = {"course_id", "student_id"})' in link
+    assert '@OneToMany(mappedBy = "student", cascade = CascadeType.REMOVE)\n    @JsonIgnore' in student
+    assert "@ManyToMany" not in student
+
+
+def test_spring_foreign_key_gives_way_to_an_attribute_column(tmp_path):
+    """The unique key names the column the end really has, not the first name tried for it."""
+    link = _entities(tmp_path, _model(*_school(Property("student_id", StringType)))) / "Enrollment.java"
+    code = link.read_text(encoding="utf-8")
+    assert '@JoinColumn(name = "student_id_fk", nullable = false)' in code
+    assert '{"course_id", "student_id_fk"}' in code
+
+
+def test_spring_unique_pair_is_on_the_table_that_stores_the_link(tmp_path):
+    """Hibernate refuses ``@Table`` on the subclass of an entity: the constraint goes to the root of the hierarchy."""
+    entities = _entities(tmp_path, in_a_hierarchy())
+    assert '{"course_id", "student_id"}' in (entities / "Record.java").read_text(encoding="utf-8")
+    assert "@Table" not in (entities / "Enrollment.java").read_text(encoding="utf-8")
+
+
+def test_spring_controller_test_saves_the_linked_objects_first(tmp_path):
+    _entities(tmp_path, enrollment())
+    code = next(tmp_path.rglob("EnrollmentControllerTests.java")).read_text(encoding="utf-8")
+    assert "entity.setStudent(savedStudent());" in code and "private Student savedStudent()" in code
+
+
+# ---------------------------------------------------------------- The model
+
+def test_generating_leaves_the_model_as_it_was(tmp_path):
+    model = enrollment()
+    ends = {(cls.name, end.name) for cls in model.get_classes() for end in cls.association_ends()}
+    associations = set(model.associations)
+    for generator in (PythonGenerator, JavaGenerator, PydanticGenerator, JSONSchemaGenerator, SpringBackendGenerator):
+        generator(model, output_dir=str(tmp_path / generator.__name__)).generate()
+    assert model.associations == associations
+    assert {(cls.name, end.name) for cls in model.get_classes() for end in cls.association_ends()} == ends

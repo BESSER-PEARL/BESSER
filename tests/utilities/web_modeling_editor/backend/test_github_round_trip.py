@@ -737,7 +737,7 @@ def test_a_run_record_without_hashes_is_still_read(github, tmp_path):
     (run_dir / runner_module.GITHUB_SOURCE_FILENAME).write_text(json.dumps(
         {"owner": "ana", "repo": "shop", "commitSha": "a" * 40, "paths": ["src/app.py"]}), encoding="utf-8")
 
-    assert github_sync._run_seed(str(run_dir), "ana", "shop") == ("a" * 40, {"src/app.py": None})
+    assert github_sync.run_seed(str(run_dir), "ana", "shop") == ("a" * 40, {"src/app.py": None})
 
 
 def test_a_teammates_buml_helper_survives_a_model_merge(github):

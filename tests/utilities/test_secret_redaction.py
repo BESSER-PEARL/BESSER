@@ -338,3 +338,17 @@ def test_the_yaml_rule_matches_as_before_on_random_text(monkeypatch):
     monkeypatch.setattr(secret_redaction, "_YAML_ASSIGNMENT_RE", re.compile(_YAML_RULE_BEFORE))
     for text, result in zip(texts, now):
         assert result == secret_redaction._redact_yaml_lines(text), repr(text)
+
+
+def test_credential_keys_names_the_keys_and_no_value():
+    from besser.utilities.secret_redaction import credential_keys
+
+    document = {
+        "nlp": {"openai": {"api_key": "hunter2"}, "hf": {"api_key": "YOUR-API-KEY"}},
+        "platforms": [{"token": "hunter3"}], "max_tokens": 12, "nlp.groq.api_key": "hunter4",
+        "configYaml": "db:\n  password: hunter5\n",
+    }
+
+    assert credential_keys(document, yaml_fields=["configYaml"]) == [
+        "nlp.openai.api_key", "platforms.0.token", "nlp.groq.api_key", "configYaml.db.password"]
+    assert credential_keys({"configYaml": "password: hunter5\n\tbroken: ["}, ["configYaml"]) == ["configYaml.password"]

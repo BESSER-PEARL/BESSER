@@ -45,6 +45,8 @@ _FILE_MODES = (_FILE_MODE, _EXECUTABLE_MODE)
 _PAGE_SIZE = 100
 _MAX_REPO_PAGES = 10
 _MAX_BRANCH_PAGES = 10
+# GitHub refuses a larger file.
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 
 
 # Caps on an unpacked archive, shared by a repo imported from GitHub and generated code
@@ -78,6 +80,42 @@ def _branch_moved(exc: httpx.HTTPStatusError) -> bool:
     """True for GitHub refusing a ref update that is no longer a fast-forward (someone pushed meanwhile)."""
     return (exc.response is not None and exc.response.status_code == 422
             and exc.request.method == "PATCH" and "/git/refs/heads/" in exc.request.url.path)
+
+
+def github_error_message(error: httpx.HTTPStatusError) -> str:
+    """Pull the most user-actionable message out of a GitHub API error response.
+
+    GitHub returns a JSON body shaped like:
+        {"message": "Validation Failed",
+         "errors": [{"resource": "Repository", "field": "name",
+                     "message": "name already exists on this account"}]}
+
+    The nested ``errors[*].message`` is what the user actually needs to see;
+    fall back to the top-level ``message`` and finally to the HTTP reason.
+    """
+    response = error.response
+    if response is None:
+        return str(error)
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text or f"GitHub returned HTTP {response.status_code}"
+
+    if isinstance(payload, dict):
+        errors = payload.get("errors")
+        if isinstance(errors, list) and errors:
+            messages = [
+                item.get("message")
+                for item in errors
+                if isinstance(item, dict) and item.get("message")
+            ]
+            if messages:
+                return "; ".join(messages)
+        top_level = payload.get("message")
+        if isinstance(top_level, str) and top_level:
+            return top_level
+
+    return f"GitHub returned HTTP {response.status_code}"
 
 
 class GitHubService:

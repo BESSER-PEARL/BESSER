@@ -1,0 +1,103 @@
+:orphan:
+
+Put a project on GitHub: ``besser push``
+========================================
+
+``besser push OWNER/REPO [DIR]`` commits the files of a folder to a GitHub repository, with the
+model as the web editor keeps it. The editor opens the repository with **Continue from GitHub**
+(see :doc:`../web_editor_github` for the layout). The command needs one extra:
+
+.. code-block:: bash
+
+    pip install "besser[github]"
+
+The token is read from ``GITHUB_TOKEN``, then ``GH_TOKEN``, then asked of GitHub's command line
+(``gh auth token``). It is not an option, and it is not printed. It must be able to write to the
+repository: *Contents* on a fine-grained token (*Pull requests* for ``--pull-request``,
+*Administration* for ``--create``), or the ``repo`` scope on a classic one.
+
+.. code-block:: console
+
+    $ besser push ana/shop --create --render
+    Sending 66 files to ana/shop (new, private), its default branch
+    Pushed to https://github.com/ana/shop, branch main: 66 files added or changed
+    To deploy it on Render, open https://render.com/deploy?repo=https://github.com/ana/shop
+    Left out:
+      .env: an environment file
+
+    $ besser push ana/shop --message "Add my routes"
+    Sending 64 files to ana/shop, branch main
+    Pushed to https://github.com/ana/shop, branch main: 1 file added or changed
+
+``DIR`` is the working directory when it holds a ``besser.toml``. ``--dry-run`` prints every file that
+would be sent or deleted; it needs no token and makes no request.
+
+The model
+---------
+
+The model is the one ``besser.toml`` names, for the project folder or for an output folder of it.
+For a folder generated without one, name it:
+
+.. code-block:: bash
+
+    besser push ana/shop out/api --model library.py --create
+
+It is written to ``buml/`` in the repository, not in your folder. A ``.py`` model is executed to load it.
+A push without a model sends the code and warns that the editor cannot open the repository.
+
+What is never sent
+------------------
+
+- what ``.gitignore`` excludes, in the folder or in the git repository around it. A repository that
+  excludes the whole folder, as is common for generated code, is not asked about its files;
+- ``.env`` files (``.env.example`` is sent), virtual environments, ``node_modules``, build output,
+  databases, logs, caches, links, and files over 100 MB.
+
+A secret in a file that would be sent stops the push. The message names the file and the key, not the
+value:
+
+.. code-block:: console
+
+    $ besser push ana/bot bot --model bot.py
+    error: nothing was sent: a secret would be, and a repository keeps it in its history (config.yaml: nlp.openai.api_key). Read it from an environment variable, or exclude the file in .gitignore
+
+Tokens and private keys with a known form are found in every text file. In ``config.yaml``,
+``config.yml`` and ``config.ini``, and in the settings of an agent in the model, any value under a key
+such as ``api_key``, ``token`` or ``password`` counts, except a placeholder. Elsewhere, a password
+written as a text (``SECRET_KEY = "..."``) is only a warning.
+
+The next pushes
+---------------
+
+History is never rewritten. After a push, ``.besser_github_source.json`` in the folder records the
+commit it matches. With it:
+
+- commits made on the branch since are merged, the model as a model and the code as git does. Your
+  folder does not get them. When both sides changed the same lines the branch stays as it is, your push
+  is kept on a ``besser/sync-...`` branch and the exit status is 1;
+- a file you deleted from the folder is deleted from the repository.
+
+Without that record, as in a new copy of the folder, files are only added: a push that would replace a
+different file is refused. The record is of the last push alone: after ``--branch next``, a push to the
+default branch has none until ``next`` is merged. ``--pull-request`` proposes the change instead: it pushes
+to a new branch (``--branch`` names it) and opens a pull request to the default branch.
+
+A file that has the name of a folder of the repository, or the reverse, is refused, with
+``--pull-request`` too, unless your last push sent what is there: the push would delete it.
+
+.. code-block:: console
+
+    $ besser push ana/shop --pull-request
+    Sending 64 files to ana/shop, branch besser/update-8098345f
+    Opened https://github.com/ana/shop/pull/1 (1 file added or changed)
+
+``--create`` makes the repository in the account of the token, private unless ``--public``. For an
+organization, create it on GitHub first.
+
+Deploy on Render
+----------------
+
+``--render`` adds the ``render.yaml`` the editor writes and prints the link that deploys the repository;
+nothing is deployed until you open it. It supports the output of the ``backend`` generator, of
+``web_app`` without agents, and of ``agent`` when its folder is the one pushed. A ``render.yaml`` that
+BESSER did not write is not replaced. Use ``--render`` again after a change of the project's folders.

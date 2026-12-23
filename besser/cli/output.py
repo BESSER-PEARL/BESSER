@@ -157,6 +157,12 @@ def print_result(result: Result, as_json: bool) -> None:
             print(f"error: {error}", file=sys.stderr)
 
 
+def announce(message: str) -> None:
+    """Say on standard error what the command is about to do, unless ``--quiet``."""
+    if _verbosity != QUIET:
+        print(message, file=sys.stderr, flush=True)
+
+
 def plural(count: int, noun: str) -> str:
     """``count`` and ``noun``, with an "s" unless ``count`` is 1: "1 model", "2 models"."""
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"

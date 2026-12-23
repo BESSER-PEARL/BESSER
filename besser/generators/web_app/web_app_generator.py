@@ -42,9 +42,8 @@ def agent_slug(name) -> str:
 def resolve_intent_recognition_technology(agent_config) -> str:
     """Read the intent-recognition technology from flat or structured agent config.
 
-    Mirrors ``_resolve_intent_recognition_technology`` in the GitHub/Render deploy
-    pipeline (``github_deploy_api.py``) so local Docker builds agree with Render
-    builds on when the classical (PyTorch-based) intent classifier is in play.
+    The chatbot's Render blueprint reads it too, so local Docker builds agree with
+    Render builds on when the classical (PyTorch-based) intent classifier is in play.
     """
     if not isinstance(agent_config, dict):
         return ""

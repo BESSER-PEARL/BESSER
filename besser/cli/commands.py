@@ -530,7 +530,7 @@ def _write_starter_json(kind: str, source: str, target: Path) -> list[str]:
         script.write_text(source, encoding="utf-8")
         loaded = load_models(script)
         with stdout_to_stderr():
-            return _write_editor_json(loaded, target)
+            return write_editor_json(loaded, target)
 
 
 def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str]) -> list[str]:
@@ -1711,7 +1711,7 @@ def _write_buml(loaded: LoadedModels, output_path: Path) -> list[str]:
 _EDITOR_JSON_TIMESTAMP = "1970-01-01T00:00:00+00:00"
 
 
-def _write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
+def write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     """Write the models as an editor project export; returns the warnings.
 
     The editor's importer reads the B-UML code the code builder writes, so the
@@ -1778,7 +1778,7 @@ def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
 _RDF_SERIALIZATIONS = {".ttl": "turtle", ".owl": "xml", ".rdf": "xml"}
 # Output suffix -> (the format written, the writer). A format is what ``LoadedModels.suffix`` names.
 _WRITERS: dict[str, tuple[str, Callable[[LoadedModels, Path], list[str]]]] = {
-    ".json": (".json", _write_editor_json),
+    ".json": (".json", write_editor_json),
     ".py": (".py", _write_buml),
     **{suffix: ("rdf", _write_rdf) for suffix in _RDF_SERIALIZATIONS},
 }

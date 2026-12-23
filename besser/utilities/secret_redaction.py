@@ -554,6 +554,33 @@ def redact_credentials(value: Any, yaml_fields: Iterable[str] = ()) -> tuple[Any
     return output, findings
 
 
+def credential_keys(value: Any, yaml_fields: Iterable[str] = ()) -> list[str]:
+    """The dotted keys of ``value`` (parsed YAML, INI or JSON) that hold a credential, never a value.
+
+    A placeholder is not one. The string fields named in ``yaml_fields`` are read as YAML documents.
+    """
+    yaml_fields = frozenset(yaml_fields)
+    if isinstance(value, list):
+        items = [(str(index), item) for index, item in enumerate(value)]
+    elif isinstance(value, dict):
+        items = [(str(key), item) for key, item in value.items()]
+    else:
+        return []
+    found = []
+    for key, item in items:
+        # "nlp.openai.api_key" is one key of an INI file.
+        if isinstance(value, dict) and _is_credential_value(key.rsplit(".", 1)[-1], item):
+            found.append(key)
+            continue
+        if key in yaml_fields and isinstance(item, str):
+            try:
+                item = yaml.safe_load(item)
+            except yaml.YAMLError:
+                item = {name: line for _, name, line in _YAML_ASSIGNMENT_RE.findall(item)}
+        found += [f"{key}.{inner}" for inner in credential_keys(item, yaml_fields)]
+    return found
+
+
 # Key-name fragments that mark a config value as a credential in a log line,
 # matched as case-insensitive substrings (``openaiApiKey``, ``X-Auth-Token``).
 # Broader than _CREDENTIAL_KEY_RE: masking a logged value costs nothing.
@@ -643,6 +670,13 @@ def redact_record_text(text: str, *, path: str = "", secrets: Iterable[str] = ()
     text = _redact_credential_literals(text)[0]
     text = _redact_db_url_passwords(text, pattern=_WEB_URL_PASSWORD_RE)[0]
     return _redact_trace_patterns(_redact_credential_headers(text)[0])
+
+
+def is_env_file(name: str) -> bool:
+    """Whether ``name`` is an environment file (``.env``, ``.env.local``, ``prod.env``), which holds real
+    values, and not a template of one (``.env.example``)."""
+    lowered = name.lower()
+    return (lowered.startswith(".env") or lowered.endswith(".env")) and not lowered.endswith(_ENV_SAFE_SUFFIXES)
 
 
 def looks_like_secret_env(content: str) -> bool:

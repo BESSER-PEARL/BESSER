@@ -166,11 +166,15 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
 #. **Check the base.** When the store comes from the same BESSER and carries
    its diagram, its files must be what the generator writes for that diagram;
    files an earlier run left to the agent (``pending``) are exempt, since they
-   keep an older base. A pending file that now names every element the change
-   it was left with added (the elements of the stored diagram no pending file's
-   old base names) takes the generator's output for that diagram as its base:
-   the agent's version of that change is then an edit like any other, and the
-   new change merges around it. Without this step such a file conflicted with
+   keep an older base. A pending file that now has the change it was left with
+   takes the generator's output for that diagram as its base: the agent's
+   version of that change is then an edit like any other, and the new change
+   merges around it. The file has the change when it holds the generator's new
+   lines and none it dropped or rewrote. The agent may also have written it in
+   its own way: then the file names every element the change added and none it
+   removed, and each field the change touched is declared as the generator
+   declares it (type, optional or required, default). A file that lacks part
+   of the change stays pending. Without this step such a file conflicted with
    every later model change and went to the agent each time. This relies on the generator writing the same bytes for
    the same model in every process, BAL method bodies included, and on the
    model-synced diagram listing each class's attributes, and each enumeration's

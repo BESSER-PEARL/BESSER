@@ -19,6 +19,7 @@ import pytest
 
 pygit2 = pytest.importorskip("pygit2")
 
+from besser.BUML.metamodel.structural import IntegerType, StringType  # noqa: E402
 from besser.utilities import three_way_merge
 import besser.spec_driven_agent.pipeline.regeneration as regeneration_module  # noqa: E402
 import besser.spec_driven_agent.state.generator_output as generator_output_module  # noqa: E402
@@ -341,6 +342,91 @@ def test_a_pending_file_still_missing_the_change_stays_pending(app):
     assert ORM in load_generator_output(str(app), "backend").pending
     update = next(u for u in second.to_update if u.path == ORM)
     assert any("isbn" in line for line, _ in update.added)
+
+
+_PAGES = "    pages: Mapped_[int] = mapped_column(Integer_)\n"
+_EDITED_PAGES = "    pages: Mapped_[int] = mapped_column(Integer_, index=True)\n"
+_EDITED_NAME = '    name: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))\n'
+
+
+def _shelf(pages=IntegerType, optional=False, **kwargs):
+    """``shelf_model`` with ``Book.pages`` of another type or optional, or without it (``pages=None``)."""
+    model = shelf_model(**kwargs)
+    book = model.get_class_by_name("Book")
+    if pages is None:
+        book.attributes = {a for a in book.attributes if a.name != "pages"}
+    else:
+        attribute = next(a for a in book.attributes if a.name == "pages")
+        attribute.type, attribute.is_optional = pages, optional
+    return model
+
+
+# What the first change is, the lines the agent writes for it, and the text it leaves when it does not.
+_CHANGES = {
+    "made_optional": ({"optional": True}, "    pages: Mapped_[Optional_[int]] = mapped_column(Integer_, index=True)\n"),
+    "made_optional_without_the_aliases": (
+        {"optional": True}, "    pages: Mapped_[int | None] = mapped_column(Integer_, nullable=True, index=True)\n"),
+    "other_type": ({"pages": StringType}, "    pages: Mapped_[str] = mapped_column(String_(40), index=True)\n"),
+    "removed": ({"pages": None}, ""),
+}
+
+
+def _second_change(app, change, applied):
+    """The app with an edited ``pages`` column, after ``change`` was left to the agent, which wrote
+    ``applied``, and after class Author was added next."""
+    _replace(app / ORM, _PAGES, _EDITED_PAGES)
+    first = _regenerate(app, _shelf(**change), previous_model=shelf_model())
+    assert any(u.path == ORM for u in first.to_update)
+    if applied is not None:
+        _replace(app / ORM, _EDITED_PAGES, applied)
+    return _regenerate(app, _shelf(author=True, **change), previous_model=_shelf(**change))
+
+
+@pytest.mark.parametrize("name", sorted(_CHANGES))
+def test_a_change_without_a_new_name_the_agent_left_out_stays_pending(app, name):
+    """Only the names a change added were looked for. A change that adds none (optional, another type, a
+    removal) counted as applied: the next edit run told the agent nothing about it, the column stayed NOT
+    NULL while the schema said optional, and a create without it answered 409."""
+    second = _second_change(app, _CHANGES[name][0], None)
+    assert second.caught_up == []
+    assert ORM in load_generator_output(str(app), "backend").pending
+    update = next(u for u in second.to_update if u.path == ORM)
+    assert "pages" in "".join(str(line) for line in (*update.added, *update.removed))
+
+
+@pytest.mark.parametrize("name", sorted(_CHANGES))
+def test_a_change_without_a_new_name_the_agent_applied_is_merged_again(app, name):
+    change, applied = _CHANGES[name]
+    second = _second_change(app, change, applied)
+    assert second.caught_up == [ORM]
+    text = (app / ORM).read_text(encoding="utf-8")
+    assert "class Author(Base):" in text and applied in text
+    assert ORM not in load_generator_output(str(app), "backend").pending
+
+
+def test_an_import_the_change_no_longer_needs_does_not_keep_the_file_pending():
+    old = "from datetime import date as dt_date\nclass Loan(Base):\n    due: Mapped_[dt_date] = mapped_column(Date_)\n"
+    new = "class Loan(Base):\n    pass\n"
+    agent = "from datetime import date as dt_date\nclass Loan(Base):\n    pass  # by hand\n"
+    assert regeneration_module._has_change(old, new, agent, set())
+    assert not regeneration_module._has_change(old, new, old, set())
+
+
+def test_a_change_applied_in_part_stays_pending(app):
+    """``isbn`` was added by the agent, ``pages`` was not made optional."""
+    second = _second_change(app, {"optional": True, "isbn": True}, _EDITED_PAGES + _HAND_WRITTEN_ISBN)
+    assert second.caught_up == [] and any(u.path == ORM for u in second.to_update)
+
+
+def test_a_class_the_agent_did_not_remove_stays_pending(app):
+    _replace(app / ORM, _EDITED_NAME, _EDITED_NAME.replace('"oracle"))', '"oracle"), index=True)'))
+    first = _regenerate(app, shelf_model(library=None), previous_model=shelf_model())
+    assert any(u.path == ORM for u in first.to_update)
+
+    second = _regenerate(app, shelf_model(library=None, isbn=True), previous_model=shelf_model(library=None))
+
+    assert second.caught_up == [] and "class Library(Base):" in (app / ORM).read_text(encoding="utf-8")
+    assert ORM in load_generator_output(str(app), "backend").pending
 
 
 def test_a_renamed_class_whose_edit_conflicts_is_left_to_the_agent(app):

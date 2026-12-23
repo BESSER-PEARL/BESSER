@@ -427,8 +427,8 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str], exec_py: bool) -
         ),
         ToolSpec(
             "model",
-            "Change the classes, screens or conversational agent of a B-UML .py model in place (convert makes one "
-            "of a .json model); written only when the result is valid. schema 'operations' lists the operations."
+            "Change a B-UML .py model of any kind in place (convert makes one of a .json model); written "
+            "only when the result is valid. schema 'operations' lists the operations."
             + ("" if exec_py else " This server refuses it: it was started without --exec-py."),
             _object({
                 "model": {**model, "description": "the .py model file to change"},

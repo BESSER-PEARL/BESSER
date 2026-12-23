@@ -584,15 +584,15 @@ def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
     return dirs
 
 
-def _write_agent_files(folder: Path, warnings: list[str], notes: list[str]) -> list[str]:
+def _write_agent_files(folder: Path, warnings: list[str], notes: list[str], advice: str = "") -> list[str]:
     """Write the agent guide and ignore rules in ``folder``; a file that cannot be written is a warning.
 
     Only in a project: the guide sends the agent to ``besser apply`` and ``besser model``, which read
-    ``besser.toml``, so a folder without one gets no guide (and a note saying so).
+    ``besser.toml``, so a folder without one gets no guide (and a note saying so, with ``advice``).
     """
     if not (folder / CONFIG_FILENAME).is_file():
         shown = folder.as_posix()
-        notes.append(f"no agent guide: {shown} has no {CONFIG_FILENAME} for it to describe ('besser init' sets one up)")
+        notes.append(f"no agent guide: {shown} has no {CONFIG_FILENAME} for it to describe{advice}")
         return []
     try:
         return write_agent_files(folder, _generated_dirs(folder / CONFIG_FILENAME))
@@ -637,7 +637,8 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
         beside = _write_starter_files(kind, target.parent, force, notes)
     except OSError as exc:
         return failure("new", f"cannot write {target}: {exc}", EXIT_FAILED, data, cause=exc)
-    guide_files = _write_agent_files(target.parent, warnings, notes) if agent_files else []
+    advice = " ('besser init' sets one up)" if _init_generator(kind) else ""
+    guide_files = _write_agent_files(target.parent, warnings, notes, advice) if agent_files else []
     shown = shlex.quote(str(target))
     brief = f"Wrote a starter {kind} model to {target}"
     if beside:
@@ -2598,7 +2599,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     path = Path(model_path or default_model_path())
     data: dict[str, Any] = {"model": path.as_posix(), "changes": []}
     if path.suffix.lower() != ".py":
-        return failure("model", f"{path}: 'besser model' edits a B-UML .py file; for editor JSON, "
+        return failure("model", f"{path}: 'besser model' edits a B-UML .py file: "
                                 f"'besser convert {path} -o model.py' first", data=data)
     try:
         raw = _read_model_text(path)

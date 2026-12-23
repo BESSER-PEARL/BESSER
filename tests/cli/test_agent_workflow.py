@@ -103,7 +103,8 @@ def test_init_of_a_kind_without_a_build_writes_no_guide_about_apply(besser, kind
 
     assert run.returncode == 0 and run.json["files"] == ["model.py"]
     assert not (tmp_path / "AGENTS.md").exists() and not (tmp_path / "besser.toml").exists()
-    assert "no agent guide: . has no besser.toml for it to describe" in run.json["notes"][-1]
+    # Not "('besser init' sets one up)": that is the command that just ran.
+    assert run.json["notes"][-1] == "no agent guide: . has no besser.toml for it to describe"
 
 
 def test_what_people_wrote_in_the_agent_files_is_kept(besser, write, tmp_path):

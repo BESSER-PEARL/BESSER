@@ -65,8 +65,9 @@ convert model files. Every command takes --json, asks nothing and exits with
 by hand.
 
 A model file is a B-UML Python script (.py), the format to write and edit, or
-a Web Modeling Editor export (.json: a project or a single diagram). Where a
-command takes a model file, - reads it from standard input.
+a Web Modeling Editor export (.json: a project or a single diagram). Most
+commands that read a model file read it from standard input when it is named -
+(their --help says so).
 
 {_EXECUTES_PYTHON}
 """
@@ -96,6 +97,7 @@ a coding agent's loop ('besser guide' prints its rules, 'init' writes them to AG
   besser info model.py --class Deal            one class in full, with the generated names to import
   besser model add-attribute Deal score:int=0  change the model without reading or patching model.py
   besser apply                                 after each model change: validate, build, run the tests
+  besser run --check                           start the application, see that it answers, stop it
 
 examples, in the order of a session:
   besser new model.py                          a starter model to edit (--list: the other kinds)
@@ -109,6 +111,11 @@ examples, in the order of a session:
   besser generate backend model.py -o app --dry-run    what would be written
   besser regenerate backend model.py -o app    after a model change: keeps your edits
   besser build                                 every output listed in besser.toml, edits kept
+  besser run app                               start the generated application, and print its address
+  besser view model.py                         a drawing of the model, in the browser (-o model.svg: a file)
+  besser open model.py                         the model in the web editor
+  besser push OWNER/REPO app --model model.py --create    the application and its model, on GitHub
+  besser spec-driven run --model model.py --spec @spec.md -o app    a language model writes the rest (paid)
   besser convert model.py -o project.json      B-UML .py <-> editor JSON
   besser convert diagram.plantuml -o model.py  import another notation (see convert --help)
   eval "$(besser completion bash)"             tab completion (also zsh, fish)

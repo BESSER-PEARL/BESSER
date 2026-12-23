@@ -13,6 +13,7 @@ import json
 import linecache
 import re
 import runpy
+import shlex
 import sys
 import traceback
 import types
@@ -196,7 +197,10 @@ def load_models(path: str | Path) -> LoadedModels:
         elif suffix == ".json":
             loaded = _load_json(path, _read_text(path, path.read_bytes))
         else:
-            raise ModelLoadError(f"{path}: expected a B-UML .py file or an editor .json export")
+            from besser.cli.importing import format_of  # it imports this module
+
+            imported = f": import it first (besser convert {shlex.quote(str(path))} -o model.py)" if format_of(path) else ""
+            raise ModelLoadError(f"{path}: expected a B-UML .py file or an editor .json export{imported}")
     if not loaded.models:
         raise NoModelError(f"{path}: no B-UML model found")
     return loaded

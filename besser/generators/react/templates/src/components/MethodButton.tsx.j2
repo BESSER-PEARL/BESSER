@@ -248,10 +248,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         finalEndpoint = endpointProp;
         
         if (onOpenRecord) {
-          if (openRecord?.status !== "ready") {
+          if (openRecord.status !== "ready") {
             throw new Error("The record of this page is not loaded");
           }
-          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => openRecord.id);
+          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => String(openRecord.id));
         }
 
         // If this is an instance method, we need to replace {book_id} or similar placeholders

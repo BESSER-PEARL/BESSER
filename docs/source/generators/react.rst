@@ -133,7 +133,7 @@ the record (``/order/:id``, one part per key of an association class), and
 ``RecordProvider`` (``runtime/recordContext.tsx``) loads that record for every
 component of the page, again after each write. ``useRecord()`` returns
 ``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
-``loading``, ``ready``, ``missing`` or ``error``. The app never starts on such a page.
+``loading``, ``ready``, ``missing`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
 
 ``RecordDetails`` shows the fields of the open record under a heading that names
 it. A related record is a link when a record page shows its class.

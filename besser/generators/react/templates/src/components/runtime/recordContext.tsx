@@ -7,18 +7,18 @@ import { recordPath } from "./recordPath";
 
 /** The record a record page shows: the one its address names ("/order/7"). */
 export interface OpenRecord {
-  cls: string;
+  cls?: string;
   // As the API addresses it ("7", or both keys of a link: "3/12"), URL-encoded
-  id: string;
+  id?: string;
   // With its related records and their ids; null until it is loaded
   record: any | null;
-  status: "loading" | "ready" | "missing" | "error";
+  status: "none" | "loading" | "ready" | "missing" | "error";
 }
 
-const RecordContext = createContext<OpenRecord | undefined>(undefined);
+const RecordContext = createContext<OpenRecord>({ record: null, status: "none" });
 
-/** The open record on a record page, undefined on any other page. */
-export const useRecord = (): OpenRecord | undefined => useContext(RecordContext);
+/** The open record of a record page; its status is "none" on any other page. */
+export const useRecord = (): OpenRecord => useContext(RecordContext);
 
 export interface RecordProviderProps {
   cls: string;

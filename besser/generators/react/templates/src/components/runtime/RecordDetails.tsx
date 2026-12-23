@@ -46,15 +46,16 @@ const fieldValue = (record: any, field: DetailField): React.ReactNode => {
 /** The fields of the open record of a record page. */
 export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleField, fields, style, className }) => {
   const open = useRecord();
-  const name = humanize(entity ?? open?.cls ?? "record").toLowerCase();
-  const messages = {
+  const name = humanize(entity ?? open.cls ?? "record").toLowerCase();
+  const messages: Record<string, string> = {
+    none: `No ${name} is open.`,
     loading: "Loading...",
     missing: `This ${name} does not exist any more.`,
     error: `This ${name} could not be loaded. Reload the page to try again.`,
   };
   return (
     <section id={id} style={style} className={`record-details bsr-runtime ${className ?? ""}`.trim()}>
-      {open?.status === "ready" ? (
+      {open.status === "ready" ? (
         <>
           {titleField && <h2 className="record-title">{formatValue(open.record[titleField]) || humanize(name)}</h2>}
           <dl className="record-fields">
@@ -67,7 +68,7 @@ export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleF
           </dl>
         </>
       ) : (
-        <p className="record-message" role="status">{open ? messages[open.status as "loading"] : `No ${name} is open.`}</p>
+        <p className="record-message" role="status">{messages[open.status]}</p>
       )}
     </section>
   );

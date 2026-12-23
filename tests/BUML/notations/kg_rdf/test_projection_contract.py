@@ -14,8 +14,9 @@ Constraint nodes   rebuilt from their structured specs in     re-materialised on
 Vocabularies       ``owl`` / ``shacl`` / ``both``             the source's own;
                                                               ``mirror_shapes`` adds the
                                                               other (as ``both`` does)
-Individuals        as the KG has them                         also declared
+Individuals        declared only if no triple has them        also declared
                                                               ``owl:NamedIndividual``
+Labels             ``rdfs:label`` also from the node          as the edges have them
 =================  =========================================  ==========================
 
 Both take constraint *parameters* from the specs (the importer keeps no raw

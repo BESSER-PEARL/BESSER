@@ -1769,9 +1769,14 @@ def _lost_state_parts(loaded: LoadedModels, output_path: Path, text: str) -> lis
             for lost in [lost_in(model.model, written[model.kind, model.model.name])] if lost]
 
 
+#: The parts of a knowledge graph a warning names one by one.
+_LOST_SHOWN = 10
+
+
 def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
     """Write the file's knowledge graph as RDF: Turtle, or RDF/XML for ``.owl`` and ``.rdf``."""
-    from besser.BUML.notations.kg_rdf import serialize_knowledge_graph
+    from besser.BUML.metamodel.kg import KGNodeConstraint, KGPropertyConstraint
+    from besser.BUML.notations.kg_rdf import lost_in_rdf, owl_file_to_knowledge_graph, serialize_knowledge_graph
 
     graphs = loaded.of_kind("kg")
     if len(graphs) != 1:
@@ -1780,10 +1785,23 @@ def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
             "convert", f"{output_path.name} is RDF, which is written from one knowledge graph, and {loaded.path} "
                        f"holds {len(graphs) or 'none'} (it holds: {held})",
         ))
-    text = serialize_knowledge_graph(graphs[0].model, fmt=_RDF_SERIALIZATIONS[output_path.suffix.lower()])
+    graph = graphs[0]
+    # Constraints that all came from one vocabulary go back to it: written in both, they would be read as two.
+    sources = {str(node.metadata.get("source")).split("-")[0] for node in graph.model.nodes
+               if isinstance(node, (KGNodeConstraint, KGPropertyConstraint))}
+    vocab = sources.pop() if sources in ({"owl"}, {"shacl"}) else "both"
+    text = serialize_knowledge_graph(graph.model, fmt=_RDF_SERIALIZATIONS[output_path.suffix.lower()], vocab=vocab)
     output_path.write_text(text, encoding="utf-8")
-    return [f"{model.label} was left out: RDF is written from the knowledge graph"
-            for model in loaded.models if model.kind != "kg"]
+    warnings = [f"{model.label} was left out: RDF is written from the knowledge graph"
+                for model in loaded.models if model.kind != "kg"]
+    try:
+        lost = lost_in_rdf(graph.model, owl_file_to_knowledge_graph(str(output_path)))
+    except Exception as exc:  # an IRI with a space, for one: the parsers raise errors of their own
+        return [*warnings, f"the file is written, but besser cannot read it back: {type(exc).__name__}: {exc}"]
+    if lost:
+        shown = lost[:_LOST_SHOWN] + ([f"and {len(lost) - _LOST_SHOWN} more"] if len(lost) > _LOST_SHOWN else [])
+        warnings.append(f"{output_path.name} does not hold all of {graph.label}, read back it lacks: {'; '.join(shown)}")
+    return warnings
 
 
 def _write_plantuml(loaded: LoadedModels, output_path: Path) -> list[str]:

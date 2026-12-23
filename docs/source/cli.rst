@@ -1862,7 +1862,10 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
 of a ``.py`` or ``.json`` model file), the class diagram derived from it:
 classes, attributes, associations and OCL constraints. A knowledge graph is
 also written as RDF: ``-o`` with ``.ttl`` (Turtle), ``.owl`` or ``.rdf``
-(RDF/XML). An import is not validated: run ``besser validate`` on the result.
+(RDF/XML). The file declares the classes and properties of the graph and gives
+the labels. What RDF has no place for (a literal no edge reaches, an edge label
+that is not the name of its IRI, two nodes of one IRI) is named in a warning. An
+import is not validated: run ``besser validate`` on the result.
 What an importer could not take (a draw.io edge whose end is missing, the
 Python files past the code import's cap of 2000) is a warning of the result.
 An input that gives no model (an RDF file with no triple, a CSV or code import

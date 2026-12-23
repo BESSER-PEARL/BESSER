@@ -22,10 +22,13 @@ from rdflib import BNode, Literal, Namespace, RDF, RDFS, OWL, URIRef, XSD
 
 from besser.BUML.metamodel.kg import (
     KGBlank,
+    KGClass,
     KGEdge,
+    KGIndividual,
     KGLiteral,
     KGNode,
     KGNodeConstraint,
+    KGProperty,
     KGPropertyConstraint,
     PropertyChainAxiom,
 )
@@ -45,6 +48,7 @@ from besser.BUML.metamodel.kg.constraint_specs import (
     SHACL_PROPERTY_COMPONENTS,
     spec_folded_predicates,
 )
+from besser.BUML.notations.kg_rdf._common import is_meta_vocab, looks_like_datatype_iri
 
 __all__ = [
     "DEFAULT_NAMESPACE",
@@ -58,6 +62,7 @@ __all__ = [
     "ConstraintIndexes",
     "blank_handles",
     "build_constraint_indexes",
+    "declaration_for",
     "emit_flattened_lists",
     "emit_nodeconstraint_owl_axioms",
     "emit_owl_class_expression",
@@ -68,6 +73,7 @@ __all__ = [
     "emit_shacl_node_constraint",
     "natural_key",
     "predicate_for_edge",
+    "range_index",
     "slugify",
     "spec_folded_by_term",
     "spec_to_literal",
@@ -162,6 +168,45 @@ def predicate_for_edge(edge: KGEdge, default_ns: str) -> URIRef:
     if edge.iri:
         return URIRef(edge.iri)
     return URIRef(default_ns + slugify(edge.label or "relatedTo"))
+
+
+def range_index(edges: Iterable[KGEdge]) -> Dict[str, List[str]]:
+    """Property node id -> the IRIs of its ``rdfs:range`` edges."""
+    out: Dict[str, List[str]] = {}
+    for edge in edges:
+        if str(edge.iri or "") == str(RDFS.range):
+            out.setdefault(edge.source.id, []).append(edge.target.iri or "")
+    return out
+
+
+_PROPERTY_KINDS = {
+    "Object": OWL.ObjectProperty,
+    "Datatype": OWL.DatatypeProperty,
+}
+
+
+def declaration_for(node: KGNode, ranges: Dict[str, List[str]], no_range: URIRef) -> Optional[URIRef]:
+    """The ``rdf:type`` that declares a class, property or individual, or ``None`` for any other node.
+
+    A property is an object or a datatype property by its recorded kind, else by its range; ``no_range`` is the
+    type of one that has neither.
+    """
+    if is_meta_vocab(node.iri):
+        return None
+    if isinstance(node, KGClass):
+        # The importer classifies xsd:* terms as KGClass so they render on the
+        # canvas; they are datatypes, not classes.
+        return None if looks_like_datatype_iri(node.iri) else OWL.Class
+    if isinstance(node, KGIndividual):
+        return OWL.NamedIndividual
+    if not isinstance(node, KGProperty):
+        return None
+    if node.metadata.get("kind") in _PROPERTY_KINDS:
+        return _PROPERTY_KINDS[node.metadata["kind"]]
+    range_iris = ranges.get(node.id)
+    if not range_iris:
+        return no_range
+    return OWL.DatatypeProperty if any(looks_like_datatype_iri(iri) for iri in range_iris) else OWL.ObjectProperty
 
 
 _NUM_RE = re.compile(r"(\d+)")

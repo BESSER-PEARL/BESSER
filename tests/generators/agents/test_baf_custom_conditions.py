@@ -103,9 +103,9 @@ def test_variable_operation_on_an_unset_variable_does_not_stop_the_session(tmp_p
     assert transition.is_condition_true(SimpleNamespace(get={"x": "11"}.get)) is True
 
 
-# The value of the session -> whether it equals 3, '3', True and 'True'; None: not set.
+# The value of the session -> whether it equals 3, '3', True and 'True' ('true' as a JSON or a form gives it); None: not set.
 EQUALS = [(3, True, False), ("3", True, False), (3.0, True, False), ("03", False, False), (4, False, False),
-          (True, False, True), ("True", False, True), (False, False, False), ("guest", False, False),
+          (True, False, True), ("True", False, True), ("true", False, True), ("false", False, False), (False, False, False), ("guest", False, False),
           (None, False, False)]
 
 

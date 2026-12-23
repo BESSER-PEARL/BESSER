@@ -820,14 +820,34 @@ class Property(TypedElement):
 
         Raises:
             ValueError: if the property has a value range the new type cannot hold
-                (a type other than int or float, or int with a fractional bound).
+                (a type other than int or float, or int with a fractional bound), or is an
+                association end and the new class already has an end of the same name.
+            TypeError: if the property is an association end and the type is not a Class.
         """
         min_value, max_value = (
             None if bound is None else _check_range_bound(self.name, type, bound)
             for bound in (self.__min_value, self.__max_value)
         )
-        TypedElement.type.fset(self, type)
+        # ``owner`` does not exist yet when __init__ sets the type.
+        association = getattr(self, "_Property__owner", None)
+        if isinstance(association, Association) and type is not self.type:
+            self._move_end(association, type)
+        else:
+            TypedElement.type.fset(self, type)
         self.__min_value, self.__max_value = min_value, max_value
+
+    def _move_end(self, association: "Association", type: "Class") -> None:
+        """Make this end of ``association`` refer to another class, and both classes agree with it."""
+        _validation.require_instance(type, Class)
+        previous = self.type
+        previous._delete_association(association)
+        TypedElement.type.fset(self, type)
+        try:
+            association.ends = association.ends  # checks the end names and registers with every class
+        except Exception:
+            TypedElement.type.fset(self, previous)
+            previous._add_association(association)
+            raise
 
     @property
     def min_value(self) -> int | float | None:
@@ -2524,6 +2544,13 @@ class DomainModel(Model):
         """
         associations = _validation.checked_set(associations, Association)
         _validation.require_unique_names((item.name for item in associations), "The model cannot have associations")
+        # The classes know their associations: tell them which ones left the model and which are in it.
+        for association in getattr(self, "_DomainModel__associations", set()) - associations:
+            for end in association.ends:
+                end.type._delete_association(association)
+        for association in associations:
+            for end in association.ends:
+                end.type._add_association(association)
         self.__associations = associations
         self._update_elements()
 
@@ -2560,7 +2587,14 @@ class DomainModel(Model):
         Raises:
             TypeError: if any element in generalizations is not a Generalization instance.
         """
-        self.__generalizations = _validation.checked_set(generalizations, Generalization)
+        generalizations = _validation.checked_set(generalizations, Generalization)
+        for generalization in getattr(self, "_DomainModel__generalizations", set()) - generalizations:
+            generalization.general._delete_generalization(generalization)
+            generalization.specific._delete_generalization(generalization)
+        for generalization in generalizations:
+            generalization.general._add_generalization(generalization)
+            generalization.specific._add_generalization(generalization)
+        self.__generalizations = generalizations
         self._update_elements()
 
     def add_generalization(self, generalization: Generalization):

@@ -188,6 +188,9 @@ When changing a generalization's parent or child, assign ``general`` or ``specif
 If the proposed change would introduce conflicting association roles, BESSER
 raises ``ValueError`` and keeps the original relationship.
 
+The same holds for the class an association end refers to: ``author_end.type = person`` moves the
+association from the old class to ``person``.
+
 Validation
 ----------
 

@@ -103,3 +103,11 @@ def test_a_method_button_with_a_class_of_the_design_has_no_look_of_its_own(build
     source = app.file("components", "MethodButton.tsx")
     assert "className={hasOwnClass ? className : `method-button ${className}`.trim()}" in source
     assert ".method-button {" in app.file("index.css")
+
+
+def test_a_column_keeps_the_width_it_was_given(build_app):
+    """A minimum width of 100% on a phone beat the width set for a phone, and pushed the columns of a flex row
+    off the screen."""
+    css = build_app(CLASSES, {"Home": []}).file("index.css")
+    rule = css.split(".gjs-row > .gjs-cell {")[1].split("}")[0]
+    assert "width" not in rule and "min-height" in rule

@@ -154,7 +154,7 @@ def test_a_far_cell_does_not_blow_up_the_file_on_the_server(monkeypatch):
 @pytest.mark.parametrize("limit", ["_MAX_XLSX_XML_SIZE", "_MAX_XLSX_CSV_SIZE"])
 def test_a_workbook_that_unpacks_to_too_much_is_refused(monkeypatch, limit):
     """A few MB of repeated text are packed into a few KB."""
-    monkeypatch.setattr(conversion_router, limit, 100_000)
+    monkeypatch.setattr(conversion_router, limit, 100_000, raising=False)
     response = _import_workbook({}, rows=[("id", "name")] + [(i, "x" * 1000) for i in range(3000)])
     assert response.status_code == 400
     assert "too large to import" in response.text

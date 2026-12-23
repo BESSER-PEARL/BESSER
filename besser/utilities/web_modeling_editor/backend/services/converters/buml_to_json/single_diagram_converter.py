@@ -133,15 +133,16 @@ class _ConstructorCalls:
 
 def model_constructors(content: str) -> Set[str]:
     """The names of the model constructors (``Project`` included) the B-UML file ``content`` calls."""
+    calls = _ConstructorCalls()
     try:
-        tree = ast.parse(content.removeprefix("\ufeff"))
+        calls.read(ast.parse(content.removeprefix("\ufeff")).body)
+        if not calls.found:
+            # A script may only define the function that builds its model.
+            calls.read_all_functions()
     except (SyntaxError, ValueError) as exc:
         raise ConversionError(f"The B-UML file is not valid Python: {exc}") from exc
-    calls = _ConstructorCalls()
-    calls.read(tree.body)
-    if not calls.found:
-        # A script may only define the function that builds its model.
-        calls.read_all_functions()
+    except (RecursionError, MemoryError) as exc:
+        raise ConversionError("The B-UML file is nested too deeply to import.") from exc
     return calls.found
 
 

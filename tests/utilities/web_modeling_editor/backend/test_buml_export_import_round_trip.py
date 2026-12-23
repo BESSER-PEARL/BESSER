@@ -3,6 +3,7 @@
 import pytest
 
 from besser.utilities.web_modeling_editor.backend.services.converters import detect_diagram_type
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import fold_hidden_containers
 
 IMPORTS = ["get-json-model", "get-project-json-model"]
@@ -181,6 +182,64 @@ def test_a_one_diagram_import_of_objects_says_the_classes_are_separate(client):
     assert _size(objects) == (3, 1)
     assert _size(objects["referenceDiagramData"]) == (3, 1)
     assert [w["code"] for w in warnings] == ["buml-import-partial"]
+
+
+def test_object_values_and_links_survive_the_round_trip(client):
+    """An int, an enumeration literal, a date, a quoted text and a link end that holds several objects."""
+    rows = [("title", "str", "It's \"Dune\""), ("pages", "int", "412"), ("genre", "Genre", "NOVEL"),
+            ("bought", "date", "2026-01-31")]
+    classes = _model("ClassDiagram", [
+        _class("b", "Book", [{"id": f"b-{name}", "name": name, "attributeType": type_, "visibility": "public"}
+                             for name, type_, _ in rows]),
+        _class("s", "Shelf"),
+        _node("g", "class", name="Genre", stereotype="enumeration", methods=[],
+              attributes=[{"id": "g1", "name": "NOVEL"}, {"id": "g2", "name": "ESSAY"}]),
+    ], [_edge("holds", "ClassBidirectional", "s", "b", name="holds", sourceRole="shelf", targetRole="books",
+              sourceMultiplicity="0..1", targetMultiplicity="0..*")])
+    objects = _model("ObjectDiagram", [
+        _node("dune", "objectName", name="dune", classId="b", attributes=[
+            {"id": f"d-{name}", "name": name, "value": value, "attributeId": f"b-{name}"} for name, _, value in rows]),
+        _node("solaris", "objectName", name="solaris", classId="b", attributes=[]),
+        _node("top", "objectName", name="top", classId="s", attributes=[]),
+    ], [_edge("l1", "ObjectLink", "top", "dune", name="l1", associationId="holds"),
+        _edge("l2", "ObjectLink", "top", "solaris", name="l2", associationId="holds")])
+    source = _export(client, objects, referenceDiagramData=classes)
+    for endpoint in IMPORTS:
+        found, warnings = _import(client, endpoint, source)
+        [imported] = found["ObjectDiagram"]
+        names = {node["id"]: node["data"]["name"] for node in imported["nodes"]}
+        values = {node["data"]["name"]: {row["name"]: row["value"] for row in node["data"]["attributes"]}
+                  for node in imported["nodes"]}
+        assert values == {"dune": {name: value for name, _, value in rows}, "solaris": {}, "top": {}}
+        assert {frozenset((names[e["source"]], names[e["target"]])) for e in imported["edges"]} == {
+            frozenset(("top", "dune")), frozenset(("top", "solaris"))}
+        assert [w["code"] for w in warnings or []] == (
+            ["buml-import-partial"] if endpoint == "get-json-model" else [])
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+def test_an_exported_quantum_circuit_comes_back(client, endpoint):
+    circuit = {"type": "QuantumCircuitDiagram", "cols": [["H", 1], ["\u2022", "X"]]}
+    source = _export(client, _project(QuantumCircuitDiagram=[circuit]), "export-project-as-buml")
+    response = client.post(f"/besser_api/{endpoint}", files={"buml_file": ("demo.py", source.encode(), "text/plain")})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    model = body["model"] if endpoint == "get-json-model" else (
+        body["project"]["diagrams"]["QuantumCircuitDiagram"][0]["model"])
+    assert model["cols"] == circuit["cols"]
+
+
+def test_an_empty_class_diagram_comes_back_empty(client):
+    response = client.post("/besser_api/get-json-model", files={
+        "buml_file": ("demo.py", _export(client, _model("ClassDiagram", [])).encode(), "text/plain")})
+    assert response.status_code == 200, response.text
+    assert (response.json()["diagramType"], response.json()["model"]["nodes"]) == ("ClassDiagram", [])
+
+
+def test_a_file_that_is_nested_too_deeply_is_refused():
+    source = "if 1:\n x = 1\n" + "elif 1:\n x = 1\n" * 3000
+    with pytest.raises(ConversionError, match="nested too deeply"):
+        detect_diagram_type(source)
 
 
 @pytest.mark.parametrize("source, expected", [

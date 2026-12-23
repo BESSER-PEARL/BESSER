@@ -536,8 +536,6 @@ def _import_single_diagram(buml_content: str, title: str, existing_model: str | 
         elif diagram_type:
             logger.info("Detected %s, parsing...", diagram_type)
             diagram_type, model = single_diagram_to_json(buml_content, diagram_type, repairs, unread)
-            if diagram_type == "ClassDiagram" and not model["nodes"]:
-                raise ValueError("No types found in domain model")
             if diagram_type == "ObjectDiagram":
                 unread.append("The file also holds the class diagram of these objects. "
                               "Import it as a project to get both diagrams.")

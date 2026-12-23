@@ -88,8 +88,7 @@ def test_an_editor_input_that_draws_its_own_label_gets_no_second_one():
 
     children = _form(_roundtrip(_page(form)))["components"]
 
-    # The export keeps the wrapper's data-gui-component, not its editor type.
-    assert [c.get("tagName") for c in children] == ["div", "button"]
+    assert [c.get("type", c.get("tagName")) for c in children] == ["gui-input-text", "button"]
     assert children[0]["attributes"]["data-gui-component"] == "gui-input-text"
 
 

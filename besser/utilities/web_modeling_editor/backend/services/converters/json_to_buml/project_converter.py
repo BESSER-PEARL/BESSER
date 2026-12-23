@@ -231,7 +231,7 @@ def json_to_buml_project(project):
     # id(model) -> (diagram model type, WME diagram id, title); project_to_code
     # writes them so a .py import keeps the ids cross-diagram refs point at.
     diagram_ids: dict = {}
-    # id(object model) -> the editor ``references`` it was resolved with.
+    # id(object or GUI model) -> the editor ``references`` it was resolved with.
     diagram_references: dict = {}
 
     def _remember(model, diagram_type: str, diag) -> None:
@@ -334,6 +334,10 @@ def json_to_buml_project(project):
         gui_model = process_gui_diagram(gui_diag.model_dump()["model"], class_json, gui_domain_model, title=gui_diag.title)
         model_list.append(gui_model)
         _remember(gui_model, "GUINoCodeDiagram", gui_diag)
+        diagram_references[id(gui_model)] = {
+            **(gui_diag.references or {}),
+            **({"ClassDiagram": gui_ref_class.id} if gui_ref_class and gui_ref_class.id else {}),
+        }
 
     # ── Process ALL QuantumCircuitDiagrams ────────────────────────────
     from .quantum_diagram_processor import process_quantum_diagram

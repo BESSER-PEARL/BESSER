@@ -212,23 +212,6 @@ def _element_name(element):
     return element.get("name")
 
 
-def _find_method_row(class_element, method_id):
-    """Return the method row with the given id from a class element.
-
-    v4 collapses method rows onto the class node's ``data.methods`` array,
-    so method-row ids are NOT top-level node ids. Accepts both the v4 node
-    shape (rows under ``data``) and legacy dicts (rows at the top level).
-    """
-    if not isinstance(class_element, dict) or not method_id:
-        return None
-    data = class_element.get("data")
-    container = data if isinstance(data, dict) else class_element
-    for row in container.get("methods") or []:
-        if isinstance(row, dict) and row.get("id") == method_id:
-            return row
-    return None
-
-
 def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     """
     Main entry point: Converts GrapesJS JSON and domain_model into a GUIModel instance.
@@ -650,7 +633,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             return map_component
 
         # === EMBEDDED CONTENT PARSER ===
-        if tag == "iframe":
+        # The editor leaves out the tag of its own block
+        if tag == "iframe" or comp_type == "embedded-content":
             name = get_unique_name(component, "EmbeddedContent")
             embedded = parse_embedded_content(component, styling, name, meta)
             attach_meta(embedded, meta)
@@ -781,6 +765,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 y_dpi=y_dpi,
                 screen_size=screen_size,
                 route_path=routes[(page_index, frame_index)],
+                display_order=len(screen_list),
             )
             styling = resolve_component_styling(wrapper, style_map)
             if styling:  # Only assign if styling exists
@@ -853,37 +838,16 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             if isinstance(element, Button):
                 # Resolve method_btn for Run Method action
                 if hasattr(element, '_method_class_id') and hasattr(element, '_method_id'):
-                    method_class_id = getattr(element, '_method_class_id')
                     method_id = getattr(element, '_method_id')
 
-                    # Step 1: Get the class node from class_model (JSON) by ID
-                    method_class_el = get_element_by_id(class_model, method_class_id)
-
-                    # Step 2: Extract the names. v4 stores the class name on
-                    # ``node.data.name`` and method rows inside the class
-                    # node's ``data.methods`` (row ids are not node ids).
-                    method_class_name = _element_name(method_class_el)
-                    method_row = _find_method_row(method_class_el, method_id)
-                    if method_row is not None:
-                        method_name_raw = method_row.get('name')
-                    else:
-                        # Legacy fallback: method as its own top-level element.
-                        method_el = get_element_by_id(class_model, method_id)
-                        method_name_raw = _element_name(method_el)
-                    # Clean the method name to remove visibility, parameters, and type annotations
-                    method_name = clean_method_name(method_name_raw) if method_name_raw else None
-
-                    # Step 3: Use domain_model to get the actual BUML objects by name
-                    if domain_model and method_class_name:
-                        method_class = domain_model.get_class_by_name(method_class_name)
-                        if method_class and method_name:
-                            # Find the method in the class by name
-                            method_obj = next((m for m in method_class.methods if m.name == method_name), None)
-                            if method_obj:
-                                element.method_btn = method_obj
-                                # is_instance_method is already inferred by the parser when
-                                # action_button_type == "run-method" and instance_source is set.
-                                # No additional detection is needed here.
+                    method_class = resolve_class(getattr(element, '_method_class_id'))
+                    # The editor names the method by its row id; a method without one, by its name.
+                    row = get_element_by_id(class_model, method_id) or {}
+                    method_name = clean_method_name(_element_name(row) or str(method_id))
+                    if method_class:
+                        # is_instance_method is already set by the parser
+                        element.method_btn = next(
+                            (m for m in method_class.methods if m.name == method_name), None)
 
                 # Resolve entity_class for CRUD operations
                 if hasattr(element, '_entity_class_id'):

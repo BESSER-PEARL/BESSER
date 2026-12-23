@@ -147,12 +147,13 @@ every v3 model through
 - A project exported as B-UML (`project_to_code`) records the editor ids in
   its `PROJECT DEFINITION` section: one `# diagram-id <ModelType>: "<id>"`
   and one `# diagram-title <ModelType>: "<title>"` line per diagram, in
-  section order per type, a `# diagram-references ObjectDiagram: {...}` line
-  per object diagram (the class diagram its objects resolve against), and one
+  section order per type, a `# diagram-references <ModelType>: {...}` line per
+  object and GUI diagram (the class diagram it refers to), and one
   `# class-ids {"<class diagram id>": {"<class name>": "<node id>"}}` line.
   `project_to_json` restores them, so cross-diagram references (object
   `classId`, component `realizes` / `processModelRefs` / `agentModelRef`,
-  agent `a2a` refs) stay valid after a `.py` round trip. Files without the
+  agent `a2a` refs) stay valid after a `.py` round trip. The GUI's references to
+  attributes and methods get the ids of the imported class diagram. Files without the
   lines (or whose sections no longer line up with them) get fresh ids.
 - A project name that is not a B-UML identifier (spaces, hyphens, ...) is
   exported with each such character replaced by `_`; the editor's name is

@@ -528,9 +528,9 @@ def test_gui_domain_context_gets_its_own_primitive_types(monkeypatch):
     seen = []
     real_loader = gui_diagram_converter.safe_load_buml
 
-    def recording_loader(content, names):
+    def recording_loader(content, names, *shadowable):
         seen.append(names)
-        return real_loader(content, names)
+        return real_loader(content, names, *shadowable)
 
     monkeypatch.setattr(gui_diagram_converter, "safe_load_buml", recording_loader)
     gui_diagram_converter._parse_gui_model("x = 1\n", context_code='domain_model = DomainModel(name="D")\n')

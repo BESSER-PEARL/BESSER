@@ -2,6 +2,8 @@
 
 import ast
 
+from besser.generators.agents.baf_version import BAF_VERSION
+
 
 def baf_dependency_extras(agent_code: str) -> tuple[str, ...]:
     """Keep API/RAG dependencies and add only the emitted local ML backends.
@@ -34,3 +36,9 @@ def baf_dependency_extras(agent_code: str) -> tuple[str, ...]:
             else:
                 extras.update(('torch', 'tensorflow'))
     return tuple(extra for extra in ('extras', 'llms', 'torch', 'tensorflow') if extra in extras)
+
+
+def baf_requirements(agent_code: str) -> tuple[str, ...]:
+    """What pip installs to run ``agent_code``, as the agent images do (``Dockerfile.j2``, which says why
+    PyArrow is pinned)."""
+    return f"besser-agentic-framework[{','.join(baf_dependency_extras(agent_code))}]=={BAF_VERSION}", "pyarrow==25.0.1"

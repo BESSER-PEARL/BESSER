@@ -1,0 +1,794 @@
+"""``besser run``: start the application an output folder holds, or check that it starts.
+
+An application runs in a process group of its own and is stopped with every process it started, however the
+command ends: Ctrl-C, a termination signal, a failure or a ``--check`` that is over.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import contextlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping, Sequence
+
+from besser.cli.commands import _ANSI, _OWN_GROUP, _STOPPED_OUTPUT_SECONDS, _stop_process_tree
+from besser.cli.config import CONFIG_FILENAME, ConfigError, OutputConfig, load_config
+from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure
+
+VENV = ".venv"
+# Seconds --check waits for an answer. An agent imports its libraries and trains its classifier before it
+# listens (88 s measured on a busy computer); Docker and Maven download and build within that time.
+_CHECK_TIMEOUT = 120
+_CHECK_TIMEOUT_OF_AGENT = 300
+_CHECK_TIMEOUT_WITH_BUILD = 900
+# Seconds an application may take to stop by itself before it is killed.
+_GRACE_SECONDS = 10
+# 'docker compose down' waits up to 10 s for each container, then removes the containers and the network.
+_COMPOSE_DOWN_SECONDS = 180
+_POLL_SECONDS = 0.1
+# The end of an application's output that is reported when it fails.
+_TAIL_LINES = 20
+# "localhost" is either address: Node listens on one of them, Python servers on the first.
+_LOCALHOSTS = ("127.0.0.1", "::1")
+_COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+_COMPOSE_PROJECT = "COMPOSE_PROJECT_NAME"
+_NO_MODULE = re.compile(r"No module named '?([\w.]+)'?")
+
+
+class _CannotRun(Exception):
+    """The application cannot be started; the message says why and what to do."""
+
+
+@dataclass(frozen=True)
+class _Request:
+    """What the command line asks for."""
+
+    folder: Path
+    port: int | None
+    check: bool
+
+
+@dataclass(frozen=True)
+class App:
+    """How to start one application and how to tell that it has started."""
+
+    what: str  # "the FastAPI backend"
+    argv: list[str]
+    cwd: Path
+    # Run one after the other before ``argv``; each has to succeed.
+    before: list[list[str]] = field(default_factory=list)
+    env: Mapping[str, str] = field(default_factory=dict)
+    # Where it answers HTTP; None for a script, which runs to its end.
+    port: int | None = None
+    page: str = "/"  # what to open
+    probe: str = "/"  # what is requested to see that it answers
+    scheme: str = "http"
+    # Other ports it listens on: --check waits until something listens on each.
+    other_ports: tuple[int, ...] = ()
+    # Other addresses to open, in words; --check does not wait for them.
+    also: tuple[str, ...] = ()
+    # What pip installs for it; empty when --install has nothing to do.
+    packages: tuple[str, ...] = ()
+    # Removes what outlives the process (containers), once it has stopped.
+    cleanup: list[str] | None = None
+    check_timeout: float = _CHECK_TIMEOUT
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def address(self) -> str | None:
+        return f"{self.scheme}://localhost:{self.port}{self.page}" if self.port else None
+
+    @property
+    def checked_addresses(self) -> list[str]:
+        """Where it answers once it has started."""
+        others = [f"localhost:{port}" for port in self.other_ports]
+        return [self.address, *others] if self.address else others
+
+
+# ── what an output folder holds ─────────────────────────────────────────────
+
+def _venv_python(folder: Path) -> Path:
+    return folder / VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _python(folder: Path) -> str:
+    """The Python of the output's own environment (``--install``), else the one running besser."""
+    own = _venv_python(folder)
+    return str(own.absolute()) if own.is_file() else sys.executable
+
+
+def _python_env(python: str) -> dict[str, str]:
+    """What activating the environment of ``python`` sets: BAF starts ``streamlit`` by name."""
+    return {"PATH": os.pathsep.join([os.path.dirname(python), os.environ.get("PATH", "")]),
+            # Printed as it happens, and in the encoding it is read in.
+            "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+
+
+def _requirements(folder: Path) -> tuple[str, ...]:
+    path = folder / "requirements.txt"
+    return ("-r", str(path.absolute())) if path.is_file() else ()
+
+
+def _tool(name: str, needs: str) -> str:
+    """The path of the program ``name``: on Windows ``npm`` is a ``.cmd`` file, which only its full name starts."""
+    path = shutil.which(name)
+    if path is None:
+        raise _CannotRun(f"{needs}, and '{name}' is not on the PATH")
+    return path
+
+
+def _fastapi(module: str, what: str) -> Callable[[_Request], App | None]:
+    def plan(request: _Request) -> App | None:
+        if not (request.folder / f"{module}.py").is_file():
+            return None
+        port = request.port or 8000
+        python = _python(request.folder)
+        # Through uvicorn: the file's own main block takes no port (rest_api.py) or listens on every
+        # network interface (main_api.py).
+        return App(what, [python, "-m", "uvicorn", f"{module}:app", "--host", _LOCALHOSTS[0], "--port", str(port)],
+                   request.folder, env=_python_env(python), port=port, page="/docs", probe="/openapi.json",
+                   packages=_requirements(request.folder))
+    return plan
+
+
+def _django(request: _Request) -> App | None:
+    # The project is a folder of the output, named by the generator's project_name.
+    project = next((path.parent for path in [request.folder / "manage.py",
+                                             *sorted(request.folder.glob("*/manage.py"))] if path.is_file()), None)
+    if project is None:
+        return None
+    if _compose_file(project):  # generated with containerization: its settings name the database container
+        return _compose(_Request(project, request.port, request.check), "the Django project", page="/admin/",
+                        main_service="web")
+    port = request.port or 8000
+    python = _python(request.folder)
+    manage = [python, "manage.py"]
+    return App("the Django project", [*manage, "runserver", "--noreload", f"{_LOCALHOSTS[0]}:{port}"], project,
+               before=[[*manage, "makemigrations", "--noinput"], [*manage, "migrate", "--noinput"]],
+               env=_python_env(python), port=port, page="/admin/", probe="/admin/login/",
+               packages=_requirements(project))
+
+
+def _agent(request: _Request) -> App | None:
+    config_file = request.folder / "config.yaml"
+    sources = {path: path.read_text(encoding="utf-8", errors="replace") for path in sorted(request.folder.glob("*.py"))}
+    sources = {path: source for path, source in sources.items() if re.search(r"^\s+agent\.run\(", source, re.MULTILINE)}
+    if not sources or not config_file.is_file():
+        return None
+    if len(sources) > 1:
+        raise _CannotRun(f"{request.folder.as_posix()} holds several agents: "
+                         f"{', '.join(path.name for path in sources)}; keep one per folder")
+    if request.port:
+        raise _CannotRun(f"an agent takes no --port: set platforms.websocket.port in {config_file.as_posix()}")
+    (path, source), = sources.items()
+    from besser.generators.docker_compose.agent_dependencies import baf_requirements
+
+    try:
+        packages = baf_requirements(source)
+    except SyntaxError as exc:
+        raise _CannotRun(f"{path.as_posix()}: line {exc.lineno}: {exc.msg}") from exc
+    python = _python(request.folder)
+    port, also, warnings = None, (), ()
+    if "use_websocket_platform(" in source:
+        port, chat_port = _agent_ports(config_file)
+        if "use_ui=True" in source and not _listens(chat_port):
+            also = (f"chat page http://localhost:{chat_port}",)
+        elif "use_ui=True" in source:
+            warnings = (f"port {chat_port} is in use, so the agent's chat page cannot open: set "
+                        f"platforms.websocket.streamlit.port in {config_file.as_posix()}"
+                        + (" (on macOS, AirPlay Receiver listens on port 5000)"
+                           if sys.platform == "darwin" and chat_port == 5000 else ""),)
+    elif request.check:
+        raise _CannotRun(f"{path.as_posix()} has no websocket, so --check cannot tell whether it has started")
+    # Streamlit asks for an email address the first time it runs, unless it is headless.
+    env = {**_python_env(python), "STREAMLIT_SERVER_HEADLESS": "true"}
+    return App("the agent", [python, path.name], request.folder, env=env, port=port, page="", scheme="ws",
+               packages=packages, also=also, warnings=warnings, check_timeout=_CHECK_TIMEOUT_OF_AGENT)
+
+
+def _agent_ports(config_file: Path) -> tuple[int, int]:
+    """The websocket's and the chat page's port. The file holds keys: no message quotes it."""
+    import yaml
+
+    try:
+        config = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+        websocket = (config.get("platforms") or {}).get("websocket") or {}
+        return int(websocket.get("port", 8765)), int((websocket.get("streamlit") or {}).get("port", 5000))
+    except yaml.MarkedYAMLError as exc:
+        line = f" (line {exc.problem_mark.line + 1})" if exc.problem_mark else ""
+        raise _CannotRun(f"{config_file.as_posix()} is not a YAML file{line}") from None
+    except (AttributeError, TypeError, ValueError, yaml.YAMLError):
+        raise _CannotRun(f"{config_file.as_posix()}: platforms.websocket.port and platforms.websocket.streamlit.port "
+                         "must be numbers") from None
+
+
+def _react(request: _Request) -> App | None:
+    try:
+        package = json.loads((request.folder / "package.json").read_text(encoding="utf-8"))
+        if "vite" not in package["scripts"]["dev"]:
+            return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _CannotRun(f"{(request.folder / 'package.json').as_posix()} has no 'dev' script to run "
+                         f"({type(exc).__name__}: {exc})") from exc
+    npm = _tool("npm", "the React app needs Node.js (https://nodejs.org)")
+    port = request.port or 3000
+    # npm writes this file when it installs: a package.json changed since then has packages to install.
+    installed = request.folder / "node_modules" / ".package-lock.json"
+    current = (installed.is_file()
+               and installed.stat().st_mtime >= (request.folder / "package.json").stat().st_mtime)
+    return App("the React app", [npm, "run", "dev", "--", "--port", str(port), "--strictPort"], request.folder,
+               before=[] if current else [[npm, "install", "--no-fund", "--no-audit"]], port=port)
+
+
+def _spring(request: _Request) -> App | None:
+    pom = request.folder / "pom.xml"
+    if not pom.is_file():
+        return None
+    home = os.environ.get("JAVA_HOME")
+    java = shutil.which("java", path=os.path.join(home, "bin") if home else None)
+    # macOS has a 'java' that only says that there is none.
+    if java is None or subprocess.run([java, "-version"], capture_output=True, check=False).returncode != 0:
+        version = re.search(r"<java\.version>([\w.]+)<", pom.read_text(encoding="utf-8", errors="replace"))
+        raise _CannotRun(f"the Spring Boot backend needs a JDK{f' ({version[1]} or later)' if version else ''}: "
+                         "there is no 'java' in JAVA_HOME or on the PATH")
+    wrapper = (request.folder / ("mvnw.cmd" if os.name == "nt" else "mvnw")).absolute()
+    if not wrapper.is_file():
+        maven = [_tool("mvn", "the Spring Boot backend needs Maven")]
+    else:
+        maven = [str(wrapper)] if os.name == "nt" else ["sh", str(wrapper)]
+    port = request.port or 8080
+    return App("the Spring Boot backend",
+               [*maven, "spring-boot:run", f"-Dspring-boot.run.arguments=--server.port={port}"], request.folder,
+               port=port, check_timeout=_CHECK_TIMEOUT_WITH_BUILD)
+
+
+# The packages of the imports a generated circuit can have, besides qiskit.
+_QISKIT_PACKAGES = {"qiskit_aer": "qiskit-aer", "qiskit_ibm_runtime": "qiskit-ibm-runtime",
+                    "quobly_alloy": "quobly-alloy"}
+
+
+def _qiskit(request: _Request) -> App | None:
+    circuit = request.folder / "qiskit_circuit.py"
+    if not circuit.is_file():
+        return None
+    if request.port:
+        raise _CannotRun("a circuit takes no --port: it is a script, which prints its counts and ends")
+    source = circuit.read_text(encoding="utf-8", errors="replace")
+    python = _python(request.folder)
+    return App("the circuit", [python, circuit.name], request.folder, env=_python_env(python),
+               packages=("qiskit", *(package for module, package in _QISKIT_PACKAGES.items() if module in source)))
+
+
+def _compose_file(folder: Path) -> Path | None:
+    return next((folder / name for name in _COMPOSE_FILES if (folder / name).is_file()), None)
+
+
+def _web_app(request: _Request) -> App | None:
+    return _compose(request, "the web app", main_service="frontend",
+                    without_docker=[request.folder / name for name in ("backend", "frontend")])
+
+
+def _compose(request: _Request, what: str = "the Docker Compose application", page: str = "/",
+             main_service: str | None = None, without_docker: Sequence[Path] = ()) -> App | None:
+    file = _compose_file(request.folder)
+    if file is None:
+        return None
+    if request.port:
+        raise _CannotRun(f"{what} takes no --port: its ports are in {file.as_posix()}")
+    instead = ("; without Docker, run each part in a terminal of its own: "
+               + " and ".join(f"'besser run {_quoted(path.as_posix())}'" for path in without_docker)
+               if without_docker else "")
+    try:
+        docker = _tool("docker", f"{what} needs Docker")
+        config = subprocess.run([docker, "compose", "config", "--format", "json"], cwd=request.folder, check=False,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if config.returncode != 0:
+            raise _CannotRun(f"{file.as_posix()}: docker compose refuses it: {_last_line(config.stderr)}")
+        server = subprocess.run([docker, "version", "--format", "{{.Server.Version}}"], check=False,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if server.returncode != 0:
+            raise _CannotRun(f"{what} needs Docker, which is not running: {_last_line(server.stderr)}")
+    except _CannotRun as exc:
+        raise _CannotRun(f"{exc}{instead}") from None
+    services = json.loads(config.stdout)["services"]
+    published = {name: [int(entry["published"]) for entry in service.get("ports") or ()
+                        if str(entry.get("published", "")).isdigit()] for name, service in services.items()}
+    ports = [port for of_service in published.values() for port in of_service]
+    if request.check and not ports:
+        raise _CannotRun(f"{file.as_posix()} publishes no port, so --check cannot tell whether it has started")
+    main = next(iter(published.get(main_service or "") or ()), None)
+    env, down = {}, [docker, "compose", "down"]
+    if request.check:  # a project of its own: the containers, images and data of yours are left alone
+        # Not --project-name: with it 'down' does not read the file, and leaves the images of a failed build.
+        env[_COMPOSE_PROJECT] = f"besser-check-{os.getpid()}"
+        down += ["--volumes", "--rmi", "local"]
+    return App(what, [docker, "compose", "up", "--build"], request.folder, env=env, port=main, page=page, probe=page,
+               other_ports=tuple(port for port in ports if port != main), cleanup=down,
+               check_timeout=_CHECK_TIMEOUT_WITH_BUILD)
+
+
+def _last_line(text: str) -> str:
+    lines = _ANSI.sub("", text).strip().splitlines()
+    return lines[-1].strip() if lines else "no message"
+
+
+# Generator id -> the application in its output (None: its files are not there). Also the order in which the
+# files of a folder without a record are recognised: a web app before the backend it contains.
+_PLANS: dict[str, Callable[[_Request], App | None]] = {
+    "web_app": _web_app,
+    "backend": _fastapi("main_api", "the FastAPI backend"),
+    "rest_api": _fastapi("rest_api", "the REST API"),
+    "django": _django,
+    "agent": _agent,
+    "react": _react,
+    "spring": _spring,
+    "qiskit": _qiskit,
+    "docker_compose": _compose,
+}
+# How the folder of each is recognised. A web app is a Compose file beside its two parts.
+_BY_FILES = [generator_id for generator_id in _PLANS if generator_id != "web_app"]
+
+
+def _generator_of(folder: Path) -> str | None:
+    """The id of the generator that wrote ``folder``, from its record; None without one, or without a registry
+    entry for it."""
+    from besser.generators.regeneration import RECORD_FILENAME
+    from besser.generators.registry import all_generators
+
+    try:
+        recorded = json.loads((folder / RECORD_FILENAME).read_text(encoding="utf-8"))["generator"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise _CannotRun(f"{(folder / RECORD_FILENAME).as_posix()} cannot be read "
+                         f"({type(exc).__name__}: {exc})") from exc
+    return next((spec.id for spec in all_generators() if spec.class_path.partition(":")[2] == recorded), None)
+
+
+def _plan(request: _Request, generator_id: str | None) -> App:
+    from besser.generators.registry import GENERATORS
+
+    folder = request.folder.as_posix()
+    if generator_id in _PLANS:
+        app = _PLANS[generator_id](request)
+        if app is None:
+            raise _CannotRun(f"{folder} is the output of '{generator_id}', and the files that start it are missing: "
+                             "generate it again")
+        return app
+    spec = next((spec for spec in GENERATORS if spec.id == generator_id), None)
+    if spec is not None:
+        raise _CannotRun(f"{folder} is the output of '{spec.id}' ({spec.summary}), which 'besser run' does not start: "
+                         f"it starts the output of {', '.join(_PLANS)}")
+    if (request.folder / "frontend").is_dir() and _compose_file(request.folder):
+        return _web_app(request)
+    for known in _BY_FILES:
+        app = _PLANS[known](request)
+        if app is not None:
+            return app
+    raise _CannotRun(f"{folder} holds nothing 'besser run' starts: it starts the output of {', '.join(_PLANS)}")
+
+
+def _find_output(output: str | None, config_path: str) -> tuple[Path, str | None]:
+    """The folder to run and the generator besser.toml says wrote it: ``output`` is the name of an output of
+    besser.toml or a folder; without it, the only output that can be run."""
+    outputs: list[OutputConfig] = []
+    try:
+        outputs = load_config(config_path)
+    except ConfigError as exc:
+        if output is None and not Path(config_path).exists():
+            raise _CannotRun(f"no {config_path} here: name the output folder to run") from None
+        if output is None or (not Path(output).is_dir() and Path(config_path).exists()):
+            raise _CannotRun(str(exc)) from exc
+    if output is None:
+        runnable = [entry for entry in outputs if _is_runnable(entry)]
+        if len(runnable) != 1:
+            names = ", ".join(f"{entry.name} ({entry.generator})" for entry in runnable or outputs)
+            raise _CannotRun(f"{config_path} has several outputs to run, name one: {names}" if runnable else
+                             f"{config_path} has no output 'besser run' starts: {names}")
+        named = runnable[0]
+    else:
+        named = next((entry for entry in outputs if entry.name == output), None)
+    if named is None:
+        folder = Path(output)
+        if not folder.is_dir():
+            known = f", and {config_path} has no output of that name (it has: " \
+                    f"{', '.join(entry.name for entry in outputs)})" if outputs else ""
+            raise _CannotRun(f"{output}: no such folder{known}")
+        return folder, None
+    folder = Path(named.output_dir)
+    if not folder.is_dir():
+        raise _CannotRun(f"{named.output_dir} is not generated yet: run 'besser build {_quoted(named.name)}' first")
+    return folder, named.generator
+
+
+def _is_runnable(output: OutputConfig) -> bool:
+    if output.generator in _PLANS:
+        return True
+    from besser.generators.registry import GENERATORS
+
+    # A generator of the project's own: by the files it wrote.
+    folder = Path(output.output_dir)
+    if any(spec.id == output.generator for spec in GENERATORS) or not folder.is_dir():
+        return False
+    try:
+        _plan(_Request(folder, None, False), None)
+    except _CannotRun:
+        return False
+    return True
+
+
+# ── starting, watching and stopping it ──────────────────────────────────────
+
+class _Interrupt:
+    """Whether the run was asked to stop. A handler that only sets this, instead of raising, cannot cut the
+    stopping of the processes short."""
+
+    requested = False
+
+
+@contextlib.contextmanager
+def _interruptible() -> Iterator[_Interrupt]:
+    """Ctrl-C, a termination and a closed terminal set the ``_Interrupt``. An ignored signal stays ignored:
+    ``nohup besser run`` survives its terminal."""
+    interrupt = _Interrupt()
+
+    def request(_signum: int, _frame: Any) -> None:
+        interrupt.requested = True
+
+    numbers = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)]
+    previous = {number: signal.signal(number, request) for number in numbers
+                if signal.getsignal(number) is not signal.SIG_IGN}
+    try:
+        yield interrupt
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+class _Process:
+    """A command in a process group of its own, whose output is passed on as it comes and its end kept."""
+
+    def __init__(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], echo: bool):
+        self.tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
+        self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                       encoding="utf-8", errors="replace", **_OWN_GROUP)
+        self._reader = threading.Thread(target=self._read, args=(echo,), daemon=True)
+        self._reader.start()
+
+    def _read(self, echo: bool) -> None:
+        for line in self._popen.stdout:
+            self.tail.append(_ANSI.sub("", line).rstrip())
+            if echo:
+                with contextlib.suppress(OSError, ValueError):  # the reader of besser's own output is gone
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+
+    @property
+    def exit_code(self) -> int | None:
+        return self._popen.poll()
+
+    def wait(self, interrupt: _Interrupt | None = None, timeout: float | None = None) -> int | None:
+        """Its exit status; None when it still runs after ``timeout`` seconds or once ``interrupt`` asks to stop."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while self.exit_code is None:
+            if (interrupt and interrupt.requested) or (deadline and time.monotonic() > deadline):
+                return None
+            time.sleep(_POLL_SECONDS)
+        return self.exit_code
+
+    def stop(self) -> None:
+        """End it and every process it started: asked to first (POSIX), then killed."""
+        if os.name != "nt":
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self._popen.pid, signal.SIGTERM)
+            self.wait(timeout=_GRACE_SECONDS)
+        _stop_process_tree(self._popen)
+        self._popen.wait()
+        self._reader.join(_STOPPED_OUTPUT_SECONDS)
+
+
+def _listens(port: int) -> bool:
+    """Whether anything accepts connections on ``port`` of this computer."""
+    for host in _LOCALHOSTS:
+        with contextlib.suppress(OSError), socket.create_connection((host, port), timeout=1):
+            return True
+    return False
+
+
+def _serves(port: int) -> bool:
+    """Whether a server is behind ``port``. Docker accepts a connection to a published port before the
+    container listens, and then closes it: a connection that stays open has reached the server."""
+    for host in _LOCALHOSTS:
+        with contextlib.suppress(OSError), socket.create_connection((host, port), timeout=1) as connection:
+            try:
+                return bool(connection.recv(1))
+            except TimeoutError:  # the server waits for the client to speak
+                return True
+    return False
+
+
+def _http_status(port: int, path: str) -> int | None:
+    """The status a GET of ``path`` gets; None without an HTTP answer."""
+    import http.client  # only a run needs it: every command imports this module
+
+    for host in _LOCALHOSTS:
+        connection = http.client.HTTPConnection(host, port, timeout=5)
+        try:
+            connection.request("GET", path)
+            return connection.getresponse().status
+        except (OSError, http.client.HTTPException):
+            continue
+        finally:
+            connection.close()
+    return None
+
+
+def _not_started(app: App) -> str | None:
+    """What ``app`` does not answer yet; None once it has started. An agent answers a plain GET with 426
+    (Upgrade Required), which opens no conversation."""
+    if app.port:
+        status = _http_status(app.port, app.probe)
+        if status is None:
+            return f"no answer on port {app.port}"
+        if status >= 500:
+            return f"GET http://localhost:{app.port}{app.probe} answers {status}"
+    silent = [str(port) for port in app.other_ports if not _serves(port)]
+    return f"nothing listens on port {', '.join(silent)}" if silent else None
+
+
+def _quoted(argument: str) -> str:
+    return subprocess.list2cmdline([argument]) if os.name == "nt" else shlex.quote(argument)
+
+
+def _command_line(argv: Sequence[str]) -> str:
+    return " ".join(_quoted(argument) for argument in argv)
+
+
+class _Run:
+    """One run of an application, from its installation to its ``Result``."""
+
+    def __init__(self, args: argparse.Namespace, folder: Path, app: App, interrupt: _Interrupt):
+        self.args, self.folder, self.app, self.interrupt = args, folder, app, interrupt
+        quiet = getattr(args, "quiet", False)
+        self.said = not quiet
+        # A check's caller reads its verdict; the output is reported when it fails.
+        self.echo = not quiet and (not args.check or getattr(args, "verbose", False) or default_verbosity() != TERSE)
+        # Without --json they are said before the start: a run may last for hours.
+        self.result = Result(command="run", warnings=list(app.warnings) if getattr(args, "json", False) else [], data={
+            "output_dir": folder.as_posix(), "app": app.what, "run": _command_line(app.argv),
+            "cwd": app.cwd.as_posix(), "address": app.address,
+            "other_addresses": [*app.checked_addresses[1 if app.address else 0:], *app.also], "check": args.check, "answered": False,
+            "output_tail": []})
+
+    def say(self, line: str) -> None:
+        if self.said:
+            print(line, file=sys.stderr, flush=True)
+
+    def _start(self, argv: Sequence[str]) -> _Process:
+        self.say(f"$ {_command_line(argv)}   (in {self.app.cwd.as_posix()})")
+        try:
+            return _Process(argv, self.app.cwd, self.app.env, self.echo)
+        except OSError as exc:
+            raise _CannotRun(f"cannot start {argv[0]}: {exc}") from exc
+
+    def _failed(self, message: str, tail: Sequence[str], exit_code: int = EXIT_FAILED) -> Result:
+        result = self.result
+        result.exit_code = exit_code
+        result.errors.append(message)
+        result.data["output_tail"] = list(tail)
+        result.text = "" if self.echo else "\n".join(tail)
+        return result
+
+    def _ended(self, process: _Process, message: str, installing: bool = False) -> Result:
+        """The failure of a process that ended by itself: a missing package is named with what installs it."""
+        process.stop()  # what it started, and the rest of its output
+        tail = list(process.tail)
+        missing = next((match[1] for line in reversed(tail) if (match := _NO_MODULE.search(line))), None)
+        if missing and self.app.packages and not installing:
+            output = f" {_quoted(self.args.output)}" if self.args.output else ""
+            python = self.app.argv[0]
+            pip = _command_line([python, "-m", "pip", "install", *self.app.packages])
+            return self._failed(f"{self.app.what} needs the Python module '{missing}', which {python} does not have: "
+                                f"'besser run{output} --install' installs its packages in "
+                                f"{(self.folder / VENV).as_posix()}, '{pip}' in the environment in use", tail,
+                                EXIT_USAGE)
+        return self._failed(f"{message} (exit status {process.exit_code})", tail)
+
+    def step(self, argv: Sequence[str], installing: bool = False) -> Result | None:
+        """Run a command to its end; the result to return when it fails or the run is stopped."""
+        process = self._start(argv)
+        try:
+            code = process.wait(self.interrupt)
+        finally:
+            process.stop()
+        if code is None:
+            return self._stopped()
+        return self._ended(process, f"'{_command_line(argv)}' failed", installing) if code else None
+
+    def _stopped(self) -> Result:
+        if self.args.check:
+            return self._failed("stopped before the check was over", [])
+        self.result.text = f"Stopped {self.app.what}."
+        return self.result
+
+    def start(self) -> Result:
+        """Start the application and stay with it until it ends, is stopped or, with ``--check``, answers."""
+        app = self.app
+        started = time.monotonic()
+        process = self._start(app.argv)
+        try:
+            result = self._watch(process, started)
+        finally:
+            process.stop()
+            if app.cleanup:
+                self._clean_up(app.cleanup)
+        return result
+
+    def _watch(self, process: _Process, started: float) -> Result:
+        app, check = self.app, self.args.check
+        deadline = started + (self.args.timeout or app.check_timeout) if check else None
+        serves = bool(app.port or app.other_ports)
+        waiting_for = "it has not ended"
+        while (code := process.exit_code) is None:
+            if self.interrupt.requested:
+                return self._stopped()
+            if serves and not self.result.data["answered"]:
+                waiting_for = _not_started(app)
+                # Still running: what answers is this application.
+                if waiting_for is None and process.exit_code is None:
+                    self.result.data["answered"] = True
+                    if check:
+                        return self._succeeded(started)
+                    self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} (Ctrl-C stops it)")
+            if deadline and time.monotonic() > deadline:
+                process.stop()
+                return self._failed(f"{app.what} did not {'start' if serves else 'end'} within "
+                                    f"{self.args.timeout or app.check_timeout:g} s: {waiting_for}", process.tail)
+            time.sleep(_POLL_SECONDS)
+        if code or (serves and check):
+            return self._ended(process, f"{app.what} stopped by itself")
+        if not serves and check:
+            return self._succeeded(started)
+        self.result.text = f"{app.what[0].upper()}{app.what[1:]} ended."
+        return self.result
+
+    def _succeeded(self, started: float) -> Result:
+        did = f"answers at {', '.join(self.app.checked_addresses)}" if self.result.data["answered"] else "ran to its end"
+        self.result.text = f"OK: {self.app.what} {did} ({time.monotonic() - started:.0f} s)"
+        return self.result
+
+    def _clean_up(self, argv: Sequence[str]) -> None:
+        process = self._start(argv)
+        try:
+            code = process.wait(timeout=_COMPOSE_DOWN_SECONDS)
+        finally:
+            process.stop()
+        if code != 0:
+            project = self.app.env.get(_COMPOSE_PROJECT)
+            self.result.warnings.append(f"containers may be left: run '{_command_line(argv)}' in "
+                                        f"{self.app.cwd.as_posix()}"
+                                        + (f", with {_COMPOSE_PROJECT}={project}" if project else ""))
+
+    def install(self) -> Result | None:
+        """Install the application's packages in the output's own environment; the result when that fails."""
+        python = str(_venv_python(self.folder).absolute())
+        has_pip = Path(python).is_file() and subprocess.run([python, "-m", "pip", "--version"], check=False,
+                                                            capture_output=True).returncode == 0
+        venv = str((self.folder / VENV).absolute())
+        failed = None if has_pip else self.step([sys.executable, "-m", "venv", venv], installing=True)
+        if failed is None:
+            # Kept out of version control and of searches; Python writes it itself from 3.13 on.
+            (self.folder / VENV / ".gitignore").write_text("*\n", encoding="utf-8")
+            failed = self.step([python, "-m", "pip", "install", "--disable-pip-version-check", *self.app.packages],
+                               installing=True)
+        return failed
+
+
+def run(args: argparse.Namespace) -> Result:
+    """Start the output ``args`` names and stop it with everything it started; see the module."""
+    if args.timeout and not args.check:
+        return failure("run", "--timeout is how long --check waits: give it with --check")
+    try:
+        folder, generator_id = _find_output(args.output, args.config)
+        request = _Request(folder, args.port, args.check)
+        generator_id = _generator_of(folder) or generator_id
+        app = _plan(request, generator_id)
+        with _interruptible() as interrupt:
+            if args.install and app.packages:
+                failed = _Run(args, folder, app, interrupt).install()
+                if failed:
+                    return failed
+                app = _plan(request, generator_id)  # with the Python just installed
+            taken = [str(port) for port in filter(None, (app.port, *app.other_ports)) if _listens(port)]
+            if taken:
+                raise _CannotRun(f"port {', '.join(taken)} is already in use: stop what listens there"
+                                 + (", or choose another with --port" if _takes_port(app) else ""))
+            current = _Run(args, folder, app, interrupt)
+            if args.install and not app.packages:
+                current.result.notes.append(f"--install did nothing: {app.what} has no Python packages to install")
+            for warning in app.warnings:
+                current.say(f"warning: {warning}")
+            for argv in app.before:
+                failed = current.step(argv)
+                if failed:
+                    return failed
+            return current.start()
+    except _CannotRun as exc:
+        return failure("run", str(exc), cause=exc)
+
+
+def _takes_port(app: App) -> bool:
+    return app.cleanup is None and app.scheme == "http"
+
+
+def _port(text: str) -> int:
+    port = int(text)
+    if not 0 < port < 65536:
+        raise ValueError(text)
+    return port
+
+
+def _seconds(text: str) -> float:
+    seconds = float(text)
+    if not 0 < seconds < float("inf"):
+        raise ValueError(text)
+    return seconds
+
+
+# argparse names the type in its message: "invalid port number value: 'x'".
+_port.__name__, _seconds.__name__ = "port number", "number of seconds"
+
+
+def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) -> None:
+    """Declare the arguments of ``besser run``."""
+    parser = add_command(
+        "run", "start a generated application, or check that it starts",
+        "Start the application in an output folder, print the command it runs and the address to open, and stop\n"
+        "it, with every process it started, on Ctrl-C. Its output goes to standard error.\n\n"
+        "  backend, rest_api   uvicorn, on port 8000\n"
+        "  django              manage.py makemigrations, migrate and runserver, on port 8000\n"
+        "  agent               its script, on the ports of its config.yaml\n"
+        "  react               npm install when needed, then the Vite dev server, on port 3000\n"
+        "  spring              Maven's spring-boot:run, on port 8080 (needs a JDK)\n"
+        "  web_app, docker_compose\n"
+        "                      docker compose up --build; the containers are removed at the end, their data is not\n"
+        "  qiskit              its script, which prints the counts and ends\n\n"
+        "A Python application runs with the .venv of its output folder when there is one (--install makes it),\n"
+        "else with the Python running besser.\n\n"
+        "Exit status: 0 it was stopped, or the check passed; 1 it failed, or did not start in time; 2 it could\n"
+        "not be started: a missing package or tool, a port in use, an output that is not an application.\n\n"
+        "The generated code, and the code you added to it, is EXECUTED, with your permissions.",
+    )
+    parser.add_argument("output", nargs="?", metavar="OUTPUT",
+                        help=f"an output folder, or the NAME of an [output.NAME] table of {CONFIG_FILENAME} "
+                             "(default: its only output that can be run)")
+    parser.add_argument("--port", type=_port, metavar="N",
+                        help="the port to listen on (backend, rest_api, django, react, spring)")
+    parser.add_argument("--install", action="store_true",
+                        help="first install the Python packages the application needs, in a .venv inside its output "
+                             "folder; later runs use it")
+    parser.add_argument("--check", action="store_true",
+                        help="start it, wait until it answers, stop it: exit 0 when it did (Docker: in a project of "
+                             "its own, removed with its images and data)")
+    parser.add_argument("--timeout", type=_seconds, metavar="SECONDS",
+                        help=f"how long --check waits for the answer (default: {_CHECK_TIMEOUT}, "
+                             f"{_CHECK_TIMEOUT_OF_AGENT} for an agent, {_CHECK_TIMEOUT_WITH_BUILD} with Docker or "
+                             "Maven, which build first)")
+    parser.add_argument("-c", "--config", default=CONFIG_FILENAME, metavar="FILE",
+                        help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")

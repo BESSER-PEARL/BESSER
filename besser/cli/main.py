@@ -16,7 +16,7 @@ import traceback
 from types import ModuleType
 from typing import Dict, Iterable, List, Optional
 
-from besser.cli import commands
+from besser.cli import commands, run_command
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
 from besser.cli.config import CONFIG_FILENAME
 from besser.cli.importing import IMPORT_FORMATS
@@ -447,7 +447,9 @@ class _Parser(argparse.ArgumentParser):
 
 # The commands with a module of their own: ``add_parser(add_command)`` declares the command's arguments and
 # ``run(args)`` makes its ``Result``. What only running it needs is imported there, not with the module.
-_COMMAND_MODULES: Dict[str, ModuleType] = {}
+_COMMAND_MODULES: Dict[str, ModuleType] = {
+    "run": run_command,
+}
 
 
 def build_parser() -> argparse.ArgumentParser:

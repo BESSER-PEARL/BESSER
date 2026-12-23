@@ -2133,6 +2133,11 @@ def _test_argv(command: str) -> list[str]:
 _STOPPED_OUTPUT_SECONDS = 5
 
 
+# A command leads a process group (on POSIX, a session) of its own, so what it starts is stopped with it.
+_OWN_GROUP: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                              else {"start_new_session": True})
+
+
 def _stop_process_tree(process: subprocess.Popen) -> None:
     """Kill ``process`` and every process it started: its process group on POSIX (it leads a session of
     its own), its tree with ``taskkill`` on Windows."""
@@ -2155,12 +2160,10 @@ def _run_tests(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None, 
     The command leads a process group (a session, on POSIX) of its own, so a server or a watcher it
     starts is stopped with it; Ctrl-C, which that group does not receive from the terminal, stops it too.
     """
-    group: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-                             else {"start_new_session": True})
     # Wide lines: pytest cuts each line of its summary, cause included, at the terminal's width (80 in a pipe).
     env = {**os.environ, "COLUMNS": os.environ.get("COLUMNS", "200")}
     process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env,
-                               stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **group)
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **_OWN_GROUP)
     try:
         stdout, stderr = process.communicate(timeout=timeout)
         return process.returncode, stdout + stderr

@@ -52,7 +52,7 @@ _YOUR_EDIT = b"<<<<<<< your edit"
 _GENERATED = b">>>>>>> generated from your model"
 _UNRESOLVED = re.compile(rb"^" + re.escape(_YOUR_EDIT) + rb"\r?$", re.MULTILINE)
 _PATHS_NAMED = 3  # in the refusal of a folder without a record
-_NOT_OUTPUT = frozenset({".git", "__pycache__", "node_modules"})
+_NOT_OUTPUT = frozenset({".git", ".venv", "__pycache__", "node_modules"})
 _DEFAULT_MODE = 0o644
 # Scratch folders: the generator's output, and the copy a preview merges into. The editor
 # backend's hourly cleanup removes stale ``besser_*`` folders.

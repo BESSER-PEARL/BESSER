@@ -126,6 +126,10 @@ import os
 
 # Dialect only: building it does not import the DBAPI driver.
 _ddl_dialect = _create_mock_engine("DIALECT_URL_PLACEHOLDER", lambda *args, **kwargs: None).dialect
+# The DDL goes into a .sql file, not through a driver: a "%" in a default or a constraint stays one.
+# _double_percents is private SQLAlchemy API: test_a_quote_and_a_percent_sign_in_a_default_are_escaped says whether
+# it still works after an upgrade.
+_ddl_dialect.identifier_preparer._double_percents = False
 if 'DIALECT_PLACEHOLDER' == 'mssql':
     # Without a connection the server version is unknown and SQL Server is assumed to
     # predate 2008 (DATE/TIME rendered as DATETIME). Target a current SQL Server.

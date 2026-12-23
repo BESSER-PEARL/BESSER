@@ -182,3 +182,53 @@ def test_a_legitimate_association_class_default_still_renders(tmp_path):
     code = _generate(SQLAlchemyGenerator, _assoc_model("5"), tmp_path)
     assert "default=5" in code
     assert not re.search(r"=\s*__import__", code)
+
+
+# --------------------------------------------------------------------------- #
+# server_default: the DEFAULT clause of the DDL is a literal as well
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("type_name", ["int", "float", "bool", "date", "datetime", "time"])
+def test_server_default_rejects_an_expression_payload(type_name):
+    from besser.generators.default_literals import server_default
+    with pytest.raises(InvalidDefaultValueError):
+        server_default(PAYLOAD, type_name, dbms="sqlite")
+
+
+def test_server_default_rejects_an_unknown_enum_member():
+    from besser.generators.default_literals import server_default
+    with pytest.raises(InvalidDefaultValueError):
+        server_default(PAYLOAD, "Status", dbms="sqlite", members=["OPEN"])
+
+
+def test_server_default_turns_a_str_payload_into_an_inert_string():
+    from besser.generators.default_literals import server_default
+    assert eval(server_default(PAYLOAD, "str", dbms="sqlite")) == PAYLOAD
+    hostile = 'x" + __import__("os").getcwd() + "'
+    assert eval(server_default(hostile, "str", dbms="oracle")) == hostile
+
+
+def test_a_number_cannot_carry_sql_into_the_ddl():
+    from besser.generators.default_literals import server_default
+    with pytest.raises(InvalidDefaultValueError):
+        server_default("1); DROP TABLE book; --", "int", dbms="sqlite")
+    with pytest.raises(InvalidDefaultValueError):
+        server_default("nan", "float", dbms="sqlite")
+
+
+def test_generated_sqlalchemy_default_has_a_server_default_as_well(tmp_path):
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+    code = _generate(SQLAlchemyGenerator, _model_with_default("int", "42"), tmp_path)
+    assert 'default=42, server_default=_text("42")' in code or "default=42, server_default=_text('42')" in code
+
+
+def test_generated_str_server_default_is_a_literal(tmp_path):
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+    code = _generate(SQLAlchemyGenerator, _model_with_default("str", PAYLOAD), tmp_path)
+    assert not re.search(r"server_default=\s*__import__", code)
+    assert compile(code, "<generated>", "exec")
+
+
+def test_association_class_attribute_gets_a_server_default(tmp_path):
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+    code = _generate(SQLAlchemyGenerator, _assoc_model("5"), tmp_path)
+    assert "server_default=" in code

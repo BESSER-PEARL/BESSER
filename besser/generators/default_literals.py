@@ -19,15 +19,24 @@ expression. A value that cannot be coerced raises at generation time.
 from __future__ import annotations
 
 import keyword
+import logging
+import math
 from collections.abc import Iterable
+from datetime import date, datetime
 from typing import Any
 
 from jinja2 import Environment
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidDefaultValueError(ValueError):
     """A modelled default cannot be expressed as a literal of its type."""
 
+
+#: The declared types ``server_default`` writes as a DEFAULT clause (an enumeration is told by its members).
+_SERVER_DEFAULT_TYPES = frozenset({"str", "string", "bool", "boolean", "int", "integer", "float", "double",
+                                   "decimal", "date", "datetime", "time"})
 
 _TRUE = {"true", "yes", "1", "on", "t", "y"}
 _FALSE = {"false", "no", "0", "off", "f", "n"}
@@ -82,13 +91,8 @@ def python_default(raw: Any, type_name: str, *, owner: str = "") -> str:
     return repr(text)
 
 
-def enum_default(raw: Any, enum_name: str, *, members: Any = None,
-                 owner: str = "") -> str:
-    """Return ``EnumName.MEMBER`` after checking MEMBER is a bare identifier.
-
-    Without the identifier check the member name is another injection point:
-    the template emits ``{{ type.name }}.{{ default_value }}`` verbatim.
-    """
+def _enum_member(raw: Any, enum_name: str, *, members: Any = None, owner: str = "") -> str:
+    """Return the member named by an enum default, after checking it is a bare identifier and a known member."""
     where = f" for {owner}" if owner else ""
     member = str(raw).strip()
     # Callers disagree about whether the model stores the member qualified.
@@ -108,9 +112,83 @@ def enum_default(raw: Any, enum_name: str, *, members: Any = None,
                 f"enum default {member!r}{where} is not a member of "
                 f"{enum_name} (known: {', '.join(sorted(known))})"
             )
+    return member
+
+
+def enum_default(raw: Any, enum_name: str, *, members: Any = None,
+                 owner: str = "") -> str:
+    """Return ``EnumName.MEMBER`` after checking MEMBER is a bare identifier.
+
+    Without the identifier check the member name is another injection point:
+    the template emits ``{{ type.name }}.{{ default_value }}`` verbatim.
+    """
+    member = _enum_member(raw, enum_name, members=members, owner=owner)
     if keyword.iskeyword(member):
         return f'{enum_name}["{member}"]'
     return f"{enum_name}.{member}"
+
+
+def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", members: Any = None,
+                   multi_valued: bool = False) -> str | None:
+    """Return the Python source of a SQLAlchemy ``server_default`` argument for a modelled default.
+
+    SQLAlchemy keeps ``mapped_column(default=...)`` in Python and never writes it into ``CREATE TABLE``;
+    ``server_default`` is what puts a ``DEFAULT`` clause into the DDL. The value is coerced to the declared type
+    and emitted as a literal, never raw, as in ``python_default``.
+
+    ``members`` is the literals of the enumeration when the attribute is typed by one. ``dbms`` is the target
+    database: Oracle takes no ISO string for a date, so it gets an ANSI typed literal.
+
+    Returns ``None`` (after a warning) when the default has no portable spelling in SQL: a duration, ``any``,
+    an attribute that holds several values, or a custom type.
+
+    Raises:
+        InvalidDefaultValueError: when the value is not expressible as a literal of that type.
+    """
+    from besser.generators.attribute_defaults import temporal_default
+
+    where = f" for {owner}" if owner else ""
+    name = (type_name or "").lower()
+    if multi_valued or name in ("timedelta", "any") or (
+            members is None and name not in _SERVER_DEFAULT_TYPES):
+        logger.warning("The default %r%s is not written as a DEFAULT clause in the DDL: SQL has no portable "
+                       "default for a %s.", raw, where,
+                       "multi-valued attribute" if multi_valued else f"{type_name} attribute")
+        return None
+
+    if members is not None:
+        return repr(_enum_member(raw, type_name, members=members, owner=owner))
+    if name in ("str", "string"):
+        return repr(str(raw))
+    if name in ("bool", "boolean"):
+        return "_sa_true()" if _as_bool(raw) else "_sa_false()"
+    try:
+        if name in ("int", "integer"):
+            return f"_text({str(int(str(raw).strip()))!r})"
+        if name in ("float", "double", "decimal"):
+            number = float(str(raw).strip())
+            if not math.isfinite(number):
+                raise ValueError("not a finite number")
+            return f"_text({repr(number)!r})"
+    except (TypeError, ValueError) as exc:
+        raise InvalidDefaultValueError(
+            f"default value {raw!r}{where} is not a valid {type_name}: {exc}"
+        ) from None
+
+    value = temporal_default(raw, name, owner=owner)
+    if isinstance(value, datetime):
+        text, oracle_type = value.isoformat(sep=" "), "TIMESTAMP"
+    elif isinstance(value, date):
+        text, oracle_type = value.isoformat(), "DATE"
+    else:
+        text, oracle_type = value.isoformat(), "TIMESTAMP"
+    if dbms != "oracle":
+        return repr(text)
+    # Oracle takes no ISO string for a date. It has no TIME either: SQLAlchemy keeps a time in a DATE
+    # column, so the time is written on a fixed day.
+    if oracle_type == "TIMESTAMP" and not isinstance(value, datetime):
+        text = "1970-01-01 " + text
+    return f"_text({f'{oracle_type} {chr(39)}{text}{chr(39)}'!r})"
 
 
 def locals_last(elements: Iterable[Any]) -> list[Any]:

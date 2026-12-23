@@ -1,0 +1,47 @@
+"""A modelled default is written as ``server_default`` too, so the database applies it as well as the ORM."""
+import subprocess
+import sys
+
+from besser.BUML.metamodel.structural import (
+    BooleanType, Class, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Property, StringType,
+)
+from besser.generators.sql_alchemy import SQLAlchemyGenerator
+
+_RUN = """
+import sql_alchemy as m
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+
+engine = create_engine("sqlite://")
+m.Base.metadata.create_all(engine)
+with Session(engine) as session:
+    session.execute(text("INSERT INTO book (id) VALUES (1)"))     # the database applies the default
+    session.add(m.Book(id=2))                                     # the ORM applies the default
+    session.commit()
+    rows = session.execute(text('SELECT id, pages, title, "inPrint", state FROM book ORDER BY id')).all()
+print([tuple(row) for row in rows])
+"""
+
+
+def _model() -> DomainModel:
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="OPEN"), EnumerationLiteral(name="DONE")})
+    book = Class(name="Book", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    for name, type_, default in (("pages", IntegerType, "7"), ("title", StringType, "it's"),
+                                 ("inPrint", BooleanType, "false"),
+                                 ("state", status, "OPEN")):
+        attribute = Property(name=name, type=type_)
+        attribute.default_value = default
+        book.add_attribute(attribute)
+    return DomainModel(name="Shop", types={book, status})
+
+
+def test_the_module_imports_and_both_the_database_and_the_orm_apply_a_default(tmp_path):
+    SQLAlchemyGenerator(model=_model(), output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")
+    assert "server_default=" in code and "default=7" in code
+
+    run = subprocess.run([sys.executable, "-c", _RUN], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+
+    assert run.returncode == 0, run.stderr
+    expected = (7, "it's", 0, "OPEN")
+    assert run.stdout.strip() == str([(1, *expected), (2, *expected)])

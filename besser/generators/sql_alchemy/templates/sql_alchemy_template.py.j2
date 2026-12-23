@@ -15,6 +15,7 @@ import os
 from typing import List, Optional, List as List_, Optional as Optional_
 from sqlalchemy import (
     create_engine, Enum, UniqueConstraint as _UniqueConstraint, event as _sa_event,
+    text as _text, true as _sa_true, false as _sa_false,
 {%- if check_constraints %}
     CheckConstraint as _CheckConstraint, and_ as _sa_and, column as _sa_column,
 {%- endif %}

@@ -2180,15 +2180,16 @@ def _refuse_literal_in_filters(editor: ModelEditor, literals: Sequence[Enumerati
     """Refuse removing ``literals`` the filter of a card, chart or table compares to: it would keep no object."""
     for literal in literals:
         users = {_metric_text(shown) + (f" of screen {screen.name}" if screen is not None else "")
-                 for screen, shown, binding in _filters(editor) if _compares_to(binding, literal)}
+                 for screen, shown, binding in _filters(editor) if _filter_names(binding, literal)}
         if users:
             raise EditError(f"the filter of {', '.join(sorted(users))} compares to {literal.owner.name}.{literal.name}: "
                             "change it first, or remove the card or chart (besser model remove-card, remove-chart)")
 
 
-def _compares_to(binding: DataBinding, literal: EnumerationLiteral) -> bool:
-    """Whether the filter of ``binding`` compares an attribute of the enumeration of ``literal`` to it."""
-    return _renamed_filter(binding, literal, f"{literal.name}_") != binding.filter_expression
+def _filter_names(binding: DataBinding, element: Any) -> bool:
+    """Whether the filter of ``binding`` has a condition on the attribute ``element``, or compares to that literal."""
+    return bool(binding.filter_expression) and isinstance(binding.domain_concept, Class) \
+        and _renamed_filter(binding, element, f"{element.name}_") != binding.filter_expression
 
 
 # ── changing an element in place ─────────────────────────────────────────────
@@ -2539,7 +2540,12 @@ def remove_parent(editor: ModelEditor, class_name: str, parent: str) -> Edited:
         parents = ", ".join(sorted(p.name for p in cls.parents())) or "none"
         raise EditError(f"{class_name} is no direct {parent} (its parents: {parents})")
     below = [cls, *sorted(cls.all_specializations(), key=lambda c: c.name)]
-    before = {id(member): member for c in below for member in (*c.all_attributes(), *c.all_association_ends())}
+
+    def members() -> dict[Class, list[Property]]:
+        return {c: [*(attribute for owner in _lineage(c) for attribute in sort_by_timestamp(owner.attributes)),
+                    *sorted(c.all_association_ends(), key=lambda end: end.name)] for c in below}
+
+    before = members()
 
     def detach() -> None:
         cls._delete_generalization(generalization)
@@ -2551,12 +2557,13 @@ def remove_parent(editor: ModelEditor, class_name: str, parent: str) -> Edited:
 
     detach()
     try:
-        kept = {id(member) for c in below for member in (*c.all_attributes(), *c.all_association_ends())}
+        after = members()
     finally:
         attach()
-    lost = [member for key, member in before.items() if key not in kept]
+    # What each class no longer has: one that specializes the parent in another way too keeps its attributes.
+    lost = {c: [member for member in before[c] if member not in after[c]] for c in below}
     held = sorted(f"{_object_name(obj)} ({slot.attribute.name})" for _, obj in _objects(editor)
-                  if obj.classifier in below for slot in obj.slots if slot.attribute in lost)
+                  for slot in obj.slots if slot.attribute in lost.get(obj.classifier, ()))
     if held:
         raise EditError(f"object {', '.join(held)} holds a value of an attribute {class_name} has from {parent}: "
                         "change the objects first")
@@ -2573,27 +2580,47 @@ def remove_parent(editor: ModelEditor, class_name: str, parent: str) -> Edited:
         raise EditError(f"cannot find where {class_name} is made a {parent} in {editor.path.name}; edit it by hand")
     if index is not None:
         editor.src.remove_items(literal, items, {index})
-    # A table of the class (or of a subclass) shows no column of what it no longer has.
+    # No table shows a column of what its class, or the object it looks up, no longer has.
     tables = []
-    for table in _tables_inheriting(editor, cls):
-        located = _column_items(editor, table)
-        drop = {i for i, (column, _, _) in enumerate(located or ()) if any(_columns_of(column, m) for m in lost)}
-        if located is None and any(_columns_of(column, m) for column in table.columns for m in lost):
+    for table in editor.tables():
+        gone = [column for column in table.columns if any(
+            _columns_of(column, member) for member in lost.get(_bound_class(table), ())) or (
+            isinstance(column, LookupColumn) and column.field in lost.get(column.path.type, ()))]
+        located = _column_items(editor, table) if gone else None
+        if gone and located is None:
             raise EditError(f"table {table.name} has a column of what {class_name} has from {parent}: "
                             "remove it by hand first")
-        if drop:
-            editor.src.remove_items(located[0][2], _items(located[0][2]), drop)
+        if gone:
+            editor.src.remove_items(located[0][2], _items(located[0][2]),
+                                    {i for i, (column, _, _) in enumerate(located) if column in gone})
             tables.append(table.name)
+    # ... and a card or chart computed from it goes, as when the attribute is removed.
+    drops: dict[int, tuple[ast.AST, set[int]]] = {}
+    removed_vars: list[str] = []
+    metrics = [(screen, metric) for screen, metric in _metrics(editor) if any(
+        _reads(binding, member) for binding in _data_bindings(metric)
+        for member in lost.get(binding.domain_concept, ()))]
+    for _, metric in metrics:
+        _remove_gui_element(editor, metric, drops, removed_vars)
+    _refuse_in_table_filters(editor, lost)
+    _drop_items(editor, drops, removed_vars, f"what shows an attribute {class_name} has from {parent}")
+    for method in _methods_with_code(editor):
+        used = [member.name for member in lost.get(method.owner, ()) if _in_method_code(editor, method, member)[0]]
+        if used:
+            editor.warnings.append(f"the code of method {editor.describe(method)} still uses {', '.join(used)}")
     summary = f"{class_name} is no longer a {parent}"
+    if lost[cls]:
+        summary += f" and no longer has {', '.join(member.name for member in lost[cls])}"
     if tables:
         summary += f"; its columns of {parent} from table {', '.join(tables)}"
+    summary += _metrics_removed(metrics)
 
     def check(model: DomainModel) -> str | None:
         found = model.get_class_by_name(class_name)
         return None if found is not None and parent not in {p.name for p in found.parents()} \
             else f"{class_name} is still a {parent}"
 
-    return Edited(editor.finish(), summary, check)
+    return Edited(editor.finish(), summary, check, editor.warnings)
 
 
 def _generalizes(editor: ModelEditor, item: ast.AST, specific: Class, general: Class) -> bool:
@@ -2696,6 +2723,8 @@ def remove(editor: ModelEditor, path: str) -> Edited:
                and _computed_from(metric, [item for item in outer if isinstance(item, Class)], removed_properties)]
     for _, metric in metrics:
         _remove_gui_element(editor, metric, drops, removed_vars)
+    if element in removed_properties:
+        _refuse_in_table_filters(editor, {cls: removed_properties for cls in editor.model.get_classes()})
     column_tables = []
     # Any table may show them: a column of another class's table follows an end to the attribute.
     for table in editor.tables():
@@ -2721,10 +2750,7 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         summary += f"; and {', '.join(named_gui)}"
     if column_tables:
         summary += f"; its column from table {', '.join(column_tables)}"
-    for screen in dict.fromkeys(screen for screen, _ in metrics):
-        shown = ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
-        summary += f"; and {shown}" + (f" of screen {screen.name}" if screen is not None else "")
-    summary += main_pages
+    summary += _metrics_removed(metrics) + main_pages
     for method in _methods_with_code(editor):
         if method not in members and method is not element:
             used = [editor.describe(item).strip("'") for item in dict.fromkeys([element, *outer, *members])
@@ -3201,8 +3227,9 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
     editor.add_to_literal(literal, screen_var)
     # The title when it is not the name: 'Deal lines' is the screen DealLines, and the answer must show it took.
     titled = "" if title == screen_name else f" titled '{title}'"
+    no_add = f"; no button to add one, as {class_name} is abstract" if cls.is_abstract else ""
     summary = (f"added screen {screen_name}{titled} at {route} (table of {class_name}: "
-               f"{', '.join(a.name for a in attributes)}{f'; {rows} rows a page' if rows else ''}; {reached})")
+               f"{', '.join(a.name for a in attributes)}{f'; {rows} rows a page' if rows else ''}{no_add}; {reached})")
 
     def gui_check(guis: list[Any]) -> str | None:
         shown = [screen for gui in guis for screen in _screens(gui) if screen.name == screen_name and any(
@@ -3873,14 +3900,33 @@ def _metric_text(element: Any) -> str:
     return f"link '{element.label}'" if isinstance(element, Link) else f"chart '{element.title}'"
 
 
+def _metrics_removed(metrics: Sequence[tuple[Screen | None, Any]]) -> str:
+    """The cards and charts that went, by screen, for a summary."""
+    return "".join(
+        "; and " + ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
+        + (f" of screen {screen.name}" if screen is not None else "")
+        for screen in dict.fromkeys(screen for screen, _ in metrics))
+
+
+def _reads(binding: DataBinding, attribute: Property) -> bool:
+    """Whether ``binding`` sums or groups by ``attribute``, or its filter has a condition on it."""
+    return attribute in (binding.data_field, binding.label_field) or _filter_names(binding, attribute)
+
+
 def _computed_from(element: Any, classes: Sequence[Class], properties: Sequence[Property]) -> bool:
     """Whether the card or chart ``element`` is computed from one of ``classes`` or ``properties``: it
     counts the class, sums or groups by the attribute, or keeps the objects that meet a condition on it."""
-    return any(binding.domain_concept is cls for binding in _data_bindings(element) for cls in classes) or any(
-        field is attribute for binding in _data_bindings(element)
-        for field in (binding.data_field, binding.label_field) for attribute in properties) or any(
-        _renamed_filter(binding, attribute, f"{attribute.name}_") != binding.filter_expression
-        for binding in _filtered(element) for attribute in properties)
+    return any(binding.domain_concept in classes or any(_reads(binding, attribute) for attribute in properties)
+               for binding in _data_bindings(element))
+
+
+def _refuse_in_table_filters(editor: ModelEditor, gone: dict[Class, list[Property]]) -> None:
+    """Refuse when the filter of a table has a condition on an attribute its class is to have no more."""
+    for screen, shown, binding in _filters(editor):
+        names = [member.name for member in gone.get(binding.domain_concept, ()) if _filter_names(binding, member)]
+        if names and isinstance(shown, Table):
+            raise EditError(f"the filter of table {shown.name} of screen {screen.name} has a condition on "
+                            f"{', '.join(names)}: change it first")
 
 
 # What remove-card, remove-chart and remove-link remove: the element's class, and how its title is read.

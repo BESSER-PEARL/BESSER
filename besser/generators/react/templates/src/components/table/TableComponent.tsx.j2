@@ -67,6 +67,8 @@ interface TableOptions {
   initialFilters?: Record<string, string>;
   // Shown when there are no rows, instead of "No data available for <entity>."
   emptyText?: string;
+  // Whether the action buttons include the one that adds a row (default: yes).
+  canCreate?: boolean;
   // Extra buttons on every row.
   rowActions?: Array<{ label: string; onClick: (row: any) => void }>;
 }
@@ -244,6 +246,7 @@ export const TableComponent: React.FC<Props> = ({
     rowLink: options?.rowLink ?? "",
     initialFilters: options?.initialFilters ?? EMPTY_FILTERS,
     emptyText: options?.emptyText ?? "",
+    canCreate: options?.canCreate ?? true,
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
 
@@ -842,7 +845,7 @@ export const TableComponent: React.FC<Props> = ({
               Download CSV
             </button>
           )}
-          {resolvedOptions.actionButtons && <button
+          {resolvedOptions.actionButtons && resolvedOptions.canCreate && <button
             style={{
               padding: '6px 14px',
               background: 'linear-gradient(90deg, #2563eb 0%, #1e40af 100%)',

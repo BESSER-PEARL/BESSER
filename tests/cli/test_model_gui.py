@@ -1067,6 +1067,23 @@ def test_what_a_hand_written_page_shows_is_removed_where_it_is_written(write, ch
     assert besser("validate", "model.py").returncode == 0
 
 
+def test_the_page_of_an_abstract_class_has_no_button_to_add_one(starter, change, app):
+    """Before: its table had an Add button, and the backend, which creates no object of an abstract class,
+    answered it 405. The page lists, edits and deletes the objects of the subclasses."""
+    line = change("add-class", "Item", "name:str", "--abstract", "--screen")
+    assert "(table of Item: name; no button to add one, as Item is abstract; " in line
+    change("add-class", "Disk", "tracks:int", "--parent", "Item", "--screen")
+
+    pages, _, out = app()
+
+    assert '"canCreate": false' in pages["Items"] and "canCreate" not in pages["Disks"] + pages["Books"]
+    assert '"actionButtons": true' in pages["Items"]
+    table = (out / "frontend/src/components/table/TableComponent.tsx").read_text(encoding="utf-8")
+    assert "{resolvedOptions.actionButtons && resolvedOptions.canCreate && <button" in table
+    routes = (out / "backend/routers/item.py").read_text(encoding="utf-8")
+    assert '@router.post("/item/"' not in routes and '@router.put("/item/{item_id}/"' in routes
+
+
 def test_a_rename_follows_into_the_filters_of_cards_and_charts(starter, change, besser, app):
     change("batch", stdin="set-enum Genre NOVEL ESSAY\n"
                           "add-attribute Book genre:Genre lent:bool\n"

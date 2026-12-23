@@ -598,6 +598,9 @@ class GuiSerializationMixin:
                     "showPagination": element.show_pagination,
                     "rowsPerPage": element.rows_per_page,
                     "actionButtons": getattr(element, "action_buttons", False),
+                    # The backend has no route that creates an object of an abstract class.
+                    "canCreate": False if getattr(
+                        getattr(element.data_binding, "domain_concept", None), "is_abstract", False) else None,
                 }
             )
             chart_colors = self._extract_chart_colors(element)

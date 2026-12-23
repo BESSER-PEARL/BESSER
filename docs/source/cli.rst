@@ -852,7 +852,8 @@ name one of each).
        several) that shows a table of the class: a column per attribute,
        inherited ones first, labelled after it in words (``workEmail``: "Work
        email"), with pagination and the buttons that add, edit and
-       delete an object. The screen is named after ``TITLE`` (default: the
+       delete an object. The page of an abstract class lists the objects of its subclasses, without the
+       button to add one: the backend creates them as their own class. The screen is named after ``TITLE`` (default: the
        plural of the class, ``Publishers``, ``Shelves``, ``People``; a name
        already plural or uncountable, ``News``, is kept), which is also its heading, and
        goes in the first module. Its address is ``--route`` (default: the
@@ -1025,9 +1026,11 @@ name one of each).
        specializes it.
    * - ``remove-parent CLASS PARENT``
      - Removes the generalization that makes the class a ``PARENT``; the
-       classes stay. The columns of what the class no longer inherits leave
-       the tables of the class and its subclasses. Refused when a constraint
-       or an object uses what it inherited.
+       classes stay. The line names the attributes and association ends the class
+       no longer has. Their columns leave the tables, as do the cards and charts of the
+       class and its subclasses computed from them, and a warning names each method whose
+       code still uses one. Refused when a constraint, an object or the filter of a table
+       uses what it inherited.
    * - ``batch [FILE]``
      - The operations of ``FILE`` (``-``, the default, reads standard input),
        one per line as written after ``besser model``; blank lines and ``#``

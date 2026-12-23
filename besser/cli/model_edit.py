@@ -452,6 +452,12 @@ def _blank_lines(lines: Iterable[str]) -> int:
     return sum(1 for _ in itertools.takewhile(lambda line: not line.strip(), lines))
 
 
+def _within(node: ast.AST, other: ast.AST) -> bool:
+    """Whether ``node`` is written inside ``other``."""
+    return ((other.lineno, other.col_offset) <= (node.lineno, node.col_offset)
+            and (node.end_lineno, node.end_col_offset) <= (other.end_lineno, other.end_col_offset))
+
+
 def _items(container: ast.AST) -> list[ast.expr]:
     return list(container.elts) if isinstance(container, (ast.Set, ast.List, ast.Tuple)) else []
 
@@ -2736,8 +2742,10 @@ def _drop_items(editor: ModelEditor, drops: dict[int, tuple[ast.AST, set[int]]],
                 what: str) -> None:
     """Plan the removal of the items ``drops`` holds per set or list literal, and refuse when a line that
     stays still uses a variable of ``removed_vars`` (``what`` names what is removed, for the message)."""
+    dropped = [_items(literal)[index] for literal, indices in drops.values() for index in indices]
     for literal, indices in drops.values():
-        if not editor.src.is_deleted(literal):
+        # A set inside an item that goes, such as the ends of an association written in its model's set, goes with it.
+        if not editor.src.is_deleted(literal) and not any(_within(literal, item) for item in dropped):
             editor.src.remove_items(literal, _items(literal), indices)
     deleted = editor.src.replaced()
     still_used = sorted({node.lineno for node in _references(editor, removed_vars)

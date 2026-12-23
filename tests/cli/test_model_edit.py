@@ -7,6 +7,7 @@ layout stay, and a change that cannot be made or makes the model invalid writes 
 import difflib
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -260,6 +261,35 @@ def test_remove_an_attribute(edit):
     removed, added = _changed_lines(INLINE, text)
     # IntegerType is no longer used: it leaves the import.
     assert removed == ['    IntegerType,', '    Property(name="pages", type=IntegerType),'] and added == []
+
+
+def test_remove_the_only_item_written_in_its_set(edit):
+    only = """\
+from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Property, StringType
+book = Class(name="Book", attributes={Property("title", StringType)})
+shop = DomainModel(name="Shop", types={book}, associations={
+    BinaryAssociation(name="sequel", ends={Property("before", book), Property("after", book)})})
+"""
+    run, text = edit(only, "remove", "sequel")
+    assert run.returncode == 0, run.stderr
+    assert "associations=set())\n" in text and "BinaryAssociation" not in text
+
+    run, text = edit("""\
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+shop = DomainModel(name="Shop", types={Class(name="Book", attributes={Property("title", StringType)})})
+""", "remove", "Book")
+    assert run.returncode == 0, run.stderr
+    assert 'shop = DomainModel(name="Shop", types=set())\n' in text
+
+
+@pytest.mark.parametrize("example, cls", [("first_model.py", "Book"), ("map_model.py", "Store")])
+def test_an_association_added_to_an_example_can_be_removed(edit, example, cls):
+    source = (Path(__file__).parents[2] / "examples/documentation" / example).read_text(encoding="utf-8")
+    run, text = edit(source, "add-association", "qzx", f"a1q:{cls}[1]", f"b1q:{cls}[*]")
+    assert run.returncode == 0, run.stderr
+    run, text = edit(text, "remove", "qzx")
+    assert run.returncode == 0, run.stderr
+    assert "qzx" not in text and "a1q" not in text
 
 
 def test_methods_and_constraints(edit, besser):

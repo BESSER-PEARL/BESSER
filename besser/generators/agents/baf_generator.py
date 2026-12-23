@@ -1,3 +1,4 @@
+import ast
 import copy
 import logging
 import os
@@ -372,6 +373,21 @@ def require_agent_identifiers(agent: Agent) -> None:
         raise InvalidIdentifierError("Cannot generate the agent:\n" + "\n".join(errors))
 
 
+def require_parsing(file_name: str, code: str) -> None:
+    """Refuse generated agent code that does not parse, such as a code action with a syntax error.
+
+    Raises:
+        ValueError: With the line that does not parse.
+    """
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        raise ValueError(
+            f"The generated agent '{file_name}' is not valid Python: {exc.msg} "
+            f"(line {exc.lineno}: {(exc.text or '').strip()!r}). Check the custom code of the agent."
+        ) from exc
+
+
 class GenerationMode(Enum):
     FULL = "full"
     PERSONALIZED_ONLY = "personalized_only"
@@ -687,7 +703,8 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            agent_code = self._write_traced(
+                agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
         else:
             # TODO: how to handle llm variable names that are used in bodies?
             rendered = agent_template.render(
@@ -700,8 +717,10 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            agent_code = self._write_traced(
+                agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
+        require_parsing(agent_file, agent_code)
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:

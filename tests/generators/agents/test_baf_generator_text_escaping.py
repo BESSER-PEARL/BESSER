@@ -10,7 +10,7 @@ from besser.BUML.metamodel.state_machine.agent import (
     Agent, AgentReply, DBReply, LLMChatReply, LLMIntentClassifierConfiguration, LLMReply, RAGReply,
     RAGTextSplitter, RAGVectorStore, SimpleIntentClassifierConfiguration, WebCrawlLLMReply, WebSocketReplyOptions,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Body
+from besser.BUML.metamodel.state_machine.state_machine import Body, Condition
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 
 # A line break, both quotes, a backslash, and a payload that is code once a quote ends the string.
@@ -139,3 +139,14 @@ def test_personalization_profile_with_an_apostrophe(tmp_path):
     ast.parse(code)
     assert "start_John_s = agent.new_state('start_John_s'" in code
     assert "'user_profile', operator.eq, 'John\\'s'" in code
+
+
+def test_custom_code_with_a_syntax_error_is_refused(tmp_path):
+    """Only the exported model was parsed, never the agent itself: a custom condition with a syntax
+    error came back as a successful download (and as valid in the simulator) and stopped at start-up."""
+    agent = _agent()
+    reply = next(state for state in agent.states if state.name == "reply")
+    broken = Condition("is_ready", source="def is_ready(session):\n    return (\n")
+    reply.when_condition(broken).go_to(agent.states[0])
+    with pytest.raises(ValueError, match="'Helper.py' is not valid Python"):
+        _source(agent, tmp_path)

@@ -264,6 +264,17 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                             "lines), failing (the tests pytest's summary names); "
                                                             "null when none ran"},
     },
+    "run": {
+        "output_dir": {"type": "string", "description": "the folder run"},
+        "app": {"type": "string", "description": "what it holds, in words"},
+        "run": {"type": "string", "description": "the command that starts it"},
+        "cwd": {"type": "string", "description": "the folder that command runs in"},
+        "address": {"type": ["string", "null"], "description": "what to open; null when it has no page of its own"},
+        "other_addresses": {**_STRINGS, "description": "the other ports it listens on, and an agent's chat page"},
+        "check": {"type": "boolean", "description": "whether --check was given"},
+        "answered": {"type": "boolean", "description": "whether it answered before it was stopped or ended"},
+        "output_tail": {**_STRINGS, "description": "the last lines of its output, when it failed"},
+    },
     "convert": {
         "input": {"type": "string"}, "inputs": _STRINGS, "output": {"type": "string"},
         "dry_run": {"type": "boolean"}, "would_write": _WOULD_WRITE,

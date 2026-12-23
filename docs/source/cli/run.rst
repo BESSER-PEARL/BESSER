@@ -1,0 +1,105 @@
+:orphan:
+
+``besser run``
+==============
+
+Starts the application an output folder holds, prints the command it runs and the address to open, and stops
+it with every process it started. ``--check`` only verifies that it starts, for a coding agent or a CI job.
+
+.. code-block:: console
+
+   $ besser run backend
+   $ /home/ana/venv/bin/python -m uvicorn main_api:app --host 127.0.0.1 --port 8000   (in backend)
+   INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+   Started: http://localhost:8000/docs (Ctrl-C stops it)
+   ^C
+   Stopped the FastAPI backend.
+
+   $ besser run backend --check
+   $ /home/ana/venv/bin/python -m uvicorn main_api:app --host 127.0.0.1 --port 8000   (in backend)
+   OK: the FastAPI backend answers at http://localhost:8000/docs (3 s)
+
+``besser run [OUTPUT]`` takes an output folder, or the ``NAME`` of an ``[output.NAME]`` table of
+``besser.toml``. Without it, the only output of ``besser.toml`` that is an application is run; when there are
+several, the error lists them. The generator recorded in ``.besser_generated.json`` says what a folder holds; a
+folder without a record is recognised by its files.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 56 20
+
+   * - Output of
+     - What runs
+     - ``--port``
+   * - ``backend``, ``rest_api``
+     - ``python -m uvicorn``, reachable from this computer only
+     - default 8000
+   * - ``django``
+     - ``manage.py makemigrations``, ``migrate``, then ``runserver``; generated with ``containerization``,
+       Docker Compose. A login is made with ``manage.py createsuperuser``
+     - default 8000
+   * - ``agent``
+     - its script; ``Started`` also names the chat page
+     - in ``config.yaml``
+   * - ``react``
+     - ``npm install`` when packages are missing or ``package.json`` changed, then the Vite dev server
+     - default 3000
+   * - ``spring``
+     - ``spring-boot:run`` with the project's Maven wrapper; needs a JDK
+     - default 8080
+   * - ``web_app``, ``docker_compose``
+     - ``docker compose up --build``, then ``docker compose down``, which keeps the data. Without Docker, run
+       the ``backend`` and ``frontend`` folders of a web app, each in a terminal
+     - in the Compose file
+   * - ``qiskit``
+     - its script, which prints the counts and ends
+     - none
+
+The output of any other generator is not an application: exit status 2, and the message says what it is.
+
+Options
+-------
+
+``--install``
+   Installs the packages a Python application needs in a ``.venv`` inside its output folder, which later runs
+   use. Node, Java and Docker outputs install their own, so it does nothing there. ``besser regenerate`` and
+   version control leave that folder alone. Without a ``.venv``, the application runs with the Python that runs
+   ``besser``, and a missing package is reported with the commands that install it:
+
+   .. code-block:: console
+
+      $ besser run qiskit --check
+      error: the circuit needs the Python module 'qiskit', which /home/ana/venv/bin/python does not have: 'besser run qiskit --install' installs its packages in qiskit/.venv, '/home/ana/venv/bin/python -m pip install qiskit qiskit-aer' in the environment in use
+
+``--check``
+   Starts the application, waits until it answers (HTTP below status 500, an agent's websocket, every port of a
+   Compose file; a circuit has to run to its end), and stops it. With Docker it runs in a Compose
+   project of its own, whose containers, volumes and built images are removed; downloaded base images and
+   folders mounted from the output (the database of a containerized ``django``) stay, and so do
+   ``external`` volumes. A volume the Compose file gives a ``name`` is the same one in every project: when it
+   exists already, the check is refused, because it would remove your data. A failure prints the end of the
+   application's output.
+
+``--timeout SECONDS``
+   How long ``--check`` waits: 120 by default, 300 for an agent, 900 with Docker or Maven, which download and
+   build first. What runs before the start (``--install``, ``npm install``, the migrations) is not counted.
+
+``--port N``
+   The port to listen on, where the table above has a default. A port in use is an error that names it.
+
+``-c FILE``, ``--config FILE``
+   The configuration file, ``besser.toml`` by default.
+
+Everything the application prints goes to standard error; standard output carries the result. Ctrl-C, a
+termination signal and a closed terminal stop the application the same way.
+
+Exit status: 0, it was stopped or the check passed; 1, it failed, or did not start in time; 2, it could not be
+started (a missing package or tool, a port in use, an output that is not an application).
+
+With ``--json``, the keys are ``output_dir``, ``app``, ``run`` (the command), ``cwd``, ``address``,
+``other_addresses``, ``check``, ``answered`` and ``output_tail`` (the end of the output, after a failure).
+
+.. warning::
+
+   The generated code, and the code you added to it, is executed with your permissions. An agent's
+   ``config.yaml`` holds its keys: ``besser run`` reads the ports in it and never prints it.

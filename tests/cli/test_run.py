@@ -1,0 +1,552 @@
+"""``besser run``: finding what an output holds, starting it, checking it and leaving nothing behind."""
+
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from besser.cli import run_command
+from besser.cli.main import main
+from besser.generators.regeneration import RECORD_FILENAME
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="signals and shell scripts of POSIX")
+
+# A FastAPI-free stand-in for 'python -m uvicorn MODULE:app --host H --port P': it starts a child of its own, as
+# servers with workers do, writes both process ids to pids.txt and answers every GET.
+FAKE_UVICORN = '''
+import http.server, os, pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+pathlib.Path("pids.txt").write_text(f"{os.getpid()} {child.pid}")
+print("starting", sys.argv[1], flush=True)
+if pathlib.Path("crash.txt").exists():
+    print("the reason it crashed", flush=True)
+    sys.exit(3)
+if pathlib.Path("silent.txt").exists():
+    time.sleep(600)
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+http.server.HTTPServer((sys.argv[3], int(sys.argv[5])), Handler).serve_forever()
+'''
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    """The current folder: 'api', a backend output whose uvicorn is the stand-in."""
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path / "api" / "main_api.py", "app = None\n")
+    write(tmp_path / "api" / "uvicorn.py", FAKE_UVICORN)  # found first: python -m looks in the current folder
+    record(tmp_path / "api", "BackendGenerator")
+    return tmp_path
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+
+
+def record(folder: Path, generator: str) -> None:
+    write(folder / RECORD_FILENAME, json.dumps({"format": 1, "generator": generator, "files": {}, "binaries": [],
+                                                "conflicted": []}))
+
+
+def run_json(capsys, *args: str) -> dict:
+    capsys.readouterr()
+    code = main(["run", *args, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert result["exit_code"] == code
+    return result
+
+
+def error_of(capsys, *args: str) -> str:
+    result = run_json(capsys, *args)
+    assert result["exit_code"] == 2, result
+    return result["errors"][0]
+
+
+def is_running(pid: int) -> bool:
+    if os.name == "nt":
+        listed = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, check=False)
+        return str(pid) in listed.stdout
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout
+    return bool(state.strip()) and not state.startswith("Z")
+
+
+def assert_nothing_left(folder: Path) -> None:
+    pids = [int(pid) for pid in (folder / "pids.txt").read_text().split()]
+    deadline = time.monotonic() + 10
+    while any(is_running(pid) for pid in pids) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert [pid for pid in pids if is_running(pid)] == []
+
+
+# ── --check ─────────────────────────────────────────────────────────────────
+
+def test_check_passes_once_the_app_answers_and_leaves_no_process(project, capsys):
+    port = free_port()
+    result = run_json(capsys, "api", "--check", "--port", str(port))
+    assert result["exit_code"] == 0, result
+    assert result["answered"] and result["address"] == f"http://localhost:{port}/docs"
+    assert result["run"].endswith(f"-m uvicorn main_api:app --host 127.0.0.1 --port {port}")
+    assert_nothing_left(project / "api")
+
+
+def test_an_app_that_crashes_fails_with_the_end_of_its_output(project, capsys):
+    write(project / "api" / "crash.txt", "")
+    result = run_json(capsys, "api", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert result["errors"] == ["the FastAPI backend stopped by itself (exit status 3)"]
+    assert result["output_tail"][-1] == "the reason it crashed"
+    assert_nothing_left(project / "api")  # the child it had started, too
+
+
+def test_the_end_of_the_output_is_printed_when_the_check_fails(project, capsys):
+    write(project / "api" / "crash.txt", "")
+    assert main(["run", "api", "--check", "--port", str(free_port())]) == 1
+    assert "the reason it crashed" in capsys.readouterr().out
+
+
+def test_an_app_that_never_answers_is_stopped_at_the_timeout(project, capsys):
+    write(project / "api" / "silent.txt", "")
+    port = free_port()
+    result = run_json(capsys, "api", "--check", "--port", str(port), "--timeout", "2")
+    assert result["exit_code"] == 1
+    assert result["errors"] == [f"the FastAPI backend did not start within 2 s: no answer on port {port}"]
+    assert_nothing_left(project / "api")
+
+
+@pytest.mark.parametrize("status, started", [(200, True), (302, True), (426, True), (500, False)])
+def test_an_app_that_answers_with_a_server_error_has_not_started(status, started):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.end_headers()
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        app = run_command.App("it", [], Path(), port=server.server_port, probe="/openapi.json")
+        waiting_for = run_command._not_started(app)
+        server.shutdown()
+    assert waiting_for == (None if started else f"GET http://localhost:{app.port}/openapi.json answers 500")
+
+
+def test_a_port_in_use_is_named_and_nothing_is_started(project, capsys):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        message = error_of(capsys, "api", "--check", "--port", str(port))
+    assert message == f"port {port} is already in use: stop what listens there, or choose another with --port"
+    assert not (project / "api" / "pids.txt").exists()
+
+
+def test_a_missing_package_is_answered_with_the_install_command(project, capsys):
+    write(project / "api" / "uvicorn.py", "import package_that_is_not_there\n")
+    write(project / "api" / "requirements.txt", "uvicorn\n")
+    message = error_of(capsys, "api", "--check", "--port", str(free_port()))
+    assert "needs the Python module 'package_that_is_not_there'" in message
+    assert "'besser run api --install' installs its packages in api/.venv" in message
+    assert f"-m pip install -r {project / 'api' / 'requirements.txt'}" in message or os.name == "nt"
+
+
+def test_only_the_error_of_an_import_is_a_missing_package(project, capsys):
+    write(project / "api" / "requirements.txt", "uvicorn\n")
+    write(project / "api" / "uvicorn.py", """\
+        import sys
+        print("INFO No module named 'orjson', using json")
+        sys.exit("database is locked")
+        """)
+    result = run_json(capsys, "api", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert result["errors"] == ["the FastAPI backend stopped by itself (exit status 1)"]
+
+
+# ── stopping ────────────────────────────────────────────────────────────────
+
+@posix_only
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_a_signal_stops_the_app_and_everything_it_started(project, name):
+    port = free_port()
+    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2])}
+    # A test runner started in the background ignores SIGINT, and its children with it.
+    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "api", "--port", str(port)], env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=project,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+    try:
+        started = next((line for line in process.stderr if line.startswith("Started")), None)
+        assert started == f"Started: http://localhost:{port}/docs (Ctrl-C stops it)\n"
+        process.send_signal(getattr(signal, name))
+        out, _ = process.communicate(timeout=60)
+    finally:
+        process.kill()
+    assert (process.returncode, out) == (0, "Stopped the FastAPI backend.\n")
+    assert_nothing_left(project / "api")
+
+
+@posix_only
+def test_an_ignored_signal_stays_ignored():
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        with run_command._interruptible() as interrupt:
+            os.kill(os.getpid(), signal.SIGHUP)
+            assert not interrupt.requested
+            os.kill(os.getpid(), signal.SIGTERM)
+            assert interrupt.requested
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+# ── which output ────────────────────────────────────────────────────────────
+
+BESSER_TOML = """\
+model = "model.py"
+[output.db]
+generator = "sqlalchemy"
+dir = "db"
+[output.service]
+generator = "backend"
+dir = "api"
+"""
+
+
+def test_without_a_name_the_only_runnable_output_is_run(project, capsys):
+    write(project / "besser.toml", BESSER_TOML)
+    result = run_json(capsys, "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0 and result["output_dir"] == "api"
+
+
+def test_several_runnable_outputs_have_to_be_named(project, capsys):
+    write(project / "besser.toml", BESSER_TOML + '[output.site]\ngenerator = "react"\ndir = "site"\n')
+    assert error_of(capsys) == "besser.toml has several outputs to run, name one: service (backend), site (react)"
+    assert error_of(capsys, "site") == "site is not generated yet: run 'besser build site' first"
+    assert "no such folder, and besser.toml has no output of that name (it has: db, service, site)" in \
+        error_of(capsys, "other")
+    (project / "besser.toml").rename(project / "other.toml")
+    assert error_of(capsys, "site", "-c", "other.toml") == \
+        "site is not generated yet: run 'besser build site -c other.toml' first"
+    assert "missing.toml" in error_of(capsys, "site", "-c", "missing.toml")
+
+
+def test_no_output_and_no_configuration(project, capsys):
+    assert error_of(capsys) == "no besser.toml here: name the output folder to run"
+
+
+@pytest.mark.parametrize("generator, words", [
+    ("SQLAlchemyGenerator", "is the output of 'sqlalchemy' (SQLAlchemy ORM models), which 'besser run' does not start"),
+    ("BackendGenerator", "is the output of 'backend', and the files that start it are missing: generate it again"),
+    ("SomebodyElses", "holds nothing 'besser run' starts"),
+])
+def test_an_output_that_is_not_an_application(project, capsys, generator, words):
+    record(project / "out", generator)
+    assert f"out {words}" in error_of(capsys, "out")
+
+
+def test_a_folder_without_a_record_is_recognised_by_its_files(project, capsys):
+    (project / "api" / RECORD_FILENAME).unlink()
+    assert run_json(capsys, "api", "--check", "--port", str(free_port()))["app"] == "the FastAPI backend"
+
+
+def test_the_record_decides_before_the_files(project, capsys):
+    write(project / "api" / "compose.yaml", "services: {}\n")  # the user's own, beside a generated backend
+    assert run_json(capsys, "api", "--check", "--port", str(free_port()))["app"] == "the FastAPI backend"
+
+
+def test_timeout_without_check_is_refused(project, capsys):
+    assert "give it with --check" in error_of(capsys, "api", "--timeout", "3")
+
+
+# ── each kind of application ────────────────────────────────────────────────
+
+def plan(folder: Path, port: int | None = None, check: bool = False) -> run_command.App:
+    return run_command._plan(run_command._Request(folder, port, check), run_command._generator_of(folder))
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    """The real output of a generator, from the starter model of its kind."""
+    top = tmp_path_factory.mktemp("generated")
+
+    def generate(generator: str, kind: str, *options: str) -> Path:
+        folder = top / "-".join([generator, *options]).replace("=", "-")
+        if not folder.exists():
+            model = top / f"{kind}.py"
+            assert model.exists() or main(["new", str(model), "--kind", kind, "-q"]) == 0
+            arguments = [argument for option in options for argument in ("--option", option)]
+            assert main(["generate", generator, str(model), "-o", str(folder), "-q", *arguments]) == 0
+        return folder
+    return generate
+
+
+@pytest.mark.parametrize("generator, module", [("backend", "main_api"), ("rest_api", "rest_api")])
+def test_generated_apis_answer(generated, capsys, generator, module):
+    pytest.importorskip("uvicorn")
+    folder = generated(generator, "domain")
+    result = run_json(capsys, str(folder), "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0, result
+    assert f"uvicorn {module}:app" in result["run"]
+
+
+def test_generated_django_project_is_migrated_and_answers(generated, capsys):
+    pytest.importorskip("django")
+    pytest.importorskip("jazzmin")
+    folder = generated("django", "domain", "project_name=shop")
+    result = run_json(capsys, str(folder), "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0, result
+    assert (folder / "shop" / "myapp" / "migrations" / "0001_initial.py").is_file()
+
+
+def test_generated_agent(generated, capsys):
+    folder = generated("agent", "agent")
+    app = plan(folder)
+    assert app.argv[1] == "LibraryAgent.py" and app.address == "ws://localhost:8765"
+    assert app.packages[0].startswith("besser-agentic-framework[extras,llms,torch]==")
+    # BAF starts 'streamlit' by name: it has to come from the Python that runs the agent.
+    assert app.env["PATH"].split(os.pathsep)[0] == os.path.dirname(app.argv[0])
+    assert "set platforms.websocket.port in" in error_of(capsys, str(folder), "--port", "9000")
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_the_chat_page_of_an_agent_is_shown_or_said_to_be_blocked(generated, monkeypatch, taken):
+    monkeypatch.setattr(run_command, "_listens", lambda port: taken and port == 5000)
+    app = plan(generated("agent", "agent"))
+    assert app.also == (() if taken else ("chat page http://localhost:5000",))
+    assert [warning.partition(",")[0] for warning in app.warnings] == (["port 5000 is in use"] if taken else [])
+
+
+def test_a_broken_agent_configuration_is_not_quoted(generated, capsys, tmp_path):
+    source = (generated("agent", "agent") / "LibraryAgent.py").read_text(encoding="utf-8")
+    write(tmp_path / "bot" / "LibraryAgent.py", source)
+    write(tmp_path / "bot" / "config.yaml", "nlp:\n  openai:\n    api_key: 'sk-secret\n")
+    assert main(["run", str(tmp_path / "bot"), "-v"]) == 2
+    printed = capsys.readouterr()
+    assert "config.yaml is not a YAML file (line" in printed.err
+    assert "sk-secret" not in printed.out + printed.err
+
+
+def test_agent_requirements_are_those_of_the_agent_images():
+    from besser.generators.docker_compose import agent_dependencies
+
+    dockerfile = Path(agent_dependencies.__file__).with_name("templates") / "Dockerfile.j2"
+    _, pinned = agent_dependencies.baf_requirements("")
+    assert f'"{pinned}"' in dockerfile.read_text(encoding="utf-8")
+
+
+def test_react_installs_its_packages_when_they_are_missing_or_changed(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_command.shutil, "which", lambda name, **_: f"/tools/{name}")
+    package = tmp_path / "package.json"
+    write(package, '{"scripts": {"dev": "vite"}}')
+    app = plan(tmp_path, port=4000)
+    assert app.before == [["/tools/npm", "install", "--no-fund", "--no-audit"]]
+    assert app.packages == ()  # so --install has nothing of its own to do, and says so
+    # Without --strictPort Vite moves to another port when this one is taken, and the check would miss it.
+    assert app.argv == ["/tools/npm", "run", "dev", "--", "--port", "4000", "--strictPort"]
+    installed = tmp_path / "node_modules" / ".package-lock.json"
+    write(installed, "{}")
+    os.utime(package, (1000, 1000))
+    assert plan(tmp_path).before == []
+    os.utime(package, (time.time() + 60, time.time() + 60))
+    assert plan(tmp_path).before != []
+
+
+def test_a_package_json_without_a_dev_script_is_not_a_react_app(tmp_path):
+    write(tmp_path / "package.json", '{"name": "tools"}')
+    with pytest.raises(run_command._CannotRun, match="holds nothing 'besser run' starts"):
+        plan(tmp_path)
+
+
+def test_missing_tools_are_named(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    write(tmp_path / "ui" / "package.json", '{"scripts": {"dev": "vite"}}')
+    write(tmp_path / "shop" / "pom.xml", "<project><java.version>21</java.version></project>")
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    write(tmp_path / "web" / "frontend" / "package.json", "{}")
+    assert "needs Node.js" in error_of(capsys, str(tmp_path / "ui"))
+    assert "needs a JDK (21 or later)" in error_of(capsys, str(tmp_path / "shop"))
+    message = error_of(capsys, str(tmp_path / "web"))
+    assert message.startswith("the web app needs Docker, and 'docker' is not on the PATH; without Docker, ")
+    assert "web/backend'" in message and "web/frontend'" in message
+
+
+# 'docker compose' as far as run uses it: it logs its arguments, and 'up' serves the published port.
+FAKE_DOCKER = '''\
+#!{python}
+import json, os, sys, http.server
+arguments = sys.argv[1:]
+with open({log!r}, "a") as log:
+    print(os.environ.get("COMPOSE_PROJECT_NAME"), *arguments, file=log)
+if "config" in arguments:
+    print(json.dumps({{"services": {{"frontend": {{"ports": [{{"published": "{port}", "target": 3000}}]}}}}}}))
+elif "up" in arguments:
+    http.server.HTTPServer(("127.0.0.1", {port}), http.server.SimpleHTTPRequestHandler).serve_forever()
+'''
+
+
+@posix_only
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_containers_of_a_check_are_removed_whatever_happens(tmp_path, monkeypatch, capsys, fails):
+    port, log = free_port(), tmp_path / "docker.log"
+    script = FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port)
+    write(tmp_path / "bin" / "docker", script.replace('elif "up" in arguments:', 'elif "up" in arguments:\n    sys.exit(1)')
+          if fails else script)
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    (tmp_path / "web" / "frontend").mkdir()
+    result = run_json(capsys, str(tmp_path / "web"), "--check")
+    assert result["exit_code"] == (1 if fails else 0), result
+    up, down = log.read_text().splitlines()[-2:]
+    project = f"besser-check-{os.getpid()} compose"  # not the user's own containers and data
+    assert (up, down) == (f"{project} up --build", f"{project} down --volumes --rmi local")
+
+
+def compose_plan(folder: Path, monkeypatch, model: dict, existing_volume: str = "") -> run_command.App:
+    """The --check of a Compose file that 'docker compose config' resolves to ``model``."""
+    def docker(argv, **_):
+        if "volume" in argv:
+            return subprocess.CompletedProcess(argv, 0 if argv[-1] == existing_volume else 1)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(model) if "config" in argv else "29.0", "")
+
+    write(folder / "compose.yaml", "")
+    monkeypatch.setattr(run_command.shutil, "which", lambda name, **_: f"/tools/{name}")
+    monkeypatch.setattr(run_command.subprocess, "run", docker)
+    return plan(folder, check=True)
+
+
+@pytest.mark.parametrize("volume, existing, refused", [
+    ({"name": "customers"}, "customers", True),
+    ({"name": "customers"}, "", False),  # the check makes it, and removes it
+    ({"name": "customers", "external": True}, "customers", False),  # 'down' never removes it
+    ({"name": "shop_data"}, "shop_data", False),  # of the project 'shop': the check has its own
+])
+def test_a_check_is_refused_where_it_would_remove_your_volume(tmp_path, monkeypatch, volume, existing, refused):
+    model = {"name": "shop", "services": {"db": {"ports": [{"published": "5432", "protocol": "tcp"}]}},
+             "volumes": {"data": volume}}
+    if refused:
+        with pytest.raises(run_command._CannotRun, match="names the volume customers itself, and it exists"):
+            compose_plan(tmp_path, monkeypatch, model, existing)
+    else:
+        assert "--volumes" in compose_plan(tmp_path, monkeypatch, model, existing).cleanup
+
+
+def test_a_check_waits_for_no_udp_port(tmp_path, monkeypatch):
+    app = compose_plan(tmp_path, monkeypatch, {"name": "dns", "services": {"dns": {"ports": [
+        {"published": "8053", "protocol": "tcp"}, {"published": "5353", "protocol": "udp"}]}}})
+    assert app.other_ports == (8053,)
+
+
+@posix_only
+def test_the_containers_are_removed_when_the_terminal_is_gone(tmp_path):
+    port, log = free_port(), tmp_path / "docker.log"
+    write(tmp_path / "bin" / "docker", FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port))
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]),
+           "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "web"], env=env, cwd=tmp_path, text=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        assert any(line.startswith("Started") for line in process.stderr)
+        process.stderr.close()
+        process.send_signal(signal.SIGHUP)
+        process.wait(60)
+    finally:
+        process.kill()
+    assert log.read_text().splitlines()[-1] == "None compose down"
+
+
+def test_a_port_docker_accepts_and_closes_does_not_serve():
+    with socket.socket() as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        proxy.listen()
+        port = proxy.getsockname()[1]
+        assert run_command._serves(port)  # accepted by the system, and kept open
+
+        closer = threading.Thread(target=lambda: [proxy.accept()[0].close() for _ in range(2)])
+        closer.start()
+        assert not run_command._serves(port)
+        closer.join(5)
+    assert not run_command._serves(port)
+
+
+# ── --install ───────────────────────────────────────────────────────────────
+
+def test_install_makes_an_environment_that_regenerate_leaves_alone(tmp_path, monkeypatch, capsys):
+    """The packages are a local project, so nothing is downloaded: a uvicorn that is the stand-in."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    wheel = tmp_path / "uvicorn-1.0-py3-none-any.whl"
+    _write_wheel(wheel, "uvicorn", FAKE_UVICORN)
+    assert main(["new", "model.py", "-q"]) == 0
+    assert main(["generate", "rest_api", "model.py", "-o", "api", "-q"]) == 0
+    recorded = (tmp_path / "api" / RECORD_FILENAME).read_bytes()
+    write(tmp_path / "api" / "requirements.txt", f"{wheel.as_uri()}\n")
+
+    result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0, result
+    assert str(run_command._venv_python(tmp_path / "api")) in result["run"]
+    # Later runs use it without --install.
+    assert run_json(capsys, "api", "--check", "--port", str(free_port()))["run"].startswith(str(tmp_path / "api"))
+
+    copied = []
+    copytree = shutil.copytree
+
+    def copy(source, target, **options):
+        copytree(source, target, **options)
+        copied.append(sorted(os.listdir(target)))
+
+    monkeypatch.setattr(shutil, "copytree", copy)
+    assert main(["regenerate", "rest_api", "model.py", "-o", "api", "--dry-run", "-q"]) == 0
+    assert main(["regenerate", "rest_api", "model.py", "-o", "api", "-q"]) == 0
+    # The dry run works on a copy of the folder, which must not take the environment (up to gigabytes) along.
+    assert len(copied) == 1 and "rest_api.py" in copied[0] and run_command.VENV not in copied[0]
+    assert run_command._venv_python(tmp_path / "api").is_file()
+    assert (tmp_path / "api" / RECORD_FILENAME).read_bytes() == recorded
+
+
+def test_install_replaces_an_environment_whose_python_is_gone(project, capsys, monkeypatch):
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    write(project / "api" / "requirements.txt", "")
+    python = run_command._venv_python(project / "api")
+    python.parent.mkdir(parents=True)
+    if os.name != "nt":
+        python.symlink_to(project / "removed" / "python")
+    result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0, result
+    assert result["run"].startswith(run_command._quoted(str(python)))
+    # What the installed packages do not contain is not answered with --install again.
+    write(project / "api" / "uvicorn.py", "import package_that_is_not_there\n")
+    result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert "the packages just installed do not contain it" in result["errors"][0]
+    assert "besser run" not in result["errors"][0]
+
+
+def _write_wheel(path: Path, name: str, source: str) -> None:
+    info = f"{name}-1.0.dist-info"
+    files = {f"{name}.py": source, f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
+             f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"}
+    files[f"{info}/RECORD"] = "".join(f"{member},,\n" for member in [*files, f"{info}/RECORD"])
+    with zipfile.ZipFile(path, "w") as wheel:
+        for member, text in files.items():
+            wheel.writestr(member, text)

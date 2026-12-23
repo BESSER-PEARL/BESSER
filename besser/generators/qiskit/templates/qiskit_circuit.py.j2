@@ -139,6 +139,12 @@ qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ variables[qreg.name] }}{% 
 
 # Draw
 print(qc.draw())
+{%- if not has_measurements %}
+
+# Only measured qubits give counts, and the circuit measures none
+print("The circuit has no measurement: all its qubits are measured at the end.")
+qc.measure_all()
+{%- endif %}
 
 {% if backend_type == 'aer_simulator' %}
 {% if provider == 'quobly' %}

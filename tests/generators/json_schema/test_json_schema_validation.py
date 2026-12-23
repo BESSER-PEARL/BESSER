@@ -113,10 +113,12 @@ def test_association_ends_are_not_required(tmp_path):
 @pytest.mark.parametrize("attribute_type, value, expected", [
     (StringType, "a", "a"), (IntegerType, "42", 42), (IntegerType, 0, 0), (FloatType, "1.5", 1.5),
     (BooleanType, "false", False), (DateType, date(2024, 1, 31), "2024-01-31"),
-    (DateTimeType, "2024-01-31 08:30", "2024-01-31T08:30:00"), (TimeType, "08:30", "08:30:00"),
+    (DateTimeType, "2024-01-31 08:30", "2024-01-31T08:30:00Z"), (TimeType, "08:30", "08:30:00Z"),
+    (DateTimeType, "2024-01-31T08:30+02:00", "2024-01-31T08:30:00+02:00"),
+    (TimeType, "08:30:00.5+02:00", "08:30:00.500000+02:00"),
     (TimeDeltaType, timedelta(hours=1, milliseconds=500), "PT3600.5S"), (AnyType, 5, 5)])
 def test_defaults_are_json_values(tmp_path, attribute_type, value, expected):
-    """Defaults were left out."""
+    """Defaults were left out, then dates with a time had no UTC offset, which their format requires."""
     schema = _schema(tmp_path, Class("Item", attributes={Property("field", attribute_type, default_value=value)}))
     assert _attribute(schema)["default"] == expected
     assert jsonschema.Draft7Validator(schema).is_valid({"Item": {}})

@@ -150,6 +150,8 @@ In the schema of a class:
   each other would describe an object that never ends.
 - **Value ranges** (``min_value`` and ``max_value``) become ``minimum`` and ``maximum``.
 - **Default values** become ``default``. A default that is no value of the attribute's type stops the generation with a message.
+  The ``date-time`` and ``time`` formats require a UTC offset: a default without one is written as UTC
+  (``2024-01-31T08:30:00Z``).
 
 The OCL constraints of the model are not part of the schema.
 

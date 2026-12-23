@@ -59,7 +59,8 @@ class JSONSchemaGenerator(GeneratorInterface):
 
     @staticmethod
     def _json_default(attr):
-        """The default of ``attr`` as the JSON value its schema accepts.
+        """The default of ``attr`` as the JSON value its schema accepts. A date-time or time needs an offset
+        there: one without is written as UTC.
 
         Raises:
             InvalidDefaultValueError: If the default is no value of the attribute's type.
@@ -73,7 +74,11 @@ class JSONSchemaGenerator(GeneratorInterface):
                 return str(raw).strip().removeprefix(f"{type_name}.")
             if type_name in TEMPORAL_TYPES:
                 value = temporal_default(raw, type_name, owner=owner)
-                return f"PT{value.total_seconds():.15g}S" if isinstance(value, timedelta) else value.isoformat()
+                if isinstance(value, timedelta):
+                    return f"PT{value.total_seconds():.15g}S"
+                if type_name in ("datetime", "time") and value.tzinfo is None:
+                    return f"{value.isoformat()}Z"
+                return value.isoformat()
             if type_name in ("int", "float", "bool", "str"):
                 literal = python_default(raw, type_name, owner=owner)
                 if literal in ("nan", "inf", "-inf"):

@@ -257,11 +257,15 @@ class GeneratedDir:
     frontend_extension_file: str | None = None
 
 
+def _block_pattern(begin: str, end: str) -> re.Pattern[str]:
+    # A block holds no second begin marker: from an unclosed one to a later block's end is the user's text.
+    return re.compile(f"{re.escape(begin)}(?:(?!{re.escape(begin)}).)*?{re.escape(end)}", re.DOTALL)
+
+
 def _with_block(text: str, begin: str, end: str, block: str) -> str | None:
     """``text`` with ``block`` (markers included) in place of the one between ``begin`` and ``end``, or appended;
     None when ``begin`` has no ``end``: where the old block stops, and the user's text starts, is not known."""
-    # A block holds no second begin marker: from an unclosed one to a later block's end is the user's text.
-    pattern = re.compile(f"{re.escape(begin)}(?:(?!{re.escape(begin)}).)*?{re.escape(end)}", re.DOTALL)
+    pattern = _block_pattern(begin, end)
     if pattern.search(text):
         return pattern.sub(lambda _: block, text, count=1)
     if begin in text:
@@ -321,6 +325,15 @@ def ignore_block(generated: Sequence[GeneratedDir]) -> str:
         # src/extensions.tsx needs) leaves the built app without its styles. The guide names the file.
     lines += ["**/.besser_generated.json", _IGNORE_END]
     return "\n".join(lines)
+
+
+def ignored_dirs(folder: Path) -> list[str]:
+    """The folders the ``.ignore`` block of ``folder`` hides: the outputs of ``besser.toml`` at the last build."""
+    try:
+        block = _block_pattern(_IGNORE_BEGIN, _IGNORE_END).search(read_lf(folder / IGNORE_FILENAME))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [line[1:-2] for line in block[0].splitlines() if line.startswith("/") and line.endswith("/*")] if block else []
 
 
 def _guide_block(generated: Sequence[GeneratedDir]) -> str:

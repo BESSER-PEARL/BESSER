@@ -323,7 +323,7 @@ gives every test of the project, such as yours in ``tests/``, the generated
 ``client`` fixture (``from backend.tests.conftest import client``; before the
 first build a test that takes it fails with a line that says to run ``besser
 apply``, and the project's other tests run). That ``conftest.py`` follows the
-``besser.toml`` in place: a kept one whose outputs do not generate their tests
+``besser.toml`` in place, and a build brings it up to an output that moved: a kept one whose outputs do not generate their tests
 gets none, and a note says which option turns them on. So the
 first ``besser apply`` reports the generated tests passing:
 
@@ -860,8 +860,8 @@ name one of each).
        The line names the title when it is not the screen's name
        (``added screen DealLines titled 'Deal lines'``).
        The first page of a file without a GUI model adds the model too, and a
-       warning gives the lines to add when no output of ``besser.toml`` builds
-       it. Refused when the class has no attribute (own or inherited), a screen shows it already, or
+       warning says what to change in ``besser.toml`` when no output builds
+       it: a ``backend`` output becomes the ``web_app`` (see :ref:`cli-build`). Refused when the class has no attribute (own or inherited), a screen shows it already, or
        a screen has its route or name but for case (the app's routes ignore case) or
        would have the same page file but for case (the React generator names
        it after the title, ``OrderLines`` -> ``Orderlines.tsx``, ``Order_lines``
@@ -1597,6 +1597,19 @@ Each output is built as the two commands above build it:
   generator that does not support ``regenerate`` needs it for a second build,
   and the error says so.
 
+When ``besser.toml`` gives a generated backend another folder, the build moves
+the old one there first, with your ``extensions.py`` and edits in it, and points
+the ``conftest.py`` of ``besser init`` at it. So a ``backend`` output becomes a web
+app by changing its ``generator`` and its ``dir`` to ``web_app``:
+
+.. code-block:: console
+
+   $ besser build
+   OK: 1 output, 0 failed: [backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app' generator (57 written)
+
+The old folder is the one the ``.ignore`` block lists from the last build; one
+that cannot be moved, as the new one has a backend already, is named in a warning.
+
 ``besser build api db`` builds the outputs named; ``-c FILE`` reads another
 file than ``besser.toml`` in the current directory; ``--dry-run`` writes
 nothing and reports what each output would write. An output that fails does
@@ -1756,8 +1769,8 @@ When the tests fail it prints only the failing tests, then a line starting with
 ``FAILED: tests (exit status N)`` (said once: no ``error:`` line follows;
 ``--json`` has the test command in ``errors``), and exits with status 1: pytest's short test
 summary (one line per failing test with its first error line, then the counts,
-preceded by pytest's first ``E`` lines, about 600 bytes, when a test module
-does not import, so the cause and its file are shown), else the lines that
+preceded by pytest's first ``E`` lines, or by what it says of a module it cannot
+collect, about 600 bytes, when a test module does not import, so the cause and its file are shown), else the lines that
 name a failure (``FAILED``, ``ERROR``, ``FAIL:``, ``not ok``; under unittest's
 ``FAIL:`` and ``ERROR:``, the exception line of its traceback) and the last line,
 else the last 40 lines of the output. Colour codes are removed first. A

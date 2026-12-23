@@ -760,6 +760,15 @@ class and its table, the Pydantic create schema, the session dependency):
      backend routes: POST|GET /book/, GET|PUT|DELETE /book/{book_id}/, POST|DELETE /book/bulk/, GET /book/count/, GET /book/paginated/, GET /book/search/
      backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db
 
+For a class linked over an association class, and for the association class itself,
+``backend links`` shows how a request gives such a link, and what a rule on the links
+listens to:
+
+.. code-block:: text
+
+   backend links: Order body: "items": [{"target": <Item id>, "price": ...}]
+   backend links: a rule on these links listens to sql_alchemy.Line (items_id, orders_id)
+
 In a project whose ``besser.toml`` gives an output to :ref:`a generator of its
 own <cli-own-generator>` that describes what it writes (``describe_class``),
 ``--class`` prints that generator's lines, named after it (``mine routes:``,

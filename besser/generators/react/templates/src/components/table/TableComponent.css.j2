@@ -99,14 +99,25 @@
     padding: 6px 0;
   }
 
-  .table-scroll td[data-label] {
+  .table-scroll td {
+    white-space: normal !important;
+  }
+
+  /* With or without a label: a table without its header has none. */
+  .table-scroll .table-value {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 12px;
+    gap: 0 12px;
     max-width: none !important;
     padding: 4px 12px !important;
-    white-space: normal !important;
     overflow-wrap: anywhere;
+  }
+
+  /* The value goes below its label where less than this is left beside it. */
+  .table-scroll .table-value > * {
+    flex: 1 1 80px;
+    min-width: 0;
   }
 
   .table-scroll td[data-label]::before {

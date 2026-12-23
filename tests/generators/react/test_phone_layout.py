@@ -24,7 +24,9 @@ def test_whatever_is_tapped_is_big_enough(build_app):
     touch = _block(css, "@media (max-width: 640px), (pointer: coarse)")
 
     assert "button, input, select, textarea, summary { min-width: 44px; min-height: 44px; }" in touch
-    assert re.search(r"\.table-links a, \.table-scroll td a \{[^}]*min-width: 44px; min-height: 44px;", touch)
+    links = re.search(r":is\(([^{]*)\) a \{ display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; \}", touch)
+    # A menu of the design system had links of 37 x 18 px.
+    assert links.group(1).split(", ") == ["nav", "form", ".app-container > footer", ".table-links", ".table-scroll td"]
     assert 'label:has(input:is([type="checkbox"], [type="radio"])) { min-height: 44px; }' in touch
     # The components that size their own controls take the size from here.
     sizes = _block(css, "elsewhere each uses the fallback it names. */\n@media (max-width: 640px), (pointer: coarse)")
@@ -44,6 +46,62 @@ def test_a_row_is_a_card_with_its_buttons_in_view(build_app):
     # The header, which holds the sorting and the filters, opens from a button.
     assert ".table-scroll.table-columns-open thead { display: block; }" in phone
     assert "aria-expanded={columnsOpen}" in table and "Sort and filter" in table
+
+
+def test_a_table_without_its_header_shows_its_values_in_full(build_app):
+    """Only a cell with a label could wrap and take the width of its card, and a table without a header has no
+    labels: the room kept for the buttons left the first value 88 px, and it was cut."""
+    app = build_app(CLASSES, PAGES)
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+    table = app.file("components", "table", "TableComponent.tsx")
+
+    assert re.search(r"\.table-scroll td \{ white-space: normal !important; \}", phone)
+    assert "max-width: none !important;" in _block(phone, ".table-scroll .table-value {")
+    assert re.findall(r"\[data-label\][^{]*", phone) == ["[data-label]::before "]  # a label is all that needs one
+    cells = re.findall(r"<td\b[^>]*?data-label=", table)
+    assert len(cells) == 2 and all('className="table-value"' in cell for cell in cells)
+
+
+def test_a_value_goes_below_its_label_where_it_has_no_room_beside_it(build_app):
+    """At 320 px the label and the buttons left the first value 24 px: it broke every two or three letters."""
+    app = build_app(CLASSES, PAGES)
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+
+    assert "flex-wrap: wrap;" in _block(phone, ".table-scroll .table-value {")
+    assert re.search(r"\.table-value > \* \{ flex: 1 1 80px; min-width: 0; \}", phone)
+    # A bare text is no element: no rule could give it that width.
+    assert "<span>{formatValue(cellValue, column.type)}</span>" in app.file("components", "table", "TableComponent.tsx")
+
+
+def test_a_refused_delete_is_shown_also_from_the_last_row(build_app, run_ts, ts_function):
+    """The reason is above the rows. Five cards down it was 546 px above the screen: as if nothing had happened."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    assert re.search(r'ref=\{rowActionErrorRef\}\s*role="alert"', table)
+    assert "remove: deleteRow," in table  # a delete button elsewhere on the page takes the same way
+    begin = table.index("  useEffect(() => {\n    if (rowActionError)")
+    shows_message = table[begin:table.index("}, [rowActionError]);\n", begin) + len("}, [rowActionError]);\n")]
+
+    steps = run_ts("""
+const API_BASE_URL = "", getEndpoint = () => "/book/", getRowId = (row: any) => row.id, recordNames = () => ({});
+const nameRecords = (text: string) => text, notifyDataChanged = () => {};
+const axios = { isAxiosError: () => true, delete: async (url: string) => {
+  if (url !== "/book/9/") throw { response: { data: { detail: "Cannot delete it" } } }; } };
+console.error = () => {};
+let rowActionError = "", before = "", scrolled: any[] = [];
+const rowActionErrorRef = { current: { scrollIntoView: (options: any) => scrolled.push(options) } };
+const useEffect = (run: () => void, [now]: string[]) => { if (now !== before) { before = now; run(); } };
+const render = () => {
+""" + shows_message + """
+};
+const setRowActionError = (message: string) => { rowActionError = message; render(); };
+""" + ts_function(table, "  const deleteRow = async (") + """
+const steps: any[] = [];
+for (const id of [5, 5, 9]) { await deleteRow({ id }); steps.push([rowActionError, scrolled.length]); }
+console.log(JSON.stringify([steps, scrolled[0]]));
+""", name="snippet.mts")
+
+    # The same refusal a second time is shown again; a delete that works moves nothing and takes the message away.
+    assert steps == [[["Cannot delete it", 1], ["Cannot delete it", 2], ["", 2]], {"block": "nearest"}]
 
 
 def test_the_buttons_of_a_wide_table_cover_it_only_on_a_touch_screen(build_app):
@@ -74,7 +132,7 @@ def test_a_label_is_level_with_its_value_and_a_checkbox_in_line_with_the_fields(
     app = build_app(CLASSES, PAGES)
     phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
     # The link or button of an extension column is 44 px high: its label lay above it.
-    assert re.search(r"td\[data-label\] \{ display: flex; align-items: baseline;", phone)
+    assert re.search(r"\.table-value \{ display: flex; flex-wrap: wrap; align-items: baseline;", phone)
 
     touch = _block(app.file("index.css"), "@media (max-width: 640px), (pointer: coarse)")
     control, box = re.findall(r'input:is\(\[type="checkbox"\], \[type="radio"\]\)(?:::before)? \{([^}]*)\}', touch)[:2]

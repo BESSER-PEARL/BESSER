@@ -1,6 +1,7 @@
 // While the device is dark, the app takes the dark colours of src/index.css, and what the design colours itself keeps
 // its colours. A design is made in the light, so its text has to stay readable where the two meet:
-//  - an element with a light background of its own keeps the light look, with all that lies on it (data-surface);
+//  - an element with a light background of its own keeps the light look, with all that lies on it (data-surface); when
+//    the whole page lies on it, so does what is around the page: the footer, and what a wide part uncovers;
 //  - a text too dark for the dark page or card it lies on is lightened, no more than it needs (data-lightened).
 // index.css reads both marks. The runtime components choose their colours themselves.
 
@@ -87,6 +88,14 @@ const finishFades = (): void =>
     if (animation instanceof CSSTransition && animation.transitionProperty.includes("color")) animation.finish();
   });
 
+/** Whether a whole page lies on `element`: nothing is beside it, and it is as wide as the page. */
+const holdsThePage = (element: HTMLElement): boolean => {
+  const main = document.querySelector<HTMLElement>(".app-main");
+  let node: HTMLElement | null = element;
+  while (node && node !== main && node.parentElement?.childElementCount === 1) node = node.parentElement;
+  return node !== null && node === main && element.offsetWidth >= main.clientWidth;
+};
+
 const markDesign = (): void => {
   document.querySelectorAll<HTMLElement>("[data-surface], [data-lightened]").forEach((element) => {
     element.removeAttribute("data-surface");
@@ -100,7 +109,7 @@ const markDesign = (): void => {
   const darkBackgrounds = DARK_BACKGROUNDS.map((role) => toRgba(body.getPropertyValue(role).trim()).join());
   const design = document.querySelectorAll<HTMLElement>(".app-container *:not(.bsr-runtime *)");
   const onLight = new Set<HTMLElement | null>();
-  const marks: Array<[HTMLElement, "surface" | "lightened", string]> = [];
+  let marks: Array<[HTMLElement, "surface" | "lightened", string]> = [];
   for (const element of [document.body, ...Array.from(design)]) {
     if (onLight.has(element.parentElement)) {
       onLight.add(element);
@@ -109,6 +118,10 @@ const markDesign = (): void => {
     const style = getComputedStyle(element);
     const own = backgroundOf(style);
     if (own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND) {
+      if (holdsThePage(element)) {
+        marks = [[document.body, "surface", "#000"]];
+        break;
+      }
       // The light text of the dark page does not read here; a text colour of the design does.
       marks.push([element, "surface", style.color === pageText ? "#000" : style.color]);
       if (element === document.body) break;

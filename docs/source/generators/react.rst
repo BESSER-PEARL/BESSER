@@ -214,9 +214,10 @@ Phones and dark mode
 On a screen 640 px wide or narrower, a table shows each record as a card with a
 label and a value per line and its Edit and Delete buttons in the corner; "Sort and
 filter" opens the column headers. The Add/Edit dialog has one column. There, and on
-any touch screen, buttons, icons, links and fields are at least 44 x 44 px. The rules
-that size a design's own elements are in the ``base`` layer, so the design's own
-rules win.
+any touch screen, buttons, icons and fields are at least 44 x 44 px, and so are the
+links in tables, forms, navigation bars and the footer. Any other link keeps the
+height of its text. The rules that size a design's own elements are in the ``base``
+layer, so the design's own rules win.
 
 A table wider than its card scrolls sideways; on a touch screen each row's Edit and
 Delete stay in view at its end.
@@ -229,9 +230,11 @@ gives its own blocks and default screens are written the same way, until they ar
 changed (``besser/generators/react/editor_colors.py``).
 
 Colours set in the GUI model win (``src/components/runtime/surfaces.ts``): an element
-with a light background of its own keeps the light look with all it contains. Only a
-text colour too dark to read on the dark page is lightened, in its own hue, to a
-contrast of at least 4.5:1.
+with a light background of its own keeps the light look with all it contains. A page
+whose whole design lies on such an element, like the bundled Museum project, therefore
+stays light on a dark device, with its footer and its dialogs. Only a text colour too
+dark to read on the dark page is lightened, in its own hue, to a contrast of at least
+4.5:1.
 
 Data refresh
 ^^^^^^^^^^^^

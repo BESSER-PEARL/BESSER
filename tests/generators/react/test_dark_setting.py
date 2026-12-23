@@ -236,7 +236,7 @@ const PAGE = "rgb(23, 23, 23)", CARD = "rgb(33, 33, 33)", RAISED = "rgb(43, 43, 
 const Node = { TEXT_NODE: 3 };
 class Box {
   dataset: Record<string, string> = {}; childNodes: any[] = []; parentElement: Box | null = null; runtime = false;
-  styles: Styles; tag = "div"; text = "";
+  styles: Styles; tag = "div"; text = ""; offsetWidth = 390; clientWidth = 390;
   style = { setProperty: (_: string, value: string) => { this.text = value; }, removeProperty: () => { this.text = ""; } };
   constructor(styles: Styles = {}, text = "", children: Box[] = []) {
     this.styles = styles;
@@ -245,14 +245,17 @@ class Box {
   }
   matches(selector: string) { return selector.split(", ").includes(this.tag); }
   removeAttribute(name: string) { delete this.dataset[name.slice("data-".length)]; }
+  get childElementCount() { return this.childNodes.filter((n) => n instanceof Box).length; }
   all(): Box[] { return this.childNodes.filter((n) => n instanceof Box).flatMap((n: Box) => [n, ...n.all()]); }
 }
 let body = new Box();
 let isDark = true, onChange = () => {}, finished = 0;
 class CSSTransition { transitionProperty: string; constructor(property: string) { this.transitionProperty = property; }
                       finish() { finished += 1; } }
+let main: Box | null = null;
 const document: any = {
   get body() { return body; },
+  querySelector: () => main,
   createElement: () => ({ getContext: () => {
     let style = "";
     return { clearRect() {}, fillRect() {}, set fillStyle(value: string) { style = value; },
@@ -277,6 +280,10 @@ const window = { matchMedia: () => ({ get matches() { return isDark; },
 let changed = (_: any[]) => {}, taken = 0;
 class MutationObserver { constructor(run: any) { changed = run; } observe() {} takeRecords() { taken += 1; return []; } }
 const open = (...children: Box[]) => { body = new Box({ backgroundColor: PAGE }, "", children); followDeviceTheme(); };
+// ... in the elements a generated app puts around the design of a page.
+const openPage = (...design: Box[]) => {
+  main = new Box({}, "", [new Box({}, "", design)]); open(new Box({}, "", [main, new Box({}, "Built with BESSER")]));
+};
 """
 
 
@@ -301,6 +308,22 @@ console.log(JSON.stringify([body, note, inside, styled, faded, navigation, plain
 """)
     # What lies in a light part is light with it, and has no mark of its own.
     assert marks == [[], "#000", [], "rgb(0, 0, 128)", "#000", [], []]
+
+
+def test_what_is_around_a_light_page_is_light_with_it(surfaces):
+    """The bundled Museum was a light page with a black footer, and a black strip where a card is wider than it."""
+    marked = surfaces("""
+const IVORY = { backgroundColor: "rgb(254, 253, 248)", color: "rgb(77, 95, 87)" };
+const look = () => [body, ...body.all()].filter((e) => Object.keys(e.dataset).length).map((e) =>
+  [e === body ? "app" : e === root ? "root" : "other", getComputedStyle(e).color]);
+let root = new Box(IVORY, "Museum", [new Box({ color: "rgb(28, 61, 50)" }, "Welcome")]);
+openPage(root); const looks = [look()];
+root = new Box(IVORY, "A narrow card"); root.offsetWidth = 320; openPage(root); looks.push(look());
+root = new Box(IVORY, "A band"); openPage(root, new Box({}, "Text beside it")); looks.push(look());
+isDark = false; root = new Box(IVORY, "Museum"); openPage(root); looks.push(look());
+console.log(JSON.stringify(looks));
+""")
+    assert marked == [[["app", "#000"]], [["root", "rgb(77, 95, 87)"]], [["root", "rgb(77, 95, 87)"]], []]
 
 
 def test_a_light_part_in_a_lightened_text_keeps_the_text_colour_of_the_design(surfaces):

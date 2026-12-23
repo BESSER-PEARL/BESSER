@@ -424,6 +424,7 @@ export const TableComponent: React.FC<Props> = ({
   const [unknownRelationshipFields, setUnknownRelationshipFields] = useState<string[]>([]);
   // Message of the last failed row action (e.g. a delete the backend refused)
   const [rowActionError, setRowActionError] = useState<string>("");
+  const rowActionErrorRef = useRef<HTMLDivElement>(null);
   const [lookupOptions, setLookupOptions] = useState<Record<string, any[]>>({});
   const [validationError, setValidationError] = useState<string>("");
   // Ids of the dialog's controls the last submit found missing or out of range
@@ -795,6 +796,7 @@ export const TableComponent: React.FC<Props> = ({
   };
 
   const deleteRow = async (row: any) => {
+    setRowActionError(""); // so that the same refusal a second time is a new message, shown again
     const endpoint = getEndpoint();
     const rowId = getRowId(row);
     const url = endpoint.replace(/\/$/, "");
@@ -802,7 +804,6 @@ export const TableComponent: React.FC<Props> = ({
     const fullUrl = url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
     try {
       await axios.delete(fullUrl);
-      setRowActionError("");
       notifyDataChanged();
     } catch (err) {
       console.error("Error deleting data:", err);
@@ -816,6 +817,11 @@ export const TableComponent: React.FC<Props> = ({
       );
     }
   };
+
+  // The message is above the rows, and the button that was tapped can be screens below it
+  useEffect(() => {
+    if (rowActionError) rowActionErrorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [rowActionError]);
 
   // The rows the filters keep, on every page of the table, in the order shown
   const downloadCsv = () => {
@@ -851,9 +857,11 @@ export const TableComponent: React.FC<Props> = ({
       )}
       {rowActionError && (
         <div
+          ref={rowActionErrorRef}
           role="alert"
           style={{
             margin: "8px 0",
+            scrollMarginBlock: "25vh", // clear of a bar of the design that stays at the top or bottom of the screen
             padding: "8px 12px",
             background: "var(--bsr-danger-surface, #fee2e2)",
             color: "var(--bsr-danger, #991b1b)",
@@ -1830,6 +1838,7 @@ export const TableComponent: React.FC<Props> = ({
                     return (
                       <td
                         key={`${id}-row-${rowIndex}-cell-${column.field}`}
+                        className="table-value"
                         data-label={cellLabel(column.label)}
                         style={{
                           padding: "10px 12px",
@@ -1841,12 +1850,12 @@ export const TableComponent: React.FC<Props> = ({
                         }}
                         title={formatValue(cellValue, column.type)}
                       >
-                        {formatValue(cellValue, column.type)}
+                        <span>{formatValue(cellValue, column.type)}</span>
                       </td>
                     );
                   })}
                   {(extraColumns ?? []).map((column, index) => (
-                    <td key={`${id}-extra-${index}`} data-label={cellLabel(column.label)} style={{ padding: "10px 8px" }}>
+                    <td key={`${id}-extra-${index}`} className="table-value" data-label={cellLabel(column.label)} style={{ padding: "10px 8px" }}>
                       <div>{column.render(row)}</div>
                     </td>
                   ))}

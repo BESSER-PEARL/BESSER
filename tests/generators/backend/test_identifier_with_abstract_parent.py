@@ -24,7 +24,7 @@ KEYS = {"str": ["b-1", "b-2"], "int": [71, 72]}
 
 
 def _model(parent_id: Property = None, book_id: Property = None, novel: bool = False,
-           review_of: str = None) -> DomainModel:
+           review_of: str = None, adapted: bool = False) -> DomainModel:
     publication = Class(name="Publication", is_abstract=True, attributes={Property(name="title", type=StringType)})
     book = Class(name="Book", attributes={Property(name="pages", type=IntegerType)})
     publication_map = Class(name="Map", attributes={Property(name="scale", type=IntegerType)})
@@ -46,6 +46,12 @@ def _model(parent_id: Property = None, book_id: Property = None, novel: bool = F
         associations.add(BinaryAssociation(name="about", ends={
             Property(name="subject", type=target, multiplicity=Multiplicity(1, 1)),
             Property(name="reviews", type=review, multiplicity=Multiplicity(0, "*")),
+        }))
+    if adapted:
+        associations.add(BinaryAssociation(name="adapts", ends={
+            Property(name="source", type=book, multiplicity=Multiplicity(1, 1)),
+            Property(name="adaptations", type=next(c for c in types if c.name == "Novel"),
+                     multiplicity=Multiplicity(0, "*")),
         }))
     return DomainModel(name="Catalogue", types=types, associations=associations, generalizations=generalizations)
 
@@ -137,6 +143,30 @@ def test_records_are_addressed_by_the_identifier_and_listed_by_the_parent(where,
     assert sorted(field["name"] for field in book["read"]) == result["book"]
 
 
+NOVEL_OF_A_BOOK = """
+    book = client.post("/book/", json={{"title": "B", "pages": 1, "code": {keys[0]!r}}})
+    novel = client.post("/novel/", json={{"title": "N", "pages": 2, "genre": "g", "code": {keys[1]!r},
+                                         "source": {source!r}}})
+    novels = client.get("/novel/").json()
+    print(json.dumps({{
+        "created": [book.status_code, novel.status_code],
+        "novels": [item["title"] for item in novels],
+        "novel": client.get(f"/novel/{{novels[0]['id']}}/").status_code if novels else None,
+    }}))
+"""
+
+
+@pytest.mark.parametrize("type_name", TYPES)
+def test_a_subclass_linked_to_its_parent_joins_on_the_key_of_the_parents_table(type_name, run_generated_backend):
+    """The mapper compared the subclass's ``id`` with the parent's identifier: a Novel was stored and answered 500,
+    and no read found it. The generated tests miss the integer case, whose sample codes equal the row ids."""
+    model = _model(book_id=_identifier(type_name), novel=True, adapted=True)
+    keys = {"str": ["b-1", "n-1"], "int": [71, 1]}[type_name]
+    result = run_generated_backend(model, NOVEL_OF_A_BOOK.format(keys=keys, source=keys[0]))
+
+    assert result == {"created": [200, 200], "novels": ["N"], "novel": 200}
+
+
 def test_the_sql_tables_have_one_key_column(tmp_path):
     SQLGenerator(_model(book_id=_identifier("str")), output_dir=str(tmp_path / "own")).generate()
     SQLGenerator(_model(parent_id=_identifier("str")), output_dir=str(tmp_path / "inherited")).generate()
@@ -154,3 +184,6 @@ def test_the_frontend_addresses_rows_like_the_api():
 
     assert contract == {"Publication": "id", "Book": "code", "Map": "id", "Novel": "id"}
     assert row_keys == {name: [key] for name, key in contract.items()}
+    # A select of a Novel sends the key too: the inherited identifier is not what the API addresses it by.
+    targets = {cls.name: ReactGenerator._target_key(cls, list(cls.all_attributes())) for cls in model.get_classes()}
+    assert targets["Book"] == ("code", "str") and targets["Novel"] == ("id", "int")

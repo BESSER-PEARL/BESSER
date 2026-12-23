@@ -143,3 +143,70 @@ def test_a_rule_runs_when_the_link_is_changed_from_the_other_side(run_generated_
     # The other end of a one-to-one is one unique key: the record that held it lets go first.
     assert ["one", [3], None, None] in found["one-to-one"] and ["two", [], 3, "three"] in found["one-to-one"]
     assert found["steps"] == [None, 3, None]
+
+
+def test_a_rule_reads_the_key_an_inherited_link_refers_to(run_generated_backend, tmp_path):
+    """The tasks of a manager hold the ``badge`` that Employee declares, not the ``id`` a manager is addressed by.
+
+    The key is written by a statement and again on each record: both have to write the badge.
+    """
+    person = Class(name="Person", attributes={Property(name="name", type=StringType)})
+    employee = Class(name="Employee", attributes={Property(name="badge", type=StringType, is_id=True)})
+    manager = Class(name="Manager")
+    task = Class(name="Task", attributes={Property(name="title", type=StringType)})
+    model = DomainModel(name="Staff", types={person, employee, manager, task}, associations={
+        BinaryAssociation(name="assigned", ends={
+            Property(name="assignee", type=employee, multiplicity=Multiplicity(0, 1)),
+            Property(name="tasks", type=task, multiplicity=Multiplicity(0, "*"))}),
+        BinaryAssociation(name="deputises", ends={
+            Property(name="deputy", type=employee, multiplicity=Multiplicity(0, 1)),
+            Property(name="principal", type=employee, multiplicity=Multiplicity(0, 1))}),
+    }, generalizations={Generalization(general=person, specific=employee),
+                        Generalization(general=employee, specific=manager)})
+    (tmp_path / "extensions.py").write_text(textwrap.dedent("""
+        from sqlalchemy import event
+        from sql_alchemy import Employee, Task
+
+        SEEN = []
+
+
+        @event.listens_for(Task, "before_update")
+        def task(mapper, connection, task):
+            SEEN.append([task.title, task.assignee_id, task.assignee.name if task.assignee else None])
+
+
+        @event.listens_for(Employee, "before_update", propagate=True)
+        def employee(mapper, connection, employee):
+            SEEN.append([employee.name, employee.principal_id])
+
+
+        def setup(app):
+            @app.get("/seen")
+            def seen():
+                found = sorted(SEEN)
+                SEEN.clear()
+                return found
+    """), encoding="utf-8")
+
+    found = run_generated_backend(model, """
+        def send(method, path, body):
+            assert client.request(method, path, json=body).status_code == 200
+            return client.get("/seen").json()
+
+        client.post("/person/", json={"name": "p"})
+        for title in ("a", "b", "c"):
+            client.post("/task/", json={"title": title})
+        for name in ("x", "y"):
+            client.post("/employee/", json={"name": name, "badge": "b-" + name})
+        print(json.dumps({
+            "create": send("POST", "/manager/", {"name": "m", "badge": "b-m", "tasks": [1, 2], "deputy": "b-x"}),
+            "update": send("PUT", "/manager/4/", {"name": "m", "badge": "b-m", "tasks": [2, 3], "deputy": "b-y"}),
+            "tasks": client.get("/manager/4/tasks/").json()["tasks_count"],
+            "stored": [[task["title"], task["assignee_id"]] for task in client.get("/task/").json()]}))
+    """)
+
+    assert found["create"] == [["a", "b-m", "m"], ["b", "b-m", "m"], ["x", "b-m"]]
+    # PUT also runs the listener of the manager it is sent to.
+    assert found["update"] == [["a", None, None], ["c", "b-m", "m"], ["m", None], ["x", None], ["y", "b-m"]]
+    assert found["tasks"] == 2
+    assert found["stored"] == [["a", None], ["b", "b-m"], ["c", "b-m"]]

@@ -264,9 +264,26 @@ When the editor remembers no deploy (an older project, another browser), the
 last one is found in the repository: the newest commit that changed
 ``.agent-trace/`` (one page of history, ten deploys at most) whose
 ``BESSER-Run`` record names the same generator and whose ``.besser/project.json``
-shares a diagram with the project. BESSER writes that record since 8.11.0. A
-deploy holding a model change of someone else that this editor has not loaded is
-passed over for an older one, since the editor's model would remove that change.
+shares a diagram with the project. BESSER writes that record since 8.11.0.
+
+Seen from a deploy that holds a model change this editor never loaded, the
+editor's model reads as a decision to remove that change. So a deploy found this
+way is used as follows:
+
+* The editor sent a synced commit: a deploy holding any model commit that is not
+  part of it, whoever made it, is passed over for an older one, and the model
+  merge keeps the change.
+* The editor sent none: a deploy holding someone else's model commit is passed
+  over in the same way. For the account's own deploys nothing tells a removed
+  element from one added in another browser. When the deployed model has elements
+  the editor's lacks, compared by id, the deploy goes on a
+  ``besser/update-<id>`` branch with ``status: "conflict"``, and
+  ``missing_elements`` names them. Merging that branch removes them.
+
+A squash or rebase merge brings a deploy to the branch as another commit. A deploy
+the editor remembers is then found by its record: the commit that added
+``.agent-trace/<id>.json`` to the branch holds the code, and the editor's own
+commit stays the base of the model merge.
 
 The record also lists the files the deploy wrote, with their line hashes. A
 generated file that would replace one the deploy did not write, or one that no

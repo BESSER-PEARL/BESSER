@@ -366,18 +366,37 @@ hard limit there: the stop from outside had still not come 7 seconds after its
 time when the process ended by itself, and ending the processes and deleting
 the scratch folder follow the report.
 
-Once the screens were opened, the check submits their create forms
+Once the screens were opened, the check tries clearly identified create forms
 (``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total,
-shared between the frontends. It
-fills in every field of a form with a sample value and presses its submit
-button; a form that appears only after a button, or a link that changes the
-query of the page (``?edit=new``), is opened first. A form counts as a create
-form when submitting it sent a ``POST`` to a path the backend also declares a
-``GET`` for, whatever its wording. Inputs outside a ``<form>`` element, edit
-forms and other buttons are not exercised, and a form with a field the check
-cannot fill (a file, a read-only date, a select with no option) is not judged.
-A page that never goes quiet, or whose turn did not come, is named in a ``not
-checked:`` warning.
+shared between the frontends. Before filling or clicking, it requires an
+explicit create label: ``Create``, ``Add``, ``New`` or ``Save new`` at the start
+of the submit button's text or accessible label, or the form's accessible
+label. It skips search, login, filter, edit and destructive controls. Unclear
+controls, including unlabelled ``+``, ``OK`` and ``Save`` buttons, are left
+alone and reported as ``not checked:``; labels in other languages may also be
+left out. A form's non-submit buttons and buttons or same-page query links
+that open a form are used only when their labels clearly say they add or
+create something. The check fills standard fields with sample values and
+tries at most three visible create forms and four openers per screen.
+
+A save is confirmed only by a ``POST`` whose origin belongs to the backend
+started for this check and whose path exactly matches a collection declaring
+both ``POST`` and ``GET``. Same-origin API paths are mapped through the
+app's delivered proxy rules, including a removed prefix. A separate local
+backend port works when the check successfully bound that port; an occupied
+port is never trusted merely because the bundle names it. Browser writes are
+intercepted before they leave the page: screen loads, field changes and
+openers allow no writes, and submission allows only those collection POSTs.
+A blocked request is reported as not checked. Downloads are disabled.
+
+Each form has its own result, even when two forms on one screen save to the
+same collection. A backend refusal for missing fields and a saved record
+visible only after reload remain warnings and start no repair. Inputs outside
+a ``<form>``, authentication and edit flows are not exercised. A form with a
+field the check cannot fill (a file, a read-only date, a select with no option)
+is not judged. Pages that never go quiet, forms beyond the count limits and
+forms whose turn did not come are reported as not checked. These checks cover
+standard labelled forms, not every custom control or multi-step workflow.
 
 The delivered server is read from the output
 (``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose

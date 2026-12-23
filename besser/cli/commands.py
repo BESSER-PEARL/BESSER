@@ -65,6 +65,7 @@ from besser.cli.output import (
 )
 from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
+from besser.cli.element_edit import ELEMENT_KINDS
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
@@ -2565,9 +2566,11 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         raw = _read_model_text(path)
     except _Stopped as stopped:
         return stopped.result
-    # Edits are made on "\n" lines; a file written with "\r\n" gets them back.
-    crlf = "\r\n" in raw
-    text = raw.replace("\r\n", "\n")
+    # Edits are made on "\n" lines, without a byte order mark; a file written with "\r\n" or one gets them back.
+    crlf, bom = "\r\n" in raw, "\ufeff" if raw.startswith("\ufeff") else ""
+    text = raw.removeprefix(bom).replace("\r\n", "\n")
+    if any("\ud800" <= char <= "\udfff" for operation in operations for char in operation.line):
+        return failure("model", f"an argument is not valid UTF-8 text ({path} not changed)", data=data)
     try:
         loaded_before = load_python_text(path, text)[0]
         kind = model_kind_of(operations[0], loaded_before, use)
@@ -2624,7 +2627,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         return Result(command="model", exit_code=EXIT_FAILED, data=data, warnings=check_warnings,
                       errors=[*new_refusals, f"{path} not changed: a generator of {CONFIG_FILENAME} would refuse "
                                              "the model"])
-    path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+    path.write_bytes((bom + (text.replace("\n", "\r\n") if crlf else text)).encode("utf-8"))
     warnings = [warning for edited in edits for warning in edited.warnings]
     if "domain" in changed:
         warnings += _left_behind(path, operations)
@@ -2696,7 +2699,8 @@ def schema(topic: str | None = None) -> Result:
             *(line for kind, title in (
                 ("domain", "classes and screens"), ("agent", "a conversational agent (rename and remove work on it too)"),
                 ("state_machine", "a state machine (add-state, set-initial, add-transition, remove-transition, rename "
-                                  "and remove work on it too)"))
+                                  "and remove work on it too)"),
+                (ELEMENT_KINDS[0], "the other kinds (rename and remove work on them too)"))
               for line in ["", f"{title}:", *(f"  {entry['operation'].ljust(width)}  {entry['summary']}"
                                               for entry in data["operations"] if entry["model"] == kind)])])
     elif topic == "project":

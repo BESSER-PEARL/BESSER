@@ -318,7 +318,11 @@ class _Text:
         if self.text[line_start:start].strip() or (after and not after.startswith("#")):
             raise EditError(f"line {statement.lineno} holds other code too; edit it by hand")
         # A block between blank lines takes as many of them along as it has on both sides, so no gap is left behind.
-        above = self.blank_lines_above(statement) if line_start else 1
+        # The statements deleted just above are of the same block.
+        top = line_start
+        while (deleted_above := next((low for low, high in self.deleted() if high == top), None)) is not None:
+            top = deleted_above
+        above = _blank_lines(reversed(self._lines[:self.line_of(top) - 1])) if top else 1
         taken = min(above, _blank_lines(self._lines[statement.end_lineno:]))
         if taken:
             line_end = self.line_offset(statement.end_lineno + taken + 1)
@@ -420,10 +424,11 @@ class _Text:
             start, end = self.start(node), self.end(node)
             line_start, line_end = self.line_start(start), self.line_end(end)
             rest = self.text[end:line_end]
+            following = next((item for i, item in enumerate(items) if i > index and i not in drop), None)
             if not self.text[line_start:start].strip() and re.fullmatch(r"[ \t]*,?[ \t]*(#.*)?\n?", rest):
                 self.replace(line_start, line_end, "")
-            elif index + 1 < len(items) and index + 1 not in drop:
-                self.replace(start, self.start(items[index + 1]), "")
+            elif following is not None and following.lineno == node.end_lineno:
+                self.replace(start, self.start(following), "")
             else:
                 previous = max(i for i in range(len(items)) if i not in drop and i < index) \
                     if any(i not in drop and i < index for i in range(len(items))) else None
@@ -500,7 +505,7 @@ class ModelEditor:
         self.use = use
         self.src = _Text(text)
         try:
-            loaded, namespace = load_python_text(path, text)
+            loaded, namespace = self._load()
         except ModelLoadError as exc:
             raise EditError(str(exc)) from exc
         self.loaded = loaded
@@ -517,6 +522,9 @@ class ModelEditor:
         # Metamodel module -> the names of it the new text uses and the file does not import.
         self.needed: dict[str, set[str]] = {}
         self.warnings: list[str] = []
+
+    def _load(self) -> tuple[LoadedModels, dict[str, Any]]:
+        return load_python_text(self.path, self.src.text)
 
     # names
 
@@ -995,7 +1003,7 @@ def pick_model(loaded: LoadedModels, use: Sequence[str], kind: str = "domain") -
         models = named
     if len(models) == 1:
         return models[0]
-    noun = f"{kind} model" if kind == "domain" else kind.replace("_", " ")
+    noun = kind.replace("_", " ") + ("" if kind in ("agent", "state_machine") else " model")
     if not models:
         held = ", ".join(dict.fromkeys(model.kind for model in loaded.models if model.kind != kind))
         raise EditError(f"{loaded.path} has no {noun}{' named ' + ', '.join(use) if use else ''}"

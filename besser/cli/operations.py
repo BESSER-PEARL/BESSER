@@ -14,6 +14,8 @@ from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.cli import agent_edit, state_machine_edit
+from besser.cli.element_edit import ELEMENT_EDITORS, ELEMENT_OPERATIONS, SHARED_ELEMENT_OPERATIONS, makes
+from besser.cli.element_edit import names_element as names_model_element
 from besser.cli.loading import LoadedModel, LoadedModels
 from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation
 from besser.cli.model_edit import resolve as resolve_in_domain
@@ -51,10 +53,14 @@ EDITORS: dict[str, KindEditor] = {
         {**{name: run for name, (_, run) in state_machine_edit.STATE_MACHINE_OPERATIONS.items()},
          **state_machine_edit.SHARED_OPERATIONS},
         state_machine_edit.names_element, state_machine_edit.loose_ends),
+    **{kind: KindEditor(editor, {**{name: run for name, (_, run) in ELEMENT_OPERATIONS.items()},
+                                 **SHARED_ELEMENT_OPERATIONS}, names_model_element)
+       for kind, editor in ELEMENT_EDITORS.items()},
 }
 # Operation name -> its summary with the arguments it takes, for help and batch lines.
 OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {
-    **DOMAIN_OPERATIONS, **agent_edit.AGENT_OPERATIONS, **state_machine_edit.STATE_MACHINE_OPERATIONS}.items()}
+    **DOMAIN_OPERATIONS, **agent_edit.AGENT_OPERATIONS, **state_machine_edit.STATE_MACHINE_OPERATIONS,
+    **ELEMENT_OPERATIONS}.items()}
 # The operations on a file without the model they are about: they add it.
 ADDS_MODEL = ("add-agent", "add-state-machine")
 # The arguments by which an operation names an element the model holds.
@@ -81,6 +87,11 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
     named = [kind for kind in held if any(model.names & set(use) for model in loaded.of_kind(kind))]
     if len(held) == 1 or len(named) == 1:
         return named[0] if len(named) == 1 else held[0]
+    if "class_name" in operation.args:  # add-element: the model that can hold one
+        makers = [kind for kind in held if makes(kind, loaded, operation.args["class_name"])]
+        if len(makers) < 2:
+            return makers[0] if makers else held[0]
+        held = makers
     path = next((operation.args[name] for name in _ELEMENT_ARGUMENTS if name in operation.args), None)
     if path is None:
         raise EditError(f"{loaded.path} holds several models '{operation.name}' can change ({', '.join(held)}): "
@@ -102,7 +113,7 @@ def _used(loaded: LoadedModels, use: Sequence[str], kind: str) -> list[LoadedMod
 
 
 def _words(kind: str) -> str:
-    return "domain model" if kind == "domain" else kind.replace("_", " ")
+    return kind.replace("_", " ") + ("" if kind in ("agent", "state_machine") else " model")
 
 
 def _takes(kind: str, operation_name: str, argument: str) -> bool:

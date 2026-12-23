@@ -8,15 +8,17 @@ reads either from standard input.
 
 from __future__ import annotations
 
+import ast
 import json
 import linecache
 import re
 import runpy
 import sys
 import traceback
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel
@@ -200,13 +202,16 @@ def load_models(path: str | Path) -> LoadedModels:
     return loaded
 
 
-def load_python_text(path: Path, text: str) -> tuple[LoadedModels, dict[str, Any]]:
+def load_python_text(path: Path, text: str, tree: ast.Module | None = None,
+                     names: Mapping[str, Any] | None = None) -> tuple[LoadedModels, dict[str, Any]]:
     """The models of the B-UML script ``text``, run as the file at ``path``, and its top-level names.
+
+    ``tree`` is run in place of the text, with ``names`` defined: the text's own tree, instrumented.
 
     Raises:
         ModelLoadError: The script fails to run.
     """
-    namespace = _execute(path, text)
+    namespace = _execute(path, text, tree, {"__file__": str(path), **(names or {})})
     return _load_python(path, namespace), namespace
 
 
@@ -251,7 +256,8 @@ def _load_python(path: Path, namespace: dict[str, Any]) -> LoadedModels:
     )
 
 
-def _execute(path: Path, source: str | None = None) -> dict[str, Any]:
+def _execute(path: Path, source: str | None = None, tree: ast.Module | None = None,
+             names: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Run the script at ``path``, or ``source`` read from standard input, and return its top-level names.
 
     The file's directory is not added to ``sys.path``: the script imports
@@ -263,11 +269,17 @@ def _execute(path: Path, source: str | None = None) -> dict[str, Any]:
                 # What an earlier load of the path in this process left: inspect would read a function there.
                 linecache.cache.pop(str(path), None)
                 return runpy.run_path(str(path), run_name=MODEL_RUN_NAME)
-            namespace: dict[str, Any] = {"__name__": MODEL_RUN_NAME}
+            # In sys.modules while it runs, as run_path does with a file: a dataclass looks its module up.
+            module = sys.modules[MODEL_RUN_NAME] = types.ModuleType(MODEL_RUN_NAME)
+            namespace = vars(module)
+            namespace.update(names or {})
             # A model that passes a function (Body(callable=...)) has its source read with inspect,
             # which finds the text of code that is in no file in the line cache.
             linecache.cache[str(path)] = (len(source), None, source.splitlines(keepends=True), str(path))
-            exec(compile(source, str(path), "exec"), namespace)  # as run_path does with a file
+            try:
+                exec(compile(tree or source, str(path), "exec"), namespace)
+            finally:
+                sys.modules.pop(MODEL_RUN_NAME, None)
             return namespace
     except SystemExit as exc:
         raise ModelLoadError(f"{path}: the file exited (status {exc.code}) while loading") from exc

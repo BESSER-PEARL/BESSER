@@ -31,6 +31,7 @@ from besser.cli.importing import IMPORT_FORMATS, PICTURE_SUFFIXES
 from besser.cli.language_model import refuse_key_option
 from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
 from besser.cli.model_edit import Operation
+from besser.cli.element_edit import ELEMENT_OPERATIONS
 from besser.cli.operations import OPERATIONS
 from besser.cli.starters import DEFAULT_KIND, STARTERS
 from besser.cli.output import (
@@ -170,6 +171,12 @@ a state machine (besser new machine.py --kind state_machine, or add-state-machin
   besser model add-transition draft created     (no trigger: at once)
   besser model set-body paid --code "def send_invoice(session): ..."       (--fallback: when something fails)
   besser model rename parcel_sent shipped_out   (also remove; state.x or event.x when two share a name)
+
+an object, bpmn, feature, component, uml_deployment, deployment, kg, nn or quantum model:
+  besser model add-element Task "Pack order" task_type=manual
+  besser model connect "Ship order" "Pack order"                 (remove "Ship order:Pack order")
+  besser model set-element "Pack order" task_type=user           (also rename, remove)
+  besser model add-element DropoutLayer drop rate=0.5 --before output
 """
 
 # The arguments of add-reply and set-reply.
@@ -194,7 +201,9 @@ _REPLY_ARGUMENTS: list[tuple[tuple[str, ...], dict]] = [
 # What rename and remove take.
 _MODEL_PATH_HELP = ("Class, Enumeration, association, association.end, constraint, Class.member or Enumeration.LITERAL; "
                     "of an agent: a state, intent, LLM, tool, skill, workspace or RAG; of a state machine: a state or "
-                    "event")
+                    "event; of another kind: ELEMENT as set-element takes it")
+_ELEMENT_HELP = ("its name (its id in a knowledge graph); FROM:TO for an edge, CLASS or CLASS.2 for one without a name, "
+                 "CLASS.NAME or OWNER.NAME when several have it")
 
 # Operation -> its arguments, named as the function of besser.cli.model_edit or agent_edit takes them.
 _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
@@ -309,6 +318,30 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     "set-enum": [
         (("name",), {"help": "the enumeration (created if missing)"}),
         (("literals",), {"nargs": "+", "metavar": "LITERAL", "help": "all its literals, in order"}),
+    ],
+    "add-element": [
+        (("class_name",), {"metavar": "CLASS", "help": "a class of the metamodel ('besser schema KIND' lists them); "
+                                                       "in an object model, a class of the domain model"}),
+        (("words",), {"nargs": "*", "metavar": "NAME OPTION=VALUE",
+                      "help": "its name, when the class has one, then arguments of its constructor (a.b=VALUE for a "
+                              "part, a,b for several)"}),
+        (("--in",), {"dest": "within", "metavar": "ELEMENT", "help": "what holds it (default: the model)"}),
+        (("--as",), {"dest": "role", "metavar": "ROLE",
+                     "help": "what it is to its owner, when there are several (train_data; mandatory, optional, or, "
+                             "alternative for a feature)"}),
+        (("--before",), {"metavar": "ELEMENT", "help": "the layer or gate it goes before (default: last)"}),
+    ],
+    "set-element": [
+        (("path",), {"metavar": "ELEMENT", "help": _ELEMENT_HELP}),
+        (("options",), {"nargs": "+", "metavar": "OPTION=VALUE", "help": "arguments of its constructor (none: the default)"}),
+    ],
+    "connect": [
+        (("source",), {"metavar": "FROM", "help": "an element; for features, the parent"}),
+        (("target",), {"metavar": "TO", "help": "an element; for features, the child"}),
+        (("options",), {"nargs": "*", "metavar": "OPTION=VALUE", "help": "arguments of the edge's constructor"}),
+        (("--as",), {"dest": "role", "metavar": "KIND",
+                     "help": "the class of the edge, the association end of a link, or mandatory, optional, or, "
+                             "alternative for a feature"}),
     ],
     "rename": [
         (("path",), {"help": _MODEL_PATH_HELP}),
@@ -466,7 +499,7 @@ def _add_model_file_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-f", "--file", default=argparse.SUPPRESS, metavar="MODEL",
                         help="the .py model file (default: the model of besser.toml, else model.py)")
     parser.add_argument("--use", action="append", default=argparse.SUPPRESS, metavar="NAME",
-                        help="the domain model or agent to change, or the GUI model add-screen adds to, when the "
+                        help="the model to change, or the GUI model add-screen adds to, when the "
                              "file holds several; repeat to name one of each")
 
 
@@ -714,8 +747,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")
 
     model = add_command(
-        "model", "change the classes, screens or agent of a .py file: add, rename, remove",
-        "Change the domain model, screens or agent of a B-UML .py file with one command per change, instead of\n"
+        "model", "change a model of a .py file (classes, screens, an agent, ...): add, rename, remove",
+        "Change a model of a B-UML .py file with one command per change, instead of\n"
         "reading the file and editing it. Only the characters of the change are written: the\n"
         "rest of the file, comments and layout, stays as it is. The file is written only when\n"
         "the result loads, holds the change and is as valid as before; one line says what changed.\n"
@@ -805,6 +838,16 @@ def build_parser() -> argparse.ArgumentParser:
 _TEXT_ARGUMENTS = ("title", "label", "text")
 
 
+def _take_options(operation: Optional[str], args: argparse.Namespace, unknown: List[str]) -> List[str]:
+    """Give an operation on elements the OPTION=VALUE words written after an option (``--in Staff priority=2``),
+    which argparse leaves over; returns the words that stay unknown."""
+    name = "words" if operation == "add-element" else "options"
+    if operation not in ELEMENT_OPERATIONS or any(word.startswith("-") for word in unknown):
+        return unknown
+    setattr(args, name, [*getattr(args, name), *unknown])
+    return []
+
+
 def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: List[str], words: List[str]) -> str:
     """What to say of the words ``unknown``, left over when ``words`` were parsed as ``args``. To an operation
     that takes a title or a label, they are most often the rest of one written without quotes: a session read
@@ -834,7 +877,7 @@ def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: L
 def _parse(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespace:
     """``argv`` parsed; an unknown option is reported by the parser of the command it was given to."""
     args, unknown = parser.parse_known_args(argv)
-    if unknown:
+    if unknown := _take_options(getattr(args, "operation", None), args, unknown):
         command_parser = _subparsers(parser).choices.get(args.command, parser)
         command_parser.error(_unrecognized(getattr(args, "operation", None), args, unknown, argv))
     return args
@@ -956,7 +999,7 @@ def parse_operations(lines: Iterable[str], source: str, parser: argparse.Argumen
             raise _UsageError(f"{where}: a batch line takes no -h ('{PROG} model {words[0]} --help')", "model")
         try:
             parsed, unknown = operation_parsers[words[0]].parse_known_args(words[1:])
-            if unknown:
+            if unknown := _take_options(words[0], parsed, unknown):
                 operation_parsers[words[0]].error(_unrecognized(words[0], parsed, unknown, words))
         except _UsageError as exc:
             raise _UsageError(f"{where}: {exc}", "model") from None

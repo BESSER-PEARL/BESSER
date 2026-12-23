@@ -295,7 +295,7 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     Returns ``(valid, invalid)``: one message per attribute that has a range
     invariant (``Property.value_range_constraint``) and a numeric slot. A slot
     is compared with ``min_value`` / ``max_value`` as numbers, not through the
-    invariant's OCL text: the B-OCL parser does not read a negative literal.
+    invariant's OCL text.
     """
     outside_by_attribute = {}
     # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.

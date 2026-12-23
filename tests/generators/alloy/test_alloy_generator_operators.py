@@ -25,3 +25,10 @@ def test_implies_binds_looser_than_or(library_with_ocl_v2):  # noqa: F811
     spec = translate(library_with_ocl_v2, scope=5)
     assert "all self:this/Book|((self.Book_pages > 10) => ((self.Book_stock > 0) or (self.Book_price > 0)))" \
         in spec.facts
+
+
+def test_negative_integer(library_with_ocl_v2):  # noqa: F811
+    """A negative number was refused by the parser, so the invariant could not be translated."""
+    set_constraint(library_with_ocl_v2, "Book", "self.pages > -40")
+    spec = translate(library_with_ocl_v2, scope=5)
+    assert "all self:this/Book|(self.Book_pages > minus[0, 40])" in spec.facts

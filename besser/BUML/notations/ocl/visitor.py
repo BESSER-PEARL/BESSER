@@ -445,11 +445,11 @@ class BOCLVisitorImpl(BOCLVisitor):
     def visitUnaryExpr(self, ctx: BOCLParser.UnaryExprContext):
         operand = self.visit(ctx.expression())
         if ctx.NOT():
-            op = "not"
-        else:
-            op = "-"
-        oce = OperationCallExpression(name="unary_" + op, operation=op, arguments=[operand])
-        return oce
+            return OperationCallExpression(name="unary_not", operation="not", arguments=[operand])
+        # A negated number is a negative literal, which every consumer of literals reads.
+        if isinstance(operand, (IntegerLiteralExpression, RealLiteralExpression)):
+            return type(operand)("NP", -operand.value)
+        return OperationCallExpression(name="unary_minus", operation="-", arguments=[operand])
 
     # --- Binary arithmetic ---
     def visitMulDivExpr(self, ctx: BOCLParser.MulDivExprContext):

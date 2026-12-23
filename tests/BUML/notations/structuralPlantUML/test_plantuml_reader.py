@@ -530,7 +530,7 @@ class int {
   x : int
 }
 class Author
-Author "lots of" -- Book : signs
+Author =( Book : signs
 Author -- Book : writes
 (Author, Book) .. Missing
 some words here
@@ -564,6 +564,30 @@ def test_what_follows_a_line_left_out_is_read(unread):
     assert {cls.name: [attribute.name for attribute in cls.attributes] for cls in model.get_classes()} == {
         "A": [], "C": ["name"], "D": ["size"]}
     assert [association.name for association in model.associations] == ["has"]
+
+
+@pytest.mark.parametrize("label, expected", [
+    ("many 0..*", (0, 9999)), ("0...*", (0, 9999)), ("1 ... *", (1, 9999)), ("has 0…5 items", (0, 5)), ("(1..*)", (1, 9999)),
+    ("1 0..*", (1, 1)), ("0-*", (0, 9999)),
+])
+def test_a_loose_multiplicity_keeps_its_association_and_is_reported(read, label, expected):
+    diagram = f'class A\nclass B\nA "1" -- "{label}" B : has'
+    model, messages = read_plantuml_leniently(f"@startuml\n{diagram}\n@enduml")
+
+    end = next(end for association in model.associations for end in association.ends if end.type.name == "B")
+    assert (end.multiplicity.min, end.multiplicity.max) == expected
+    assert f'only the multiplicity of these ends was read: "{label}" (line 4)' in messages
+    if label != "1 ... *":  # read as 1 and other words
+        with pytest.raises(PlantUMLError):  # a file of the user's own
+            read(diagram)
+
+
+@pytest.mark.parametrize("label", ["one or more", "5..2", "*..1", "1..2..3", "0"])
+def test_a_label_that_says_no_multiplicity_keeps_its_association_and_is_reported(label):
+    model, messages = read_plantuml_leniently(f'@startuml\nclass A\nclass B\nA "1" -- "{label}" B : has\n@enduml')
+
+    assert [association.name for association in model.associations] == ["has"]
+    assert f'the labels of these ends were not read: "{label}" (line 4)' in messages
 
 
 @pytest.mark.parametrize("text, message", [

@@ -213,10 +213,10 @@ def test_the_metadata_of_a_replaced_gate_is_ignored():
     (["RXX", 1], {}, "RXX gate in column 1, wire 1"),
     (["Swap"], {}, "Swap gate in column 1, wire 1"),
     (["Swap", "H"], {}, "Swap gate in column 1, wire 1"),
-    (["QFT", 1], {"0_0": {"type": "QFT", "height": 3}}, "needs 3 free wires"),
+    (["QFT", 1], {"0_0": {"type": "QFT", "height": 3 * 10 ** 5}}, "height 300000"),
     (["QFT", "H"], {"0_0": {"type": "QFT", "height": 2}}, "needs 2 free wires"),
     (["__FUNC__f", 1], {"0_0": {"isFunctionGate": True, "height": "2"}}, "height '2'"),
-    (["__FUNC__f", 1], {"0_0": {"isFunctionGate": True, "nestedCircuit": {"cols": []}, "height": 10 ** 9}}, "2 wires"),
+    (["__FUNC__f", 1], {"0_0": {"isFunctionGate": True, "nestedCircuit": {"cols": []}, "height": 3 * 10 ** 5}}, "height 300000"),
     (["H"], {"0_0": "H"}, "metadata of column 1, wire 1"),
     (["H"], ["H"], "not a list of columns"),
     (5, {}, "not a list of columns"),
@@ -226,6 +226,46 @@ def test_a_column_that_is_no_circuit_is_refused(col, metadata, message):
     """A half-written pair was dropped, and an object as a cell ended in HTTP 500."""
     with pytest.raises(ConversionError, match=message):
         _circuit({"cols": [col], "gateMetadata": metadata})
+
+
+def _replaced(value, junk):
+    """Each copy of ``value`` with one of its parts replaced by ``junk``."""
+    yield junk
+    for key, part in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        for new in _replaced(part, junk):
+            copy = value.copy()
+            copy[key] = new
+            yield copy
+
+
+@pytest.mark.parametrize("junk", [None, 5, 3 * 10 ** 5, 1.5, "2", "", [], ["H"], {}, {"type": "H"}, True], ids=repr)
+def test_a_malformed_part_is_no_internal_error(junk):
+    """Text as a height, a list as a type or as a nested circuit and the like raised TypeError or AttributeError
+    (HTTP 500), and a height or number of bits of some millions took gigabytes of memory."""
+    gate = {"type": "QFT", "label": "QFT", "height": 2}
+    model = {
+        "cols": [["•", "QFT", 1], ["__FUNC__f", 1, 1], ["__FUNC__g", 1, 1], ["Swap", 1, 1]],
+        "gateMetadata": {
+            "0_1": {"type": "QFT", "height": 2},
+            "1_0": {"type": "FUNCTION", "isFunctionGate": True, "label": "f", "height": 2,
+                    "nestedCircuit": {"columns": [{"gates": [None, gate, {"type": "OCCUPIED"}]}], "qubitCount": 3}},
+            "2_0": {"type": "FUNCTION", "label": "g", "height": 2, "nestedCircuit": {"title": "g", "cols": [["H", 1]]}},
+            "3_0": {"type": "SWAP", "height": 2},
+        },
+        "qubitCount": 3, "classicalBitCount": 2, "initialStates": ["|0⟩"] * 3,
+    }
+    assert len(_circuit(model).operations) == 4
+    for malformed in _replaced(model, junk):
+        if not isinstance(malformed, dict):
+            continue  # the API takes no other model
+        try:
+            circuit = _circuit(malformed)
+        except ConversionError:
+            continue
+        assert circuit.num_qubits <= 16 and circuit.num_clbits <= 1024
+        for operation in circuit.operations:
+            for gate_or_nested in (operation, *getattr(operation, "gates", [])):
+                assert len(gate_or_nested.target_qubits) <= 16
 
 
 def test_the_api_answers_400_for_a_cell_that_is_no_gate(client):

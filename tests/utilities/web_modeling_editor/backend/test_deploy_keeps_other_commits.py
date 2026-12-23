@@ -385,6 +385,27 @@ def test_a_squashed_deploy_mixed_with_an_edit_is_not_taken_for_generated_code(gi
     assert _head(github) == head and _app(github) == edited
 
 
+def test_a_remembered_deploy_without_a_record_leaves_the_base_to_the_one_before(github, deploy, monkeypatch):  # noqa: F811
+    """GitHub did not return the records during a deploy, so it wrote none: what it generated is unknown."""
+    first = deploy("webapp", use_existing=False)
+
+    async def unreadable(*_args):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo_model, "fetch_attribution_records", unreadable)
+        second = deploy("webapp", CODE.replace("8000", "9000"), deploys=[first["own_commit_sha"]])
+    assert second["status"] == "pushed"
+    head = _head(github)
+
+    # Seen from the first deploy, the other line merges and the same line is a conflict; neither is overwritten.
+    known = {"base": head, "deploys": [second["own_commit_sha"], first["own_commit_sha"]]}
+    assert deploy("webapp", CODE.replace("8000", "9100"), **known)["status"] == "conflict"
+    assert _head(github) == head
+    assert deploy("webapp", CODE.replace("8000", "9000").replace("'Library'", "'City library'"), **known)["success"]
+    assert _app(github) == CODE.replace("8000", "9000").replace("'Library'", "'City library'")
+
+
 # A file someone wrote at a path the generator only writes later: neither deploy had it, both sides add it.
 
 

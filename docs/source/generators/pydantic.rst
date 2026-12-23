@@ -49,6 +49,10 @@ With ``backend=True``, ``<AssociationClass>LinkCreate`` also has the defaults of
 and the validators of its rules and value ranges, except a rule that reads an association end: a link payload
 carries the attributes and the id of the linked record.
 
+With ``backend=True``, ``nested_creations=True`` (off by default) lets the many-to-many association
+ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one. The generated backend does not store
+such an object in every request: see the known limits in :doc:`backend`.
+
 OCL Constraint Validation
 -------------------------
 

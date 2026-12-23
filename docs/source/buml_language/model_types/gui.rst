@@ -310,57 +310,8 @@ names and types. See :ref:`maps` for the full auto-detection rules.
 
 **Python code example — multi-layer map**
 
-.. code-block:: python
-
-    from besser.BUML.metamodel.structural import (
-        Class, Property, DomainModel, FloatType, StringType,
-    )
-    from besser.BUML.metamodel.gui import GUIModel, Module, Screen, DataBinding
-    from besser.BUML.metamodel.gui.dashboard import Map, MapLayer, MapLayerType
-
-    # Domain model
-    lat        = Property(name="latitude",   type=FloatType)
-    lng        = Property(name="longitude",  type=FloatType)
-    store_name = Property(name="name",       type=StringType)
-    store = Class(name="Store", attributes={lat, lng, store_name})
-
-    geometry   = Property(name="geometry",   type=StringType)
-    population = Property(name="population", type=FloatType)
-    canton = Class(name="Canton", attributes={geometry, population})
-
-    domain = DomainModel(name="LuxMap", types={store, canton})
-
-    # Layers
-    store_layer = MapLayer(
-        name="stores",
-        layer_type=MapLayerType.points,
-        data_binding=DataBinding(name="store_binding", domain_concept=store),
-        latitude_field=lat,
-        longitude_field=lng,
-        label_field=store_name,
-    )
-    canton_layer = MapLayer(
-        name="cantons",
-        layer_type=MapLayerType.choropleth,
-        data_binding=DataBinding(name="canton_binding", domain_concept=canton),
-        geojson_field=geometry,
-        value_field=population,
-    )
-
-    # Map
-    lux_map = Map(
-        name="LuxMap",
-        title="Luxembourg — Stores & Cantons",
-        center_latitude=49.8153,
-        center_longitude=6.1296,
-        zoom=9,
-        layers=[store_layer, canton_layer],
-    )
-    screen = Screen(name="MapScreen", description="", view_elements={lux_map},
-                    is_main_page=True)
-    module = Module(name="AppModule", screens={screen})
-    gui = GUIModel(name="LuxApp", package="com.example.lux",
-                   versionCode="1", versionName="1.0", modules={module})
+.. literalinclude:: ../../../../examples/documentation/map_model.py
+   :language: python
 
 Layout and Styling
 ------------------
@@ -398,13 +349,5 @@ Python Code Example
 
 The following example demonstrates how to create a simple GUI model programmatically:
 
-.. code-block:: python
-
-    from besser.BUML.metamodel.gui import *
-
-    screen = Screen(name="MainScreen")
-    button = Button(name="submitBtn", button_type=ButtonType.submit)
-    text = Text(name="welcomeText")
-    screen.add_component(button)
-    screen.add_component(text)
-    gui_model = GUIModel(name="MyApp", screens={screen})
+.. literalinclude:: ../../../../examples/documentation/gui_model.py
+   :language: python

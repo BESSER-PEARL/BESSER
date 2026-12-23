@@ -32,7 +32,8 @@ Another value (the backend has no ``PATCH`` routes) is ignored with a warning in
 This selection allows for targeted code generation tailored to only the necessary components of the API.
 If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
 Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
-the linking of existing entities via identifiers and the nested creation of new entities. If set to False, the API only permits linking existing 
+the linking of existing entities via identifiers and, for many-to-many ends and within the known limits listed below, the nested
+creation of new entities. If set to False, the API only permits linking existing 
 entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the 
 ``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
 
@@ -66,6 +67,15 @@ This method will generate a modular project (rather than one large file) so each
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
 
+Install the dependencies in the application's own environment, then start it from the output folder:
+
+.. code-block:: console
+
+    cd output_backend
+    pip install -r requirements.txt
+    python main_api.py
+
+It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
@@ -129,6 +139,8 @@ The generator refuses:
 - a literal that Python enumerations reserve, such as ``mro`` or ``__init__``;
 - a class that specializes two classes with a table, since a table extends only one other;
 - an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
+
+.. _backend-api-tests:
 
 Generated API tests
 -------------------

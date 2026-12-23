@@ -44,20 +44,10 @@ Python Code Example
 
 The following example shows how to create object instances from a structural model:
 
-.. code-block:: python
+.. literalinclude:: ../../../../examples/documentation/object_model.py
+   :language: python
 
-    from besser.BUML.metamodel.object import *
-    from besser.BUML.metamodel.structural import DomainModel, Class, Property, StringType
-
-    # Assuming a Person class with name attribute
-    person_class = Class(name="Person", attributes={Property(name="name", type=StringType)})
-
-    # Create an instance
-    john = Object(name="john", classifier=person_class)
-    john_name = DataValue(classifier=person_class, attribute=name_attr, value="John")
-    john.add_slot(AttributeLink(attribute=name_attr, value=john_name))
-
-    object_model = ObjectModel(name="TestInstances", instances={john})
+For objects linked to each other, see the :doc:`../../examples/object_example`.
 
 Validation
 ----------

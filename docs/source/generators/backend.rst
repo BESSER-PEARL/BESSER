@@ -27,7 +27,8 @@ To generate the complete backend for a B-UML model, follow the steps below. The 
     backend = BackendGenerator(model=library_model, http_methods=['GET', 'POST', 'PUT', 'DELETE'], nested_creations = True, docker_image = True)
     backend.generate()
 
-You can customize the code generation patterns by selecting specific HTTP methods such as ``GET``, ``POST``, ``PUT``, and ``DELETE``.
+You can customize the code generation patterns by selecting specific HTTP methods: ``GET``, ``POST``, ``PUT``, and ``DELETE``, in upper or lower case.
+Another value (the backend has no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when none is left.
 This selection allows for targeted code generation tailored to only the necessary components of the API.
 If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
 Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 

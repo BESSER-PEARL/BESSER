@@ -59,7 +59,7 @@
                 "DELETE"
               ]
             },
-            "description": "HTTP methods to generate endpoints for"
+            "description": "HTTP methods to generate endpoints for (the backend has no PATCH routes: PATCH is ignored)"
           }
         }
       }

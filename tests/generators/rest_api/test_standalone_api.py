@@ -1,5 +1,6 @@
 """The standalone ``rest_api.py``, called through its routes."""
 import json
+import logging
 import subprocess
 import sys
 import textwrap
@@ -10,6 +11,7 @@ from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, Generalization,
     IntegerType, Multiplicity, Property, StringType,
 )
+from besser.generators.backend import BackendGenerator
 from besser.generators.rest_api import RESTAPIGenerator
 
 MANY, OPTIONAL = Multiplicity(0, "*"), Multiplicity(0, 1)
@@ -135,3 +137,26 @@ def test_patch_does_not_need_put(tmp_path):
     routes = [line for line in (tmp_path / "rest_api.py").read_text(encoding="utf-8").splitlines()
               if line.startswith("@app.")]
     assert len(routes) == 4 and all(route.startswith("@app.patch(") for route in routes)
+
+
+@pytest.mark.parametrize("generator, options, expected", [
+    (BackendGenerator, {}, ["GET", "POST"]),
+    (RESTAPIGenerator, {}, ["GET", "POST"]),
+    (RESTAPIGenerator, {"backend": True}, ["GET", "POST"]),
+])
+def test_http_methods_in_any_case_and_a_warning_for_the_others(generator, options, expected, caplog):
+    """``BackendGenerator`` dropped ``"post"`` and ``"FETCH"`` in silence."""
+    with caplog.at_level(logging.WARNING):
+        built = generator(_company(), http_methods=["GET", "post", "FETCH"], **options)
+    assert built.http_methods == expected
+    assert "FETCH" in caplog.text
+
+
+@pytest.mark.parametrize("generator, options, methods", [
+    (BackendGenerator, {}, ["FETCH"]), (BackendGenerator, {}, ["PATCH"]), (RESTAPIGenerator, {}, ["FETCH"]),
+    (RESTAPIGenerator, {"backend": True}, ["PATCH"]),
+])
+def test_no_supported_http_method_is_an_error(generator, options, methods):
+    """The API was generated without a single route."""
+    with pytest.raises(ValueError, match=f"{methods[0]}.*GET, POST, PUT"):
+        generator(_company(), http_methods=methods, **options)

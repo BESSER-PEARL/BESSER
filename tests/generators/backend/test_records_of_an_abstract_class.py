@@ -42,9 +42,12 @@ SEED = """
         response = client.request(method, url, **options)
         return response.json() if response.status_code == 200 else response.status_code
 
-    card = call("POST", "/card/", json={"amount": 1, "network": "v"})["id"]
-    cash = call("POST", "/cash/", json={"amount": 2})["id"]
-    other = call("POST", "/cash/", json={"amount": 3})["id"]
+    def create(name, **values):
+        record = call("POST", f"/{name}/", json=values)
+        return record.get(name, record)["id"]
+
+    card, cash = create("card", amount=1, network="v"), create("cash", amount=2)
+    create("cash", amount=3)
     amounts = lambda path: [record["amount"] for record in call("GET", path)]
     assert card == cash == 1
 """
@@ -87,9 +90,11 @@ def test_an_ambiguous_id_is_refused_until_the_class_is_named(gold, run_generated
     assert (answers["bulk"]["deleted_count"], answers["bulk"]["not_found"]) == (1, [1])
 
 
-def test_the_lists_hold_each_record_once_with_its_class(run_generated_backend):
+@pytest.mark.parametrize("options", [{}, {"uniform_responses": True}, {"nested_creations": True}])
+def test_the_lists_hold_each_record_once_with_its_class(options, run_generated_backend):
+    """A gold card has what a card has; its ``tier`` is in the answers of /goldcard/, as below any other parent."""
     answers = run_generated_backend(_payments(), SEED + """
-    gold = call("POST", "/goldcard/", json={"amount": 4, "network": "m", "tier": "t"})["id"]
+    gold = create("goldcard", amount=4, network="m", tier="t")
     kinds = lambda records: sorted([record["type"], record["id"], record["amount"]] for record in records)
     print(json.dumps({"list": kinds(call("GET", "/payment/")), "search": kinds(call("GET", "/payment/search/")),
                       "found": kinds(call("GET", "/payment/search/?amount=4")),
@@ -97,12 +102,16 @@ def test_the_lists_hold_each_record_once_with_its_class(run_generated_backend):
                       "count": call("GET", "/payment/count/")["count"],
                       "as_gold": call("GET", f"/payment/{gold}/?type=goldcard")["payment"]["type"],
                       "as_card": call("GET", f"/payment/{gold}/?type=card")["payment"]["type"],
+                      "keys": sorted(call("GET", "/payment/search/?amount=4")[0]),
+                      "detailed": ["type" in record.get("payment", record) for record in
+                                   call("GET", "/payment/paginated/?detailed=true")["data"]],
                       "cards": len(call("GET", "/card/"))}))
-    """)
+    """, **options)
 
     everything = [["card", 1, 1], ["cash", 1, 2], ["cash", 2, 3], ["goldcard", 2, 4]]
     assert answers == {"list": everything, "search": everything, "found": everything[3:], "page": everything, "count": 4,
-                       "as_gold": "goldcard", "as_card": "goldcard", "cards": 2}
+                       "as_gold": "goldcard", "as_card": "goldcard", "cards": 2, "detailed": [True] * 4,
+                       "keys": ["amount", "id", "network", "type", "type_spec"]}
 
 
 def test_an_identifier_the_abstract_class_declares_is_not_given_twice(run_generated_backend):

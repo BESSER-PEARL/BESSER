@@ -338,11 +338,14 @@ policies and none of the inherited columns:
     ALTER TABLE public."employee" ENABLE ROW LEVEL SECURITY;
     ALTER TABLE public."employee"
         ADD COLUMN "name" TEXT,
-        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
-    -- UPDATE public."employee" SET "name" = ..., "user_id" = ...;
+        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE,
+        -- and each inherited foreign key: the new file cannot add a mandatory one to a table with rows
+        ADD COLUMN "city_id" UUID REFERENCES public."city"("id") ON DELETE CASCADE;
+    -- UPDATE public."employee" SET "name" = ..., "user_id" = ..., "city_id" = ...;
     ALTER TABLE public."employee"
         ALTER COLUMN "name" SET NOT NULL,
-        ALTER COLUMN "user_id" SET NOT NULL;
+        ALTER COLUMN "user_id" SET NOT NULL,
+        ALTER COLUMN "city_id" SET NOT NULL;
 
 The ``CASCADE`` on ``handle_new_user`` also removes its trigger on
 ``auth.users``, releasing the lock that can make full-script re-runs slow.

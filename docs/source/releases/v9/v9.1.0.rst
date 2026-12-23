@@ -82,7 +82,9 @@ Backends of models with inheritance
      ``<identifier>`` gets a unique constraint. ``create_all`` does not change a
      table that exists, so recreate it or migrate it. On PostgreSQL:
      ``ALTER TABLE employee DROP CONSTRAINT employee_pkey, ADD PRIMARY KEY (id),
-     ADD UNIQUE (badge);``
+     ADD UNIQUE (badge);`` SQLite cannot change a primary key: create the table
+     anew and copy its rows. Until then the app works as before, and linking a
+     record to that class still answers HTTP 500.
    * A client that opens records of an abstract class by id should send the
      ``type`` it got with the record. Without it, an id that one subclass alone
      has works as before.

@@ -448,7 +448,9 @@ How the model shapes these endpoints:
   ``POST /payment/{id}/methods/{method}/`` accept that value as the optional
   query parameter ``type``. An id that several subclasses have answers 409
   without it, and the message names the candidates. A method parameter whose
-  type is such a class takes the id, or ``{"id": 1, "type": "card"}``. When the
+  type is such a class takes the id, or ``{"id": 1, "type": "card"}``. A record
+  is read with the attributes of the direct subclass it belongs to; those a
+  deeper subclass adds are in the answers of that class. When the
   abstract class declares the identifier, creating a record with one that
   another subclass already uses answers 409.
 * The request body of a class has the ends it can **navigate**, and also an end

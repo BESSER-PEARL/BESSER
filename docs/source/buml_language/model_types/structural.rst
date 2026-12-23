@@ -199,6 +199,8 @@ The structural metamodel performs validation at multiple levels:
   shadow inherited attributes from parent classes. An error is reported if a subclass defines
   an attribute with the same name as one already present in a superclass, or if a class inherits
   attributes of the same name from two parents. An attribute of a common ancestor counts once.
+- **Method names**: ``DomainModel.validate()`` reports a method with the name of an attribute or
+  association end of the class, also when one of the two is inherited. Overriding a method is allowed.
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
   `Association Navigability`_).

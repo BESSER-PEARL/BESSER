@@ -3506,25 +3506,45 @@ class DomainModel(Model):
                     ))
 
     def _validate_member_name_collisions(self, errors: list[str], hierarchy: _ValidationHierarchy):
-        """Validate that a method does not share its name with a feature of the class.
+        """Validate that a method does not share its name with an attribute or association end of the class.
 
         Generated code reaches both through the same name, so one of them wins
         and the other becomes unreachable: a body reading ``self.check_out -
         self.check_in`` subtracts two methods instead of two dates.
+
+        Inherited members count too. A clash is reported on the class where the
+        two meet, not again on its subclasses.
         """
-        for cls in self.get_classes():
-            if not cls.methods:
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            inherited = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
+            lineage = {cls}.union(*inherited)
+            if not any(owner.methods for owner in lineage):
                 continue
-            feature_names = {attr.name for attr in cls.all_attributes(ancestors=hierarchy.ancestors(cls))}
-            feature_names |= {end.name for end in cls.association_ends()}
-            for method in cls.methods:
-                if method.name in feature_names:
-                    errors.append(ValidationIssue(
-                        f"Class '{cls.name}' defines method '{method.name}' with the name "
-                        f"of one of its attributes or association ends. A generated object "
-                        f"can only carry one of them under that name.",
-                        method, cls,
-                    ))
+            features: dict[str, list[tuple[Property, Class]]] = {}
+            for owner in lineage:
+                for feature in owner.attributes | owner.association_ends():
+                    features.setdefault(feature.name, []).append((feature, owner))
+            reported = set()
+            for method_class in sorted(lineage, key=lambda c: (c is not cls, c.name)):
+                for method in sorted(method_class.methods, key=lambda m: m.name):
+                    name = method.name
+                    for feature, feature_class in features.get(name, ()):
+                        if name in reported or any({method_class, feature_class} <= line for line in inherited):
+                            continue
+                        reported.add(name)
+                        if method_class is cls:
+                            clash = f"defines method '{name}' with the name of one of its attributes or association ends"
+                        elif feature_class is cls:
+                            clash = (f"has an attribute or association end '{name}' with the name of a method "
+                                     f"it inherits from '{method_class.name}'")
+                        else:
+                            clash = (f"inherits a method '{name}' from '{method_class.name}' and an attribute or "
+                                     f"association end of that name from '{feature_class.name}'")
+                        errors.append(ValidationIssue(
+                            f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
+                            f"under that name.",
+                            method if method_class is cls else feature, cls,
+                        ))
 
     def _validate_unique_end_names(self, errors: list[str], hierarchy: _ValidationHierarchy):
         """Validate that no class reaches two association ends with the same name.

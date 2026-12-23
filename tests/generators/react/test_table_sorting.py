@@ -44,6 +44,10 @@ def _sorted(table_data, values, column):
     ([10, 9, -1.5, 0], {"type": "float"}, [-1.5, 0, 9, 10]),
     # Columns read from the rows carry the type "string" whatever they hold.
     ([10, 9, 100], {"type": "string"}, [9, 10, 100]),
+    # Text that holds numbers was ordered 1.5 before 1.25 and -3 before -10.
+    (["1.5", "1.25", "-3", None, "-10", "2"], {"type": "str"}, ["-10", "-3", "1.25", "1.5", "2", None]),
+    (["900000000000000002", "900000000000000001"], {"type": "str"}, ["900000000000000001", "900000000000000002"]),
+    (["10", "9a", "12b", "9"], {"type": "str"}, ["9", "9a", "10", "12b"]),
     (["2026-12-07", "2026-02-10", "1999-12-31"], {"type": "date"}, ["1999-12-31", "2026-02-10", "2026-12-07"]),
     (["2026-12-07T10:00:00+02:00", "2026-12-07T09:00:00+00:00"], {"type": "datetime"},
      ["2026-12-07T10:00:00+02:00", "2026-12-07T09:00:00+00:00"]),
@@ -51,7 +55,9 @@ def _sorted(table_data, values, column):
     ([True, False], {"type": "bool"}, [False, True]),
 ])
 def test_values_are_ordered_by_what_they_are(table_data, values, column, ascending):
-    assert _sorted(table_data, values, column) == [ascending, ascending[::-1]]
+    filled = [value for value in ascending if value is not None]
+    empty = ascending[len(filled):]
+    assert _sorted(table_data, values, column) == [filled + empty, filled[::-1] + empty]
 
 
 def test_empty_values_come_last_in_both_directions(table_data):
@@ -91,6 +97,11 @@ def test_a_column_filter_compares_values_not_guessed_dates(table_data):
         ("09:30:00", "gt:09:30", "time"): False,
         (True, "eq:true", "bool"): True,
         (False, "ne:true", "bool"): True,
+        ("1.5", "gt:1.25", "str"): True,
+        ("-3", "lt:-10", "str"): False,
+        ("1.5", "eq:1.50", "str"): True,
+        ("900000000000000002", "eq:900000000000000001", "str"): False,
+        ("2026-12-07", "gt:2025", "date"): True,
         ("", "eq:0", "int"): False,
         (None, "ne:5", "int"): False,
         ("Research", "contains:sea", "str"): True,

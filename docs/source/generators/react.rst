@@ -65,7 +65,8 @@ Dynamic data tables with:
 
 - Sorting and filtering (``components/table/tableData.ts``) by the value a cell
   shows: numbers and dates by value, text without regard to case and with the
-  numbers inside it in order ("Room 9" before "Room 12"), a relation column by the
+  numbers inside it in order ("Room 9" before "Room 12"), a text column that holds only
+  numbers by their value, a relation column by the
   related record's shown attribute, empty cells last. An enumeration column is
   filtered by choosing one of its literals. When no row passes the filters the
   table says so and offers to clear them

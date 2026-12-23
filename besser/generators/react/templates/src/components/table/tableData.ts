@@ -36,9 +36,17 @@ const toNumber = (value: any, type?: string): number | null => {
   return parseIsoDate(type === "time" ? `1970-01-01T${value}` : value);
 };
 
+const isNumberText = (value: any): boolean => typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value.trim());
+
 // Negative, 0 or positive. Only an ISO date or time counts as a date: "Room 5" is text, which some browsers
-// read as May 2001. Numbers inside a text order by their value ("Room 9" before "Room 12").
-const compareValues = (left: any, right: any, type?: string): number => {
+// read as May 2001. Numbers inside a text order by their value ("Room 9" before "Room 12"); two texts that are
+// numbers (`numbers`) order by their sign and decimals too.
+const compareValues = (left: any, right: any, type?: string, numbers = isNumberText(left) && isNumberText(right)): number => {
+  if (numbers) {
+    const difference = Number(left) - Number(right);
+    // A long id has more digits than a number holds: its text decides.
+    if (difference || Number.isSafeInteger(Math.trunc(Number(left)))) return difference;
+  }
   const a = toNumber(left, type);
   const b = toNumber(right, type);
   if (a !== null && b !== null) return a - b;
@@ -46,16 +54,19 @@ const compareValues = (left: any, right: any, type?: string): number => {
 };
 
 /** The rows ordered by a column's values, empty ones last in both directions. */
-export const sortRows = (rows: any[], column: DataColumn, direction: "asc" | "desc"): any[] =>
-  rows
-    .map((row) => ({ row, value: getCellValue(row, column) }))
+export const sortRows = (rows: any[], column: DataColumn, direction: "asc" | "desc"): any[] => {
+  const cells = rows.map((row) => ({ row, value: getCellValue(row, column) }));
+  // One order for the whole column: "9", "9a", "10" are texts, although two of them are numbers.
+  const numbers = cells.every(({ value }) => isEmpty(value) || isNumberText(value));
+  return cells
     .sort((a, b) => {
       if (isEmpty(a.value) || isEmpty(b.value)) {
         return Number(isEmpty(a.value)) - Number(isEmpty(b.value));
       }
-      return compareValues(a.value, b.value, column.type) * (direction === "asc" ? 1 : -1);
+      return compareValues(a.value, b.value, column.type, numbers) * (direction === "asc" ? 1 : -1);
     })
     .map(({ row }) => row);
+};
 
 /** Whether a value passes a column filter: "operator:value", "empty", "not_empty" or a text to contain. */
 export const matchesFilter = (cellValue: any, filter: string, type?: string): boolean => {

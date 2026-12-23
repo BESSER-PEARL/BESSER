@@ -2,7 +2,9 @@
 
 A request that brings its own key is not limited here. One that relies on the
 server's ``OPENAI_API_KEY`` needs a GitHub session, an allowed model, an input
-within the size limit and a place under the account's rate limit.
+within the size limit and a place under the account's rate limit. An installation
+without GitHub sign-in can drop the first condition only
+(``BESSER_SERVER_AI_ALLOW_ANONYMOUS``); the rate limit then counts per client address.
 ``dependencies.guard_server_ai_key`` installs a :class:`ServerAIKeyGuard` on
 every request, so a new route is covered without doing anything.
 """
@@ -54,9 +56,10 @@ class ServerAIKeyGuard:
     request that never uses the key costs nothing and counts for nothing.
     """
 
-    def __init__(self, connection: HTTPConnection, max_input_chars: int):
+    def __init__(self, connection: HTTPConnection, settings: BackendSettings):
         self._connection = connection
-        self._max_input_chars = max_input_chars
+        self._settings = settings
+        self._max_input_chars = settings.server_ai_max_input_chars
         self._admitted = False
         self._chars = 0
         self._lock = Lock()  # a spec-driven run calls generators from several threads
@@ -78,16 +81,25 @@ class ServerAIKeyGuard:
             self._chars += chars
 
     def _account(self) -> str:
-        """The GitHub account of the request's session, else its session; 401 without a valid one."""
+        """Who the request counts for: the GitHub account of its session, else its session, else its
+        client address when the server allows that; refused otherwise."""
         session_id = self._connection.headers.get("X-GitHub-Session")
-        if not session_id:
-            raise ServerAIKeyRefused(401, f"Sign in with GitHub to use this AI feature, {_OWN_KEY_HINT}.")
-        session = self._connection.app.state.github_sessions.user_tokens.get(session_id)
-        if not session:
+        session = self._connection.app.state.github_sessions.user_tokens.get(session_id) if session_id else None
+        if session:
+            # By account, so that signing in again does not reset the limit.
+            user_id = session.get("user_id")
+            return f"user:{user_id}" if user_id is not None else f"session:{session_id}"
+        if self._settings.server_ai_allow_anonymous:
+            client = self._connection.client
+            return f"ip:{client.host}" if client else "anonymous"
+        if not self._settings.github_client_id:
+            # Not a 401: nobody can sign in here, so the editor must not ask for it.
+            raise ServerAIKeyRefused(403, (
+                "This AI feature needs GitHub sign-in, which is not set up on this server. Its operator can set "
+                "BESSER_SERVER_AI_ALLOW_ANONYMOUS=true to allow it without. Your own OpenAI API key also works."))
+        if session_id:
             raise ServerAIKeyRefused(401, f"GitHub session expired. Please sign in again, {_OWN_KEY_HINT}.")
-        # By account, so that signing in again does not reset the limit.
-        user_id = session.get("user_id")
-        return f"user:{user_id}" if user_id is not None else f"session:{session_id}"
+        raise ServerAIKeyRefused(401, f"Sign in with GitHub to use this AI feature, {_OWN_KEY_HINT}.")
 
     def _count_request(self, account: str) -> None:
         try:

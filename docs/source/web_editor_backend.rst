@@ -575,10 +575,10 @@ Four middlewares wrap every request, outermost first:
   HSTS, and a Content-Security-Policy on every response.
 
 Per-client rate limits apply to the agent simulator (see `Agent Simulation`_) and,
-per GitHub account, to `AI features and the server's OpenAI key`_.
-A client of the simulator is its address as uvicorn
-reports it: behind a reverse proxy, that is the proxy's address, shared by every
-user, unless ``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
+per GitHub account, to `AI features and the server's OpenAI key`_ (per client
+where they are open to everyone). A client is its address as uvicorn reports it:
+behind a reverse proxy, that is the proxy's address, shared by every user, unless
+``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
 The other throughput controls are
 ``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
 imports (``/spec-driven/import-github-run``), which answers ``429`` when the
@@ -598,7 +598,8 @@ recommendation call OpenAI. They use the key sent with the request when there is
 level or under ``system``, of the body or of the generator's ``config``). Otherwise they
 use the server's ``OPENAI_API_KEY``, and the request then needs:
 
-- a GitHub session in the ``X-GitHub-Session`` header, else **401**;
+- a GitHub session in the ``X-GitHub-Session`` header, else **401**, or **403** on a
+  server without GitHub sign-in (no ``GITHUB_CLIENT_ID``);
 - the default model when it names one (``SERVER_KEY_MODELS`` in
   ``services/server_ai_key.py``), else **400**;
 - at most ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` characters of model input over all its
@@ -607,6 +608,15 @@ use the server's ``OPENAI_API_KEY``, and the request then needs:
   (``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` per
   ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``), else **429** with ``Retry-After``. A
   request counts once, however many calls it makes.
+
+An installation without GitHub sign-in sets ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true``
+to serve requests without a session too: anyone who can reach the server then spends its
+key. The model and size limits stay, and the rate limit counts per client address. The
+all-in-one image sets it. The backend logs a warning at startup when it has a key that
+nobody can use: no GitHub sign-in and this setting off.
+
+The web app export answers **409** when the key is refused for its read-aloud audio, so
+that the editor offers the export without audio.
 
 None of this applies to a request with its own key, or to one that calls no model (an
 agent without personalization, for example). The check runs where a client is about to be
@@ -1309,8 +1319,8 @@ text, so a bad port fails only the feedback mail), and a flag is on only for
   request from one of them is taken to come from the right-most address in
   ``X-Forwarded-For`` that is not itself trusted, so a client cannot choose its own
   address by sending the header. The agent simulator's per-client limit (`Agent
-  Simulation`_) keys on that address. Set it to where your proxy connects from: in
-  ``docker-compose.prod.yml`` the backend sees its proxy at an address of
+  Simulation`_) and the one of ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` key on that address.
+  Set it to where your proxy connects from: in ``docker-compose.prod.yml`` the backend sees its proxy at an address of
   ``besser_network`` (``docker network inspect besser_network`` shows the subnet),
   plus the address of any proxy in front of that one, if it sets ``X-Forwarded-For``.
   Never ``*`` on a server the internet reaches directly.
@@ -1464,9 +1474,12 @@ gateway.
 **AI features on the server's OpenAI key** (read once at startup; see
 `AI features and the server's OpenAI key`_):
 
+- ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` (``false``) -- Serve requests without a GitHub
+  session on the server's key too. For an installation without GitHub sign-in that only
+  trusted people can reach.
 - ``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` / ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``
-  -- Requests one GitHub account may make on the server's key per window (default:
-  ``60`` per ``3600`` seconds).
+  -- Requests one GitHub account, or one client address without a session, may make on the
+  server's key per window (default: ``60`` per ``3600`` seconds).
 - ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` -- Characters one request may send to the model
   on the server's key, over all its calls (default: ``300000``).
 

@@ -84,4 +84,4 @@ async def guard_server_ai_key(connection: HTTPConnection, settings: SettingsDep)
 
     ``async`` on purpose: a sync dependency runs in a thread, where the context it sets is lost.
     """
-    guard_environment_key(ServerAIKeyGuard(connection, settings.server_ai_max_input_chars))
+    guard_environment_key(ServerAIKeyGuard(connection, settings))

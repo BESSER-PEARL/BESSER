@@ -318,12 +318,18 @@ class BackendSettings(BaseSettings):
 
     # -- AI features on the server's OpenAI key ------------------------------
     # For requests that bring no key of their own (services/server_ai_key.py).
+    # Off: on a server the internet reaches, anyone could spend the operator's key.
+    server_ai_allow_anonymous: _Flag = Field(
+        False, validation_alias="BESSER_SERVER_AI_ALLOW_ANONYMOUS",
+        description="Serve requests without a GitHub session on the server's OpenAI key too, for an "
+                    "installation without GitHub sign-in.")
     server_ai_rate_limit_window_seconds: _PositiveInt = Field(
         3600, validation_alias="BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS",
-        description="Window of the per-account rate limit on the server's OpenAI key.")
+        description="Window of the rate limit on the server's OpenAI key.")
     server_ai_rate_limit_max_requests: _PositiveInt = Field(
         60, validation_alias="BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS",
-        description="Requests one GitHub account may make on the server's OpenAI key per window.")
+        description="Requests one GitHub account, or one client address without a session, may make on the "
+                    "server's OpenAI key per window.")
     server_ai_max_input_chars: _PositiveInt = Field(
         300_000, validation_alias="BESSER_SERVER_AI_MAX_INPUT_CHARS",
         description="Characters one request may send on the server's OpenAI key, over all its calls.")

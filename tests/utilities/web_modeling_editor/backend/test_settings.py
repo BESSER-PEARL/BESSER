@@ -223,6 +223,8 @@ ROWS = [
      lambda: _env_int("BESSER_ALLOY_MAX_CONCURRENT_CHECKS", 1), lambda s: s.alloy_max_concurrent_checks),
     ("alloy_max_heap_mb", "BESSER_ALLOY_MAX_HEAP_MB", 1024,
      lambda: _env_int("BESSER_ALLOY_MAX_HEAP_MB", 1024), lambda s: s.alloy_max_heap_mb),
+    ("server_ai_allow_anonymous", "BESSER_SERVER_AI_ALLOW_ANONYMOUS", False,
+     lambda: _env_bool("BESSER_SERVER_AI_ALLOW_ANONYMOUS", False), lambda s: s.server_ai_allow_anonymous),
     ("server_ai_rate_limit_window_seconds", "BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS", 3600,
      lambda: _env_int("BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS", 3600),
      lambda s: s.server_ai_rate_limit_window_seconds),

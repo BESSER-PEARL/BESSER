@@ -10,10 +10,12 @@ import wave
 
 import pytest
 from fastapi import APIRouter
+from starlette.requests import HTTPConnection
 
 from besser.generators.agents.agent_personalization import DEFAULT_OPENAI_MODEL, call_openai_chat
-from besser.utilities.web_modeling_editor.backend.backend import app
+from besser.utilities.web_modeling_editor.backend.backend import _validate_env_vars, app
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import SlidingWindowRateLimiter
+from besser.utilities.web_modeling_editor.backend.services.server_ai_key import ServerAIKeyGuard, ServerAIKeyRefused
 from tests.utilities.web_modeling_editor.backend.test_api_integration import TestStandaloneChatbotDeploy as _AgentDeploy
 from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import CLASS_DIAGRAM
 
@@ -98,6 +100,14 @@ def openai_keys(monkeypatch):
     return built
 
 
+@pytest.fixture(autouse=True)
+def server(route_settings):
+    """The server's settings: GitHub sign-in is configured and nobody uses the key anonymously."""
+    route_settings.github_client_id = "client-id"
+    route_settings.server_ai_allow_anonymous = False
+    return route_settings
+
+
 @pytest.fixture
 def signed_in(app_state):
     app_state.github_sessions.user_tokens.set("session-1", {"access_token": "t", "username": "ada", "user_id": 7})
@@ -169,6 +179,71 @@ def test_every_route_carries_the_check(client, openai_keys):
     finally:
         app.router.routes[:] = routes
     assert openai_keys == []
+
+
+# -- A server without GitHub sign-in ---------------------------------------------
+
+@every_ai_route
+@pytest.mark.parametrize("headers", [{}, SESSION])
+def test_without_github_sign_in_the_answer_names_the_setting(client, openai_keys, server, path, headers):
+    """Signing in cannot work there, so it is not a 401: the editor turns that into "Sign in to GitHub"."""
+    server.github_client_id = ""
+    response = _post(client, path, headers=headers)
+    assert response.status_code == 403
+    assert "BESSER_SERVER_AI_ALLOW_ANONYMOUS" in response.json()["detail"]
+    assert "Sign in" not in response.json()["detail"]
+    assert openai_keys == []
+    assert _post(client, path, own={"openaiApiKey": OWN_KEY}).status_code == 200
+
+
+@every_ai_route
+@pytest.mark.parametrize("headers", [{}, SESSION])
+def test_the_setting_serves_requests_without_a_session(client, openai_keys, server, path, headers):
+    server.github_client_id = ""
+    server.server_ai_allow_anonymous = True
+    response = _post(client, path, headers=headers)
+    assert response.status_code == 200, response.text
+    assert set(openai_keys) == {SERVER_KEY}
+
+
+def test_anonymous_requests_keep_the_model_and_size_limits(client, openai_keys, server):
+    server.server_ai_allow_anonymous = True
+    assert _post(client, "personalize-gui-page", model="gpt-5.5").status_code == 400
+    server.server_ai_max_input_chars = 1000
+    assert _post(client, "personalize-gui-page").status_code == 413
+    assert openai_keys == []
+
+
+def test_the_rate_limit_counts_anonymous_requests_per_client_address(openai_keys, app_state, server, signed_in):
+    server.server_ai_allow_anonymous = True
+    app_state.server_ai_limiter = SlidingWindowRateLimiter(3600, 1, 100)
+
+    def status(address, headers=None):
+        connection = HTTPConnection({
+            "type": "http", "app": app, "client": (address, 1234),
+            "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]})
+        try:
+            ServerAIKeyGuard(connection, server)(None, 10)
+        except ServerAIKeyRefused as refused:
+            return refused.status_code
+        return 200
+
+    assert [status("10.0.0.1"), status("10.0.0.1"), status("10.0.0.2")] == [200, 429, 200]
+    # A session nobody knows does not buy a new place; a valid one counts for its account.
+    assert status("10.0.0.1", {"X-GitHub-Session": "made-up"}) == 429
+    assert status("10.0.0.1", SESSION) == 200
+
+
+@pytest.mark.parametrize("key,client_id,allow,warns", [
+    ("k", "", "", True), ("k", "", "true", False), ("k", "id", "", False), ("", "", "", False),
+])
+def test_startup_warns_once_when_nobody_can_use_the_key(monkeypatch, caplog, key, client_id, allow, warns):
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setenv("GITHUB_CLIENT_ID", client_id)
+    monkeypatch.setenv("BESSER_SERVER_AI_ALLOW_ANONYMOUS", allow)
+    with caplog.at_level("WARNING"):
+        _validate_env_vars()
+    assert sum("BESSER_SERVER_AI_ALLOW_ANONYMOUS" in message for message in caplog.messages) == warns
 
 
 # -- Limits on the server's key --------------------------------------------------

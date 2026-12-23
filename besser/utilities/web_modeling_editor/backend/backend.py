@@ -216,6 +216,10 @@ def _validate_env_vars() -> None:
                 "Optional environment variable %s is not set. "
                 "Related functionality will be unavailable.", var,
             )
+    if optional["OPENAI_API_KEY"] and not settings.github_client_id and not settings.server_ai_allow_anonymous:
+        logger.warning(
+            "OPENAI_API_KEY is set but GitHub sign-in is not, so the AI features refuse every request without its "
+            "own key. Set BESSER_SERVER_AI_ALLOW_ANONYMOUS=true to serve them to anyone who can reach this server.")
 
 
 @asynccontextmanager

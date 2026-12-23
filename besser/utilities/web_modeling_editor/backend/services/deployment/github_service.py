@@ -4,6 +4,7 @@ GitHub Service for Repository Creation and Code Push.
 Handles creating GitHub repositories and pushing generated code.
 """
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -15,6 +16,7 @@ import tarfile
 import tempfile
 from typing import Any, Callable, Dict, List, Optional
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -55,6 +57,17 @@ MAX_ARCHIVE_MEMBERS = 50_000
 # A commit retries once when the branch moved between reading its head and
 # updating it; moving again within that window is a real race, reported as one.
 _COMMIT_ATTEMPTS = 2
+
+
+def _client() -> httpx.AsyncClient:
+    """A client for the GitHub API. GitHub answers a renamed or moved repository's old name with a
+    redirect; httpx follows none by default, and drops the token when one leaves the host."""
+    return httpx.AsyncClient(follow_redirects=True)
+
+
+def _url_path(name: str) -> str:
+    """A branch name or file path as part of a URL: unquoted, a ``#`` in it ends the path there."""
+    return quote(name, safe="/")
 
 
 def git_blob_sha(content: bytes) -> str:
@@ -105,7 +118,7 @@ class GitHubService:
         Returns:
             User information dictionary
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/user",
                 headers=self.headers,
@@ -142,7 +155,7 @@ class GitHubService:
 
         Calls ``GET /repos/{owner}/{repo}/tarball/{ref}``. GitHub answers
         with a 302 redirect to a pre-signed ``codeload.github.com`` URL;
-        ``follow_redirects=True`` follows it and httpx correctly drops the
+        ``_client`` follows it and httpx correctly drops the
         ``Authorization`` header on the cross-host hop (the codeload URL is
         already signed, and forwarding the token would be rejected).
 
@@ -166,11 +179,11 @@ class GitHubService:
             Path to the directory holding the extracted repo root. The caller
             owns cleanup of this directory.
         """
-        url = f"{self.base_url}/repos/{owner}/{repo}/tarball/{ref}"
+        url = f"{self.base_url}/repos/{owner}/{repo}/tarball/{_url_path(ref)}"
 
         buffer = io.BytesIO()
         total = 0
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        async with _client() as client:
             async with client.stream(
                 "GET", url, headers=self.headers, timeout=60
             ) as response:
@@ -295,7 +308,7 @@ class GitHubService:
             "has_wiki": False
         }
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/user/repos",
                 headers=self.headers,
@@ -332,7 +345,7 @@ class GitHubService:
         if homepage is not None:
             data["homepage"] = homepage
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             if data:
                 response = await client.patch(
                     f"{self.base_url}/repos/{owner}/{repo_name}",
@@ -421,7 +434,7 @@ class GitHubService:
             ``total_files`` (paths added, changed or deleted), ``uploaded_files``,
             ``deleted_files`` and the ``commit_tree`` outcome.
         """
-        local = self._collect_push_files(directory_path)
+        local = await asyncio.to_thread(self._collect_push_files, directory_path)
         if not local:
             raise RuntimeError("No files found to upload.")
         # A plain file, so the contents API's 100644 is its mode.
@@ -432,13 +445,18 @@ class GitHubService:
         parent = await self.get_tree_entries(owner, repo_name, parent_sha) if parent_sha else {}
         base_hashes = base_hashes or {}
 
+        def as_in_parent() -> set[str]:
+            return {path for path, (content, _) in local.items() if (old := parent.get(path))
+                    and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))}
+
+        same = await asyncio.to_thread(as_in_parent)
         tree_entries = []
         uploaded = []
         for path, (content, executable) in local.items():
             old = parent.get(path)
             kept_mode = old["mode"] if old and old["mode"] in _FILE_MODES else None
             mode = kept_mode or (_EXECUTABLE_MODE if executable else _FILE_MODE)
-            unchanged = old and (old["sha"] == git_blob_sha(content) or base_hashes.get(path) == content_hash(content))
+            unchanged = path in same
             if not unchanged and old and path == MODEL_FILE:
                 # A new export stamp alone is no change: it would make a commit with no work in it.
                 try:
@@ -515,7 +533,7 @@ class GitHubService:
     async def get_tree_entries(self, owner: str, repo_name: str, commit_sha: str) -> Dict[str, Dict[str, str]]:
         """``path -> {mode, type, sha}`` of every blob, symlink and submodule at ``commit_sha``."""
         tree_sha = await self._get_commit_tree_sha(owner, repo_name, commit_sha)
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/trees/{tree_sha}",
                 headers=self.headers,
@@ -674,7 +692,8 @@ class GitHubService:
             if merged_head is not None:
                 base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=parent_sha)
                 theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
-                merged = model_merge.merge(
+                merged = await asyncio.to_thread(
+                    model_merge.merge,
                     base_file and base_file.get("content"), theirs_file and theirs_file.get("content"),
                 )
             if merged is None:
@@ -724,7 +743,7 @@ class GitHubService:
 
     async def _get_commit_tree_sha(self, owner: str, repo_name: str, commit_sha: str) -> Optional[str]:
         """Return the tree SHA of ``commit_sha``."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/commits/{commit_sha}",
                 headers=self.headers,
@@ -746,7 +765,7 @@ class GitHubService:
         unchanged head when there was nothing to merge), or None on a merge
         conflict.
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/merges",
                 headers=self.headers,
@@ -762,9 +781,9 @@ class GitHubService:
 
     async def delete_branch(self, owner: str, repo_name: str, branch: str) -> None:
         """Delete ``branch``. A failure is logged, not raised: the push already landed."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.delete(
-                f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{branch}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{_url_path(branch)}",
                 headers=self.headers,
                 timeout=10
             )
@@ -781,7 +800,7 @@ class GitHubService:
 
         When ``head`` already has an open pull request, that one is returned.
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/pulls",
                 headers=self.headers,
@@ -798,7 +817,7 @@ class GitHubService:
 
     async def get_pull_request_for_branch(self, owner: str, repo_name: str, branch: str) -> Optional[Dict[str, Any]]:
         """The newest pull request from ``branch`` (open, closed or merged), or None."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/pulls",
                 headers=self.headers,
@@ -821,9 +840,9 @@ class GitHubService:
         self, owner: str, repo_name: str, base: str, head: str
     ) -> Dict[str, Any]:
         """Compare ``base...head``: how many commits ``head`` is ahead/behind and which."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/compare/{base}...{head}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/compare/{_url_path(base)}...{_url_path(head)}",
                 headers=self.headers,
                 params={"per_page": 100},
                 timeout=15
@@ -839,7 +858,7 @@ class GitHubService:
 
     async def get_commit_files(self, owner: str, repo_name: str, sha: str) -> List[str]:
         """The paths commit ``sha`` changed (a rename lists both names); GitHub's first page, up to 300."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/commits/{sha}",
                 headers=self.headers,
@@ -857,7 +876,7 @@ class GitHubService:
         """
         url = f"{self.base_url}/repos/{owner}/{repo_name}/topics"
         try:
-            async with httpx.AsyncClient() as client:
+            async with _client() as client:
                 response = await client.get(url, headers=self.headers, timeout=10)
                 response.raise_for_status()
                 names = response.json().get("names", [])
@@ -900,9 +919,9 @@ class GitHubService:
         if branch:
             data["branch"] = branch
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.put(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 json=data,
                 timeout=30
@@ -1083,7 +1102,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             "content": base64.b64encode(content).decode("utf-8"),
             "encoding": "base64"
         }
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/blobs",
                 headers=self.headers,
@@ -1103,7 +1122,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         payload: Dict[str, Any] = {"tree": tree}
         if base_tree:
             payload["base_tree"] = base_tree
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/trees",
                 headers=self.headers,
@@ -1128,7 +1147,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             "tree": tree_sha,
             "parents": [sha for sha in (parent_sha, second_parent) if sha]
         }
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/commits",
                 headers=self.headers,
@@ -1149,7 +1168,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         """
         if await self._get_ref_sha(owner, repo_name, branch):
             return
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/branches",
                 headers=self.headers,
@@ -1164,9 +1183,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
 
     async def _get_ref_sha(self, owner: str, repo_name: str, branch: str) -> Optional[str]:
         """Get the current SHA for a branch ref, or None if it doesn't exist (or the repo has no commit)."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/git/ref/heads/{branch}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/git/ref/heads/{_url_path(branch)}",
                 headers=self.headers,
                 timeout=10
             )
@@ -1185,10 +1204,10 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         parent_sha: Optional[str]
     ) -> None:
         """Update the branch ref if it exists, otherwise create it."""
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             if parent_sha:
                 response = await client.patch(
-                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{branch}",
+                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{_url_path(branch)}",
                     headers=self.headers,
                     json={"sha": commit_sha, "force": False},
                     timeout=10
@@ -1205,7 +1224,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             if response.status_code == 422:
                 # Ref already exists; fall back to patch.
                 response = await client.patch(
-                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{branch}",
+                    f"{self.base_url}/repos/{owner}/{repo_name}/git/refs/heads/{_url_path(branch)}",
                     headers=self.headers,
                     json={"sha": commit_sha, "force": False},
                     timeout=10
@@ -1242,7 +1261,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         items: List[Any] = []
         next_url: Optional[str] = url
         query: Optional[Dict[str, Any]] = {**params, "per_page": _PAGE_SIZE}
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             for _ in range(max_pages):
                 response = await client.get(next_url, headers=self.headers, params=query, timeout=15)
                 response.raise_for_status()
@@ -1301,7 +1320,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
 
         Raises ``httpx.HTTPStatusError`` (404) when the repo does not exist or is not visible.
         """
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}",
                 headers=self.headers,
@@ -1331,9 +1350,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         """
         params = {"ref": branch}
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 params=params,
                 timeout=10
@@ -1369,9 +1388,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         if path.startswith("/"):
             path = path[1:]
 
-        url = f"{self.base_url}/repos/{owner}/{repo_name}/contents/{path}"
+        url = f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(path)}"
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 url,
                 headers=self.headers,
@@ -1416,7 +1435,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         if ref:
             params["sha"] = ref
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/commits",
                 headers=self.headers,
@@ -1466,9 +1485,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         # Use ref (commit SHA) if provided, otherwise use branch
         params = {"ref": ref if ref else branch}
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.get(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 params=params,
                 timeout=15
@@ -1486,9 +1505,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             content = base64.b64decode(data["content"]).decode("utf-8")
         elif data.get("encoding") == "none" and data.get("size"):
             # Over 1 MB the JSON response carries no content; the raw media type returns it.
-            async with httpx.AsyncClient() as client:
+            async with _client() as client:
                 raw = await client.get(
-                    f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                    f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                     headers={**self.headers, "Accept": "application/vnd.github.raw+json"},
                     params=params,
                     timeout=60
@@ -1542,9 +1561,9 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
         if existing and existing.get("sha"):
             data["sha"] = existing["sha"]
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.put(
-                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{file_path}",
+                f"{self.base_url}/repos/{owner}/{repo_name}/contents/{_url_path(file_path)}",
                 headers=self.headers,
                 json=data,
                 timeout=30
@@ -1586,7 +1605,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
             }
         }
 
-        async with httpx.AsyncClient() as client:
+        async with _client() as client:
             response = await client.post(
                 f"{self.base_url}/gists",
                 headers=self.headers,

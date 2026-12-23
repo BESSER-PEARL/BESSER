@@ -70,10 +70,13 @@ class Base(DeclarativeBase):
 {%- endfor %}
 
 {% if enumerations %}# Definitions of Enumerations{% endif %}
-{%- for enum in enumerations|sort(attribute='name') %}{% trace enum, "enumeration" %}
-class {{ enum.name }}(enum.Enum):
-    {%- for literal in sort(enum.literals) %}
-    {{ literal.name }} = "{{ literal.name }}"
+{%- for enum in enumerations|sort(attribute='name')|locals_last %}{% trace enum, "enumeration" %}
+{#- The members of an enumeration that types a key equal their names, which requests and links carry. #}
+class {{ enum.name }}({% if enum.name in pk_types.values() %}str, {% endif %}enum.Enum):
+    {%- for literal in sort(enum.literals) | locals_last %}
+    {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
+    {%- else %}
+    pass
     {%- endfor %}
 {% endtrace %}{% endfor %}
 
@@ -92,11 +95,11 @@ class {{ enum.name }}(enum.Enum):
 {%- endif %}
 {%- endfor %}
 {%- if ns.many_to_many == True and not ns.has_association_class %}{% trace association, "association_table" %}
-{{ association.name.lower() }} = Table_(
-    "{{ association.name.lower() }}",
+{{ association.name | table_variable }} = Table_(
+    "{{ association.name | table_name }}",
     Base.metadata,
     {%- for end in association.ends|sort(attribute='name') %}
-    Column_("{{ end.name }}", ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id')}}"), primary_key=True),
+    Column_("{{ end.name | column }}", ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id') | column}}"){% if (end.name | column) != end.name %}, key="{{ end.name }}"{% endif %}, primary_key=True{% if not loop.first and has_free_index_name(association.name | table_name, end.name | column) %}, index=True{% endif %}),
     {%- endfor %}
 ){% endtrace %}
 {%- endif %}
@@ -122,6 +125,9 @@ class {{ class.name }}(
     __abstract__ = True
     {%- elif class.name in concrete_parents -%}
     strict_attrs = True
+    {%- if class | discriminator_name != "type" %}
+    _concrete_discriminator_name = "{{ class | discriminator_name }}"
+    {%- endif %}
     {%- else -%}
     __tablename__ = "{{class.name.lower()}}"
     {%- if check_constraints.get(class.name) or composite_keys.get(class.name) %}
@@ -141,7 +147,7 @@ class {{ class.name }}(
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
     {%- set key_column, key_type = table_keys[parent.name] %}
-    id: Mapped_[{{ key_type }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column }}"), primary_key=True)
+    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 
@@ -185,23 +191,27 @@ class {{ class.name }}(
                 get_deferred_fk_associations in structural_utils.py. #}
             {%- if [class.name, end.name] == fkeys.get(end.owner.name) %}{% trace end.owner, "foreign_key" %}
             {%- set deferred = end.owner.name in deferred_fks %}
-    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ pk_types.get(end.type.name, 'int') }}]{% else %}{{ pk_types.get(end.type.name, 'int') }}{% endif %}] = mapped_column(ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id')}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %})
+    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id') | column}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %})
             {%- if deferred or end.multiplicity.min == 0 %}, nullable=True{%- endif %}
-            {%- if ns.end_own.multiplicity.max == 1 %}, unique=True{% endif %}){% endtrace %}{% endif %}
+            {%- if ns.end_own.multiplicity.max == 1 %}, unique=True{% elif has_free_index_name(class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %}){% endtrace %}{% endif %}
         {%- endif %}
     {%- endfor %}
 
     {#- Polymorphic configuration #}
+    {#- An association between the class and an ancestor is a second foreign key between their tables. #}
+    {%- set inherit_condition %}{% for parent in class.parents() if class.name in linked_to_ancestor and parent.name not in concrete_parents %}
+
+        "inherit_condition": id == {{ parent.name }}.{{ ids.get(parent.name, 'id') | orm }},{% endfor %}{% endset %}
     {%- if (class.specializations()|length > 0
        and class.name not in concrete_parents) %}
     type_spec: Mapped_[str] = mapped_column(String_(50))
     __mapper_args__ = {
         "polymorphic_identity": "{{ class.name.lower() }}",
-        "polymorphic_on": "type_spec",
+        "polymorphic_on": "type_spec",{{ inherit_condition }}
     }
     {%- elif (class.parents() | rejectattr("name", "in", concrete_parents) | list | length > 0) %}
     __mapper_args__ = {
-        "polymorphic_identity": "{{ class.name.lower() }}",
+        "polymorphic_identity": "{{ class.name.lower() }}",{{ inherit_condition }}
     }
     {%- elif class.parents() | selectattr("name", "in", concrete_parents) | list | length > 0 %}
     __mapper_args__ = {
@@ -211,11 +221,12 @@ class {{ class.name }}(
     {%- endif %}
 {#- The methods the class declares belong on the class: a body that calls another
     method of the same object (self.calculate_price()) only resolves if they do.
-    A method named after a column is skipped rather than emitted - defining both
+    A method named after a column, or __init__ (which SQLAlchemy writes), is skipped rather than emitted - defining both
     would leave the column unreadable, so self.check_out - self.check_in would
     subtract two methods instead of two dates. #}
     {%- set column_names = class.all_attributes() | map(attribute='name') | list
-                         + class.association_ends() | map(attribute='name') | list %}
+                         + class.association_ends() | map(attribute='name') | list
+                         + ['__init__', 'id'] %}
     {%- for method in class.methods|sort(attribute='name') if methods and method.code and method.name not in column_names %}{% trace method, "method" %}
 
 {{ normalize_code(method.code, method.name) | indent(4, first=true) }}{% endtrace %}
@@ -232,7 +243,7 @@ class {{ asso_class.name }}(Base):
     # surrogate id) is the primary key; the endpoint pair remains unique
     # because the generated relationship API addresses links by that pair.
     {%- endif %}
-    {%- set unique_pair %}_UniqueConstraint({% for end in asso_class.association.ends|sort(attribute='name') %}"{{ end.name }}_id"{{ ", " if not loop.last else "" }}{% endfor %}){% endset %}
+    {%- set unique_pair %}_UniqueConstraint({% for end in asso_class.association.ends|sort(attribute='name') %}"{{ (end.name ~ '_id') | column }}"{{ ", " if not loop.last else "" }}{% endfor %}){% endset %}
     {%- if check_constraints.get(asso_class.name) or composite_keys.get(asso_class.name) %}
     {%- if check_constraints.get(asso_class.name) %}
     # CHECK constraints translated from the model's OCL invariants
@@ -259,14 +270,14 @@ class {{ asso_class.name }}(Base):
     {%- for other_end in asso_class.association.ends if other_end != end %}
         {%- set ns.other_end_max = other_end.multiplicity.max %}
     {%- endfor %}
-    {{ end.name }}_id: Mapped_[{{ pk_types.get(end.type.name, 'int') }}] = mapped_column(ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id')}}"){% if not own_key %}, primary_key=True{% endif %}
-    {%- if ns.other_end_max == 1 %}, unique=True{% endif %})
+    {{ end.name }}_id: Mapped_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ids.get(end.type.name, 'id') | column}}"){% if not own_key %}, primary_key=True{% endif %}
+    {%- if ns.other_end_max == 1 %}, unique=True{% elif not loop.first and has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
     {%- endfor %}
     {#- Foreign keys of the OTHER associations this link takes part in (e.g. each
         OrderLine belongs to one MenuItem), by the same rule as regular classes. #}
     {%- for end in asso_class.association_ends()|sort(attribute='name') if end.owner.ends|length == 2 and end.owner.name != asso_class.association.name %}
         {%- if [asso_class.name, end.name] == fkeys.get(end.owner.name) %}
-    {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ pk_types.get(end.type.name, 'int') }}]{% else %}{{ pk_types.get(end.type.name, 'int') }}{% endif %}] = mapped_column(ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %})
+    {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
         {%- endif %}
     {%- endfor %}
     {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}
@@ -310,11 +321,11 @@ class {{ asso_class.name }}(Base):
         key to one of its ends, so its own relationships name their column. #}
     {%- set pin = asso_class.name in referenced_asso %}
     {%- for end in asso_class.association.ends|sort(attribute='name') %}
-{{ asso_class.name }}.{{ end.name }}: Mapped_["{{ end.type.name }}"] = relationship("{{ end.type.name }}", back_populates="{{ asso_class.name.lower() }}s"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
+{{ asso_class.name }}.{{ end.name }}: Mapped_["{{ end.type.name }}"] = relationship("{{ end.type.name }}", back_populates="{{ asso_class.name | link_rows }}"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
 {#- The link rows are owned by the linked entities: deleting one must delete its
     links (the FK is part of the link's composite primary key, so SQLAlchemy cannot
     null it out - without the cascade a delete fails with an AssertionError). #}
-{{ end.type.name }}.{{ asso_class.name.lower() }}s: Mapped_[List_["{{ asso_class.name }}"]] = relationship("{{ asso_class.name }}", back_populates="{{ end.name }}", cascade="all, delete-orphan"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
+{{ end.type.name }}.{{ asso_class.name | link_rows }}: Mapped_[List_["{{ asso_class.name }}"]] = relationship("{{ asso_class.name }}", back_populates="{{ end.name }}", cascade="all, delete-orphan"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
     {%- endfor %}
 {#- The association ends are also reachable directly, under the names the model gives
     them, so that method bodies and OCL constraints written against the diagram (for

@@ -9,9 +9,6 @@ request, call the service and turn its result into the HTTP response.
 import asyncio
 import json
 import logging
-import os
-import re
-import urllib.parse
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -37,6 +34,7 @@ from besser.utilities.web_modeling_editor.backend.services.generation import (
     generate_from_diagram,
     generate_from_project,
 )
+from besser.utilities.web_modeling_editor.backend.services.utils.content_disposition import attachment
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
     extract_openai_api_key,
 )
@@ -338,22 +336,10 @@ async def generate_code_output(input_data: DiagramInput):
 def _download_response(output: GeneratedOutput) -> Response:
     """A ZIP is streamed; a single file is sent whole."""
     if output.encode_file_name:
-        disposition = _attachment(output.file_name)
+        disposition = attachment(output.file_name)
     else:
         disposition = f'attachment; filename="{output.file_name}"'
     headers = {"Content-Disposition": disposition}
     if output.is_zip:
         return StreamingResponse(output.content, media_type=output.media_type, headers=headers)
     return Response(content=output.content, media_type=output.media_type, headers=headers)
-
-
-def _attachment(file_name: str) -> str:
-    """The Content-Disposition of a download. HTTP headers are latin-1: a name
-    outside ASCII (a model called ``数据``) is sent as RFC 6266's UTF-8
-    ``filename*``, with an ASCII ``filename`` for older clients."""
-    if file_name.isascii():
-        return f'attachment; filename="{file_name}"'
-    stem, ext = os.path.splitext(file_name)
-    fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("_") or "download"
-    return (f'attachment; filename="{fallback}{ext}"; '
-            f"filename*=UTF-8''{urllib.parse.quote(file_name)}")

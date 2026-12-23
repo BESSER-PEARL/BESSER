@@ -8,14 +8,15 @@
     {%- else %}"{{ end.type.name }}" = None{%- endif %}{%- endfor %}
     {%- endfor %}
 {%- endmacro %}
-{%- macro init_parameters_definition(class, sort_by_timestamp)%}
-        {%- if class.inherited_attributes() %}super().__init__(
-            {%- for attr in sort_by_timestamp(class.inherited_attributes()) %}{{attr.name}}{{ ", " if not loop.last else "" }}
-            {%- endfor %}
-            {%- for parent in sort_by_timestamp(class.all_parents()) %}
-            {%- for end in sort_by_timestamp(parent.association_ends()) if end.is_navigable == True %}, {{ end.name }}{% endfor %}
-            {%- endfor %})
+{#- super() follows the method resolution order, so with several parents it can reach a class that takes
+    other arguments: such a model calls each parent by its name. -#}
+{%- macro init_parameters_definition(class, sort_by_timestamp, multiple_inheritance)%}
+        {%- for parent in class.parents()|sort(attribute="name") %}
+        {%- set names = constructor_names(parent) %}
+        {%- if names %}{% if multiple_inheritance %}{{ parent.name }}.__init__(self, {% else %}super().__init__({% endif %}
+            {%- for name in names %}{{ name }}={{ name }}{{ ", " if not loop.last }}{% endfor %})
         {% endif %}
+        {%- endfor %}
         {%- for attribute in sort_by_timestamp(class.attributes) %}self.{{ attribute.name }} = {{ attribute.name }}
         {% endfor %}
         {%- for end in sort_by_timestamp(class.association_ends()) %}

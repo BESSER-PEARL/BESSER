@@ -301,14 +301,23 @@ class SetupLayerSyntax:
         self.permute_in = self.layer.permute_in
         self.permute_out = self.layer.permute_out
         self.dim = dim
+        same = self._pads_same()
+        if same and all(step == 1 for step in self.layer.stride_dim):
+            same, pad = False, "'same'"
         lyr = (
-            f"self.{lyr_name} = nn.Conv{dim}d(in_channels={in_chan}, "
+            f"nn.Conv{dim}d(in_channels={in_chan}, "
             f"out_channels={out_chan}, kernel_size={kernel}, "
             f"stride={stride}, padding={pad}, dilation={dilation}, "
             f"groups={groups}, bias={bias})"
         )
-        return lyr
+        return f"self.{lyr_name} = " + (f"SamePadding({lyr})" if same else lyr)
 
+    def _pads_same(self) -> bool:
+        """Whether the layer has 'same' padding; an explicit
+        ``padding_amount`` wins over it."""
+        amount = self.layer.padding_amount
+        explicit = any(amount) if isinstance(amount, (list, tuple)) else amount
+        return self.layer.padding_type == "same" and not explicit
 
     def _build_standard_pooling(self, lyr_name: str, pl_type: str, dim: str):
         """Build syntax for standard max or average pooling."""
@@ -316,16 +325,20 @@ class SetupLayerSyntax:
         kernel = utils.format_value(self.layer.kernel_dim)
         stride = utils.format_value(self.layer.stride_dim)
         pad = self.layer.padding_amount
-        return (
-            f"self.{lyr_name} = nn.{pl}Pool{dim}d(kernel_size={kernel}, "
+        lyr = (
+            f"nn.{pl}Pool{dim}d(kernel_size={kernel}, "
             f"stride={stride}, padding={pad})"
         )
+        if self._pads_same():
+            lyr = f"SamePadding({lyr})"
+        return f"self.{lyr_name} = {lyr}"
 
     def _build_adaptive_pooling(self, lyr_name: str, pl_type: str, dim: str):
         """Build syntax for adaptive pooling layers."""
         if pl_type.startswith("global"):
             out_dim = (1,) * int(dim)
-            return f"self.{lyr_name} = nn.AdaptiveAvgPool{dim}d({out_dim})"
+            pl = "Max" if pl_type == "global_max" else "Avg"
+            return f"self.{lyr_name} = nn.Adaptive{pl}Pool{dim}d({out_dim})"
         else:
             pl = (
                 "AdaptiveAvg" if pl_type == "adaptive_average"

@@ -1,0 +1,2463 @@
+{
+ "gates": {
+  "MEASURE": {
+   "cols": [
+    [
+     "•",
+     "Measure",
+     1
+    ],
+    [
+     1,
+     "Measure",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "MEASURE_X": {
+   "cols": [
+    [
+     "•",
+     "Measure X",
+     1
+    ],
+    [
+     1,
+     "Measure X",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "MEASURE_Y": {
+   "cols": [
+    [
+     "•",
+     "Measure Y",
+     1
+    ],
+    [
+     1,
+     "Measure Y",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "CONTROL": {
+   "cols": [
+    [
+     "•",
+     "•",
+     1
+    ],
+    [
+     1,
+     "•",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "ANTI_CONTROL": {
+   "cols": [
+    [
+     "•",
+     "◦",
+     1
+    ],
+    [
+     1,
+     "◦",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "H": {
+   "cols": [
+    [
+     "•",
+     "H",
+     1
+    ],
+    [
+     1,
+     "H",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "X": {
+   "cols": [
+    [
+     "•",
+     "X",
+     1
+    ],
+    [
+     1,
+     "X",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Y": {
+   "cols": [
+    [
+     "•",
+     "Y",
+     1
+    ],
+    [
+     1,
+     "Y",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Z": {
+   "cols": [
+    [
+     "•",
+     "Z",
+     1
+    ],
+    [
+     1,
+     "Z",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SWAP": {
+   "cols": [
+    [
+     "•",
+     "Swap",
+     1,
+     1
+    ],
+    [
+     1,
+     "Swap",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "SWAP",
+     "height": 2
+    },
+    "1_1": {
+     "type": "SWAP",
+     "height": 2
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "Z^½": {
+   "cols": [
+    [
+     "•",
+     "S",
+     1
+    ],
+    [
+     1,
+     "S",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "S_DAG": {
+   "cols": [
+    [
+     "•",
+     "Z^-½",
+     1
+    ],
+    [
+     1,
+     "Z^-½",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "X^½": {
+   "cols": [
+    [
+     "•",
+     "V",
+     1
+    ],
+    [
+     1,
+     "V",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "V_DAG": {
+   "cols": [
+    [
+     "•",
+     "X^-½",
+     1
+    ],
+    [
+     1,
+     "X^-½",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SQRT_Y": {
+   "cols": [
+    [
+     "•",
+     "Y^½",
+     1
+    ],
+    [
+     1,
+     "Y^½",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SQRT_Y_DAG": {
+   "cols": [
+    [
+     "•",
+     "Y^-½",
+     1
+    ],
+    [
+     1,
+     "Y^-½",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "T": {
+   "cols": [
+    [
+     "•",
+     "Z^¼",
+     1
+    ],
+    [
+     1,
+     "Z^¼",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "T_DAG": {
+   "cols": [
+    [
+     "•",
+     "Z^-¼",
+     1
+    ],
+    [
+     1,
+     "Z^-¼",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SQRT_SQRT_X": {
+   "cols": [
+    [
+     "•",
+     "X^¼",
+     1
+    ],
+    [
+     1,
+     "X^¼",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SQRT_SQRT_X_DAG": {
+   "cols": [
+    [
+     "•",
+     "X^-¼",
+     1
+    ],
+    [
+     1,
+     "X^-¼",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SQRT_SQRT_Y": {
+   "cols": [
+    [
+     "•",
+     "Y^¼",
+     1
+    ],
+    [
+     1,
+     "Y^¼",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SQRT_SQRT_Y_DAG": {
+   "cols": [
+    [
+     "•",
+     "Y^-¼",
+     1
+    ],
+    [
+     1,
+     "Y^-¼",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Z_POW_T": {
+   "cols": [
+    [
+     "•",
+     "Z^t",
+     1
+    ],
+    [
+     1,
+     "Z^t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Z_POW_NEG_T": {
+   "cols": [
+    [
+     "•",
+     "Z^-t",
+     1
+    ],
+    [
+     1,
+     "Z^-t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Y_POW_T": {
+   "cols": [
+    [
+     "•",
+     "Y^t",
+     1
+    ],
+    [
+     1,
+     "Y^t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Y_POW_NEG_T": {
+   "cols": [
+    [
+     "•",
+     "Y^-t",
+     1
+    ],
+    [
+     1,
+     "Y^-t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "X_POW_T": {
+   "cols": [
+    [
+     "•",
+     "X^t",
+     1
+    ],
+    [
+     1,
+     "X^t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "X_POW_NEG_T": {
+   "cols": [
+    [
+     "•",
+     "X^-t",
+     1
+    ],
+    [
+     1,
+     "X^-t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "X_POW": {
+   "cols": [
+    [
+     "•",
+     "X^t",
+     1
+    ],
+    [
+     1,
+     "X^t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "X_POW",
+     "height": 1
+    },
+    "1_1": {
+     "type": "X_POW",
+     "height": 1
+    }
+   },
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Y_POW": {
+   "cols": [
+    [
+     "•",
+     "Y^t",
+     1
+    ],
+    [
+     1,
+     "Y^t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "Y_POW",
+     "height": 1
+    },
+    "1_1": {
+     "type": "Y_POW",
+     "height": 1
+    }
+   },
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Z_POW": {
+   "cols": [
+    [
+     "•",
+     "Z^t",
+     1
+    ],
+    [
+     1,
+     "Z^t",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "Z_POW",
+     "height": 1
+    },
+    "1_1": {
+     "type": "Z_POW",
+     "height": 1
+    }
+   },
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "EXP_X": {
+   "cols": [
+    [
+     "•",
+     "Exp(-iXt)",
+     1
+    ],
+    [
+     1,
+     "Exp(-iXt)",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "EXP_Y": {
+   "cols": [
+    [
+     "•",
+     "Exp(-iYt)",
+     1
+    ],
+    [
+     1,
+     "Exp(-iYt)",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "EXP_Z": {
+   "cols": [
+    [
+     "•",
+     "Exp(-iZt)",
+     1
+    ],
+    [
+     1,
+     "Exp(-iZt)",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "QFT": {
+   "cols": [
+    [
+     "•",
+     "QFT",
+     1,
+     1
+    ],
+    [
+     1,
+     "QFT",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "QFT",
+     "height": 2
+    },
+    "1_1": {
+     "type": "QFT",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "QFT_DAG": {
+   "cols": [
+    [
+     "•",
+     "QFT†",
+     1,
+     1
+    ],
+    [
+     1,
+     "QFT†",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "QFT_DAG",
+     "height": 2
+    },
+    "1_1": {
+     "type": "QFT_DAG",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "PHASE_GRADIENT": {
+   "cols": [
+    [
+     "•",
+     "Grad",
+     1,
+     1
+    ],
+    [
+     1,
+     "Grad",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "PHASE_GRADIENT",
+     "height": 2
+    },
+    "1_1": {
+     "type": "PHASE_GRADIENT",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "PHASE_GRADIENT_DAG": {
+   "cols": [
+    [
+     "•",
+     "Grad†",
+     1,
+     1
+    ],
+    [
+     1,
+     "Grad†",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "PHASE_GRADIENT_DAG",
+     "height": 2
+    },
+    "1_1": {
+     "type": "PHASE_GRADIENT_DAG",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "PHASE_GRADIENT_INV": {
+   "cols": [
+    [
+     "•",
+     "Grad⁻¹",
+     1,
+     1
+    ],
+    [
+     1,
+     "Grad⁻¹",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "PHASE_GRADIENT_INV",
+     "height": 2
+    },
+    "1_1": {
+     "type": "PHASE_GRADIENT_INV",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "PHASE_GRADIENT_INV_DAG": {
+   "cols": [
+    [
+     "•",
+     "Grad⁻¹†",
+     1,
+     1
+    ],
+    [
+     1,
+     "Grad⁻¹†",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "PHASE_GRADIENT_INV_DAG",
+     "height": 2
+    },
+    "1_1": {
+     "type": "PHASE_GRADIENT_INV_DAG",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "INC": {
+   "cols": [
+    [
+     "•",
+     "+=1",
+     1
+    ],
+    [
+     1,
+     "+=1",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "DEC": {
+   "cols": [
+    [
+     "•",
+     "-=1",
+     1
+    ],
+    [
+     1,
+     "-=1",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "ADD": {
+   "cols": [
+    [
+     "•",
+     "+=A",
+     1,
+     1
+    ],
+    [
+     1,
+     "+=A",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "ADD",
+     "height": 2
+    },
+    "1_1": {
+     "type": "ADD",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "SUB": {
+   "cols": [
+    [
+     "•",
+     "-=A",
+     1,
+     1
+    ],
+    [
+     1,
+     "-=A",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "SUB",
+     "height": 2
+    },
+    "1_1": {
+     "type": "SUB",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MUL": {
+   "cols": [
+    [
+     "•",
+     "*=A",
+     1,
+     1
+    ],
+    [
+     1,
+     "*=A",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MUL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MUL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "ADD_AB": {
+   "cols": [
+    [
+     "•",
+     "+AB",
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "+AB",
+     1,
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "ADD_AB",
+     "height": 3
+    },
+    "1_1": {
+     "type": "ADD_AB",
+     "height": 4
+    }
+   },
+   "qubitCount": 5,
+   "classicalBitCount": 0
+  },
+  "SUB_AB": {
+   "cols": [
+    [
+     "•",
+     "-AB",
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "-AB",
+     1,
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "SUB_AB",
+     "height": 3
+    },
+    "1_1": {
+     "type": "SUB_AB",
+     "height": 4
+    }
+   },
+   "qubitCount": 5,
+   "classicalBitCount": 0
+  },
+  "MUL_INV": {
+   "cols": [
+    [
+     "•",
+     "×A⁻¹",
+     1,
+     1
+    ],
+    [
+     1,
+     "×A⁻¹",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MUL_INV",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MUL_INV",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_INC": {
+   "cols": [
+    [
+     "•",
+     "+1 mod R",
+     1,
+     1
+    ],
+    [
+     1,
+     "+1 mod R",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_INC",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MOD_INC",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_DEC": {
+   "cols": [
+    [
+     "•",
+     "-1 mod R",
+     1,
+     1
+    ],
+    [
+     1,
+     "-1 mod R",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_DEC",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MOD_DEC",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_ADD": {
+   "cols": [
+    [
+     "•",
+     "+A mod R",
+     1,
+     1
+    ],
+    [
+     1,
+     "+A mod R",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_ADD",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MOD_ADD",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_SUB": {
+   "cols": [
+    [
+     "•",
+     "-A mod R",
+     1,
+     1
+    ],
+    [
+     1,
+     "-A mod R",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_SUB",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MOD_SUB",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_MUL": {
+   "cols": [
+    [
+     "•",
+     "*A mod R",
+     1,
+     1
+    ],
+    [
+     1,
+     "*A mod R",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_MUL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MOD_MUL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_INV_MUL": {
+   "cols": [
+    [
+     "•",
+     "/A mod R",
+     1,
+     1
+    ],
+    [
+     1,
+     "/A mod R",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_INV_MUL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "MOD_INV_MUL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "MOD_MUL_B": {
+   "cols": [
+    [
+     "•",
+     "*B mod R",
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "*B mod R",
+     1,
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_MUL_B",
+     "height": 3
+    },
+    "1_1": {
+     "type": "MOD_MUL_B",
+     "height": 4
+    }
+   },
+   "qubitCount": 5,
+   "classicalBitCount": 0
+  },
+  "MOD_MUL_B_INV": {
+   "cols": [
+    [
+     "•",
+     "*B A⁻¹ mod R",
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "*B A⁻¹ mod R",
+     1,
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "MOD_MUL_B_INV",
+     "height": 3
+    },
+    "1_1": {
+     "type": "MOD_MUL_B_INV",
+     "height": 4
+    }
+   },
+   "qubitCount": 5,
+   "classicalBitCount": 0
+  },
+  "COMPARE": {
+   "cols": [
+    [
+     "•",
+     "A < B",
+     1,
+     1
+    ],
+    [
+     1,
+     "A < B",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "COMPARE",
+     "height": 2
+    },
+    "1_1": {
+     "type": "COMPARE",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "GREATER_THAN": {
+   "cols": [
+    [
+     "•",
+     "A > B",
+     1,
+     1
+    ],
+    [
+     1,
+     "A > B",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "GREATER_THAN",
+     "height": 2
+    },
+    "1_1": {
+     "type": "GREATER_THAN",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "LESS_EQUAL": {
+   "cols": [
+    [
+     "•",
+     "A ≤ B",
+     1,
+     1
+    ],
+    [
+     1,
+     "A ≤ B",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "LESS_EQUAL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "LESS_EQUAL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "GREATER_EQUAL": {
+   "cols": [
+    [
+     "•",
+     "A ≥ B",
+     1,
+     1
+    ],
+    [
+     1,
+     "A ≥ B",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "GREATER_EQUAL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "GREATER_EQUAL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "EQUAL": {
+   "cols": [
+    [
+     "•",
+     "A = B",
+     1,
+     1
+    ],
+    [
+     1,
+     "A = B",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "EQUAL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "EQUAL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "NOT_EQUAL": {
+   "cols": [
+    [
+     "•",
+     "A ≠ B",
+     1,
+     1
+    ],
+    [
+     1,
+     "A ≠ B",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "NOT_EQUAL",
+     "height": 2
+    },
+    "1_1": {
+     "type": "NOT_EQUAL",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "COMPARE_A_LT": {
+   "cols": [
+    [
+     "•",
+     "Input < A",
+     1
+    ],
+    [
+     1,
+     "Input < A",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "COMPARE_A_GT": {
+   "cols": [
+    [
+     "•",
+     "Input > A",
+     1
+    ],
+    [
+     1,
+     "Input > A",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "COMPARE_A_EQ": {
+   "cols": [
+    [
+     "•",
+     "Input = A",
+     1
+    ],
+    [
+     1,
+     "Input = A",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "COUNT_1S": {
+   "cols": [
+    [
+     "•",
+     "Count 1s",
+     1,
+     1
+    ],
+    [
+     1,
+     "Count 1s",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "COUNT_1S",
+     "height": 2
+    },
+    "1_1": {
+     "type": "COUNT_1S",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "CYCLE_BITS": {
+   "cols": [
+    [
+     "•",
+     "Cycle",
+     1,
+     1
+    ],
+    [
+     1,
+     "Cycle",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "CYCLE_BITS",
+     "height": 2
+    },
+    "1_1": {
+     "type": "CYCLE_BITS",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "REVERSE_BITS": {
+   "cols": [
+    [
+     "•",
+     "Reverse",
+     1,
+     1
+    ],
+    [
+     1,
+     "Reverse",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "REVERSE_BITS",
+     "height": 2
+    },
+    "1_1": {
+     "type": "REVERSE_BITS",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "XOR": {
+   "cols": [
+    [
+     "•",
+     "⊕",
+     1,
+     1
+    ],
+    [
+     1,
+     "⊕",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "XOR",
+     "height": 2
+    },
+    "1_1": {
+     "type": "XOR",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "INTERLEAVE": {
+   "cols": [
+    [
+     "•",
+     "Interleave",
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "Interleave",
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "INTERLEAVE",
+     "height": 6
+    },
+    "1_1": {
+     "type": "INTERLEAVE",
+     "height": 7
+    }
+   },
+   "qubitCount": 8,
+   "classicalBitCount": 0
+  },
+  "DEINTERLEAVE": {
+   "cols": [
+    [
+     "•",
+     "Deinterleave",
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "Deinterleave",
+     1,
+     1,
+     1,
+     1,
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "DEINTERLEAVE",
+     "height": 6
+    },
+    "1_1": {
+     "type": "DEINTERLEAVE",
+     "height": 7
+    }
+   },
+   "qubitCount": 8,
+   "classicalBitCount": 0
+  },
+  "ROTATE_BITS_LEFT": {
+   "cols": [
+    [
+     "•",
+     "<<",
+     1,
+     1
+    ],
+    [
+     1,
+     "<<",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "ROTATE_BITS_LEFT",
+     "height": 2
+    },
+    "1_1": {
+     "type": "ROTATE_BITS_LEFT",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "ROTATE_BITS_RIGHT": {
+   "cols": [
+    [
+     "•",
+     ">>",
+     1,
+     1
+    ],
+    [
+     1,
+     ">>",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "type": "ROTATE_BITS_RIGHT",
+     "height": 2
+    },
+    "1_1": {
+     "type": "ROTATE_BITS_RIGHT",
+     "height": 3
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "PHASE_I": {
+   "cols": [
+    [
+     "•",
+     "i",
+     1
+    ],
+    [
+     1,
+     "i",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "PHASE_MINUS_I": {
+   "cols": [
+    [
+     "•",
+     "-i",
+     1
+    ],
+    [
+     1,
+     "-i",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "PHASE_SQRT_I": {
+   "cols": [
+    [
+     "•",
+     "√i",
+     1
+    ],
+    [
+     1,
+     "√i",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "PHASE_SQRT_MINUS_I": {
+   "cols": [
+    [
+     "•",
+     "√-i",
+     1
+    ],
+    [
+     1,
+     "√-i",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "ONE": {
+   "cols": [
+    [
+     "•",
+     "ONE",
+     1
+    ],
+    [
+     1,
+     "ONE",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "MINUS_ONE": {
+   "cols": [
+    [
+     "•",
+     "-1",
+     1
+    ],
+    [
+     1,
+     "-1",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "FUNCTION": {
+   "cols": [
+    [
+     "•",
+     "__FUNC__f",
+     1,
+     1
+    ],
+    [
+     1,
+     "__FUNC__f",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "0_1": {
+     "label": "f",
+     "type": "FUNCTION",
+     "isFunctionGate": true,
+     "height": 2,
+     "backgroundColor": "#FFE8CC"
+    },
+    "1_1": {
+     "label": "f",
+     "type": "FUNCTION",
+     "isFunctionGate": true,
+     "height": 3,
+     "backgroundColor": "#FFE8CC"
+    }
+   },
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "SPACER": {
+   "cols": [
+    [
+     "•",
+     "…",
+     1
+    ],
+    [
+     1,
+     "…",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  }
+ },
+ "examples": {
+  "Empty Circuit": {
+   "cols": [],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "Single Qubit Gates": {
+   "cols": [
+    [
+     "H",
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "X",
+     1,
+     1
+    ],
+    [
+     1,
+     1,
+     "Y",
+     1
+    ],
+    [
+     1,
+     1,
+     1,
+     "Z"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "Superposition": {
+   "cols": [
+    [
+     "H",
+     "H",
+     "H",
+     "H"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "Phase Gates": {
+   "cols": [
+    [
+     "H",
+     "H",
+     "H",
+     "H"
+    ],
+    [
+     "S",
+     1,
+     1,
+     1
+    ],
+    [
+     1,
+     "Z^-½",
+     1,
+     1
+    ],
+    [
+     1,
+     1,
+     "Z^¼",
+     1
+    ],
+    [
+     1,
+     1,
+     1,
+     "Z^-¼"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 4,
+   "classicalBitCount": 0
+  },
+  "Bell State (|Φ+⟩)": {
+   "cols": [
+    [
+     "H",
+     1
+    ],
+    [
+     "•",
+     "X"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 2,
+   "classicalBitCount": 0
+  },
+  "GHZ State (3 qubits)": {
+   "cols": [
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "•",
+     "X",
+     1
+    ],
+    [
+     1,
+     "•",
+     "X"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Deutsch-Jozsa (2 qubit)": {
+   "cols": [
+    [
+     1,
+     "X"
+    ],
+    [
+     "H",
+     "H"
+    ],
+    [
+     "•",
+     "X"
+    ],
+    [
+     "H",
+     1
+    ],
+    [
+     "Measure",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 2,
+   "classicalBitCount": 0
+  },
+  "Quantum Fourier Transform (3 qubit)": {
+   "cols": [
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "S",
+     "•",
+     1
+    ],
+    [
+     "Z^¼",
+     1,
+     "•"
+    ],
+    [
+     1,
+     "H",
+     1
+    ],
+    [
+     1,
+     "S",
+     "•"
+    ],
+    [
+     1,
+     1,
+     "H"
+    ],
+    [
+     "Swap",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "6_0": {
+     "type": "SWAP",
+     "height": 3
+    }
+   },
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Grover Search (2 qubit)": {
+   "cols": [
+    [
+     "H",
+     "H"
+    ],
+    [
+     "•",
+     "Z"
+    ],
+    [
+     "H",
+     "H"
+    ],
+    [
+     "X",
+     "X"
+    ],
+    [
+     "•",
+     "Z"
+    ],
+    [
+     "X",
+     "X"
+    ],
+    [
+     "H",
+     "H"
+    ],
+    [
+     "Measure",
+     "Measure"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 2,
+   "classicalBitCount": 0
+  },
+  "Quantum Teleportation": {
+   "cols": [
+    [
+     1,
+     "H",
+     1
+    ],
+    [
+     1,
+     "•",
+     "X"
+    ],
+    [
+     "•",
+     "X",
+     1
+    ],
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "Measure",
+     "Measure",
+     1
+    ],
+    [
+     1,
+     "•",
+     "X"
+    ],
+    [
+     "•",
+     1,
+     "Z"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Superdense Coding": {
+   "cols": [
+    [
+     "H",
+     1
+    ],
+    [
+     "•",
+     "X"
+    ],
+    [
+     "X",
+     1
+    ],
+    [
+     "Z",
+     1
+    ],
+    [
+     "•",
+     "X"
+    ],
+    [
+     "H",
+     1
+    ],
+    [
+     "Measure",
+     "Measure"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 2,
+   "classicalBitCount": 0
+  },
+  "Quantum Key Distribution (BB84)": {
+   "cols": [
+    [
+     "H",
+     1
+    ],
+    [
+     1,
+     1
+    ],
+    [
+     "H",
+     1
+    ],
+    [
+     "Measure",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 2,
+   "classicalBitCount": 0
+  },
+  "Toffoli Gate (CCNOT)": {
+   "cols": [
+    [
+     "X",
+     "X",
+     1
+    ],
+    [
+     1,
+     1,
+     "H"
+    ],
+    [
+     1,
+     "•",
+     "X"
+    ],
+    [
+     1,
+     1,
+     "Z^-¼"
+    ],
+    [
+     "•",
+     1,
+     "X"
+    ],
+    [
+     1,
+     1,
+     "Z^¼"
+    ],
+    [
+     1,
+     "•",
+     "X"
+    ],
+    [
+     1,
+     1,
+     "Z^-¼"
+    ],
+    [
+     "•",
+     1,
+     "X"
+    ],
+    [
+     1,
+     "Z^¼",
+     "Z^¼"
+    ],
+    [
+     "•",
+     "X",
+     "H"
+    ],
+    [
+     "Z^¼",
+     "Z^-¼",
+     1
+    ],
+    [
+     "•",
+     "X",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Quantum Error Detection": {
+   "cols": [
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "•",
+     "X",
+     1
+    ],
+    [
+     "•",
+     1,
+     "X"
+    ],
+    [
+     "Measure",
+     "Measure",
+     "Measure"
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {},
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "Quantum Phase Estimation (2+1)": {
+   "cols": [
+    [
+     "H",
+     "H",
+     1
+    ],
+    [
+     1,
+     1,
+     "X"
+    ],
+    [
+     1,
+     "•",
+     "Z"
+    ],
+    [
+     "•",
+     1,
+     "Z"
+    ],
+    [
+     "•",
+     1,
+     "Z"
+    ],
+    [
+     "Swap",
+     1,
+     1
+    ],
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "Z^-½",
+     "•",
+     1
+    ],
+    [
+     1,
+     "H",
+     1
+    ],
+    [
+     "Measure",
+     "Measure",
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "5_0": {
+     "type": "SWAP",
+     "height": 2
+    }
+   },
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  },
+  "SWAP Test": {
+   "cols": [
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "•",
+     "Swap",
+     1
+    ],
+    [
+     "H",
+     1,
+     1
+    ],
+    [
+     "Measure",
+     1,
+     1
+    ]
+   ],
+   "gates": [],
+   "gateMetadata": {
+    "1_1": {
+     "type": "SWAP",
+     "height": 2
+    }
+   },
+   "qubitCount": 3,
+   "classicalBitCount": 0
+  }
+ }
+}

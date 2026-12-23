@@ -1,13 +1,13 @@
 import logging
 import os
-import re
-import unicodedata
 from besser.BUML.metamodel.structural import DomainModel, AssociationClass
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
+from besser.generators.python_names import attribute_type_names, python_safe_model
 from besser.generators.structural_utils import (
+    ascii_identifier,
     get_deferred_fk_associations,
     get_foreign_keys,
     is_server_owned_attribute,
@@ -15,12 +15,15 @@ from besser.generators.structural_utils import (
 )
 from besser.generators.pydantic_classes.ocl_utils import (
     ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
-    format_enforced_at_commit_comment, skip_rules_on_server_owned_attributes,
+    format_enforced_at_commit_comment, rule_attributes, skip_rules_on_server_owned_attributes,
 )
+from besser.generators.template_names import TemplateNames
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
 
 logger = logging.getLogger(__name__)
+
+_TEMPORAL_TYPES = ("date", "datetime", "time", "timedelta")
 
 
 class PydanticGenerator(GeneratorInterface):
@@ -87,16 +90,17 @@ class PydanticGenerator(GeneratorInterface):
             None, but store the generated code as a file named pydantic_classes.py
         """
         require_valid_identifiers(self.model)
+        model = self.model
+        self.model, model_names = python_safe_model(model)
+        try:
+            self._render(model_names)
+        finally:
+            self.model = model
+
+    def _render(self, model_names: dict[str, str]) -> None:
+        """Write ``pydantic_classes.py``; ``model_names`` has the JSON key of each field with another name."""
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
-        def ascii_identifier(name: str) -> str:
-            normalized = unicodedata.normalize("NFKD", name)
-            ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
-            ascii_name = re.sub(r"\W", "_", ascii_name)
-            if ascii_name and ascii_name[0].isdigit():
-                ascii_name = f"_{ascii_name}"
-            return ascii_name
-
         env = traced_environment(
             templates_path,
             trim_blocks=True,
@@ -108,10 +112,13 @@ class PydanticGenerator(GeneratorInterface):
         env.globals["is_server_owned_attribute"] = is_server_owned_attribute
         env.globals["is_shadowed_by_association_end"] = is_shadowed_by_association_end
         register_default_literals(env)
-        template = env.get_template('pydantic_classes_template.py.j2')
-
         # Use DomainModel's built-in method to sort classes by inheritance (parents before children)
         sorted_classes = self.domain_model.classes_sorted_by_inheritance()
+
+        # In a backend the classes are written <Class>Create, so only the enumerations can take a template's name.
+        types = [*self.domain_model.get_enumerations(), *(() if self.backend else sorted_classes)]
+        names = TemplateNames(env, {type_.name for type_ in types} - {"id"})
+        template = env.get_template('pydantic_classes_template.py.j2')
 
         # Build constraints map for OCL validation. The Pydantic template can
         # render model-level validators and leave a NOTE comment for the
@@ -141,19 +148,18 @@ class PydanticGenerator(GeneratorInterface):
             target_types = sorted({
                 pk_types.get(end.type.name, "int") for end in cls.association.ends
             })
+            link_attributes = [attr for attr in sort_by_timestamp(cls.attributes) if not is_server_owned_attribute(attr)]
+            # A rule that reads an end is left to <AssocClass>Create: a link payload has a target, not the two ends.
+            carried = {attr.name for attr in link_attributes}
+            link_rules = [rule for rule in constraints_map.get(cls.name, ())
+                          if rule_attributes(rule) and rule_attributes(rule) <= carried]
             assoc_link_meta.append({
                 "link_class": link_class,
                 "target_type": (target_types[0] if len(target_types) == 1
                                 else "Union[" + ", ".join(target_types) + "]"),
-                "attributes": [
-                    {
-                        "name": attr.name,
-                        "type_name": attr.type.name,
-                        "optional": attr.is_optional,
-                    }
-                    for attr in sort_by_timestamp(cls.attributes)
-                    if not is_server_owned_attribute(attr)
-                ],
+                "owner": cls.name,
+                "attributes": link_attributes,
+                "rules": link_rules,
             })
             assoc_end_fields[cls.name] = [
                 {"name": end.name, "type_name": end.type.name}
@@ -174,6 +180,11 @@ class PydanticGenerator(GeneratorInterface):
             assoc_link_meta=assoc_link_meta,
             assoc_end_fields=assoc_end_fields,
             sort_by_timestamp=sort_by_timestamp,
+            model_names=model_names,
+            temporal_types=_TEMPORAL_TYPES,
+            uses_temporal_default=any(attribute.default_value is not None and attribute.type.name in _TEMPORAL_TYPES
+                                      for cls in sorted_classes for attribute in cls.attributes),
+            uses_timedelta="timedelta" in attribute_type_names(self.domain_model),
         )
-        self._write_traced("pydantic_classes.py", rendered)
+        self._write_traced("pydantic_classes.py", names.resolve(rendered))
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="pydantic_classes.py"))

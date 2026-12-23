@@ -638,7 +638,9 @@ SSE event types
      - ``INVALID_KEY`` / ``UPSTREAM_LLM`` / ``INTERNAL`` / ``BAD_REQUEST`` /
        ``CANCELLED`` are terminal; ``COST_CAP`` / ``TIMEOUT`` / ``INCOMPLETE``
        are non-terminal warnings emitted just before ``done``. Carries
-       ``code`` and ``message``. A run the server process stopped ends with
+       ``code`` and ``message``. A key refused after it answered earlier in the
+       run is ``INCOMPLETE``, not ``INVALID_KEY``, when the run wrote files (a
+       resumed run keeps ``INVALID_KEY`` and its workspace). A run the server process stopped ends with
        ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
        SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
        ``"worker_lost"`` when the next start found it without a terminal

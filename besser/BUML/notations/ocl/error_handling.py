@@ -114,7 +114,8 @@ class BOCLSyntaxError(Exception):
     """Raised when OCL parsing fails.
 
     ``missing_element`` names what an unresolved navigation looked for
-    (``"Book.pages"``), so callers need not parse the message.
+    (``"Book.pages"``), so callers need not parse the message. It is ``None`` for
+    any other error, also when the class to look in is not known.
     """
 
     def __init__(self, errors, missing_element=None):

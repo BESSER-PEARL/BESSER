@@ -12,7 +12,7 @@ import { Link, Route } from "react-router-dom";
 //   export const routes: Extensions["routes"] = [{ path: "/stats", element: <Stats /> }];
 //   export const menuLinks: Extensions["menuLinks"] = [{ label: "Stats", to: "/stats" }];
 //   export const columns: Extensions["columns"] = { Book: [{ label: "Long", render: (row) => (row.pages > 300 ? "yes" : "no") }] };
-//   export const tableLinks: Extensions["tableLinks"] = { Book: [{ label: "Export CSV", href: `${API_BASE_URL}/book/export/` }] };
+//   export const tableLinks: Extensions["tableLinks"] = { Book: [{ label: "Stock report", href: `${API_BASE_URL}/book/report/` }] };
 //   export const rowActions: Extensions["rowActions"] = { Book: [{ label: "Archive", onClick: (row) => archive(row.id) }] };
 //   export const pageSections: Extensions["pageSections"] = { Books: <Summary /> };
 export interface Extensions {

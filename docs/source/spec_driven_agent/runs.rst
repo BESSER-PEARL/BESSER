@@ -858,6 +858,10 @@ keys, always in this order:
   it does not make the run unverified. The
   project's agent diagram is then part of the app only when the run targets
   the agent, as next to a GUI whose screens use no agent.
+  A run reads no Component, Deployment, Knowledge Graph or User diagram. When
+  the project holds a drawn one, the preview's ``notes`` name the type, and the
+  run shows and records it the same way as a GUI left out. The Component diagram
+  a run planned (``plannedBy``) is not named.
 - ``app_name``: ``{"name", "source"}``, the name the generators gave the app.
   ``source`` is ``project`` (the project's name), ``model`` (the domain model's,
   when the project keeps the editor's default ``New_Project``) or ``default``

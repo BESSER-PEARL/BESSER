@@ -446,3 +446,41 @@ def test_the_spec_driven_agent_rule_matches_generate_output(case):
 
     gui = _agent_gui_cases()[case]
     assert gui_uses_agent(gui) == has_agent_components(gui)
+
+
+def _drawn(**fields):
+    return {"title": "D", "model": {"nodes": [{"id": "n1", "type": "component", "data": {"name": "Payments"}}],
+                                    "edges": []}, **fields}
+
+
+def _project_holding(**diagrams):
+    return ProjectInput(id="p1", type="BesserProject", name="P", createdAt="2026-04-15T00:00:00Z", diagrams=diagrams,
+                        currentDiagramIndices={key: 0 for key in diagrams})
+
+
+NOT_READ = ("ComponentDiagram", "DeploymentDiagram", "KnowledgeGraphDiagram", "UserDiagram")
+
+
+def test_the_diagram_types_no_run_reads_are_named():
+    """They were dropped with no word: the user's architecture was ignored and nothing said so."""
+    result = assemble_models_from_project(_project_holding(
+        ClassDiagram=[{"title": "C", "model": CLASS_DIAGRAM_MODEL}], **{key: [_drawn()] for key in NOT_READ}))
+
+    assert result.types_not_read == ["Component", "Deployment", "Knowledge Graph", "User"]
+    # Not an assembly issue: that would make every such run unverified.
+    assert result.assembly_issues == []
+
+
+def test_an_empty_or_planned_diagram_is_not_named():
+    result = assemble_models_from_project(_project_holding(
+        ClassDiagram=[{"title": "C", "model": CLASS_DIAGRAM_MODEL}],
+        ComponentDiagram=[_drawn(plannedBy="run-1")],
+        DeploymentDiagram=[{"title": "D", "model": {"nodes": [], "edges": []}}],
+        UserDiagram=[{"title": "D", "model": {}}]))
+
+    assert result.types_not_read == []
+
+
+def test_a_project_with_only_unread_types_says_which_they_are():
+    with pytest.raises(ValueError, match="Not read by a run: Component diagrams"):
+        assemble_models_from_project(_project_holding(ComponentDiagram=[_drawn()]))

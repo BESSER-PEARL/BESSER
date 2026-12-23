@@ -7,6 +7,7 @@ disposition header, body parses cleanly).
 
 from __future__ import annotations
 
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,20 @@ def test_export_kg_owl_returns_rdfxml(client, kg_diagram_payload: dict):
     assert ".owl" in resp.headers.get("content-disposition", "")
     g = rdflib.Graph().parse(data=resp.text, format="xml")
     assert len(g) > 0
+
+
+@pytest.mark.parametrize("fmt", ["ttl", "owl"])
+@pytest.mark.parametrize("title, fallback", [
+    ("Онтология", "download"), ("知识图谱", "download"), ("Santé publique", "Sante_publique"),
+])
+def test_export_kg_with_a_non_ascii_title(client, kg_diagram_payload: dict, fmt, title, fallback):
+    """The title went into the header as it is: outside latin-1 the export answered 400 "'latin-1' codec can't encode"."""
+    resp = client.post(f"/besser_api/kg/export/{fmt}", json={**kg_diagram_payload, "title": title})
+    assert resp.status_code == 200, resp.text
+    name = urllib.parse.quote(title.replace(" ", "_"))
+    assert resp.headers["content-disposition"] == (
+        f"attachment; filename=\"{fallback}.{fmt}\"; filename*=UTF-8''{name}.{fmt}"
+    )
 
 
 def test_export_kg_unsupported_format_returns_400(client, kg_diagram_payload: dict):

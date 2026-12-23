@@ -4,6 +4,7 @@ Everything here exercises code *generation* only, so no torch/tensorflow
 import is needed — these run everywhere, not just in CI.
 """
 
+import ast
 import os
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from besser.BUML.metamodel.nn import (
     NN,
     Conv2D,
+    DropoutLayer,
     FlattenLayer,
     LinearLayer,
     PoolingLayer,
@@ -137,3 +139,17 @@ def test_sequential_generation_with_a_sub_network(tmp_path, generator_cls, file_
         code = f.read()
     compile(code, file_name, "exec")
     assert "features" in code
+
+
+def test_sub_network_layer_with_op_in_its_name_parses(tmp_path):
+    """Any layer key containing "op" was taken for a tensor operation, so a layer called ``dropout1``
+    in a sub-network was written as ``self.dropout1 = nn.Dropout(...)`` between two arguments."""
+    inner = NN(name="features")
+    inner.add_layer(LinearLayer(name="l1", in_features=4, out_features=4))
+    inner.add_layer(DropoutLayer(name="dropout1", rate=0.5))
+    model = NN(name="net")
+    model.add_sub_nn(inner)
+    PytorchGenerator(model=model, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "pytorch_nn_subclassing.py").read_text(encoding="utf-8")
+    ast.parse(code)
+    assert "            nn.Dropout(p=0.5),\n" in code

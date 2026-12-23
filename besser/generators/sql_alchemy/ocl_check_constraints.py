@@ -102,7 +102,7 @@ def get_check_constraints(model: DomainModel, types: Dict[str, str],
     result: Dict[str, List[Dict[str, str]]] = {}
     used_names = set()
     # The value ranges of int and float attributes are derived invariants. They are translated
-    # from the attribute, not from their OCL text: the OCL parser does not read negative literals.
+    # from the attribute, not from their OCL text.
     range_attributes = {}
     for cls in model.get_classes():
         for attribute in cls.attributes:

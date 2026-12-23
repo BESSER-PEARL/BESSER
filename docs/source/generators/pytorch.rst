@@ -78,6 +78,19 @@ The generated file ``pytorch_nn_<generation_type>.py`` contains:
   the training loop, evaluation against the test dataset, and saving the
   trained model.
 
+Loss, labels and padding
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+- The last column of a CSV dataset is read as integer class labels for ``binary`` and ``multi_class`` tasks
+  (``0``, ``1``, ...), and as numbers for ``regression``.
+- The loss follows the output layer. ``binary_crossentropy`` gives ``nn.BCELoss`` after a ``sigmoid`` or ``softmax``
+  and ``nn.BCEWithLogitsLoss`` otherwise; ``crossentropy`` gives ``nn.CrossEntropyLoss``, or the negative log
+  likelihood of the probabilities when the network ends in a ``softmax``.
+- ``padding_type='same'`` gives the output size TensorFlow gives, ``ceil(size / stride)``. A convolution with stride 1
+  uses PyTorch's own ``padding='same'``; other convolutions and the pooling layers are wrapped in
+  ``SamePadding``, which the script imports from ``besser.generators.nn.utils_nn``. A ``padding_amount`` other than 0
+  is used instead of ``padding_type``.
+
 The generated output for the tutorial example is shown below.
 
 .. literalinclude:: ../../../tests/BUML/metamodel/nn/output/tutorial_example/pytorch_nn_subclassing.py

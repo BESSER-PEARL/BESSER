@@ -10,7 +10,7 @@ from besser.BUML.metamodel.gui import GUIModel
 from besser.utilities.utils import display_order_key, sort_by_timestamp
 from besser.utilities.buml_code_builder.common import (
     _comment_safe, _escape_python_string, attribute_var_name, buml_header, identifier_part, method_var_name,
-    safe_class_name, safe_var_name,
+    safe_class_name, safe_var_name, NameDispenser,
 )
 from besser.BUML.metamodel.gui.graphical_ui import (
     ViewContainer,
@@ -241,21 +241,26 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write(")\n")
         f.write("\n")
 
+        modules = sorted(model.modules, key=lambda m: m.name)
+        # Screens and modules get their variables first: other elements refer to
+        # them, so no component may take one of these names.
+        names = NameDispenser(reserved={model_var_name, "domain_model"})
+        screen_vars = {id(screen): names.unique(safe_var_name(screen.name))
+                       for module in modules for screen in sorted(module.screens, key=lambda s: s.name)}
+        module_vars = [names.unique(safe_var_name(module.name)) for module in modules]
+
         # Track created variables to avoid duplicates
-        created_vars = set()
-        # Track pending button events to write after all screens are defined
+        created_vars = {model_var_name, "domain_model", *screen_vars.values(), *module_vars}
+        # Track pending button and form events to write after all screens are defined
         pending_button_events = []
 
         # Process each module
-        for module_idx, module in enumerate(sorted(model.modules, key=lambda m: m.name)):
+        for module, module_var in zip(modules, module_vars):
             f.write(f"# Module: {_comment_safe(module.name)}\n")
 
             # Process each screen in the module
-            for screen_idx, screen in enumerate(sorted(module.screens, key=lambda s: s.name)):
-                screen_var = safe_var_name(screen.name)
-                if screen_var in created_vars:
-                    screen_var = f"{screen_var}_{screen_idx}"
-                created_vars.add(screen_var)
+            for screen in sorted(module.screens, key=lambda s: s.name):
+                screen_var = screen_vars[id(screen)]
 
                 f.write(f"\n# Screen: {_comment_safe(screen.name)}\n")
 
@@ -310,42 +315,32 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
 
                 f.write("\n")
 
-            # Write deferred button events after all screens are defined
-            if pending_button_events:
+            # Write deferred events after the screens of all modules are defined
+            if pending_button_events and module is modules[-1]:
                 f.write("# Button events and transitions (written after all screens defined to avoid forward references)\n")
                 for button_var, button in pending_button_events:
                     # Write targetScreen assignment (deferred because target screen may be defined later)
                     if hasattr(button, 'targetScreen') and button.targetScreen:
-                        target_var = safe_var_name(button.targetScreen.name)
-                        f.write(f"{button_var}.targetScreen = {target_var}\n")
+                        f.write(f"{button_var}.targetScreen = {_screen_ref(button.targetScreen, screen_vars)}\n")
                     if hasattr(button, 'events') and button.events:
                         for event_idx, event in enumerate(button.events):
                             event_var = f"{button_var}_event_{event_idx}"
-                            _write_event(f, event_var, event, created_vars, button_var)
+                            _write_event(f, event_var, event, created_vars, screen_vars, button_var)
                             if event_idx == 0:
                                 f.write(f"{button_var}.events = {{{event_var}}}\n")
                             else:
                                 f.write(f"{button_var}.events.add({event_var})\n")
                 f.write("\n")
-                # Clear the pending events for next module
-                pending_button_events.clear()
 
             # Create module with screens
-            module_var = safe_var_name(module.name)
-            if module_var in created_vars:
-                module_var = f"{module_var}_{module_idx}"
-            created_vars.add(module_var)
-
-            screen_vars = [safe_var_name(s.name) for s in sorted(module.screens, key=lambda s: s.name)]
+            module_screens = [screen_vars[id(s)] for s in sorted(module.screens, key=lambda s: s.name)]
             f.write(f"{module_var} = Module(\n")
             f.write(f'    name="{_escape_string(module.name)}",\n')
-            f.write(f'    screens={{{", ".join(screen_vars)}}}\n')
+            f.write(f'    screens={{{", ".join(module_screens)}}}\n')
             f.write(")\n\n")
 
         # Create GUI model
         f.write("# GUI Model\n")
-        module_vars = [safe_var_name(m.name) for m in sorted(model.modules, key=lambda m: m.name)]
-
         # style_entries is only used for the editor round-trip (GrapesJS),
         # not by any code generator. Skipping it from the export.
         # style_entries = getattr(model, 'style_entries', None) or []
@@ -529,7 +524,12 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
         pending_button_events.append((var_name, button))
 
 
-def _write_event(f, var_name, event, created_vars, triggered_by_var=None):
+def _screen_ref(screen, screen_vars) -> str:
+    """The variable of ``screen``, or the one its name gives when no module has it."""
+    return screen_vars.get(id(screen), safe_var_name(screen.name))
+
+
+def _write_event(f, var_name, event, created_vars, screen_vars, triggered_by_var=None):
     """Write code for an Event."""
     created_vars.add(var_name)
 
@@ -538,7 +538,7 @@ def _write_event(f, var_name, event, created_vars, triggered_by_var=None):
     if hasattr(event, 'actions') and event.actions:
         for action_idx, action in enumerate(event.actions):
             action_var = f"{var_name}_action_{action_idx}"
-            _write_action(f, action_var, action, created_vars)
+            _write_action(f, action_var, action, created_vars, screen_vars)
             action_vars.append(action_var)
 
     # Write event
@@ -552,7 +552,7 @@ def _write_event(f, var_name, event, created_vars, triggered_by_var=None):
             f.write(f'{a_var}.triggered_by = {triggered_by_var}\n')
 
 
-def _write_action(f, var_name, action, created_vars):
+def _write_action(f, var_name, action, created_vars, screen_vars):
     """Write code for an Action."""
     created_vars.add(var_name)
 
@@ -571,7 +571,7 @@ def _write_action(f, var_name, action, created_vars):
 
     if isinstance(action, Transition):
         if hasattr(action, 'target_screen') and action.target_screen:
-            target_screen = safe_var_name(action.target_screen.name)
+            target_screen = _screen_ref(action.target_screen, screen_vars)
         else:
             # The note must sit on its own line: inlined, the ``#`` would
             # comment out the rest of the constructor call.
@@ -721,15 +721,9 @@ def _write_form(f, var_name, form, created_vars, pending_button_events):
     if getattr(form, 'data_binding', None):
         _write_data_binding_assignment(f, var_name, form.data_binding)
 
-    # Write form events (e.g. OnSubmit)
+    # Form events (e.g. OnSubmit) can name a screen written later, like button events.
     if hasattr(form, 'events') and form.events:
-        for event_idx, event in enumerate(form.events):
-            event_var = f"{var_name}_event_{event_idx}"
-            _write_event(f, event_var, event, created_vars, var_name)
-            if event_idx == 0:
-                f.write(f"{var_name}.events = {{{event_var}}}\n")
-            else:
-                f.write(f"{var_name}.events.add({event_var})\n")
+        pending_button_events.append((var_name, form))
 
 
 def _write_menu(f, var_name, menu, created_vars):

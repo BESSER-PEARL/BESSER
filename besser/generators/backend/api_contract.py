@@ -20,8 +20,11 @@ import logging
 from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
-from besser.generators.backend.api_generator import clean_method_name, get_pk_names, method_route_code
+from besser.generators.backend.api_generator import (
+    clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
+)
 from besser.generators.backend.nn_methods import collect_nn_modules
+from besser.generators.python_names import discriminator_name, python_safe_model
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -33,6 +36,7 @@ from besser.generators.structural_utils import (
     is_shadowed_by_association_end,
     is_tableless,
     key_attribute,
+    path_parameters,
 )
 from besser.utilities.utils import sort_by_timestamp
 
@@ -153,8 +157,15 @@ class _ContractBuilder:
             if end.type.name in self.assoc_classes and end.type.association is not association
         }
         self.nn_modules = collect_nn_modules(model)
+        # The routes run the code that reads the renamed members (self.from_).
+        self.code_model, _ = python_safe_model(model)
 
     # -- shared facts -------------------------------------------------------------------------
+
+    def _path_params(self, *keys) -> List[dict]:
+        """The path parameters of one route, for each ``(argument of its handler, class it identifies)``."""
+        return [{"name": name, "type": self.pk_type(class_name)}
+                for name, (_, class_name) in zip(path_parameters(*(argument for argument, _ in keys)), keys)]
 
     def pk_type(self, class_name: str) -> str:
         return self.pk_types.get(class_name, "int")
@@ -208,7 +219,8 @@ class _ContractBuilder:
                 fields.setdefault(column["name"], column)
         if cls.name in self.concrete_parents:
             # The discriminator of the polymorphic union mapped for an abstract root without a table.
-            fields.setdefault("type", _field("type", "str", nullable=True))
+            name = discriminator_name(cls)
+            fields.setdefault(name, _field(name, "str", nullable=True))
         return list(fields.values())
 
     # -- request bodies (the <Class>Create schema) ----------------------------------------------
@@ -288,10 +300,13 @@ class _ContractBuilder:
     def entity(self, cls: Class, relations: _Relations) -> dict:
         is_link = cls.name in self.assoc_classes
         if is_link:
-            key = [{"name": f"{end.name}_id", "type": self.pk_type(end.type.name)}
-                   for end in _sorted_ends(cls.association)]
+            ends = _sorted_ends(cls.association)
+            key = self._path_params(*((f"{end.name}_id", end.type.name) for end in ends))
+            for part, end in zip(key, ends):
+                if part["name"] != f"{end.name}_id":  # the parameter is ASCII, the record's key is the model's
+                    part["field"] = f"{end.name}_id"
         else:
-            key = [{"name": f"{cls.name.lower()}_id", "type": self.pk_type(cls.name)}]
+            key = self._path_params((f"{cls.name.lower()}_id", cls.name))
         return {
             "name": cls.name,
             "path": f"/{cls.name.lower()}/",
@@ -336,12 +351,11 @@ class _ContractBuilder:
         base = f"/{lower}/"
         is_link = name in self.assoc_classes
         if is_link:
-            key_params = [{"name": f"{end.name}_id", "type": self.pk_type(end.type.name)}
-                          for end in _sorted_ends(cls.association)]
+            key_params = self._path_params(*((f"{end.name}_id", end.type.name) for end in _sorted_ends(cls.association)))
             record_path = base + "".join("{" + p["name"] + "}/" for p in key_params)
         else:
-            key_params = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
-            record_path = f"{base}{{{lower}_id}}/"
+            key_params = self._path_params((f"{lower}_id", name))
+            record_path = f"{base}{{{key_params[0]['name']}}}/"
         wrapped = {"kind": "wrapped_record", "entity": name, "key": lower}
         flat = {"kind": "record", "entity": name}
         write_response = wrapped if relations.wraps_writes and not is_link else flat
@@ -407,31 +421,32 @@ class _ContractBuilder:
             route.update(extra or {})
             routes.append(route)
 
-        own_id = [{"name": f"{lower}_id", "type": self.pk_type(name)}]
+        own_id = self._path_params((f"{lower}_id", name))
+        record_path = f"{base}{{{own_id[0]['name']}}}/"
         for x in relations.many:
             related = f"related_{x[1].lower()}_id" if lower == x[1].lower() else f"{x[1].lower()}_id"
-            item_path = f"{base}{{{lower}_id}}/{x[3]}/{{{related}}}/"
-            params = own_id + [{"name": related, "type": self.pk_type(x[1])}]
+            params = self._path_params((f"{lower}_id", name), (related, x[1]))
+            item_path = f"{record_path}{x[3]}/{{{params[1]['name']}}}/"
             extra = {"end": x[3], "target": x[1]}
             add("add", "POST", item_path, {"kind": "message"}, path_params=params, extra=extra)
             add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, extra=extra)
-            add("list", "GET", f"{base}{{{lower}_id}}/{x[3]}/",
+            add("list", "GET", f"{record_path}{x[3]}/",
                 {"kind": "related", "entity": x[1], "key": x[3], "owner_key": f"{lower}_id"},
                 path_params=own_id, extra=extra)
         for x in relations.links:
             related = f"related_{x[1].lower()}_id" if lower == x[1].lower() else f"{x[1].lower()}_id"
-            item_path = f"{base}{{{lower}_id}}/{x[3]}/{{{related}}}/"
-            params = own_id + [{"name": related, "type": self.pk_type(x[1])}]
+            params = self._path_params((f"{lower}_id", name), (related, x[1]))
+            item_path = f"{record_path}{x[3]}/{{{params[1]['name']}}}/"
             extra = {"end": x[3], "target": x[1], "link": x[4]}
             add("add", "POST", item_path, {"kind": "message"}, path_params=params,
                 request={"kind": "link_attributes", "entity": x[4]}, extra=extra)
             add("remove", "DELETE", item_path, {"kind": "message"}, path_params=params, extra=extra)
-            add("list", "GET", f"{base}{{{lower}_id}}/{x[3]}/",
+            add("list", "GET", f"{record_path}{x[3]}/",
                 {"kind": "related", "entity": x[1], "key": x[3], "owner_key": f"{lower}_id",
                  "links_key": f"{x[3]}_links", "link_entity": x[4]},
                 path_params=own_id, extra=extra)
         for x in relations.one_to_many:
-            add("list", "GET", f"{base}{{{lower}_id}}/{x[2]}/",
+            add("list", "GET", f"{record_path}{x[2]}/",
                 {"kind": "related", "entity": x[0], "key": x[2], "owner_key": f"{lower}_id"},
                 path_params=own_id, extra={"end": x[2], "target": x[0]})
         return routes
@@ -453,9 +468,9 @@ class _ContractBuilder:
         for method in sorted(getattr(cls, "methods", None) or (), key=lambda m: m.name):
             method_name = clean_method_name(method.name)
             code = self._method_code(cls, method)
-            class_level = bool(code) and "(self" not in code
+            class_level = bool(code) and is_class_level(code)
             implemented = code is None or bool(code)
-            params = [self._method_param(parameter) for parameter in sort_by_timestamp(method.parameters)]
+            params = [self._method_param(parameter) for parameter in sort_by_timestamp(sent_parameters(method))]
             route = {"entity": name, "group": "method", "op": method_name, "method": "POST",
                      "query": [], "parameters": params,
                      "implemented": implemented, "class_level": class_level}
@@ -464,8 +479,9 @@ class _ContractBuilder:
                              body={"kind": "method_params"} if params else None,
                              response={"kind": "method_result", "result": "any", "owner_key": "class"})
             else:
-                route.update(path=f"/{lower}/{{{lower}_id}}/methods/{method_name}/",
-                             path_params=[{"name": f"{lower}_id", "type": self.pk_type(name)}],
+                own_id = self._path_params((f"{lower}_id", name))
+                route.update(path=f"/{lower}/{{{own_id[0]['name']}}}/methods/{method_name}/",
+                             path_params=own_id,
                              body={"kind": "method_params"},
                              response={"kind": "method_result", "result": "str", "owner_key": f"{lower}_id"})
             routes.append(route)
@@ -478,7 +494,10 @@ class _ContractBuilder:
         until the body is fixed; every BAL body that parses is an instance route.
         """
         try:
-            return method_route_code(self.model, cls, method, self.nn_modules)
+            if self.code_model is not self.model:
+                cls = self.code_model.get_class_by_name(cls.name)
+                method = next(coded for coded in cls.methods if coded.name == method.name)
+            return method_route_code(self.code_model, cls, method, self.nn_modules)
         except Exception as exc:  # parse_bal and bal_to_rest raise no common base class
             if method.implementation_type.name != "BAL":
                 raise

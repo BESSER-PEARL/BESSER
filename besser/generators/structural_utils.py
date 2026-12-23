@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import keyword
 import logging
 import re
+import unicodedata
 from typing import Collection, Dict, List, Optional, Tuple
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.utilities import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -428,7 +430,9 @@ def is_alternate_key(attribute: Property) -> bool:
 # that reference them. Anything not listed keeps the historical integer
 # surrogate. Shared by the SQLAlchemy and backend generators so a ForeignKey
 # annotation and its path parameter can never disagree about the PK's type.
-_PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float"}
+_PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
+                "bool": "bool", "boolean": "bool", "date": "date", "datetime": "datetime", "time": "time",
+                "timedelta": "timedelta"}
 
 
 def get_table_keys(model: DomainModel) -> Dict[str, Tuple[str, str]]:
@@ -451,7 +455,7 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
 
     The key is the one of ``key_attribute``. Classes without one get the
     integer surrogate and are simply absent from the mapping (callers use
-    ``.get(name, 'int')``).
+    ``.get(name, 'int')``). An enumeration keeps its own name.
     """
     def _resolve(cls, seen):
         """The PK type, following inheritance.
@@ -470,6 +474,8 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
         seen.add(cls.name)
         key = key_attribute(cls)
         if key is not None:
+            if isinstance(key.type, Enumeration):
+                return key.type.name
             type_name = (getattr(key.type, "name", "") or "").lower()
             return _PK_PY_TYPES.get(type_name, "int")
         for parent in cls.parents():
@@ -487,6 +493,28 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
         if resolved is not None:
             pk_types[cls.name] = resolved
     return pk_types
+
+
+def ascii_identifier(name: str) -> str:
+    """``name`` without its accents and other characters outside ASCII: ``Étudiant`` -> ``Etudiant``."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    ascii_name = re.sub(r"\W", "_", ascii_name)
+    return f"_{ascii_name}" if ascii_name[:1].isdigit() else ascii_name
+
+
+def path_parameters(*names: str) -> List[str]:
+    """The names, in the path of one route, of the parameters its handler calls ``names`` (``<something>_id``).
+
+    Starlette reads only an ASCII ``{name}`` as a parameter: ``{étudiant_id}`` is literal text, and no request
+    matches it. An ASCII name is unchanged, and the names of one route stay distinct.
+    """
+    parameters: List[str] = []
+    for name in names:
+        parameter = ascii_identifier(name)
+        while parameter in parameters:
+            parameter += "_"
+        parameters.append(parameter)
+    return parameters
 
 
 def normalize_method_code(code, method_name="method"):
@@ -515,6 +543,8 @@ def normalize_method_code(code, method_name="method"):
     except SyntaxError:
         pass
 
+    if keyword.iskeyword(method_name):
+        method_name += "_"
     commented = "\n".join(
         ("    # " + line) if line else "    #" for line in normalized.splitlines()
     )

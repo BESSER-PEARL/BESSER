@@ -32,6 +32,8 @@ import http.server, json, os, pathlib, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
 pathlib.Path("pids.txt").write_text(f"{os.getpid()} {child.pid}")
 print("starting", sys.argv[1], flush=True)
+if pathlib.Path("old.txt").exists():
+    print("The database ./data/Shop.db was created from an earlier version of the model: ...", flush=True)
 if pathlib.Path("crash.txt").exists():
     print("the reason it crashed", flush=True)
     sys.exit(3)
@@ -176,6 +178,28 @@ def test_a_check_fails_when_a_class_cannot_be_listed(project, capsys):
 def test_a_check_requests_no_route_of_yours(project, capsys):
     write(project / "api" / "broken.txt", "/report/")
     assert run_json(capsys, "api", "--check", "--port", str(free_port()))["exit_code"] == 0
+
+
+@posix_only
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_run_names_the_database_file_to_delete(project, exists):
+    """False: the path in a container, whose output passes through 'docker compose'."""
+    write(project / "api" / "old.txt", "")
+    if exists:
+        write(project / "api" / "data" / "Shop.db", "")
+    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2])}
+    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "api", "--port", str(free_port()), "--json"],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=project)
+    try:
+        assert any(line.startswith("Started") for line in process.stderr)
+        process.send_signal(signal.SIGTERM)
+        out, printed = process.communicate(timeout=60)
+    finally:
+        process.kill()
+    warnings = json.loads(out)["warnings"]
+    assert [warning.partition(",")[0] for warning in warnings] == (
+        ["api/data/Shop.db was made from an earlier version of the model"] if exists else [])
+    assert ("delete that file" in printed) == exists
 
 
 def test_a_port_in_use_is_named_and_nothing_is_started(project, capsys):
@@ -385,6 +409,23 @@ def test_a_check_of_a_django_project_leaves_it_as_it_was(shop, capsys):
     result = run_json(capsys, str(shop.parent), "--check", "--port", str(free_port()))
     assert result["exit_code"] == 1
     assert "RuntimeError: the reason it fails" in result["output_tail"]
+
+
+def test_a_django_project_with_an_old_database_says_what_to_delete(shop, capsys):
+    folder = str(shop.parent)
+    for command in ("makemigrations", "migrate"):  # what a plain run does first
+        subprocess.run([sys.executable, "manage.py", command], cwd=shop, check=True, capture_output=True)
+    models = shop / "myapp" / "models.py"
+    source = models.read_text(encoding="utf-8")
+    assert "    title = " in source
+    models.write_text(source.replace("    title = ", "    isbn = models.CharField(max_length=9)\n    title = "),
+                      encoding="utf-8")
+    result = run_json(capsys, folder, "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    database, migration = shop / "db.sqlite3", shop / "myapp" / "migrations" / "0001_initial.py"
+    assert f"delete {database.as_posix()}, {migration.as_posix()}; to keep the data, run " in result["errors"][0]
+    # The generated code is right, which is what a check tells.
+    assert run_json(capsys, folder, "--check", "--port", str(free_port()))["exit_code"] == 0
 
 
 def test_a_check_of_a_containerized_django_project_uses_a_copy(generated, monkeypatch, tmp_path):

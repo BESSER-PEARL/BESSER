@@ -48,6 +48,10 @@ _COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-c
 _COMPOSE_PROJECT = "COMPOSE_PROJECT_NAME"
 # The error of an import, or of 'python -m'; not a line of the application that only mentions a module.
 _NO_MODULE = re.compile(r"^(?:ModuleNotFoundError|.*[/\\]python[^/\\]*): No module named '?([\w.]+)'?")
+# What a generated backend logs when it starts on the SQLite file of an earlier model (its database.py).
+_OLD_DATABASE = re.compile(r"database (.+) was created from an earlier version of the model")
+# What manage.py makemigrations says when the tables may have rows and a new column has no value for them.
+_NO_VALUE_FOR_ROWS = re.compile(r"Field '\w+' on model '\w+' not migrated")
 
 
 class _CannotRun(Exception):
@@ -553,6 +557,7 @@ class _Process:
 
     def __init__(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], echo: bool):
         self.tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
+        self.old_database: str | None = None  # the file it says an earlier model made
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", **_OWN_GROUP)
@@ -562,6 +567,8 @@ class _Process:
     def _read(self, echo: bool) -> None:
         for line in self._popen.stdout:
             self.tail.append(_ANSI.sub("", line).rstrip())
+            if match := _OLD_DATABASE.search(line):
+                self.old_database = match[1]
             if echo:
                 with contextlib.suppress(OSError, ValueError):  # the reader of besser's own output is gone
                     sys.stderr.write(line)
@@ -722,7 +729,16 @@ class _Run:
             if python == sys.executable:
                 message += f", '{_command_line([*pip, *self.app.packages])}' in the environment in use"
             return self._failed(message, tail, EXIT_USAGE)
-        return self._failed(f"{message} (exit status {process.exit_code})", tail)
+        message += f" (exit status {process.exit_code})"
+        if any(_NO_VALUE_FOR_ROWS.search(line) for line in tail):
+            made = [path.as_posix() for path in (self.app.cwd / "db.sqlite3",
+                                                 *sorted(self.app.cwd.glob("*/migrations/[0-9]*.py"))) if path.is_file()]
+            message += (": the tables were made from an earlier version of the model, and Django needs a value for "
+                        "the new column in the rows they may have. To start with an empty database (its data is "
+                        f"lost), delete {', '.join(made)}; to keep the data, run "
+                        f"'{_command_line([*self.app.argv[:2], 'makemigrations'])}' in {self.app.cwd.as_posix()}, "
+                        "which asks for the value")
+        return self._failed(message, tail)
 
     def step(self, argv: Sequence[str], installing: bool = False) -> Result | None:
         """Run a command to its end; the result to return when it fails or the run is stopped."""
@@ -780,6 +796,7 @@ class _Run:
                             return self._failed(f"{app.what} started, and {broken}", process.tail)
                         return self._succeeded(started)
                     self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} (Ctrl-C stops it)")
+                    self._warn_of_old_database(process)
             if deadline and time.monotonic() > deadline:
                 process.stop()
                 return self._failed(f"{app.what} did not {'start' if serves else 'end'} within "
@@ -791,6 +808,15 @@ class _Run:
             return self._succeeded(started)
         self.result.text = f"{app.what[0].upper()}{app.what[1:]} ended."
         return self.result
+
+    def _warn_of_old_database(self, process: _Process) -> None:
+        file = self.app.cwd / process.old_database if process.old_database else None
+        if file and file.is_file():  # not the path in a container, nor the name of a server's database
+            warning = (f"{file.as_posix()} was made from an earlier version of the model, so requests can fail (500): "
+                       "stop the application and delete that file to start with an empty database (its data is lost)")
+            self.say(f"warning: {warning}")
+            if getattr(self.args, "json", False):
+                self.result.warnings.append(warning)
 
     def _succeeded(self, started: float) -> Result:
         did = f"answers at {', '.join(self.app.checked_addresses)}" if self.result.data["answered"] else "ran to its end"

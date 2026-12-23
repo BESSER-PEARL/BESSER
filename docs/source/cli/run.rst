@@ -79,7 +79,8 @@ Options
    list page of the Django admin), which reads its table. The check gives them an empty SQLite database in a
    temporary folder, whatever ``DATABASE_URL`` or the Django settings name, with the tables of the generated
    models: it neither reads nor leaves a database or a Django migration in the output. So it passes when the
-   generated code is right, also when a database you already have is out of date.
+   generated code is right, also when a database you already have is out of date; see
+   :ref:`below <run-old-database>`.
 
    With Docker the application runs in a Compose project of its own, whose containers, volumes and built images
    are removed; downloaded base images, what the containers write in other folders mounted from the output, and
@@ -105,6 +106,25 @@ started (a missing package or tool, a port in use, an output that is not an appl
 
 With ``--json``, the keys are ``output_dir``, ``app``, ``run`` (the command), ``cwd``, ``address``,
 ``other_addresses``, ``check``, ``answered`` and ``output_tail`` (the end of the output, after a failure).
+
+.. _run-old-database:
+
+After a model change
+--------------------
+
+``besser run`` starts on the database of the earlier runs, and the generated applications never alter a table of
+it by themselves. While developing, delete what the message names, and the next run makes an empty database:
+
+- ``backend``: the application starts, and requests on a class that changed can answer 500. A warning names the
+  file:
+
+  .. code-block:: text
+
+     warning: backend/data/Library.db was made from an earlier version of the model, so requests can fail (500): stop the application and delete that file to start with an empty database (its data is lost)
+
+- ``django``: ``makemigrations`` migrates most changes. A new column without a value for the existing rows (a new
+  or a renamed attribute) stops the run with exit status 1; the error names ``db.sqlite3`` and the migrations to
+  delete, and the ``makemigrations`` command that asks for the value, to keep the data.
 
 .. warning::
 

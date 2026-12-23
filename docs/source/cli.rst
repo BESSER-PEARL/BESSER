@@ -383,7 +383,7 @@ is left alone.
 ----------------
 
 Prints the guide ``new`` and ``init`` write to ``AGENTS.md`` in the current
-folder, in about 5 KB (77 lines): the :ref:`defaults for coding agents <cli-agents>`, the ``besser model``
+folder, in about 5.6 KB (81 lines): the :ref:`defaults for coding agents <cli-agents>`, the ``besser model``
 commands, a route of ``extensions.py`` with its database imports as code to copy, that ``besser apply`` runs the
 generated tests and gives the project's own tests a ``client`` fixture, and
 what the ``backend`` generator's API answers, so that an agent needs neither

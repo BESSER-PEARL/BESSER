@@ -412,6 +412,13 @@ def test_answers(client):
     assert client.put(f"/deal/{deal['id']}/", json={"amount": 3}).json()["amount"] == 3.0
     assert client.get(f"/deal/{deal['id']}/").json() == {"deal": {"id": deal["id"], "amount": 3.0}}
     assert client.get("/deal/").json() == [{"id": deal["id"], "amount": 3.0}]
+    # A lower bound of 1 whose link the other class holds is not required: a sale without steps, a seat without badge.
+    sale = client.post("/sale/", json={"title": "S"})
+    assert sale.status_code == 200 and client.post("/step/", json={"title": "Call"}).status_code == 422
+    assert client.post("/step/", json={"title": "Call", "sale": sale.json()["sale"]["id"]}).status_code == 200
+    seat = client.post("/seat/", json={"title": "1"}).json()
+    assert client.post("/badge/", json={"title": "B"}).status_code == 422
+    assert client.post("/badge/", json={"title": "B", "seat": seat["id"]}).status_code == 200
     for body, name in ((deal, "deal"), (created, "book")):  # the guide's way to read either answer
         assert body.get(name, body)["id"] > 0
 """
@@ -422,6 +429,16 @@ def test_the_guides_test_fixture_runs_and_its_answers_hold_on_a_generated_backen
     besser("init")
     (tmp_path / "conftest.py").unlink()  # init's fixture, from the generated tests this besser.toml turns off
     assert besser("model", "add-class", "Deal", "amount:float").returncode == 0
+    linked = besser("model", "batch", "-", stdin="""\
+add-class Sale title:str
+add-class Step title:str
+add-class Seat title:str
+add-class Badge title:str
+add-association sale_steps "sale:Sale[1]" "steps:Step[1..*]" --composite
+add-association badge_seat "badge:Badge[1]" "seat:Seat[1]"
+""")
+    assert linked.returncode == 0, linked.stderr
+    assert "Mandatory creation cycle" not in besser("validate", "model.py").stderr
     write("besser.toml", f'model = "model.py"\ntest = "{sys.executable} -m pytest -q -p no:cacheprovider"\n\n'
                          '[output.backend]\ngenerator = "backend"\ndir = "backend"\n')
     # With both options off the project reads the guide's other lines: a fixture to write, two answer shapes.
@@ -437,7 +454,37 @@ def test_the_guides_test_fixture_runs_and_its_answers_hold_on_a_generated_backen
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert "tests: 1 passed" in run.stdout
-    assert "400 when\nempty); an unknown id is 400 (404 in a list)" in GUIDE  # what the test above checks
+    # What the test above checks.
+    assert ("an end with lower bound 1 is required (422 when missing, 400 when empty) unless\nthe other class holds the "
+            "link (one-to-many, 1:1); an unknown id is 400 (404 in a list)") in GUIDE
+
+
+def test_a_constraint_makes_the_generated_tests_send_values_a_rule_accepts(besser, write, tmp_path):
+    """A listener alone refuses the sample values, so the generated test of its class failed for ever."""
+    pytest.importorskip("fastapi.testclient")
+    assert besser("init").returncode == 0
+    assert besser("build").returncode == 0
+    write("backend/extensions.py", """
+        from fastapi import HTTPException
+        from sqlalchemy import event
+        from sql_alchemy import Author
+
+        @event.listens_for(Author, "before_insert", propagate=True)
+        @event.listens_for(Author, "before_update", propagate=True)
+        def staff_only(mapper, connection, author):
+            if not author.email.startswith("staff-"):
+                raise HTTPException(422, "not a staff address")
+
+        def setup(app):
+            pass
+    """)
+    assert "not a staff address" in besser("apply", output=None).stdout
+
+    added = besser("model", "add-constraint", "Author", "self.email.matches('staff-.*')")
+    run = besser("apply", output=None)
+
+    assert "enforces it" in added.stdout
+    assert run.returncode == 0 and "passed" in run.stdout, run.stdout + run.stderr
 
 
 def test_a_build_keeps_the_guide_in_agents_md_in_step_with_the_options(besser, write, tmp_path):

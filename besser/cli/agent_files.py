@@ -88,10 +88,11 @@ Hand-written code never goes in a generated file; a build never overwrites it:
           db.commit()
           return {"id": x.id}
   ```
-  An association end is a relationship of its name, a to-one end also a column `<end>_id`; an enumeration
-  attribute holds a Python `Enum` named like the enumeration: `x.stage.name == "WON"`; the request schema
-  is `from pydantic_classes import XCreate`. A rule on a class: a `before_insert` and `before_update`
-  listener that raises `HTTPException(422, ...)`.
+  An association end is a relationship of its name, a to-one end also a column `<end>_id`; an enumeration attribute
+  holds a Python `Enum` of its name: `x.stage.name == "WON"`; the request schema is `from pydantic_classes import
+  XCreate`. A rule: `add-constraint` if it answers "enforces it" (422; sample values respect it), else a
+  `before_insert` and `before_update` listener (`propagate=True`: subclasses too) raising `HTTPException(422, ...)`; a
+  many-to-many link runs none.
 - Other code lives outside the generated folders. A model `.py` file only builds the model; a GUI model
   goes in the same file as its domain model.
 - Check behaviour with tests, not by reading the output: `besser apply` runs the generated tests of every
@@ -99,16 +100,15 @@ Hand-written code never goes in a generated file; a build never overwrites it:
   TestClient on an empty database, no import needed): `def test_x(client): assert
   client.post("/x/", json={...}).status_code == 200`.
 
-The `backend` API per class `X` (`x`: its name in lower case): `POST /x/`, `GET /x/`,
-`GET|PUT|DELETE /x/{x_id}/`, a `Method` as `POST /x/{x_id}/methods/<name>/` (body
-`{"params": {"rate": 0.1}}`), and more (`besser info`).
+The `backend` API per class `X` (`x`: its name in lower case): `POST /x/`, `GET /x/`, `GET|PUT|DELETE /x/{x_id}/`,
+a `Method` as `POST /x/{x_id}/methods/<name>/` (body `{"params": {"rate": 0.1}}`), and more (`besser info`).
 Bodies take the attributes (a date `"2024-01-31"`, an enumeration a literal's name) and each end by name
-(`"author": 3`, `"books": [1, 2]`); an end with lower bound 1 is required (422 when missing, 400 when
-empty); an unknown id is 400 (404 in a list). An object is `{attributes, "id", "<end>_id" per to-one end}`;
-`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
-per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
-constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only tries it, on an empty database); it never alters a
-table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
+(`"author": 3`, `"books": [1, 2]`); an end with lower bound 1 is required (422 when missing, 400 when empty) unless
+the other class holds the link (one-to-many, 1:1); an unknown id is 400 (404 in a list). An object is `{attributes,
+"id", "<end>_id" per to-one end}`; `GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
+per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `besser run`
+starts it (`--check`: a try on an empty database); it never alters a table: after a model change
+delete its SQLite file (`data/*.db` there) first, or it answers 500.
 """
 
 # What GUIDE says about pages, in place of which a project with an output that reads a GUI model (``web_app``)
@@ -168,15 +168,15 @@ _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: se
   ```
 '''
 _UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
-per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
-constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only tries it, on an empty database); it never alters a
-table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
+per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `besser run`
+starts it (`--check`: a try on an empty database); it never alters a table: after a model change
+delete its SQLite file (`data/*.db` there) first, or it answers 500.
 '''
 _NOT_UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end:
 `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `POST` and `PUT` answer
-the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. An OCL constraint
-is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only tries it, on an empty database); it never alters a
-table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
+the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. `besser run`
+starts it (`--check`: a try on an empty database); it never alters a table: after a model change
+delete its SQLite file (`data/*.db` there) first, or it answers 500.
 '''
 
 

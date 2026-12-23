@@ -412,6 +412,8 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
                             missing_paths.append((rel_file, written))
                     elif spec.startswith("/") or spec.startswith("~") or spec.startswith("#"):
                         continue  # root/alias-relative: a bundler decides
+                    elif spec.startswith("node:"):
+                        continue  # built into Node.js: npm refuses it as a dependency
                     else:
                         package = _package_name(spec)
                         if (package in declared or package in _NODE_BUILTINS

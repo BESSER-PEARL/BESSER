@@ -7,6 +7,8 @@ interface Props {
   styles?: CSSProperties;
 }
 
+const agentOnThisHost = (port: number): string => `ws://${window.location.hostname}:${port}`;
+
 export const AgentComponent: React.FC<Props> = ({
   id,
   "agent-name": agentName = "",
@@ -22,25 +24,26 @@ export const AgentComponent: React.FC<Props> = ({
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
-  // — are Python-safe identifiers ("Library_Agent"). We do one normalization:
-  // space→underscore. Backend emits exactly one canonical key per agent, so
-  // this lookup is deterministic.
+  // — have underscores ("Library_Agent"). We do one normalization, the backend's
+  // own: a space or a hyphen becomes an underscore. Backend emits exactly one
+  // canonical key per agent, so this lookup is deterministic.
   const agentUrl = useMemo(() => {
     const raw = import.meta.env.VITE_AGENT_URLS as string | undefined;
     if (raw && agentName) {
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
-          const key = agentName in parsed ? agentName : agentName.replace(/\s+/g, "_");
+          const key = agentName in parsed ? agentName : agentName.replace(/[ -]/g, "_");
           if (parsed[key]) {
-            return parsed[key] as string;
+            // A number is a port of the host the page was opened on.
+            return typeof parsed[key] === "number" ? agentOnThisHost(parsed[key]) : (parsed[key] as string);
           }
         }
       } catch {
         // Fall through to the single-URL variable if the map can't be parsed.
       }
     }
-    return import.meta.env.VITE_AGENT_URL || "ws://localhost:8765";
+    return import.meta.env.VITE_AGENT_URL || agentOnThisHost(8765);
   }, [agentName]);
 
   useEffect(() => {

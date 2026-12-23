@@ -1072,7 +1072,7 @@ cd frontend && npm install && npm start
 
 **Backend:**
 ```bash
-cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload
+cd backend && pip install -r requirements.txt && uvicorn main_api:app --reload --host 0.0.0.0
 ```
 
 **Full stack (Docker):**

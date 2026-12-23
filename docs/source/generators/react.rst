@@ -46,8 +46,9 @@ backend was not reached. Requests go through axios, so the app's ``axios.default
 interceptors (an ``Authorization`` header, for instance) apply to every call.
 
 ``API_BASE_URL`` in ``client.ts`` is the one place the backend's address is read
-(``VITE_API_URL``, default ``http://localhost:8000``; a relative one such as ``/api``
-behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
+(``VITE_API_URL`` when the build sets it, else port 8000 of the host the page was opened on,
+so a phone that opens the app at the computer's network address calls that computer; a
+relative one such as ``/api`` behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
 and the runtime blocks' requests go through the client's ``apiRequest``, which joins it
 to the path it is given (pass a path, not a URL already joined to the base). The client assumes the backend generated with every HTTP method, as the
 :doc:`full_web_app` generator does.
@@ -379,7 +380,7 @@ it contains an agent component.
 Dependencies
 ------------
 
-The app needs Node.js 20 or newer. It is built with Vite 6 and uses React 19, React Router 7
+The app needs Node.js 22 or newer. It is built with Vite 6 and uses React 19, React Router 7
 (imported from ``react-router-dom``), Recharts and Tailwind CSS 4; a model with a ``Map``
 component adds Leaflet.
 

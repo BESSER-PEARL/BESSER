@@ -16,7 +16,7 @@ from besser.BUML.metamodel.structural import (
     Multiplicity, Parameter, PrimitiveDataType, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.api_contract import build_api_contract
+from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.structural_utils import is_password_name
 
 _DUMP = """
@@ -210,6 +210,20 @@ def test_api_md_lists_every_route(tmp_path):
     assert "`project` (int, required)" in text
     assert "`project_id`" in text
     assert '"LOW" | "HIGH"' in text
+
+
+def test_a_saved_version_1_contract_still_renders():
+    """An ``api_contract.json`` of an earlier release has no ``base_url.port``: rendering it raised KeyError."""
+    contract = build_api_contract(_task_model())
+    saved = {**contract, "contract_version": 1,
+             "base_url": {"env": "VITE_API_URL", "default": "http://localhost:8000"}}
+
+    before, _, routes = render_api_markdown(saved).partition("\n- A relation is WRITTEN")
+
+    assert before.endswith("\n- Base URL: `VITE_API_URL` (default `http://localhost:8000`)."
+                           " Paths end with `/` except `/health` and `/statistics`.")
+    # The versions differ in the address only.
+    assert routes == render_api_markdown(contract).partition("\n- A relation is WRITTEN")[2] != ""
 
 
 def test_method_parameters_are_described_as_the_route_reads_them():

@@ -82,9 +82,9 @@ import sys
 import tempfile
 
 if __name__ == "__main__":  # the child, run by path beside api_probe.py and without ``besser``
-    from api_probe import name_words as _name_tokens
+    from api_probe import item_url, name_words as _name_tokens, record_keys
 else:
-    from besser.spec_driven_agent.validation.api_probe import name_words as _name_tokens
+    from besser.spec_driven_agent.validation.api_probe import item_url, name_words as _name_tokens, record_keys
 
 logger = logging.getLogger(__name__)
 
@@ -866,14 +866,17 @@ def _variants(schema: dict, schemas: dict):
             yield ("bool", field, False)
 
 
-def _extract_id(body):
-    if isinstance(body, dict):
-        if isinstance(body.get("id"), (int, str)):
-            return body["id"]
-        for value in body.values():
-            if isinstance(value, dict) and isinstance(value.get("id"), (int, str)):
-                return value["id"]
-    return None
+def _record(body, entity: str | None = None) -> tuple:
+    """``(the entity record in a response, bare or one level down; its id)``, or ``(None, None)``."""
+    for key in record_keys().get(entity, ("id",)) if entity else ("id",):
+        for record in (body, *body.values()) if isinstance(body, dict) else ():
+            if isinstance(record, dict) and isinstance(record.get(key), (int, str)):
+                return record, record[key]
+    return None, None
+
+
+def _extract_id(body, entity: str | None = None):
+    return _record(body, entity)[1]
 
 
 def _outcome(status) -> str:
@@ -1097,7 +1100,7 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
         routes.append((item_route, True))
     unexpected, listed = [], False
     for route, item in routes:
-        url = re.sub(r"\{[^/{}]+\}", str(record_id), route, count=1)
+        url = item_url(route, record_id)
 
         async def get(url=url):
             try:
@@ -1112,7 +1115,7 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
         crashed = not isinstance(status, int) or status >= 500
         answered = not crashed and 200 <= status < 300
         if not item and answered:
-            listed = _lists_record(response, record_id)
+            listed = _lists_record(response, record_id, entity)
         if crashed or (item and not answered and not listed):
             read = {"route": route, "status": status, "body": text[:_BODY_CHARS]}
             if crashed:
@@ -1123,7 +1126,7 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
     return unexpected
 
 
-def _lists_record(response, record_id) -> bool:
+def _lists_record(response, record_id, entity: str | None = None) -> bool:
     """Whether a collection answer (a list, or an object holding one) has the record ``record_id``."""
     try:
         body = response.json()
@@ -1132,7 +1135,7 @@ def _lists_record(response, record_id) -> bool:
     rows = (body if isinstance(body, list) else
             [row for value in body.values() if isinstance(value, list) for row in value] if isinstance(body, dict)
             else [])
-    return any(str(_extract_id(row)) == str(record_id) for row in rows)
+    return any(str(_extract_id(row, entity)) == str(record_id) for row in rows)
 
 
 def _count_routes(spec: dict, creates: dict) -> dict:
@@ -1230,7 +1233,7 @@ async def _create_instance(request, schema, schemas, orm, subclasses, unique_fie
     if attempt["outcome"] != "created":
         return None, ordinal
     try:
-        return _extract_id(response.json()), ordinal
+        return _extract_id(response.json(), entity), ordinal
     except Exception:
         return None, ordinal
 
@@ -1376,7 +1379,7 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 before = await read_state(read_route, new_id, count_routes)
                 if not spend():
                     break
-                call_path = re.sub(r"\{[^/{}]+\}", str(new_id), route, count=1)
+                call_path = item_url(route, new_id)
                 _, attempt = await request(call_path, {}, ("action-fresh-call", action))
                 if attempt.get("status") == 501:
                     if index == 0:
@@ -1463,7 +1466,7 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
             for label, sample_id in samples:
                 if not spend():
                     break
-                call_path = re.sub(r"\{[^/{}]+\}", str(sample_id), call_path_template, count=1)
+                call_path = item_url(call_path_template, sample_id)
                 _, attempt = await request(call_path, {"params": {}}, ("action-call", action, label))
                 if attempt.get("status") == 501:
                     # The deterministic scaffold's own "no body in the model" marker
@@ -1912,7 +1915,7 @@ async def _open_account_writes(app, spec: dict, schemas: dict, orm: dict, create
                 record_id, payload = fresh
                 kind, body_schema = _body_schema(op, schemas)
                 body = {} if kind is None else {kind: [record_id] if body_schema.get("type") == "array" else payload}
-                url = re.sub(r"\{[^/{}]+\}", str(record_id), path, count=1)
+                url = item_url(path, record_id)
                 try:
                     response = await anonymous.request(method.upper(), url, **body)
                 except Exception:
@@ -2139,7 +2142,7 @@ def _probe_cwd() -> dict:
                 back None, which makes the effect unknown, never a finding."""
                 snapshot: dict = {"entity": None, "counts": {}}
                 if read_path:
-                    url = re.sub(r"\{[^/{}]+\}", str(entity_id), read_path, count=1)
+                    url = item_url(read_path, entity_id)
                     try:
                         response = await client.get(url)
                         if response.status_code == 200:
@@ -2193,7 +2196,7 @@ def _probe_cwd() -> dict:
                                 # failures in the counterexample fixture itself.
                                 entities[target]["attempts"].append(leaf_attempt)
                                 try:
-                                    fresh_id = (_extract_id(leaf_response.json())
+                                    fresh_id = (_extract_id(leaf_response.json(), target)
                                                 if leaf_attempt["outcome"] == "created" else None)
                                 except Exception:
                                     fresh_id = None
@@ -2207,7 +2210,7 @@ def _probe_cwd() -> dict:
                                     attempts.append(attempt)
                         if attempt["outcome"] == "created":
                             try:
-                                ids[entity] = _extract_id(response.json())
+                                ids[entity] = _extract_id(response.json(), entity)
                             except Exception:
                                 ids[entity] = None
                             created_variants[entity] = variant

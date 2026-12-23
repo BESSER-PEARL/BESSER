@@ -50,6 +50,7 @@ from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract, lint_file
 from besser.spec_driven_agent.validation.issues import _classify_issue
 from tests.spec_driven_agent.scripts.benchmark_clinic import clinic_model
+from tests.spec_driven_agent.test_probes_natural_keys import natural_key_model
 from tests.spec_driven_agent.shelf_app import GENERATOR, shelf_model
 
 pytest.importorskip("fastapi")
@@ -120,6 +121,7 @@ UNTOUCHED = {
     "shelf_with_method": lambda _request: shelf_model(library_method=True),
     "shelf_with_rule": lambda _request: shelf_model(pages_rule=True),
     "clinic": lambda _request: clinic_model(),
+    "natural_key": lambda _request: natural_key_model(),
 }
 
 

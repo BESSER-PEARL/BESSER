@@ -872,7 +872,7 @@ class PageBuilderMixin:
                 req_span = f'<span {req_sty}>*</span>'
             return (
                 f'{indent_str}<div {wrap_style}>\n'
-                f'{indent_str}  <label htmlFor={json.dumps(component_id)} {lbl_style}>'
+                f'{indent_str}  <label {self._format_prop("htmlFor", component_id)} {lbl_style}>'
                 f'{{{json.dumps(label)}}}{req_span}</label>\n'
                 + inner_jsx + "\n"
                 + f'{indent_str}</div>'
@@ -967,7 +967,7 @@ class PageBuilderMixin:
             # Always one to start from, so that no choice is made for the user
             placeholder_opt = f'{indent_str}  <option value="">— Select —</option>\n'
             opt_lines = "\n".join(
-                f'{indent_str}  <option value={json.dumps(o.get("value", ""))}>'
+                f'{indent_str}  <option {self._format_prop("value", o.get("value", ""))}>'
                 f'{{{json.dumps(o.get("label", ""))}}}</option>'
                 for o in options
             )
@@ -983,15 +983,16 @@ class PageBuilderMixin:
         if input_type == "RadioGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div role="radiogroup" id={json.dumps(component_id)} {grp_style}>']
+            lines = [f'{indent_str}<div role="radiogroup" {self._format_prop("id", component_id)} {grp_style}>']
             radio_required = " required" if required else ""
             for o in options:
                 value = json.dumps(o.get("value", ""))
+                value_prop = self._format_prop("value", o.get("value", ""))
                 checked = defaults("", "defaultChecked", str(default_value) in (o.get("value"), o.get("label")),
                                    f"{initial} === {value}")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="radio" name={json.dumps(name)} value={value}'
+                    f'<input type="radio" {self._format_prop("name", name)} {value_prop}'
                     f'{radio_required}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
@@ -1003,13 +1004,14 @@ class PageBuilderMixin:
         if input_type == "CheckboxGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div id={json.dumps(component_id)} {grp_style}>']
+            lines = [f'{indent_str}<div {self._format_prop("id", component_id)} {grp_style}>']
             for o in options:
                 value = json.dumps(o.get("value", ""))
+                value_prop = self._format_prop("value", o.get("value", ""))
                 checked = defaults("", "defaultChecked", o.get("value") in chosen, f"{initial}.includes({value})")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="checkbox" name={json.dumps(name)} value={value}{checked} />'
+                    f'<input type="checkbox" {self._format_prop("name", name)} {value_prop}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -1032,7 +1034,7 @@ class PageBuilderMixin:
             ), "defaultChecked", is_checked)
             return (
                 f'{indent_str}<div>\n'
-                f'{indent_str}  <label htmlFor={json.dumps(component_id)} {lbl_style}>\n'
+                f'{indent_str}  <label {self._format_prop("htmlFor", component_id)} {lbl_style}>\n'
                 f'{indent_str}    <input type="checkbox"{inner_props} />\n'
                 f'{indent_str}    {lbl_text}\n'
                 f'{indent_str}  </label>\n'
@@ -1191,7 +1193,8 @@ class PageBuilderMixin:
         if field.get("required"):
             required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
             text += f"<span {required_style}>*</span>"
-        return f"{indent_str}<label htmlFor={json.dumps(self._control_id(field))}{props}>{text}</label>"
+        html_for = self._format_prop("htmlFor", self._control_id(field))
+        return f"{indent_str}<label {html_for}{props}>{text}</label>"
 
     @staticmethod
     def _control_id(field: Dict[str, Any]) -> str:
@@ -1409,11 +1412,11 @@ class PageBuilderMixin:
     ) -> str:
         props: List[str] = []
         if component_id:
-            props.append(f" id={json.dumps(component_id)}")
+            props.append(f" {self._format_prop('id', component_id)}")
 
         class_names = [cls[1:] if cls.startswith(".") else cls for cls in (class_list or []) if cls]
         if class_names:
-            props.append(f" className={json.dumps(' '.join(class_names))}")
+            props.append(f" {self._format_prop('className', ' '.join(class_names))}")
 
         if style and component_id:
             self._element_styles[component_id] = style
@@ -1452,12 +1455,12 @@ class PageBuilderMixin:
         so the style is written as a rule of that id like any element's."""
         props: List[str] = []
         if component_id:
-            props.append(f" id={json.dumps(component_id)}")
+            props.append(f" {self._format_prop('id', component_id)}")
 
         if include_class_name:
             class_names = [cls[1:] if cls.startswith(".") else cls for cls in (class_list or []) if cls]
             if class_names:
-                props.append(f" className={json.dumps(' '.join(class_names))}")
+                props.append(f" {self._format_prop('className', ' '.join(class_names))}")
 
         if style and component_id and style_as_rule:
             self._element_styles[component_id] = style
@@ -1690,13 +1693,12 @@ class PageBuilderMixin:
         keys = page["record_key_fields"] if page["record_class"] else []
         return "/".join([page["route_path"], *(f":id{index or ''}" for index in range(len(keys)))])
 
-    @staticmethod
-    def _page_element(page: Dict[str, Any]) -> str:
+    def _page_element(self, page: Dict[str, Any]) -> str:
         """The JSX of a page; a record page loads its record for everything on it."""
         element = f"<{page['component_name']} />"
         if not page["record_class"]:
             return element
-        return (f"<RecordProvider cls={json.dumps(page['record_class'])} "
+        return (f"<RecordProvider {self._format_prop('cls', page['record_class'])} "
                 f"keyFields={{{json.dumps(page['record_key_fields'], ensure_ascii=False)}}}>{element}</RecordProvider>")
 
     def _write_app_tsx(self, page_infos: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:

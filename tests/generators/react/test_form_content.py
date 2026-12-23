@@ -174,6 +174,16 @@ def test_an_input_with_only_a_placeholder_keeps_its_design(page):
     assert 'placeholder="Title"' in title
 
 
+@pytest.mark.parametrize("kind, gui_type", [
+    ("dropdown", "Dropdown"), ("radio", "RadioGroup"), ("checkbox-group", "CheckboxGroup")])
+def test_a_choice_with_an_accent_is_sent_as_written(page, kind, gui_type):
+    """JSX attributes know no ``\\u`` escapes: the app sent the escape instead of the letter."""
+    source = page(_block(kind, gui_type, "colours", data_options='Français, 7" & more'))
+
+    assert re.findall(r"<(?:option|input)[^>]* value=(\"Français\"|\{[^}]*\})", source) == [
+        '"Français"', '{"7\\" & more"}']
+
+
 def test_a_field_named_by_its_label_is_connected(page, caplog):
     with caplog.at_level(logging.WARNING):
         source = page(_block("text", "text", "", data_label="Title"), _block("text", "text", "", data_label="Mood"))

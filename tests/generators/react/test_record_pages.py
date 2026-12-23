@@ -44,6 +44,13 @@ def test_the_address_of_a_record_page_carries_the_key_of_the_record(build_app):
     assert set(re.findall(r'Navigate to="([^"]*)"', routes)) == {"/orders"}
 
 
+def test_the_page_of_a_class_with_an_accent_loads_its_record(build_app):
+    """JSX attributes know no ``\\u`` escapes: the page asked the server for a class that does not exist."""
+    app = build_app({"Café": [("name", "str")]}, {"Place": {"record_class": "cls-Café", "components": []}})
+
+    assert '<RecordProvider cls="Café"' in app.file("App.tsx")
+
+
 def test_the_details_name_the_record_and_lead_to_related_ones(build_app):
     app = _app(build_app)
     page = app.page("OrderDetails")

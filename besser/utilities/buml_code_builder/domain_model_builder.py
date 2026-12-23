@@ -727,11 +727,18 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
     # Add links after objects are created (avoiding forward reference issues)
     if hasattr(objectmodel, 'links') and objectmodel.links:
 
+        drawn_to = {}  # association -> the ends its links lead to
+        for link in objectmodel.links:
+            drawn_to.setdefault(link.association, set()).update(end.association_end for end in link.connections[1:])
+
         # Group links by (source_obj_var, end_name)
         grouped_links = {}
         for link in objectmodel.links:
             if len(link.connections) == 2:
                 end1, end2 = link.connections
+                if len(drawn_to[link.association]) > 1:
+                    # Setting an end replaces the objects it had: links drawn from both sides are all set at one end.
+                    end1, end2 = sorted(link.connections, key=lambda end: end.association_end.name)
                 obj1_var = _object_var_name(end1.object)
                 obj2_var = _object_var_name(end2.object)
                 end2_name = _require_identifier(end2.association_end.name, "Association end")

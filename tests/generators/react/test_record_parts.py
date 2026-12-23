@@ -95,6 +95,16 @@ def test_the_page_of_a_link_is_headed_by_its_class_and_starts_with_the_two_recor
 
     assert "title_field" not in link and "titleField" not in app.page("Home")
     assert [field["field"] for field in link["fields"]] == ["students", "courses", "note"]
+    # An enrollment has one student, which its page called "Students"
+    assert [field.get("label") for field in link["fields"]] == ["Student", "Course", None]
+
+
+def test_the_two_records_of_one_class_that_a_link_joins_keep_their_roles_apart(build_app):
+    app = build_app(
+        {"Person": [("name", "str")], "Friendship": [("since", "date")]},
+        {"Home": [_component("record-details", "link", data_source="cls-Friendship")]},
+        [("knows", ("Person", "friend_of", "0..*"), ("Person", "friends", "0..*"))], {"knows": "Friendship"})
+    assert [field.get("label") for field in _nodes(app)[1]["link"]["fields"]] == ["friend_of", "friends", None]
 
 
 def test_the_new_components_do_not_carry_their_editor_settings(build_app, jsx):

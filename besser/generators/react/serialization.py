@@ -902,8 +902,8 @@ class GuiSerializationMixin:
         """The fields of a record as table-like columns. When none is chosen: its ``shown_attributes`` without the
         heading, and each single related record (the customer of an order; for a link the two it joins, first)."""
         fields = details.fields
-        if not fields and details.data_binding is not None:
-            cls = details.data_binding.domain_concept
+        cls = details.data_binding.domain_concept if details.data_binding is not None else None
+        if not fields and cls is not None:
             linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
             single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
             attributes = shown_attributes(sort_by_timestamp(cls.all_attributes()))
@@ -922,6 +922,10 @@ class GuiSerializationMixin:
                                       if screen.record_class is field.type), None)
                 if record_screen is not None:
                     column["screen_path"] = record_screen.route_path
+                if isinstance(cls, AssociationClass) and field in cls.association.ends:
+                    # Its role names several records ("participants"), but a link joins one of them
+                    others = [end for end in cls.association.ends if end is not field and end.type is field.type]
+                    column["label"] = field.name if others else field.type.name
                 columns.append(column)
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")

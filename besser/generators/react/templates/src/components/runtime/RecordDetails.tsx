@@ -9,6 +9,7 @@ import "./RecordDetails.css";
 export interface DetailField {
   column_type: string;
   field: string;
+  label?: string;
   type?: string;
   // Of a related record: the attribute that labels it, its key, and the page that shows it
   lookup_field?: string;
@@ -63,7 +64,7 @@ export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleF
           <dl className="record-fields">
             {(fields ?? []).map((field) => (
               <div key={field.field} className="record-field">
-                <dt>{humanize(field.field)}</dt>
+                <dt>{humanize(field.label ?? field.field)}</dt>
                 <dd>{fieldValue(open.record, field)}</dd>
               </div>
             ))}

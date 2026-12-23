@@ -498,6 +498,7 @@ class PageBuilderMixin:
                 extra_props={
                     "src": node.get("src") or "",
                     "title": node.get("description") or node.get("name") or "Embedded content",
+                    "allowFullScreen": True,
                 },
             )
             return f"{indent_str}<iframe{props} />"
@@ -1580,7 +1581,8 @@ class PageBuilderMixin:
     def _table_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
         """The attributes with those of a table cell named as React expects them."""
         names = {"colspan": "colSpan", "rowspan": "rowSpan"}
-        return {names.get(key, key): value for key, value in attributes.items()}
+        cells = {name: int(attributes[key]) for key, name in names.items() if str(attributes.get(key)).strip().isdecimal()}
+        return {**{key: value for key, value in attributes.items() if key not in names}, **cells}
 
     @classmethod
     def _select_container_tag(cls, tag: Optional[str], parent: Sequence[str] = ()) -> str:

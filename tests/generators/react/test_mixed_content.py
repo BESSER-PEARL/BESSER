@@ -109,13 +109,13 @@ def test_a_table_keeps_its_tags(build_app):
         "table",
         _el("caption", "Prices"),
         _el("thead", _el("tr", _el("th", "Size"), _el("th", _el("b", "Price")))),
-        _el("tbody", _el("tr", _el("td", "Both", attributes={"colspan": "2"}))),
+        _el("tbody", _el("tr", _el("td", "Both", attributes={"colspan": "2", "rowspan": 3, "headers": "h"}))),
         element_id="prices")]})
     page = app.page("Home")
 
     assert _html(page, "prices") == (
         '<table><caption>{"Prices"}</caption><thead><tr><th>{"Size"}</th><th><b>{"Price"}</b></th></tr></thead>'
-        '<tbody><tr><td {...{"colSpan": "2"}}>{"Both"}</td></tr></tbody></table>')
+        '<tbody><tr><td {...{"headers": "h", "colSpan": 2, "rowSpan": 3}}>{"Both"}</td></tr></tbody></table>')
 
 
 @pytest.mark.parametrize("tag", ["blockquote", "figure", "fieldset", "details", "dl", "h2", "p"])

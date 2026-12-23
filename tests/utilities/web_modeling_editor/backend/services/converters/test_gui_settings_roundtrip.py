@@ -290,7 +290,9 @@ def test_embedded_content():
     project = _project(("p", "P", [embed]))
     imported = _components(_trip(project))[0]
     assert (imported["type"], imported["tagName"], imported["attributes"]) == ("embedded-content", "iframe", embed["attributes"])
-    assert all('<iframe' in "".join(_app(p).values()) for p in (project, _trip(project)))
+    for app in (_app(project), _app(_trip(project))):
+        # Without it the page in the frame, such as a video, cannot fill the screen
+        assert re.search(r"<iframe [^>]*allowFullScreen", app["pages/P.tsx"])
 
 
 # --- styles --------------------------------------------------------------------------------------------------

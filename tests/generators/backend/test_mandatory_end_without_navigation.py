@@ -25,6 +25,8 @@ _FAMILY = """
             "unknown": client.post(f"/{name}/", json={**body, "stage": 99}).status_code,
             "created": [created.status_code, created.json().get("stage_id")],
             "bulk": client.post(f"/{name}/bulk/", json=[{**body, "stage": uses[0]}]).status_code,
+            "moved": client.put(f"/{name}/{created.json().get('id')}/",
+                                json={**body, "stage": uses[1]}).json().get("stage_id"),
         }
     print(json.dumps(answers))
 """
@@ -44,15 +46,39 @@ def _model(minimum: int, use_is_navigable: bool = False) -> DomainModel:
 def test_a_mandatory_end_is_accepted_and_stored(run_generated_backend):
     answers = run_generated_backend(_model(minimum=1), _FAMILY)
 
-    expected = {"without": 422, "unknown": 400, "created": [200, 1], "bulk": 200}
+    expected = {"without": 422, "unknown": 400, "created": [200, 1], "bulk": 200, "moved": 2}
     assert answers == {"repair": expected, "warrantyrepair": expected}
 
 
 def test_an_optional_end_stays_out_of_the_schema(run_generated_backend):
     answers = run_generated_backend(_model(minimum=0), _FAMILY)
 
-    expected = {"without": 200, "unknown": 200, "created": [200, None], "bulk": 200}
+    expected = {"without": 200, "unknown": 200, "created": [200, None], "bulk": 200, "moved": None}
     assert answers == {"repair": expected, "warrantyrepair": expected}
+
+
+def test_an_update_through_a_subclass_changes_an_inherited_reference(run_generated_backend):
+    """PUT /warrantyrepair/{id}/ answered 200 and kept the old reference."""
+    answers = run_generated_backend(_model(minimum=0, use_is_navigable=True), _FAMILY)
+
+    assert answers["warrantyrepair"]["moved"] == answers["repair"]["moved"] == 2
+
+
+def test_an_update_through_a_subclass_changes_an_inherited_reference_to_its_own_kind(run_generated_backend):
+    person = Class("Person", attributes={Property("name", StringType)})
+    boss = Class("Boss", attributes={Property("title", StringType)})
+    manages = BinaryAssociation("manages", ends={
+        Property("manager", person, multiplicity=Multiplicity(0, 1)),
+        Property("reports", person, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel("Org", types={person, boss}, associations={manages},
+                        generalizations={Generalization(person, boss)})
+
+    assert run_generated_backend(model, """
+        client.post("/person/", json={"name": "Ann"})
+        client.post("/boss/", json={"name": "Bo", "title": "t"})
+        answer = client.put("/boss/2/", json={"name": "Bo", "title": "t", "manager": 1}).json()
+        print(json.dumps(answer["boss"]["manager_id"]))
+    """) == 1
 
 
 @pytest.mark.parametrize("minimum", [0, 1])

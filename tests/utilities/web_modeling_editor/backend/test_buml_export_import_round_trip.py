@@ -284,6 +284,75 @@ def test_objects_are_read_however_the_file_builds_them(client, endpoint, code):
         assert [_size(m) for m in found["ClassDiagram"]] == [(2, 1)] and warnings is None
 
 
+_AUTHORS_AND_BOOKS = """from besser.BUML.metamodel.structural import *
+from besser.BUML.metamodel.object import ObjectModel
+Author = Class(name="Author")
+Book = Class(name="Book")
+wrote = BinaryAssociation(name="wrote", ends={
+    Property(name="author", type=Author, multiplicity=Multiplicity(0, 9999)),
+    Property(name="books", type=Book, multiplicity=Multiplicity(0, 9999))})
+domain_model = DomainModel(name="D", types={Author, Book}, associations={wrote})
+b0_obj = Book("b0").build()
+b1_obj = Book("b1").build()
+b2_obj = Book("b2").build()
+x_obj = Author("x").build()
+y_obj = Author("y").build()
+%s
+object_model: ObjectModel = ObjectModel(name="O", objects={b0_obj, b1_obj, b2_obj, x_obj, y_obj})
+"""
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+@pytest.mark.parametrize("statements, expected", [
+    # As version 9.0 exported links drawn from both sides: the last line takes b2 from x when the file runs.
+    ("b1_obj.author = y_obj\nb2_obj.author = x_obj\nx_obj.books = {b0_obj, b1_obj}", "b0x b1x b1y b2x"),
+    ('x_obj.add_link(b0_obj, "books")\nx_obj.add_link(b1_obj, "books")\ny_obj.add_link(b0_obj, "books")',
+     "b0x b0y b1x"),
+], ids=["set at both ends", "added"])
+def test_every_link_of_an_exported_file_is_imported_once(client, endpoint, statements, expected):
+    found, _ = _import(client, endpoint, _AUTHORS_AND_BOOKS % statements)
+    [objects] = found["ObjectDiagram"]
+    names = {node["id"]: node["data"]["name"] for node in objects["nodes"]}
+    assert " ".join(sorted("".join(sorted((names[edge["source"]], names[edge["target"]])))
+                           for edge in objects["edges"])) == expected
+    assert all(edge["data"]["associationId"] for edge in objects["edges"])
+
+
+@pytest.mark.parametrize("as_project", [False, True], ids=["diagram file", "project file"])
+def test_links_the_multiplicity_forbids_survive_the_round_trip(client, as_project):
+    """Two men with the same two wives: no assignment can give these four links, so the export adds each."""
+    classes = _model("ClassDiagram", [_class("m", "Man"), _class("w", "Woman")], [
+        _edge("marriage", "ClassBidirectional", "m", "w", name="marriage", sourceRole="husband", targetRole="wife",
+              sourceMultiplicity="0..1", targetMultiplicity="0..1")])
+    people = {"al": "m", "bo": "m", "cy": "w", "di": "w"}
+    pairs = [("al", "cy"), ("al", "di"), ("bo", "cy"), ("bo", "di")]
+    objects = _model("ObjectDiagram", [_node(name, "objectName", name=name, classId=cls, attributes=[])
+                                       for name, cls in people.items()],
+                     [_edge("-".join(pair), "ObjectLink", *pair, name="l", associationId="marriage") for pair in pairs])
+    if as_project:
+        source = _export(client, _project(ClassDiagram=[classes], ObjectDiagram=[objects]), "export-project-as-buml")
+    else:
+        source = _export(client, objects, referenceDiagramData=classes)
+    found, _ = _import(client, "get-project-json-model", source)
+    [imported] = found["ObjectDiagram"]
+    names = {node["id"]: node["data"]["name"] for node in imported["nodes"]}
+    assert sorted((names[edge["source"]], names[edge["target"]]) for edge in imported["edges"]) == pairs
+
+
+@pytest.mark.parametrize("statements, expected", [
+    ("b0_obj.author = x_obj\nb0_obj.author = y_obj", "b0y"),
+    ("b0_obj.author = x_obj\nx_obj.books = {b1_obj}\nb0_obj.author = None", "b1x"),
+    ("b0_obj.author = x_obj\nfound = {b1_obj}\nx_obj.books = found", "b1x"),
+    ("b0_obj.author = x_obj\nb0_obj = Book('b3').build()\nb0_obj.author = y_obj", "b3y"),
+], ids=["set again", "emptied", "set in a variable", "variable used again"])
+def test_a_script_that_changes_its_links_is_imported_as_it_ends(client, statements, expected):
+    found, _ = _import(client, "get-json-model", _AUTHORS_AND_BOOKS % statements)
+    [objects] = found["ObjectDiagram"]
+    names = {node["id"]: node["data"]["name"] for node in objects["nodes"]}
+    assert ["".join(sorted((names[edge["source"]], names[edge["target"]])))
+            for edge in objects["edges"]] == [expected]
+
+
 @pytest.mark.parametrize("endpoint", IMPORTS)
 @pytest.mark.parametrize("code, message", [
     ('john = Object(name="john", classifier=person)\nobject_model = ObjectModel(name="M", instances={john})\n',

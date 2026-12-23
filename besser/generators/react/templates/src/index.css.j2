@@ -36,10 +36,12 @@ code {
       min-width: 44px;
       min-height: 44px;
     }
-    /* A link in a text stays as high as its line. */
+    /* A link in a text stays as high as its line. These keep the spaces between their words: a flex box drops those
+       around an emphasised word, and any box the one at its end ("<a>the list </a>of"). */
     :is(nav, form, .app-container > footer, .table-links, .table-scroll td) a {
-      display: inline-flex;
-      align-items: center;
+      display: inline-block;
+      align-content: center;
+      white-space-collapse: preserve;
       min-width: 44px;
       min-height: 44px;
     }

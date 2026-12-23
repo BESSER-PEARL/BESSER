@@ -120,6 +120,11 @@
     min-width: 0;
   }
 
+  /* The label is level with the first line of a long link, as it is with that of a text. */
+  .table-scroll .table-value a {
+    baseline-source: first;
+  }
+
   .table-scroll td[data-label]::before {
     content: attr(data-label);
     flex: 0 0 116px;

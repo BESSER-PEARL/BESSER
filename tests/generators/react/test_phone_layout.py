@@ -24,13 +24,23 @@ def test_whatever_is_tapped_is_big_enough(build_app):
     touch = _block(css, "@media (max-width: 640px), (pointer: coarse)")
 
     assert "button, input, select, textarea, summary { min-width: 44px; min-height: 44px; }" in touch
-    links = re.search(r":is\(([^{]*)\) a \{ display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; \}", touch)
+    links = re.search(r":is\(([^{]*)\) a \{([^}]*)\}", touch)
     # A menu of the design system had links of 37 x 18 px.
     assert links.group(1).split(", ") == ["nav", "form", ".app-container > footer", ".table-links", ".table-scroll td"]
+    assert "min-width: 44px; min-height: 44px;" in links.group(2)
     assert 'label:has(input:is([type="checkbox"], [type="radio"])) { min-height: 44px; }' in touch
     # The components that size their own controls take the size from here.
     sizes = _block(css, "elsewhere each uses the fallback it names. */\n@media (max-width: 640px), (pointer: coarse)")
     assert sizes == " :root { --bsr-tap: 44px; } "
+
+
+def test_a_link_that_is_big_enough_keeps_the_spaces_between_its_words(build_app):
+    """"Read <b>more</b> here" was shown as "Readmorehere": the parts of a flex box have no spaces between them."""
+    css = build_app(CLASSES, PAGES).file("index.css")
+    link = re.search(r"\) a \{([^}]*)\}", _block(css, "@media (max-width: 640px), (pointer: coarse)")).group(1)
+
+    assert "display: inline-block; align-content: center;" in link
+    assert "white-space-collapse: preserve;" in link  # the space at its end: "<a>the list </a>of"
 
 
 def test_a_row_is_a_card_with_its_buttons_in_view(build_app):
@@ -133,6 +143,8 @@ def test_a_label_is_level_with_its_value_and_a_checkbox_in_line_with_the_fields(
     phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
     # The link or button of an extension column is 44 px high: its label lay above it.
     assert re.search(r"\.table-value \{ display: flex; flex-wrap: wrap; align-items: baseline;", phone)
+
+    assert _block(phone, ".table-scroll .table-value a {").strip() == "baseline-source: first;"  # of several lines, too
 
     touch = _block(app.file("index.css"), "@media (max-width: 640px), (pointer: coarse)")
     control, box = re.findall(r'input:is\(\[type="checkbox"\], \[type="radio"\]\)(?:::before)? \{([^}]*)\}', touch)[:2]

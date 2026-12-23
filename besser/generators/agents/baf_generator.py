@@ -28,6 +28,7 @@ from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
 from besser.generators.agents.module_names import (
     compares_variables, condition_argument, defined_function, module_problems, needs_set_variable, resource_variables,
+    takes_params,  # noqa: F401 (imported from here by others)
 )
 
 # BESSER utilities
@@ -38,6 +39,11 @@ from besser.utilities.generation_trace import extract_trace_regions, trace_sourc
 from besser.utilities.path_utils import normalize_relative_path
 
 logger = logging.getLogger(__name__)
+
+
+def llm_variables(agent: Agent) -> dict[str, str]:
+    """The variable of each LLM of ``agent`` in the generated module, by its name (see ``resource_variables``)."""
+    return resource_variables(agent)["llm"]
 
 
 # Keys that represent personalization content. These mirror the structured

@@ -115,8 +115,8 @@ export const FormBlock: React.FC<FormBlockProps> = ({
             padding: "8px 12px",
             borderRadius: "6px",
             fontSize: "14px",
-            background: status.ok ? "#dcfce7" : "#fee2e2",
-            color: status.ok ? "#166534" : "#991b1b",
+            background: status.ok ? "var(--bsr-ok-surface, #dcfce7)" : "var(--bsr-danger-surface, #fee2e2)",
+            color: status.ok ? "var(--bsr-ok, #166534)" : "var(--bsr-danger, #991b1b)",
           }}
         >
           {status.text}

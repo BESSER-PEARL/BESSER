@@ -27,3 +27,150 @@ code {
     }
   }
 }
+
+/* Fingers: on a phone, and on a touch screen of any width, whatever is tapped is at least 44 x 44 px. Layer base
+   again: a design that sizes its own buttons keeps them. */
+@layer base {
+  @media (max-width: 640px), (pointer: coarse) {
+    button, input, select, textarea, summary {
+      min-width: 44px;
+      min-height: 44px;
+    }
+    .app-container > footer a, .table-links a, .table-scroll td a {
+      display: inline-flex;
+      align-items: center;
+      min-width: 44px;
+      min-height: 44px;
+    }
+    label:has(input:is([type="checkbox"], [type="radio"])) {
+      min-height: 44px;
+    }
+    /* A browser stretches the box it draws with the control: draw a 20 px one in the middle instead. */
+    input:is([type="checkbox"], [type="radio"]) {
+      appearance: none;
+      display: inline-grid;
+      place-content: center;
+      flex-shrink: 0;
+      margin-right: -12px;
+    }
+    input:is([type="checkbox"], [type="radio"])::before {
+      content: "";
+      width: 20px;
+      height: 20px;
+      border: 1px solid var(--bsr-muted, #64748b);
+      border-radius: 4px;
+    }
+    input[type="radio"]::before {
+      border-radius: 50%;
+    }
+    input:is([type="checkbox"], [type="radio"]):checked::before {
+      border-color: #2563eb;
+      background: #2563eb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5'%3E%3Cpath d='M3 8.5l3.2 3.2L13 5'/%3E%3C/svg%3E") center / 14px no-repeat;
+    }
+  }
+  /* Below 16 px, a phone's browser zooms the page in when a field takes the focus. */
+  @media (max-width: 640px) {
+    input, select, textarea {
+      font-size: max(16px, 1em);
+    }
+  }
+}
+
+/* The sizes the runtime components (tables, dialogs) take on a phone; elsewhere each uses the fallback it names. */
+@media (max-width: 640px), (pointer: coarse) {
+  :root {
+    --bsr-tap: 44px;
+  }
+}
+@media (max-width: 640px) {
+  :root {
+    --bsr-control-text: 16px;
+    --bsr-form-columns: 1;
+    --bsr-option-padding: 0 4px;
+    --bsr-dialog-padding: 16px;
+    --bsr-table-padding: 12px;
+  }
+}
+
+/* Dark follows the device's setting. A component writes a colour as var(--bsr-<role>, <its light colour>): only the
+   dark sets the roles, so in the light every colour is the one written there. */
+:root {
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bsr-page: #171717;
+    --bsr-surface: #212121;
+    --bsr-raised: #2b2b2b;
+    --bsr-selected: #3a3a3a;
+    --bsr-border: #454545;
+    --bsr-text: #ececec;
+    --bsr-muted: #b4b4b4;
+    --bsr-accent: #8ab4f8;
+    --bsr-primary: #2563eb;
+    --bsr-danger: #fca5a5;
+    --bsr-danger-surface: #3b1f1f;
+    --bsr-ok: #86efac;
+    --bsr-ok-surface: #17301f;
+    --bsr-warn: #fcd34d;
+    --bsr-warn-surface: #352a12;
+    --bsr-info-surface: #1c2a40;
+    --bsr-overlay: rgba(0, 0, 0, 0.6);
+  }
+  /* What keeps its light look: a part of the design with a light background of its own (marked by
+     src/components/runtime/surfaces.ts). Without the roles, every colour in it is the light one again. */
+  [data-surface] {
+    color-scheme: light;
+    --bsr-page: initial;
+    --bsr-surface: initial;
+    --bsr-raised: initial;
+    --bsr-selected: initial;
+    --bsr-border: initial;
+    --bsr-text: initial;
+    --bsr-muted: initial;
+    --bsr-accent: initial;
+    --bsr-primary: initial;
+    --bsr-danger: initial;
+    --bsr-danger-surface: initial;
+    --bsr-ok: initial;
+    --bsr-ok-surface: initial;
+    --bsr-warn: initial;
+    --bsr-warn-surface: initial;
+    --bsr-info-surface: initial;
+    --bsr-overlay: initial;
+  }
+  /* The colours a generated page writes on its form labels and fields itself, beside the design. */
+  label[style*="rgb(55, 65, 81)"] {
+    color: var(--bsr-text, rgb(55, 65, 81)) !important;
+  }
+  label > span[style*="rgb(239, 68, 68)"] {
+    color: var(--bsr-danger, rgb(239, 68, 68)) !important;
+  }
+  :is(input, select, textarea)[style*="rgb(203, 213, 225)"] {
+    border-color: var(--bsr-border, rgb(203, 213, 225)) !important;
+  }
+  /* The chart library writes the colours of its axes and tooltips itself. */
+  .recharts-text {
+    fill: var(--bsr-muted, #666);
+  }
+  .recharts-default-tooltip {
+    background-color: var(--bsr-surface, #fff) !important;
+    border-color: var(--bsr-border, #ccc) !important;
+  }
+  .recharts-tooltip-item, .recharts-legend-item-text {
+    color: var(--bsr-text, #000) !important;
+  }
+  /* Layer base: the colours of the design win. */
+  @layer base {
+    body {
+      background-color: var(--bsr-page, #fff);
+      color: var(--bsr-text, #000);
+    }
+    [data-surface="light"] {
+      color: #000;
+    }
+    ::placeholder {
+      color: var(--bsr-muted, #64748b);
+    }
+  }
+}

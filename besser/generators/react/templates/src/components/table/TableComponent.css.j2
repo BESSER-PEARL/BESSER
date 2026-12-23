@@ -34,6 +34,104 @@
   background-color: transparent;
 }
 
+/* A row's Edit and Delete stay in view when the table is wider than its card. */
+.table-scroll .table-row-buttons {
+  position: sticky;
+  right: 0;
+  background: inherit;
+}
+
+.table-columns-toggle {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .table-scroll .table-row-buttons {
+    width: 96px !important;
+    min-width: 96px !important;
+    max-width: 96px !important;
+  }
+}
+
+/* On a phone every row is a card: a label and a value per line, Edit and Delete in its corner, and the header, with
+   the sorting and the filters, opens from a button. The layout for wider screens is in inline styles, which only
+   !important overrides. */
+@media (max-width: 640px) {
+  .table-columns-toggle {
+    display: block;
+  }
+
+  .table-toolbar > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .table-scroll table,
+  .table-scroll tbody,
+  .table-scroll tr,
+  .table-scroll td {
+    display: block;
+  }
+
+  .table-scroll thead,
+  .table-scroll thead .table-row-buttons {
+    display: none;
+  }
+
+  .table-scroll.table-columns-open thead {
+    display: block;
+  }
+
+  .table-scroll th {
+    display: block;
+    padding: 0 0 0 12px !important;
+  }
+
+  .table-scroll th span {
+    flex: 1;
+  }
+
+  .table-scroll tbody tr {
+    position: relative;
+    padding: 6px 0;
+  }
+
+  .table-scroll td[data-label] {
+    display: flex;
+    gap: 12px;
+    max-width: none !important;
+    padding: 4px 12px !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+
+  .table-scroll td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 116px;
+    color: var(--bsr-muted, #64748b);
+  }
+
+  .table-scroll tr:has(.table-row-buttons) td:first-child {
+    align-items: center;
+    min-height: 44px;
+    padding-right: 100px !important;
+  }
+
+  .table-scroll td.table-row-buttons {
+    position: absolute;
+    top: 6px;
+    right: 4px;
+    width: auto !important;
+    max-width: none !important;
+    padding: 0 !important;
+  }
+
+  .table-row-buttons svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
 /* ── Add/Edit modal ─────────────────────────────────────────────── */
 
 .bsr-modal input:focus,
@@ -45,7 +143,7 @@
 }
 
 .bsr-modal [aria-invalid="true"] {
-  border-color: #dc2626 !important;
+  border-color: var(--bsr-danger, #dc2626) !important;
 }
 
 .bsr-modal input[type="checkbox"]:focus {
@@ -57,7 +155,7 @@
 }
 
 .bsr-modal button:hover[aria-label="Close"] {
-  background: #e2e8f0;
+  background: var(--bsr-selected, #e2e8f0);
 }
 
 .bsr-modal ::-webkit-scrollbar {

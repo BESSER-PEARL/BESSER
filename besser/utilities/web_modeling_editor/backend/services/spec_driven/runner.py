@@ -2879,8 +2879,20 @@ class SmartGenerationRunner:
                     message=_NO_READABLE_CHECKPOINT_MESSAGE if self._resume_run_id else _WORKER_FILE_MISSING_MESSAGE,
                 ))
             except InvalidApiKeyError as exc:
-                worker_exception = exc
-                yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))
+                # A key that answered earlier in the run and is refused now (expired, revoked, over a
+                # gateway's limit) keeps what the run wrote. One refused from its first call is just a
+                # wrong key, whatever Phase 1 generated, and a resumed run's workspace is kept anyway.
+                if (not self._resume_run_id and getattr(client.usage, "api_calls", 0)
+                        and _dir_has_user_output(self.temp_dir)):
+                    result_path = self.temp_dir
+                    self._facts.late_error = run_record.PROVIDER_ERROR
+                    self._late_internal_error = (
+                        f"The model provider rejected the API key after generating files "
+                        f"({str(exc)[:300]}), so the output may be incomplete."
+                    )
+                else:
+                    worker_exception = exc
+                    yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))
             except (UpstreamLLMError, RuntimeError) as exc:  # incl. legacy raises
                 # A provider failure after files were written must not delete
                 # the paid-for workspace: package it as INCOMPLETE instead.
@@ -3172,7 +3184,8 @@ class SmartGenerationRunner:
                             + " The download is available for inspection and further work."
                         ),
                     ))
-            if not exited_cleanly:
+            # A late error names the cause itself, below.
+            if not exited_cleanly and not _late_err:
                 api_err = outcome.api_error[:160]
                 reason_text = {
                     "api_error": (
@@ -3241,7 +3254,7 @@ class SmartGenerationRunner:
                 # was previously missing.
                 incomplete_reason_msg = _cap_breach
 
-            if _late_err and incomplete_reason_msg is None:
+            if _late_err:
                 incomplete_reason_msg = _late_err
                 yield self._sse(ErrorEvent(
                     code="INCOMPLETE",

@@ -213,6 +213,8 @@ _WARNINGS = (
     ("I changed the app, but could not confirm the reported failure",
      "The reported failure could not be confirmed as fixed."),
     ("The model provider failed after generating files", _STOP_MESSAGES[PROVIDER_ERROR]),
+    ("The model provider rejected the API key after generating files",
+     "The model provider rejected the API key during the run, so the output may be incomplete."),
     ("The run hit an internal error after generating files", _STOP_MESSAGES[INTERNAL_ERROR]),
     ("The customization loop was cut short by a provider error", _STOP_MESSAGES[PROVIDER_ERROR]),
     ("The customization loop reached its step limit", _STOP_MESSAGES[TURN_LIMIT]),

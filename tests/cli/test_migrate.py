@@ -7,7 +7,6 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
 
 import pytest
 
@@ -571,5 +570,6 @@ def test_the_error_without_alembic_says_what_to_install(shop, monkeypatch):
 
 def test_it_is_no_tool_of_the_mcp_server():
     """It executes the generated code, which 'besser run' does not do for an agent of the server either."""
-    source = (Path(migrate_command.__file__).parent / "mcp_server.py").read_text(encoding="utf-8")
-    assert "migrate" not in source
+    from besser.cli.mcp_server import tool_specs
+
+    assert "generate" in tool_specs() and "migrate" not in tool_specs()

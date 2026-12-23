@@ -568,8 +568,10 @@ def test_the_other_commands_ask_no_model_though_keys_are_set(project, capsys, mo
         ["view", "model.py", "-o", "model.mmd"], ["open", "model.py"], ["push", "ana/library", ".", "--dry-run"],
     ]
     # A new command is added here, or to those that may ask one ("spec-driven"); mcp has its own test, and
-    # init, build and apply run what the others run; run starts the generated app, in a process of its own.
-    assert every - {command[0] for command in commands} == {"spec-driven", "mcp", "init", "build", "apply", "run"}
+    # init, build and apply run what the others run; run starts the generated app, in a process of its own;
+    # migrate needs Alembic, and has its own tests.
+    assert every - {command[0] for command in commands} == {
+        "spec-driven", "mcp", "init", "build", "apply", "run", "migrate"}
     for command in commands:
         assert main(command) == 0, (command, capsys.readouterr().err)
     assert main(["convert", "board.png", "-o", "b.py"]) == 2

@@ -2203,7 +2203,7 @@ The tools are ``new``, ``schema``, ``validate``, ``info``, ``model``, ``generato
 ``generate``, ``regenerate`` and ``convert`` (``besser build`` is not one: a
 client passes each output's arguments itself). ``model`` takes ``operations``, a list of
 changes written as after ``besser model`` (``schema`` with the topic ``operations``
-lists them), and needs ``--exec-py``, since it edits ``.py`` models. ``run``, ``push``, ``open``, ``view``,
+lists them), and needs ``--exec-py``, since it edits ``.py`` models. ``run``, ``migrate``, ``push``, ``open``, ``view``,
 ``spec-driven`` and ``--from image`` are not offered. Each takes the command's arguments by name
 (``generate``: ``generator``, ``model``, ``output_dir``, and optionally
 ``options``, ``use``, ``force``, ``dry_run``; ``validate`` takes ``paths``, a

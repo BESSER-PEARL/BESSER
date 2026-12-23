@@ -223,18 +223,19 @@ export const AgentComponent: React.FC<Props> = ({
   const containerStyle: CSSProperties = {
     width: styles?.width || "100%",
     height: styles?.height || "500px",
-    border: "1px solid #ddd",
+    border: "1px solid var(--ds-border, #ddd)",
     borderRadius: "8px",
     display: "flex",
     flexDirection: "column",
-    backgroundColor: "#fff",
+    backgroundColor: "var(--ds-surface, #fff)",
+    color: "var(--ds-text, inherit)",
     ...styles,
   };
 
   const headerStyle: CSSProperties = {
     padding: "15px",
-    borderBottom: "1px solid #ddd",
-    backgroundColor: "#f5f5f5",
+    borderBottom: "1px solid var(--ds-border, #ddd)",
+    backgroundColor: "var(--ds-background, #f5f5f5)",
     borderRadius: "8px 8px 0 0",
     display: "flex",
     alignItems: "center",
@@ -265,13 +266,13 @@ export const AgentComponent: React.FC<Props> = ({
     wordWrap: "break-word",
     whiteSpace: "pre-wrap", // keep the line breaks of multi-line agent replies
     alignSelf: sender === "user" ? "flex-end" : "flex-start",
-    backgroundColor: sender === "user" ? "#007bff" : "#e9ecef",
-    color: sender === "user" ? "#fff" : "#333",
+    backgroundColor: sender === "user" ? "var(--ds-primary, #007bff)" : "var(--ds-background, #e9ecef)",
+    color: sender === "user" ? "var(--ds-on-primary, #fff)" : "var(--ds-text, #333)",
   });
 
   const inputContainerStyle: CSSProperties = {
     padding: "15px",
-    borderTop: "1px solid #ddd",
+    borderTop: "1px solid var(--ds-border, #ddd)",
     display: "flex",
     gap: "10px",
   };
@@ -279,15 +280,17 @@ export const AgentComponent: React.FC<Props> = ({
   const inputStyle: CSSProperties = {
     flex: 1,
     padding: "10px",
-    border: "1px solid #ddd",
+    border: "1px solid var(--ds-border, #ddd)",
     borderRadius: "6px",
     fontSize: "14px",
+    backgroundColor: "var(--ds-surface, #fff)",
+    color: "inherit",
   };
 
   const buttonStyle: CSSProperties = {
     padding: "10px 20px",
-    backgroundColor: "#007bff",
-    color: "#fff",
+    backgroundColor: "var(--ds-primary, #007bff)",
+    color: "var(--ds-on-primary, #fff)",
     border: "none",
     borderRadius: "6px",
     cursor: isConnected ? "pointer" : "not-allowed",
@@ -321,7 +324,7 @@ export const AgentComponent: React.FC<Props> = ({
       {/* Messages */}
       <div style={messagesStyle}>
         {messages.length === 0 && (
-          <div style={{ textAlign: "center", color: "#999", padding: "20px" }}>
+          <div style={{ textAlign: "center", color: "var(--ds-muted, #999)", padding: "20px" }}>
             {isConnected
               ? "Start a conversation with the agent..."
               : isConnecting

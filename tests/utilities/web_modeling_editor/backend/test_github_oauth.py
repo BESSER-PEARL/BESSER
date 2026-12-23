@@ -1,8 +1,12 @@
 """GitHub sign-in: the session id stays out of URLs, and logout ends the session and revokes the token."""
 
 import base64
+import hashlib
 import json
 import logging
+import re
+import time
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -111,26 +115,129 @@ def test_no_route_declares_a_session_id_query_parameter():
             assert "session_id" not in query, path
 
 
-def test_the_oauth_callback_hands_the_session_over_in_the_url_fragment(monkeypatch, tmp_path):
-    _store(monkeypatch, tmp_path)
-    states = SessionStore(store_path=str(tmp_path / "states.enc"), ttl=600)
-    states.set("state-1", {"client_ip": "test"})
-    monkeypatch.setattr(app.state.github_sessions, "oauth_states", states)
+VERIFIER = "v" * 43
+CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
+
+
+@pytest.fixture
+def sign_in(monkeypatch, tmp_path, route_settings):
+    """``sign_in(challenge)`` goes through login and GitHub's callback; returns the URL the browser lands on."""
+    route_settings.github_client_id = "client-id"
+    route_settings.github_client_secret = SecretStr("client-secret")
+    sessions = app.state.github_sessions
+    monkeypatch.setattr(sessions, "user_tokens", SessionStore(store_path=str(tmp_path / "tokens.enc"), ttl=600))
+    monkeypatch.setattr(sessions, "oauth_states", SessionStore(store_path=str(tmp_path / "states.enc"), ttl=600))
 
     def github(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/login/oauth/access_token":
             return httpx.Response(200, json={"access_token": "gho_new"})
-        return httpx.Response(200, json={"login": "octocat", "avatar_url": ""})
+        if request.method == "DELETE":
+            run.revoked.append((request.url.path, json.loads(request.read())["access_token"]))
+            if run.github_is_down:
+                raise httpx.ConnectError("down")
+            return httpx.Response(204)
+        return httpx.Response(200, json={"login": "octocat", "avatar_url": "https://avatars.test/1", "id": 7})
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(github_oauth.httpx, "AsyncClient",
                         lambda **kw: real_client(transport=httpx.MockTransport(github)))
-    response = TestClient(app).get("/besser_api/github/auth/callback?code=c&state=state-1", follow_redirects=False)
 
-    location = response.headers["location"]
-    base, _, fragment = location.partition("#")
-    assert "github_session" not in base and fragment.startswith("github_session=")
-    assert fragment.endswith("&username=octocat")
+    def run(challenge=None) -> str:
+        client = TestClient(app)
+        login = client.get("/besser_api/github/auth/login", params={"challenge": challenge} if challenge else {},
+                           follow_redirects=False)
+        state = parse_qs(urlsplit(login.headers["location"]).query)["state"][0]
+        return client.get(f"/besser_api/github/auth/callback?code=c&state={state}",
+                          follow_redirects=False).headers["location"]
+
+    run.revoked, run.github_is_down = [], False
+    return run
+
+
+def _code(landing_url: str) -> str:
+    fragment = parse_qs(urlsplit(landing_url).fragment)
+    assert list(fragment) == ["github_code"], landing_url
+    return fragment["github_code"][0]
+
+
+def _exchange(code: str, verifier: str = VERIFIER) -> httpx.Response:
+    return TestClient(app).post("/besser_api/github/auth/session", json={"code": code, "verifier": verifier})
+
+
+def test_a_sign_in_with_a_challenge_returns_a_code_the_browser_exchanges(sign_in):
+    landing_url = sign_in(CHALLENGE)
+
+    r = _exchange(_code(landing_url))
+
+    assert r.status_code == 200, r.text
+    session_id = r.json()["session_id"]
+    assert r.json() == {"session_id": session_id, "username": "octocat", "avatar_url": "https://avatars.test/1"}
+    assert session_id not in landing_url and "octocat" not in landing_url
+    assert sign_in.revoked == []
+    assert app.state.github_sessions.user_tokens.get(session_id)["access_token"] == "gho_new"
+
+
+def test_a_code_opened_in_another_browser_gives_no_session(sign_in):
+    """Another browser holds no verifier, or its own; the first attempt uses the code and its session up."""
+    code = _code(sign_in(CHALLENGE))
+
+    r = _exchange(code, verifier="w" * 43)
+
+    assert r.status_code == 400 and "session_id" not in r.json()
+    assert _exchange(code).status_code == 400
+    assert app.state.github_sessions.user_tokens._load() == {}
+
+
+@pytest.mark.parametrize("github_is_down", [False, True])
+def test_a_refused_exchange_revokes_the_github_token(sign_in, github_is_down):
+    code = _code(sign_in(CHALLENGE))
+    sign_in.github_is_down = github_is_down
+
+    assert _exchange(code, verifier="w" * 43).status_code == 400
+    assert _exchange(code).status_code == 400
+    assert sign_in.revoked == [("/applications/client-id/token", "gho_new")]
+
+
+def test_a_code_works_once(sign_in):
+    code = _code(sign_in(CHALLENGE))
+
+    assert _exchange(code).status_code == 200
+    assert _exchange(code).status_code == 400
+    assert sign_in.revoked == []
+
+
+def test_a_code_expires(sign_in, monkeypatch):
+    code = _code(sign_in(CHALLENGE))
+    later = time.time() + github_oauth.SIGN_IN_CODE_TTL + 1
+    monkeypatch.setattr(time, "time", lambda: later)
+
+    assert _exchange(code).status_code == 400
+
+
+def test_a_state_and_a_code_are_not_interchangeable(sign_in):
+    states = app.state.github_sessions.oauth_states
+    states.set("state-1", {"client_ip": "test", "challenge": CHALLENGE})
+    assert _exchange("state-1").status_code == 400
+
+    sign_in(CHALLENGE)
+    for key in [key for key in states._load() if key != "state-1"]:
+        location = TestClient(app).get("/besser_api/github/auth/callback", params={"code": "c", "state": key},
+                                       follow_redirects=False).headers["location"]
+        assert location.endswith("?error=invalid_state")
+
+
+@pytest.mark.parametrize("challenge", ["short", "é" * 43, CHALLENGE + "="])
+def test_a_malformed_challenge_is_refused(sign_in, challenge):
+    r = TestClient(app).get("/besser_api/github/auth/login", params={"challenge": challenge}, follow_redirects=False)
+
+    assert r.status_code == 422
+
+
+def test_a_login_without_a_challenge_still_gets_the_session_in_the_fragment(sign_in):
+    """An editor tab loaded before the update; to be removed after one release."""
+    landing_url = sign_in()
+
+    assert re.fullmatch(r"[^#]*#github_session=[\w-]+&username=octocat", landing_url)
 
 
 @pytest.mark.parametrize("query, error", [

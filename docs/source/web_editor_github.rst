@@ -24,6 +24,9 @@ The pieces
      - Every GitHub REST call: listings across pages, blobs, trees, commits,
        refs, merges, pull requests, tarballs. ``push_directory_to_repo`` and
        ``commit_tree`` hold the push and merge rules below.
+   * - ``backend/services/deployment/deploy_push.py``
+     - The push of a deploy: which commits it starts from, and what happens
+       when they are not known.
    * - ``backend/services/deployment/repo_model.py``
      - The layout of a BESSER repository, the ``BESSER-Origin`` trailer,
        credential redaction, ``ModelMerge``.
@@ -106,13 +109,14 @@ editor's Save, the agent's push, Go live) uses the same layout, defined once in
   ``besser_push``, and the record's run section is ``{"kind": "generate",
   "run_id", "generator", "options", "besser_version", "at"}``. Its commit ends
   with ``BESSER-Run: <id>`` and ``BESSER-Origin: editor``. A deploy to an
-  existing repository, which keeps the repository's other files and the
+  existing repository, which keeps the repository's other files and the ``README.md``,
   ``.gitignore`` and ``.dockerignore`` files it already has, builds on the
   repository's attribution state and ``.agent-trace/`` folder: the state keeps
   the authors of the files the deploy does not write, and ``index.json`` lists
   every record. When GitHub cannot return them, the deploy still goes through
   but writes no record and no ``BESSER-Run`` trailer, leaving the repository's
-  records as they were.
+  records as they were. When someone changed them since the last deploy, it
+  adds only its own ``.agent-trace/<id>.json``.
 - A Spec-Driven Agent download (a ZIP) carries what a hand push of it needs:
   the model the run built from (``buml/`` and ``.besser/project.json``, as a
   push writes them), ``.besser/delivery.json`` (``{"run_id", "delivered_as",
@@ -148,9 +152,17 @@ Sign-in and the session
 -----------------------
 
 ``/github/auth/login`` redirects to GitHub; the callback exchanges the code for
-a token, keeps the token server-side and returns to the editor with a session
-id in the URL fragment, which browsers never send to a server. The editor keeps
-that id in ``sessionStorage`` and sends it in the ``X-GitHub-Session`` header,
+a token, keeps the token server-side and returns to the editor with a one-time
+code in the URL fragment (``#github_code=...``). A sign-in belongs to the tab
+that started it: that tab keeps a random verifier in ``sessionStorage`` and
+sends its SHA-256 as ``challenge`` to ``/github/auth/login``, and
+``POST /github/auth/session`` gives the session id and the account name only for
+the code together with that verifier. The code lasts two minutes and works once.
+The editor ignores a session found in its URL. A login without a ``challenge``
+still returns the session in the fragment, for one release, for editor tabs
+loaded before the update; so deploy the backend before the editor.
+
+The editor keeps the session id in ``localStorage`` and sends it in the ``X-GitHub-Session`` header,
 never in a URL, where proxy and access logs would record it (logout takes it in
 its JSON body). The backend ignores a ``session_id`` query parameter: a request
 carrying only that is unauthenticated. Sessions live in the
@@ -239,6 +251,49 @@ compares the run's files with GitHub's recursive tree of the base commit:
   list and is still read), and a path missing from it (an ``export-ignore``
   file the archive left out, say) is kept;
 - a push that changes nothing makes no commit.
+
+A deploy to an existing repository (``/github/deploy-webapp``, for a web app and
+for a standalone chatbot) follows the same rules through
+``services/deployment/deploy_push.py``. The editor sends two bases: its last
+synced commit for the model, and the last deploy's own commit
+(``own_commit_sha``), which holds the code as BESSER generated it, for the
+generated files. An edit someone made to a generated file is therefore merged
+even after the editor synced it.
+
+When the editor remembers no deploy (an older project, another browser), the
+last one is found in the repository: the newest commit that changed
+``.agent-trace/`` (one page of history, ten deploys at most) whose
+``BESSER-Run`` record names the same generator and whose ``.besser/project.json``
+shares a diagram with the project. BESSER writes that record since 8.11.0.
+
+Seen from a deploy that holds a model change this editor never loaded, the
+editor's model reads as a decision to remove that change. So a deploy found this
+way is used as follows:
+
+* The editor sent a synced commit: a deploy holding any model commit that is not
+  part of it, whoever made it, is passed over for an older one, and the model
+  merge keeps the change. It is used after all when the editor's model already
+  holds everything that deploy changed since the synced commit: a deploy of this
+  project whose model was not saved to GitHub first.
+* The editor sent none: a deploy holding someone else's model commit is passed
+  over in the same way. For the account's own deploys nothing tells a removed
+  element from one added in another browser. When the deployed model has elements
+  the editor's lacks, compared by id, the deploy goes on a
+  ``besser/update-<id>`` branch with ``status: "conflict"``, and
+  ``missing_elements`` names them. Merging that branch removes them.
+
+A squash or rebase merge brings a deploy to the branch as another commit. A deploy
+the editor remembers is then found by its record: the commit that added
+``.agent-trace/<id>.json`` to the branch holds the code, and the editor's own
+commit stays the base of the model merge.
+
+The record also lists the files the deploy wrote, with their line hashes. A
+generated file that would replace one the deploy did not write, or one that no
+longer matches the record (a squash merge), may replace someone's work. Then,
+and when no deploy is found and a file with different content would be replaced,
+the deploy goes on a ``besser/update-<id>`` branch with ``status: "conflict"``,
+because without a base nothing tells a colleague's edit from older generated
+code.
 
 Merging
 -------

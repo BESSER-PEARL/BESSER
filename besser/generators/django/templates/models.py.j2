@@ -9,12 +9,20 @@
 {%- endif %}
 {%- endfor %}
 {%- endfor %}
-{%- if ns_re.uses_re %}
+{#- Method annotations stay unevaluated: they may name a class defined further down, or a field's name. #}
+from __future__ import annotations
+
+{% if ns_re.uses_re %}
 import re
 
 {% endif %}
 {% if has_temporal_default(model) %}
 import datetime as _datetime
+{% endif %}
+{% if signature_types(model) %}
+from datetime import {{ signature_types(model) | join(", ") }}
+{% endif %}
+{% if has_temporal_default(model) or signature_types(model) %}
 
 {% endif %}
 from django.db import models

@@ -59,6 +59,13 @@ def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
     return repr(temporal_default(raw, type_name, owner=owner)).replace("datetime.", "_datetime.")
 
 
+def _signature_types(model: DomainModel) -> list[str]:
+    """The names of ``datetime`` types that the parameters and results of the methods use."""
+    methods = [method for cls in model.get_classes() for method in cls.methods]
+    types = [method.type for method in methods] + [param.type for method in methods for param in method.parameters]
+    return sorted(TEMPORAL_TYPES & {type_.name for type_ in types if type_ is not None})
+
+
 def _has_temporal_default(model: DomainModel) -> bool:
     return any(attribute.type.name in TEMPORAL_TYPES and has_default(attribute)
                for cls in model.get_classes() for attribute in cls.attributes)
@@ -103,7 +110,8 @@ class DjangoGenerator(GeneratorInterface):
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
-                                temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default)
+                                temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
+                                signature_types=_signature_types)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button

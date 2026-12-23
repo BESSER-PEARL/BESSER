@@ -8,7 +8,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     AnyType, BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType,
-    IntegerType, Multiplicity, Property, StringType, TimeDeltaType, TimeType,
+    IntegerType, Method, Multiplicity, Parameter, Property, StringType, TimeDeltaType, TimeType,
 )
 from besser.generators.default_literals import InvalidDefaultValueError
 from besser.generators.django import DjangoGenerator
@@ -122,3 +122,22 @@ def test_an_attribute_typed_by_a_class_is_refused(tmp_path):
     address = Class("Address")
     with pytest.raises(ValueError, match="Item.address.*draw an association"):
         _run(tmp_path, _model(Property("address", address), types=[address]), "")
+
+
+def test_method_signatures_may_use_dates_and_later_classes(tmp_path):
+    """The annotations were evaluated while the class was built: ``due_on(self, start: date)`` stopped every
+    ``manage.py`` command with NameError, as ``date`` was not imported."""
+    author = Class("Author", attributes={Property("name", StringType)})
+    book = Class("Book", attributes={Property("title", StringType), Property("date", DateType, is_optional=True)})
+    book.methods = {
+        Method("due_on", parameters=[Parameter("start", DateType), Parameter("within", TimeDeltaType),
+                                     Parameter("day", DateType, default_value="2024-01-31")], type=DateType)}
+    author.methods = {Method("best", type=book), Method("co_author", parameters=[Parameter("other", author)])}
+    result = _run(tmp_path, DomainModel("Shop", types={author, book}), """
+from typing import get_type_hints
+import datetime
+hints = get_type_hints(Book.due_on)
+print(json.dumps([hints["start"] is datetime.date, hints["within"] is datetime.timedelta,
+                  get_type_hints(Author.best)["return"] is Book]))
+""")
+    assert result == [True, True, True]

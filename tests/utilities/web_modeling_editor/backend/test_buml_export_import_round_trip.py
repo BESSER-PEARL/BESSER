@@ -1,6 +1,5 @@
 """A B-UML file the backend exports is read back by both import endpoints as what it was."""
 
-import time
 
 import pytest
 
@@ -407,15 +406,10 @@ def test_what_a_function_binds_ends_with_the_function(source, expected):
     lambda count: "DomainModel()\n" + _functions(count) + "".join(f"f{i}()\n" for i in range(count)),
     lambda count: _functions(count),
 ], ids=["called", "only defined"])
-def test_the_type_of_a_file_with_many_functions_is_found_in_linear_time(source):
+def test_the_type_of_a_file_with_many_functions_is_found_in_linear_time(assert_scales_linearly, source):
     """Every function a file calls copied all names: 40,000 small ones took 35 s of CPU, before the time limit of
     the loader applies. Eight times the functions took about 60 times as long."""
-    def seconds(count):
-        started = time.thread_time()
-        detect_diagram_type(source(count))
-        return time.thread_time() - started
-
-    assert seconds(40_000) < 30 * seconds(5_000)
+    assert_scales_linearly(lambda count: lambda text=source(count): detect_diagram_type(text), 5_000)
 
 
 def _functions(count):

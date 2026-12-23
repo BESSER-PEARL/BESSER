@@ -41,6 +41,16 @@ _BUILT_WITH_BESSER = (
 )
 
 
+# Names App.tsx and the page files import or declare: a page component of the same name would shadow them.
+_RESERVED_COMPONENT_NAMES = frozenset({
+    "App", "React", "Routes", "Route", "Navigate", "TableProvider",
+    "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
+    "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "CrudButton", "LookupSelect",
+    "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
+    "MultiSelectInput",
+})
+
+
 class _PageRenderContext:
     def __init__(self) -> None:
         self.imports: Set[str] = set()
@@ -97,6 +107,8 @@ class PageBuilderMixin:
                 component_name = f"Page{idx + 1}"
             if component_name[0].isdigit():
                 component_name = f"Page{component_name}"
+            if component_name in _RESERVED_COMPONENT_NAMES:
+                component_name = f"{component_name}Page"
 
             base_name = component_name
             counter = 1

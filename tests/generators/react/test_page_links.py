@@ -159,3 +159,58 @@ def test_a_text_element_with_an_anchor_tag_renders_as_a_link(tmp_path, jsx):
     anchor = jsx(page, "a", contains='id="go"')
     assert 'href="/order-list"' in anchor and 'navigate("/order-list")' in anchor
     assert "<div" not in anchor
+
+
+# --- What the page settings of the editor write ---
+
+
+def test_a_menu_item_opens_the_page_it_names_by_id(build_app):
+    """The page got a new address after the menu was made; its id stays."""
+    menu = {"tagName": "nav", "components": [_anchor("Orders", href="/old", **{"data-navigate-to": "page:page-order list"})]}
+    app = build_app(CLASSES, _pages(menu))
+
+    assert [item.url for item in _elements(app.gui_model, Menu)[0].menuItems] == ["/order-list"]
+
+
+def test_a_link_to_the_root_opens_the_start_page_in_the_app(build_app, jsx):
+    app = build_app(CLASSES, _pages(_anchor("Start", href="/")))
+
+    assert 'navigate("/home")' in jsx(app.page("Home"), "a")
+
+
+def test_an_unknown_page_reference_falls_back_to_the_address(build_app):
+    app = build_app(CLASSES, _pages(_anchor("Orders", href="/order-list", **{"data-navigate-to": "page:gone"})))
+
+    assert _elements(app.gui_model, Link)[0].url == "/order-list"
+
+
+def _screen_menu(current):
+    """The menu of the default screens, with a title, so that it is not a bare list of links."""
+    links = [
+        {**_anchor(name, href=f"/{name.lower()}", **({"aria-current": "page"} if name == current else {})),
+         "classes": ["screen-link"] + (["screen-link-current"] if name == current else [])}
+        for name in ("Books", "Authors")
+    ]
+    title = {"tagName": "h2", "type": "text", "components": [{"type": "textnode", "content": "Shop"}]}
+    return {"tagName": "nav", "components": [title, {"tagName": "div", "components": links}]}
+
+
+def test_each_page_marks_its_own_link_in_the_menu(build_app):
+    """A menu copied from another page came with the mark of that page."""
+    app = build_app(CLASSES, {"Books": [_screen_menu("Books"), _anchor("All books", href="/books")],
+                              "Authors": [_screen_menu("Books")]})
+
+    for name, route in (("Books", "/books"), ("Authors", "/authors")):
+        page = app.page(name)
+        marked = [line for line in page.splitlines() if "aria-current" in line or "screen-link-current" in line]
+        assert len(marked) == 1 and f'href="{route}"' in marked[0], page
+        assert '"aria-current": "page"' in marked[0] and "screen-link-current" in marked[0]
+
+
+def test_a_menu_of_links_marks_the_open_page(build_app):
+    menu = {"tagName": "nav", "components": [_anchor("Home", href="/home"), _anchor("Orders", href="/order-list")]}
+    app = build_app(CLASSES, {"Home": [menu], "Order List": [menu]})
+
+    assert '<a href="/home" aria-current="page"' in app.page("Home")
+    assert app.page("OrderList").count("aria-current") == 1
+    assert '<a href="/order-list" aria-current="page"' in app.page("OrderList")

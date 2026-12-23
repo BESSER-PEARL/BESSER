@@ -85,7 +85,8 @@ def extract_menu_items(component: Dict[str, Any]) -> List[Dict[str, Optional[str
             url = attrs.get("href") or attrs.get("data-href")
             target = attrs.get("target") or attrs.get("data-target")
             rel = attrs.get("rel")
-        return {"label": (label or "Menu Item"), "url": url, "target": target, "rel": rel}
+        return {"label": (label or "Menu Item"), "url": url, "target": target, "rel": rel,
+                "navigate_to": attrs.get("data-navigate-to") if isinstance(attrs, dict) else None}
 
     def process_component(comp):
         """Recursively process components to find links."""

@@ -901,11 +901,13 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
     def linked_screen(href, navigate_to=None):
         """The page a link opens: the one ``data-navigate-to`` names, else the
-        one a site-relative ``href`` names by route, name or id."""
-        key = _page_key(navigate_to)
-        if not key and href and not _is_not_a_page_href(str(href)):
-            key = _page_key(href)
-        return screens_by_key.get(key) if key else None
+        one a site-relative ``href`` names by route, name or id (``/`` is the start page)."""
+        named = screens_by_key.get(_page_key(navigate_to))
+        if named or not href or _is_not_a_page_href(str(href)):
+            return named
+        if str(href).strip() == "/":
+            return next((screen for screen in screen_list if screen.is_main_page), None)
+        return screens_by_key.get(_page_key(href))
 
     def resolve_page_links(elements):
         """Point links and menu items that open a page of this GUI at its route."""
@@ -916,7 +918,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     element.url = target.route_path
             elif isinstance(element, Menu):
                 for item in element.menuItems:
-                    target = linked_screen(item.url)
+                    target = linked_screen(item.url, getattr(item, "_navigate_to", None))
                     if target is not None:
                         item.url = target.route_path
             if isinstance(element, ViewContainer):

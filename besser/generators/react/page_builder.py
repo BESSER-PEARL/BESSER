@@ -11,6 +11,7 @@ from jinja2 import DictLoader
 from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
+from .current_link import mark_current_links
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -118,6 +119,7 @@ class PageBuilderMixin:
             used_names.add(component_name)
 
             context = _PageRenderContext()
+            mark_current_links(page.get("components") or [], page.get("route_path"))
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
@@ -492,6 +494,7 @@ class PageBuilderMixin:
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
                     f"<a href={json.dumps(url)}"
+                    + (' aria-current="page"' if item.get("current") else "")
                     + on_click
                     + (f" target={json.dumps(target)}" if target else "")
                     + (f" rel={json.dumps(rel)}" if rel else "")

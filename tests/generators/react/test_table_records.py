@@ -307,3 +307,57 @@ def test_a_failed_load_offers_to_try_again_and_keeps_the_title(build_app):
     # While the rows are loaded again the table stays: its page, search and open dialog are not lost
     assert "liveData" in block
     assert "if (!liveData) {" in app.file("components", "table", "TableComponent.tsx")
+
+
+ENROLLED = {"Student": [("name", "str")], "Course": [("title", "str")], "Enrollment": [("grade", "int")],
+            "Certificate": [("label", "str")]}
+CERTIFIES = [("takes", ("Student", "students", "0..*"), ("Course", "courses", "0..*")),
+             ("certifies", ("Enrollment", "enrollment", "1"), ("Certificate", "certificates", "0..*"))]
+
+
+def test_the_page_of_a_link_lists_the_records_related_to_it(build_app, run_ts):
+    """Its address has the keys of both records it joins; the routes and foreign keys use the id of the link itself."""
+    app = build_app(ENROLLED, {
+        "Home": [],
+        "Enr": {"record_class": "cls-Enrollment", "components": [{"type": "table", "attributes": {
+            "id": "t", "data-source": "cls-Certificate", "context-end": "certificates"}}]},
+        "Cert": {"record_class": "cls-Certificate", "components": [{"type": "record-details", "attributes": {
+            "id": "d", "data-source": "cls-Certificate"}}]},
+    }, CERTIFIES, link_classes={"takes": "Enrollment"})
+    context = _context(app, "Enr")
+    assert context == {"list": "/enrollment/{enrollment_id}/certificates/", "end": "enrollment", "key": "id"}
+    # The page of a certificate opens the page of its enrollment by both keys
+    assert re.search(r'"key_fields": \[\s*"courses_id",\s*"students_id"\s*\]', app.page("Cert"))
+
+    with app.backend() as client:
+        student = client.post("/student/", json={"name": "Ada"}).json()
+        course = client.post("/course/", json={"title": "Logic"}).json()
+        client.post("/enrollment/", json={"grade": 1, "students": _id(student), "courses": _id(course)})
+        (link,) = client.get("/enrollment/?detailed=true").json()
+        assert client.post("/certificate/", json={"label": "A", "enrollment": link["id"]}).status_code == 200
+        rows = client.get("/certificate/?detailed=true").json()
+
+        # The runtime asks with the id of the loaded link, and compares the rows with it
+        source = app.file("components", "runtime", "useRecords.ts")
+        functions = "\n".join(_function(source, start) for start in (
+            "const useOpenRecordKey = ", "export const contextPath = ", "export const isRelatedTo = "))
+        path, related, key, unknown, plain = run_ts(f"""
+type RecordContext = any;
+let record: any = {json.dumps(link)}, address: any = {{ id: "1", id1: "1" }};
+const useParams = () => address, useRecord = () => ({{ record }});
+{functions}
+const context = {json.dumps(context)}, key = useOpenRecordKey(context.key)!;
+const found: any[] = [contextPath(context.list, key),
+                      {json.dumps(rows)}.filter((row) => isRelatedTo(row, context, key)).length, key];
+record = null;
+found.push(useOpenRecordKey(context.key) ?? null);
+address = {{ id: "A 1" }};
+found.push(useOpenRecordKey("isbn"));
+console.log(JSON.stringify(found));""")
+        assert (related, key, unknown, plain) == (1, str(link["id"]), None, "A 1")
+        assert client.get(path).json()["certificates_count"] == 1
+
+
+def _id(answer):
+    """The id of the record in the answer to a POST, which some classes wrap."""
+    return answer["id"] if "id" in answer else next(value for value in answer.values() if isinstance(value, dict))["id"]

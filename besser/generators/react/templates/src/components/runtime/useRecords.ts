@@ -19,10 +19,13 @@ export interface RecordContext {
   single?: boolean;
 }
 
-/** The key of the record a record page shows, from its address; undefined on any other page. */
-export const useOpenRecordKey = (): string | undefined => {
+/** The key of the record a record page shows: the one of its address or, for a link of an association class, which
+    has two there, the `keyField` of the loaded record. Undefined on any other page, and until that is loaded. */
+const useOpenRecordKey = (keyField = "id"): string | undefined => {
+  const { record } = useRecord();
   const parts = Object.values(useParams()).filter((part): part is string => Boolean(part));
-  return parts.length > 0 ? parts.join("/") : undefined;
+  if (parts.length < 2) return parts[0];
+  return record?.[keyField] === undefined ? undefined : String(record[keyField]);
 };
 
 /** A path of `RecordContext` for one open record: "/author/{author_id}/books/" -> "/author/7/books/". */
@@ -71,16 +74,17 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const endpoint: string | undefined = dataBinding?.endpoint;
   const context: RecordContext | undefined = dataBinding?.context;
   const keyFields: string[] = dataBinding?.row_key_fields ?? ["id"];
-  const openRecord = useOpenRecordKey();
+  const openRecord = useOpenRecordKey(context?.key);
   const recordKey = context ? openRecord : undefined;
   const recordStatus = useRecord().status;
+  const waiting = Boolean(context) && recordKey === undefined && recordStatus === "loading";
   const dataVersion = useDataVersion();
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Loaded>({ source: "" });
   const source = JSON.stringify([endpoint, detailed, context, recordKey]);
 
   useEffect(() => {
-    if (!endpoint) return;
+    if (!endpoint || waiting) return;
     let current = true;
     loadRecords(endpoint, detailed, context, recordKey, keyFields)
       .then((rows) => current && setLoaded({ source, rows }))
@@ -92,7 +96,7 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, dataVersion, attempt]);
+  }, [source, waiting, dataVersion, attempt]);
 
   const own = loaded.source === source ? loaded : undefined;
   return {

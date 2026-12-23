@@ -964,7 +964,8 @@ class GuiSerializationMixin:
             if isinstance(field.type, Class):
                 column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
                 column = {key: column[key] for key in ("column_type", "field", "label", "type", "lookup_field",
-                                                       "lookup_type", "target_field") if key in column}
+                                                       "lookup_type") if key in column}
+                column["key_fields"] = self._row_key_fields(field.type)
                 record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
                                       for screen in self._sorted_by_name(module.screens)
                                       if screen.record_class is field.type), None)
@@ -1573,8 +1574,10 @@ class GuiSerializationMixin:
         if end is None:
             return None
         back = end.opposite_end()
+        # One field also for a link of an association class, which its own page addresses by two
+        key = self._target_key(back.type, sort_by_timestamp(list(back.type.all_attributes())))[0]
         if isinstance(shown, AssociationClass) and end in shown.association.ends:
-            return {"end": back.name, "key": self._row_key_fields(back.type)[0]}
+            return {"end": back.name, "key": key}
         routes = self._class_routes(back.type.name).get("relations", {}).get(end.name, {})
         if not routes and not back.is_navigable:
             logger.warning("The records of %s cannot be listed by their %s: the association %r is navigable in no "
@@ -1588,7 +1591,7 @@ class GuiSerializationMixin:
                 "end": back.name if back.is_navigable or back in required_hidden_ends(self.model) else None,
                 # The open record has at most one of them: a table offers no second one
                 "single": end.multiplicity.max == 1 or None,
-                "key": self._row_key_fields(back.type)[0],
+                "key": key,
             }
         )
 

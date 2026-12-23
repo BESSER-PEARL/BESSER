@@ -221,7 +221,7 @@ export function TagsInput({
       id={id}
       style={{
         display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px",
-        padding: "4px 8px", border: "1px solid #cbd5e1", borderRadius: "4px", minHeight: "38px",
+        padding: "4px 8px", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 4px)", minHeight: "38px",
       }}
     >
       {tags.map((tag) => (
@@ -229,7 +229,7 @@ export function TagsInput({
           key={tag}
           style={{
             display: "inline-flex", alignItems: "center", gap: "4px",
-            padding: "2px 8px", background: "#eff6ff", color: "#1d4ed8",
+            padding: "2px 8px", background: "var(--ds-background, #eff6ff)", color: "var(--ds-primary, #1d4ed8)",
             borderRadius: "12px", fontSize: "0.82em",
           }}
         >
@@ -305,7 +305,7 @@ export function OTPInput({ id, name, length = 6, disabled }: OTPInputProps) {
           onKeyDown={(e) => handleKeyDown(i, e)}
           style={{
             width: "40px", height: "44px", textAlign: "center",
-            border: "1px solid #cbd5e1", borderRadius: "6px",
+            border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 6px)",
             fontSize: "1.25em", fontFamily: "inherit",
           }}
         />
@@ -327,7 +327,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const dateStyle: React.CSSProperties = {
-    padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "4px", fontFamily: "inherit",
+    padding: "6px 10px", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 4px)", fontFamily: "inherit",
   };
   return (
     <div id={id} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -341,7 +341,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
         style={dateStyle}
         onChange={(e) => setFrom(e.target.value)}
       />
-      <span style={{ color: "#94a3b8", fontSize: "0.9em" }}>to</span>
+      <span style={{ color: "var(--ds-muted, #94a3b8)", fontSize: "0.9em" }}>to</span>
       <input
         type="date"
         name={name ? `${name}_to` : undefined}

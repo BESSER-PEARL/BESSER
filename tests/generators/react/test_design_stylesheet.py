@@ -146,3 +146,17 @@ def test_dialog_buttons_and_inputs_follow_the_theme():
         assert "accent-color: var(--ds-primary, auto);" in handle.read()
     with open(os.path.join(source, "components", "InputComponents.tsx"), encoding="utf-8") as handle:
         assert 'checked ? "var(--ds-primary' in handle.read()
+
+
+def test_form_parts_and_the_chat_with_an_agent_follow_the_theme():
+    """On a dark theme the chat was a white box, and labels and tags kept colours that cannot be read there."""
+    source = os.path.join(os.path.dirname(react_package.__file__), "templates", "src", "components")
+    fixed = r'\b(background(?:Color)?|color|border\w*): (?:[^",\n]*\? )?"(?:1px solid )?(#\w+)"'
+    agent = _read(source, "AgentComponent.tsx.j2")
+    assert re.findall(fixed, agent) == [("color", "#27ae60")]  # The light that says "connected"
+    inputs = _read(source, "InputComponents.tsx")
+    for part in ("TagsInput", "OTPInput", "DateRangeInput"):
+        body = inputs.split(f"export function {part}(")[1].split("\nexport ")[0]
+        assert re.findall(fixed, body) == [], part
+    with open(os.path.join(os.path.dirname(react_package.__file__), "page_builder.py"), encoding="utf-8") as handle:
+        assert '"#374151"' not in handle.read()

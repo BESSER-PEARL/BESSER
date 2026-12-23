@@ -500,6 +500,9 @@ render their ``css_classes`` as ``className``; tables, charts and metric cards
 forward it through their runtime blocks to the rendered root element.
 Without styles neither the file nor the import is generated.
 
+Inputs, labels and the chat with an agent read the ``--ds-*`` variables of the design's ``:root`` rule (its theme),
+each with a default for a design without them.
+
 A design is written against the browser's defaults, and the Tailwind reset the
 app imports removes them. ``src/index.css`` therefore restores them inside the
 pages, in Tailwind's ``base`` layer: headings, paragraphs, lists and plain buttons

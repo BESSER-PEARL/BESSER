@@ -193,6 +193,26 @@ def test_docker_compose_agent_urls_parse_as_yaml(domain_model, gui_model, tmpdir
     }
 
 
+def test_every_build_argument_of_the_compose_file_reaches_the_frontend_build(
+        domain_model, gui_model, tmpdir, mock_baf_generator):
+    """compose passed VITE_AGENT_URLS, which the Dockerfile did not declare: the build never saw the map and
+    every agent component connected to the first agent."""
+    import yaml
+
+    output_dir = str(tmpdir.mkdir("output"))
+    WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir=output_dir,
+                    agent_models=[_fake_agent("Alpha"), _fake_agent("Beta")]).generate()
+
+    with open(os.path.join(output_dir, "docker-compose.yml"), encoding="utf-8") as f:
+        arguments = yaml.safe_load(f)["services"]["frontend"]["build"]["args"]
+    with open(os.path.join(output_dir, "frontend", "Dockerfile"), encoding="utf-8") as f:
+        before_build = f.read().split("RUN npm run build")[0].splitlines()
+
+    assert "VITE_AGENT_URLS" in arguments
+    for name in arguments:
+        assert f"ARG {name}" in before_build and f"ENV {name}=${name}" in before_build, name
+
+
 def test_agent_config_passed_through_per_agent(domain_model, gui_model, tmpdir, mock_baf_generator):
     alpha = _fake_agent("Alpha")
     beta = _fake_agent("Beta")

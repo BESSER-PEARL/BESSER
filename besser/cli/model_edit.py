@@ -390,8 +390,10 @@ class _Text:
         own_lines = "\n" in between
         indent = self._item_indent(items)
         item = item.replace("\n", "\n" + indent)  # an item of several lines keeps its shape
-        commented = re.match(r"[ \t]*,[ \t]*#[^\r\n]*(\r\n|\r|\n)", between)
+        commented = re.match(r"[ \t]*,?[ \t]*#[^\r\n]*(\r\n|\r|\n)", between)
         if commented:  # the last item's comment stays on its line
+            if not comma:
+                self.replace(last_end, last_end, ",")
             self.replace(last_end + commented.end(), last_end + commented.end(),
                          f"{indent}{item},{commented.group(1)}")
         elif comma and own_lines:

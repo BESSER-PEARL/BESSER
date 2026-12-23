@@ -305,6 +305,24 @@ shop = DomainModel(name="Shop", types=TYPES, associations={ab})
     assert "class D(A): q:str" in besser("info", "model.py").stdout
 
 
+def test_the_last_items_comment_stays_on_it_without_a_trailing_comma(edit):
+    before = """\
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+book = Class(name="Book", attributes={
+    Property("title", StringType),
+    Property("isbn", StringType)  # printed on the back
+})
+shop = DomainModel(name="Shop", types={book})
+"""
+    run, text = edit(before, "add-attribute", "Book", "blurb:str", "author:str")
+    assert run.returncode == 0, run.stderr
+    assert text == before.replace('''    Property("isbn", StringType)  # printed on the back
+''', '''    Property("isbn", StringType),  # printed on the back
+    Property(name="blurb", type=StringType),
+    Property(name="author", type=StringType),
+''')
+
+
 def test_methods_and_constraints(edit, besser):
     _, text = edit(INLINE, "add-method", "Book", "discount(rate:float) -> float")
     run, text = edit(text, "add-constraint", "Book", "self.pages > 0", "--name", "has_pages")

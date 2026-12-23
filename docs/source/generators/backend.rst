@@ -320,8 +320,15 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
   A rule the model can state is better an OCL constraint (``self.title.matches('ISBN.*')``,
   ``self.nights > 0``): the API enforces it, and the generated tests and ``samples.py`` send values that satisfy
   it. They know nothing of a listener: one that refuses their values makes them fail. Add the constraint beside
-  the listener when it can describe values the listener accepts; for a rule no constraint can state, leave the
-  generated test of that class out (``--deselect tests/test_generated_api.py::test_booking``) and write your own.
+  the listener when it can describe values the listener accepts; for a rule no constraint can state, skip the
+  generated test of that class in the project's own root ``conftest.py``, which no build changes, and write yours:
+
+  .. code-block:: python
+
+      def pytest_collection_modifyitems(items):
+          for item in items:
+              if item.name == "test_booking":
+                  item.add_marker(pytest.mark.skip(reason="has its own test"))
 
   A link of a **many-to-many** association belongs to no class: adding or removing one runs no listener of the
   two records (only a ``PUT`` runs ``before_update`` of the record it is sent to). Write a rule on such links as an

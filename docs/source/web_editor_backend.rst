@@ -824,7 +824,11 @@ Conversion
 
 - ``POST /export-buml`` -- Diagram JSON to BUML Python code
 - ``POST /export-project-as-buml`` -- Full project to BUML Python code. An optional ``trace`` (trace file JSON) is written as a ``TRACEABILITY`` section, without file contents (hashes, paths and line ranges are kept; the editor's JSON export keeps the contents); an invalid trace is a 400. When the file with the trace would be over ``MAX_BUML_SIZE`` (2 MB, what the import accepts), the trace is left out: the file starts with a ``# BESSER: trace left out:`` comment and the response carries the reason in the ``X-BESSER-Warning`` header
-- ``POST /get-json-model`` -- BUML Python file to JSON (auto-detects diagram type)
+- ``POST /get-json-model`` -- BUML Python file to JSON. The diagram type comes from the model constructor the file
+  calls (``StateMachine(...)``, ``Agent(...)``, ``Project(...)``). A file of an object diagram also holds its classes:
+  this endpoint returns the objects, ``/get-project-json-model`` both diagrams. The objects may be built with
+  ``Person("joe").attributes(...).build()`` or with ``Object``, ``AttributeLink`` and ``Link``. A file whose objects
+  cannot be read, or that has none, gives its class diagram and a warning
 - ``POST /get-project-json-model`` -- BUML project file to JSON. Both import endpoints answer 400 with the
   reason when a model cannot be read, and list in ``warnings`` (``{code, message}``) what they repaired to
   load it, e.g. a composition whose owner end was not navigable. ``/get-json-model`` also lists the parts of an
@@ -851,7 +855,9 @@ Conversion
   field the response is unchanged
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key)
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
-- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)
+- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``).
+  Of an XLSX file the first worksheet is read: its first row that is not blank is the header, blank rows and columns are
+  left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much
 - ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.
   Body: ``{"provider": "ecb", "dataflow": "EXR"}`` or ``{"baseUrl": "https://...", "dataflow": "AGENCY,ID,VERSION"}``
   (``agency``, ``version`` and ``modelName`` are optional; ``baseUrl`` only when ``BESSER_SDMX_ALLOW_CUSTOM_URL`` is on).

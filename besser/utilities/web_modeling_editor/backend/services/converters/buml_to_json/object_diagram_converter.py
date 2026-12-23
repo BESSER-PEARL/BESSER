@@ -125,6 +125,8 @@ def object_buml_to_json(
     try:
         reference_diagram_json = domain_json or {}
         class_name_to_id, class_id_to_attributes = _resolve_class_index(reference_diagram_json)
+        class_names = {node.get("id"): (node.get("data") or {}).get("name", "")
+                       for node in reference_diagram_json.get("nodes") or []}
 
         # Superclasses per class (ClassInheritance: source = specific, target = general).
         parents_of: Dict[str, List[str]] = {}
@@ -285,15 +287,14 @@ def object_buml_to_json(
             node_payload: dict = {
                 "name": obj_info["instance_name"],
                 "classId": class_id,
+                # The key that also fits the class diagram already in the editor, whose ids differ.
+                "className": class_names[class_id],
                 "attributes": attribute_rows,
                 "methods": [],
             }
             if is_user_diagram:
-                # The editor resolves user-model classes from its own copy of
-                # the user metamodel, whose class ids differ from the ones
-                # generated here; the class name is the stable key.
+                # The editor resolves user-model classes from its own copy of the user metamodel.
                 node_payload["classId"] = None
-                node_payload["className"] = obj_info["class_name"]
             object_nodes.append(make_node(
                 node_id=object_id,
                 type_=object_node_type,
@@ -360,6 +361,14 @@ def object_buml_to_json(
                         source_handle="right",
                         target_handle="top-left",
                     ))
+
+        if is_user_diagram:
+            # Imported here: that module imports the converters.
+            from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import (
+                fold_hidden_containers,
+            )
+            nodes, edges = fold_hidden_containers(nodes, edges)
+            grid_layout(nodes, origin=(-460, -300), columns=4, gap_x=50, gap_y=80)
 
         # Comments (``comment`` nodes + ``CommentLink`` edges — the types
         # the React Flow frontend registers).

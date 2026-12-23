@@ -179,25 +179,24 @@ def _append_description(element, text):
         element.metadata.description = text
 
 
-def _is_kind_of(classifier, end_type, domain_model) -> bool:
-    """True when *classifier* is *end_type* or its direct specialization."""
-    return classifier == end_type or any(
-        gen.specific == classifier and gen.general == end_type for gen in domain_model.generalizations
-    )
+def _is_kind_of(classifier, end_type) -> bool:
+    """True when *classifier* is *end_type* or one of its specializations, at any depth."""
+    return classifier == end_type or end_type in classifier.all_parents()
 
 
-def _link_end_pair(association, source_obj, target_obj, domain_model):
+def _link_end_pair(association, source_obj, target_obj, link_name=""):
     """``((end, source_obj), (end, target_obj))`` for a link drawn from *source_obj* to *target_obj*, or None.
 
     The source's end comes first, so a link keeps the direction it was drawn in. The two objects take two
-    different ends, also on a self-association; ends are tried by name for a stable choice.
+    different ends, also on a self-association. A link named after an end leads to that end, as B-UML code
+    writes it (``ana.child = ben``); otherwise ends are tried by name for a stable choice.
     """
-    ends = sorted(association.ends, key=lambda end: end.name or "")
+    ends = sorted(association.ends, key=lambda end: (end.name == link_name, end.name or ""))
     if len(ends) != 2:
         return None
     for source_end, target_end in (ends, ends[::-1]):
-        if (_is_kind_of(source_obj.classifier, source_end.type, domain_model)
-                and _is_kind_of(target_obj.classifier, target_end.type, domain_model)):
+        if (_is_kind_of(source_obj.classifier, source_end.type)
+                and _is_kind_of(target_obj.classifier, target_end.type)):
             return (source_end, source_obj), (target_end, target_obj)
     return None
 
@@ -466,14 +465,18 @@ def process_object_diagram(json_data, domain_model):
                 # Associations are a set: take them by name, so the same diagram always picks the same one.
                 if sorted_associations is None:
                     sorted_associations = sorted(domain_model.associations, key=lambda a: a.name or "")
+                pairs = [(assoc, _link_end_pair(assoc, source_obj, target_obj, link_name))
+                         for assoc in sorted_associations]
+                fitting = [(assoc, pair) for assoc, pair in pairs if pair]
+                # A link named after one of them, or after the end it leads to, is a link of that association.
                 association_obj = next(
-                    (assoc for assoc in sorted_associations
-                     if _link_end_pair(assoc, source_obj, target_obj, domain_model)),
-                    None,
+                    (assoc for assoc, _ in fitting if assoc.name == link_name),
+                    next((assoc for assoc, (_, (target_end, _)) in fitting if target_end.name == link_name),
+                         fitting[0][0] if fitting else None),
                 )
 
             if association_obj:
-                pair = _link_end_pair(association_obj, source_obj, target_obj, domain_model)
+                pair = _link_end_pair(association_obj, source_obj, target_obj, link_name)
                 link_ends = [
                     LinkEnd(name=f"{end.name}_end", association_end=end, object=obj) for end, obj in pair or ()
                 ]

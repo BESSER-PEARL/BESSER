@@ -32,8 +32,11 @@ import ast
 import datetime as _datetime
 import logging
 import sys
+import time
 import types
 from typing import Any, Dict, Mapping, Optional, Set
+
+from besser.utilities.web_modeling_editor.backend.constants.constants import MAX_BUML_SIZE
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +64,15 @@ class SafeBumlLoaderError(ValueError):
     """Raised when the BUML content contains disallowed constructs."""
 
 
-# Resource limits. Real BUML files from our code builder are ~a few KB with
-# a few hundred AST nodes at most. These caps are defence-in-depth against
-# accidentally-huge or maliciously-crafted uploads (e.g. a 50 MB file of
-# nested list literals that would blow up the recursive validator).
-_MAX_CONTENT_BYTES = 1_000_000         # 1 MB source limit
-_MAX_AST_NODES = 20_000                # total nodes after ``ast.parse``
+class BumlLimitError(SafeBumlLoaderError):
+    """Raised when running the content takes more time or memory than a load may use."""
+
+
+# Resource limits against accidentally-huge or maliciously-crafted uploads. The source cap is
+# the upload's own, and the node cap admits a file of that size as the exporters write it (a
+# class diagram takes about 4.6 characters per AST node).
+_MAX_CONTENT_CHARS = MAX_BUML_SIZE
+_MAX_AST_NODES = MAX_BUML_SIZE // 4    # total nodes after ``ast.parse``
 _MAX_AST_DEPTH = 80                    # recursion depth for validator walk
 
 
@@ -146,6 +152,34 @@ _STATEMENT_NAMES = {
 # twice reach 2**n calls from a few lines.
 _MAX_FUNCTION_CALLS = 10_000
 _CALL_COUNTER_NAME = "_besser_count_call"
+
+# What a file may build at run time, per load: one unit per character, ten per container
+# item. ``a = a + a`` doubles a value per line, so the source caps do not bound it.
+_MAX_BUILT_SIZE = 20_000_000
+_ITEM_SIZE = 10
+_CONTAINER_TYPES = (list, tuple, set, frozenset, dict)
+
+# CPU seconds the statements of a file may take, per load. Some metamodel methods copy their whole
+# collection on each call (``DomainModel.add_type``), so the time is not bounded by the file size.
+# An exported file near the size cap runs in under a second, or in about five when thousands of
+# associations end at one class.
+_MAX_RUN_SECONDS = 10
+
+# The methods a file may call on a built-in value. Others, such as ``str.ljust``, can return a
+# value of any size in one call. The size of a ``str.replace`` is counted before it runs.
+_BUILTIN_METHODS: Dict[type, Set[str]] = {
+    str: {"capitalize", "casefold", "count", "endswith", "find", "index", "lower", "lstrip",
+          "replace", "rstrip", "startswith", "strip", "swapcase", "title", "upper"},
+    bytes: set(),
+    list: {"append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse"},
+    tuple: {"count", "index"},
+    set: {"add", "clear", "copy", "difference", "discard", "intersection", "pop", "remove", "union", "update"},
+    frozenset: {"copy", "difference", "intersection", "union"},
+    dict: {"clear", "copy", "get", "items", "keys", "pop", "setdefault", "update", "values"},
+}
+_BUILTIN_METHOD_KINDS = (types.BuiltinMethodType, types.MethodDescriptorType, types.ClassMethodDescriptorType)
+# Those that store each character of a string argument as an item.
+_ITERATING_METHODS = {"extend", "union", "update"}
 
 # Skipped script lines listed one by one; the rest are counted in one message.
 _MAX_SKIP_WARNINGS = 20
@@ -470,6 +504,102 @@ def _check_assignment_shapes(module: ast.Module) -> None:
                 )
 
 
+_CHARGE_NAME = "_besser_charge"
+_CALL_GUARD_NAME = "_besser_guarded_call"
+
+
+class _GuardGrowth(ast.NodeTransformer):
+    """Route every call, container display and binary operation through the run-time size guards."""
+
+    def visit_Call(self, node: ast.Call) -> ast.expr:
+        self.generic_visit(node)
+        return ast.copy_location(ast.Call(
+            func=ast.Name(id=_CALL_GUARD_NAME, ctx=ast.Load()),
+            args=[node.func, *node.args], keywords=node.keywords,
+        ), node)
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
+        self.generic_visit(node)
+        node.left, node.right = _charged(node.left), _charged(node.right)
+        return node
+
+    def _visit_display(self, node: ast.expr) -> ast.expr:
+        self.generic_visit(node)
+        # ``a, b = ...`` is a target, not a value.
+        return node if isinstance(getattr(node, "ctx", None), ast.Store) else _charged(node)
+
+    visit_List = visit_Tuple = visit_Set = visit_Dict = _visit_display
+
+
+def _charged(node: ast.expr) -> ast.expr:
+    return ast.copy_location(
+        ast.Call(func=ast.Name(id=_CHARGE_NAME, ctx=ast.Load()), args=[node], keywords=[]), node)
+
+
+def _replaced_size(text: str, old: Any = None, new: Any = None, *_count: Any) -> int:
+    """At most how many characters ``text.replace(old, new)`` returns; 0 when the call is a TypeError."""
+    if not isinstance(old, str) or not isinstance(new, str):
+        return 0
+    return len(text) + text.count(old) * len(new)
+
+
+def _make_growth_guards():
+    """The run-time side of ``_GuardGrowth``, with one size and time budget per load: ``(charge, guarded call)``."""
+    built = 0
+    deadline = time.thread_time() + _MAX_RUN_SECONDS
+
+    def _spend(size: int) -> None:
+        nonlocal built
+        built += size
+        if built > _MAX_BUILT_SIZE:
+            raise BumlLimitError(
+                "The B-UML file builds values that are too large (text or collections that grow line by line)"
+            )
+
+    def _charge(value: Any) -> Any:
+        """Count ``value`` and return it. A nested container counts every time it occurs, as its text would."""
+        # Every call and attribute write passes here. The thread's CPU time: a busy server does not count.
+        if time.thread_time() > deadline:
+            raise BumlLimitError(
+                f"The B-UML file takes more than {_MAX_RUN_SECONDS} seconds to build its model. "
+                "Split it into several diagrams"
+            )
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, (str, bytes)):
+                _spend(len(item))
+            elif isinstance(item, _CONTAINER_TYPES):
+                _spend(len(item) * _ITEM_SIZE)
+                pending.extend(item)
+                if isinstance(item, dict):
+                    pending.extend(item.values())
+        return value
+
+    def _guarded_call(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        iterates = isinstance(func, type) and func in _CONTAINER_TYPES
+        if isinstance(func, _BUILTIN_METHOD_KINDS):
+            owner = getattr(func, "__objclass__", None)
+            if owner is None:
+                owner = func.__self__ if isinstance(func.__self__, type) else type(func.__self__)
+            for base in owner.__mro__:
+                if base in _BUILTIN_METHODS and func.__name__ not in _BUILTIN_METHODS[base]:
+                    raise SafeBumlLoaderError(
+                        f"Calling {func.__name__!r} on a {base.__name__} is not allowed in BUML"
+                    )
+            iterates = func.__name__ in _ITERATING_METHODS
+            if func.__name__ == "replace" and isinstance(func.__self__, str):
+                _spend(_replaced_size(func.__self__, *args))
+        for value in (*args, *kwargs.values()):
+            if isinstance(value, _CONTAINER_TYPES):
+                _charge(value)
+            elif iterates and isinstance(value, (str, bytes)):
+                _spend(len(value) * _ITEM_SIZE)
+        return _charge(func(*args, **kwargs))
+
+    return _charge, _guarded_call
+
+
 class _GuardAttributeWrites(ast.NodeTransformer):
     """Rewrite ``obj.attr = value`` to ``_besser_guarded_setattr(obj, "attr", value)``."""
 
@@ -477,7 +607,7 @@ class _GuardAttributeWrites(ast.NodeTransformer):
         obj = target.value
         call = ast.Call(
             func=ast.Name(id=_SETATTR_GUARD_NAME, ctx=ast.Load()),
-            args=[_as_load(obj), ast.Constant(value=target.attr), value],
+            args=[_as_load(obj), ast.Constant(value=target.attr), _charged(value)],
             keywords=[],
         )
         return ast.copy_location(ast.Expr(value=call), stmt)
@@ -680,8 +810,6 @@ def _skip_runner_statements(
 def safe_load_buml(
     content: str,
     allowed_names: Mapping[str, Any],
-    max_ast_nodes: int = _MAX_AST_NODES,
-    max_content_chars: int = _MAX_CONTENT_BYTES,
     shadowable_names: Optional[Mapping[str, Any]] = None,
     warnings: Optional[list] = None,
 ) -> Dict[str, Any]:
@@ -702,12 +830,6 @@ def safe_load_buml(
         reach ``knowledge_graph.copy.dispatch_table.clear()`` and change
         interpreter-wide state). Callers may therefore build the mapping
         from ``dir(package)``, which lists submodules too.
-    max_ast_nodes:
-        Cap on the number of AST nodes. A trace is a long flat list of
-        constructor calls and gets a higher one; the depth cap still applies.
-    max_content_chars:
-        Cap on the source size. A trace section gets the size of a whole
-        project file, which it can fill.
     shadowable_names:
         Names allowed like ``allowed_names`` unless the content assigns a
         variable of that name: then the name is the content's variable only.
@@ -736,9 +858,10 @@ def safe_load_buml(
     # Fail fast on oversized uploads before we spend memory on parsing.
     # ``len(content)`` is char count; bytes would be >= char count for
     # UTF-8 so this is a conservative cap.
-    if len(content) > max_content_chars:
+    if len(content) > _MAX_CONTENT_CHARS:
         raise SafeBumlLoaderError(
-            f"BUML content too large ({len(content)} chars > {max_content_chars})"
+            f"The B-UML file is too large to import: {len(content):,} characters, "
+            f"at most {_MAX_CONTENT_CHARS:,} are accepted"
         )
 
     allowed_names = {
@@ -775,9 +898,10 @@ def safe_load_buml(
             for kw in node.keywords
         ):
             node_count -= 2  # the keyword and its string
-    if node_count > max_ast_nodes:
+    if node_count > _MAX_AST_NODES:
         raise SafeBumlLoaderError(
-            f"BUML AST too complex ({node_count} nodes > {max_ast_nodes})"
+            f"The B-UML model is too large to import: its code has {node_count:,} parts, "
+            f"at most {_MAX_AST_NODES:,} are accepted. Split it into several diagrams"
         )
 
     # Imports are dropped (see _import_aliases). A hand-written script (the
@@ -798,7 +922,7 @@ def safe_load_buml(
             statements.append(stmt)
     for stmt in statements:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            aliases.update(_import_aliases(stmt, allowed_names))
+            aliases.update(_import_aliases(stmt, {**(shadowable_names or {}), **allowed_names}))
         else:
             body.append(stmt)
     known = (set(allowed_names) | set(aliases) | set(shadowable_names or {}) | _EXCEPTION_NAMES
@@ -845,6 +969,8 @@ def safe_load_buml(
             raise SafeBumlLoaderError(f"line {stmt.lineno}: {error}") from None
     _check_assignment_shapes(tree)
 
+    # Calls and values go through the size guards; see _make_growth_guards.
+    tree = _GuardGrowth().visit(tree)
     # Every attribute write goes through a run-time check of the real target
     # object; see _make_guarded_setattr.
     tree = _GuardAttributeWrites().visit(tree)
@@ -874,6 +1000,7 @@ def safe_load_buml(
             globals_ns[name] = make_safe_datetime_module()
     globals_ns[_SETATTR_GUARD_NAME] = _make_guarded_setattr(globals_ns)
     globals_ns[_CALL_COUNTER_NAME] = _make_call_counter()
+    globals_ns[_CHARGE_NAME], globals_ns[_CALL_GUARD_NAME] = _make_growth_guards()
     # One namespace, as in a module: a helper function sees the file's other
     # functions and variables. What the file bound is returned, not what was injected.
     injected = dict(globals_ns)

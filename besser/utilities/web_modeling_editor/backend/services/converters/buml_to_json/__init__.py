@@ -14,6 +14,9 @@ from .nn_diagram_converter import nn_model_to_json, nn_buml_to_json
 from .kg_diagram_converter import kg_to_json, kg_buml_to_json
 from .component_diagram_converter import component_object_to_json, component_buml_to_json
 from .deployment_diagram_converter import deployment_object_to_json, deployment_buml_to_json
+from .single_diagram_converter import (
+    PROJECT_CONSTRUCTOR, SINGLE_DIAGRAM_TYPES, detect_diagram_type, model_constructors, single_diagram_to_json,
+)
 from .trace_converter import parse_trace_code, trace_buml_to_json
 
 __all__ = [
@@ -43,6 +46,11 @@ __all__ = [
     'component_buml_to_json',
     'deployment_object_to_json',
     'deployment_buml_to_json',
+    'PROJECT_CONSTRUCTOR',
+    'SINGLE_DIAGRAM_TYPES',
+    'detect_diagram_type',
+    'model_constructors',
+    'single_diagram_to_json',
     'parse_trace_code',
     'trace_buml_to_json',
 ]

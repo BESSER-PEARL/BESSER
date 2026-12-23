@@ -44,7 +44,8 @@ An association class, such as ``Enrollment`` (with a ``grade``) on the associati
   whose opposite end holds one object.
 - When one object can be at both ends (an association from a class to itself, or between a class and its subclass), the
   list says at which: ``algebra.requirements_as_prerequisite``.
-- A name the class has already gets the prefix ``linked_``.
+- A name that is taken gets the prefix ``linked_``: a book lists its ``Loan`` objects under ``linked_loans`` when the
+  association has an end ``loans``.
 
 .. versionchanged:: 9.1.0
    The class was generated without the two objects, and the association as if it had no class.

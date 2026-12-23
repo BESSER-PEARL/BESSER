@@ -69,8 +69,10 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
             rows_name = f"{link_class.name.lower()}s" + (f"_as_{end.name}" if shared else "")
             name = _unused(f"{link_class.association.name}_{end.name}", association_names)
             association_names.add(name)
-            links.append(LinkAssociation(name, link_class, end, _unused(end.name, _member_names(link_class)),
-                                         _unused(rows_name, _member_names(end.type))))
+            role_name = _unused(end.name, _member_names(link_class))
+            # The two ends of an association have different names: ``Loan`` on an association with an end ``loans``.
+            rows_name = _unused(rows_name, _member_names(end.type) | {role_name})
+            links.append(LinkAssociation(name, link_class, end, role_name, rows_name))
         links[0].other, links[1].other = links[1], links[0]
         direct = set() if keep_direct else {link_class.association}
         linked.associations = (linked.associations - direct) | set(links)

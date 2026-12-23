@@ -99,8 +99,15 @@ def attribute_named_like_an_end() -> DomainModel:
     return _model(*_school(Property("student", StringType), Property("grade", IntegerType)))
 
 
+def end_named_like_the_list_of_links() -> DomainModel:
+    member, book = Class("Member", {Property("name", StringType)}), Class("Book", {Property("title", StringType)})
+    return _model(member, book, _linked(Property("borrowers", member, multiplicity=MANY),
+                                        Property("loans", book, multiplicity=MANY), "Loan", Property("fee", IntegerType)))
+
+
 SHAPES = [enrollment, self_association, in_a_hierarchy, related_ends, own_identifier, used_by_a_third_class,
-          defaults_and_enumerations, to_one, attribute_named_like_an_end]
+          defaults_and_enumerations, to_one, attribute_named_like_an_end,
+          end_named_like_the_list_of_links]
 every_shape = pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.__name__)
 
 

@@ -2708,6 +2708,17 @@ def _errors_of(loaded: LoadedModels, kinds: Iterable[str], use: Sequence[str]) -
             for error in _validate_model(pick_model(loaded, use, kind))["errors"]]
 
 
+def _with_their_line(errors: Sequence[str], operations: Sequence[Operation],
+                     errors_by_step: Sequence[Sequence[str]]) -> list[str]:
+    """Each of ``errors`` after the line of the batch it is there since: the model may be invalid between two
+    lines, so it is only known at the end which errors stay."""
+    named = []
+    for error in errors:
+        without = [step for step, found in enumerate(errors_by_step) if error not in found]
+        named.append(f"{operations[without[-1] + 1 if without else 0].line}: {error}")
+    return named
+
+
 def _agent_refusals(agent: Agent) -> list[str]:
     """Why the ``agent`` generator cannot write an agent that runs from this model (two elements that get one
     name in its code): known at the change, not when the agent starts."""
@@ -2786,6 +2797,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     # The model of each kind the operations changed, as the last of them left it.
     changed: dict[str, LoadedModel] = {}
     all_after = loaded_before
+    steps: list[LoadedModels] = []
     for operation in operations:
         try:
             kind = model_kind_of(operation, all_after, use)
@@ -2806,10 +2818,13 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
             return failure("model", f"{operation.line}: the change did not land as expected ({missed}); {path} "
                                     "not changed: make it by hand", EXIT_FAILED, data)
         edits.append(edited)
+        steps.append(all_after)
         text = edited.text
     errors_after = _errors_of(all_after, changed, use)
     errors_before = _errors_of(loaded_before, changed, use)
     new_errors = [error for error in errors_after if error not in errors_before]
+    if new_errors and len(operations) > 1:
+        new_errors = _with_their_line(new_errors, operations, [_errors_of(step, changed, use) for step in steps])
     data["changes"] = [edited.summary for edited in edits]
     if not new_errors and "agent" in changed:
         new_errors = _agent_refusals(changed["agent"].model)

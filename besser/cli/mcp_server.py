@@ -495,7 +495,7 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str], exec_py: bool) -
                 "output": {**_PATH, "description": "the file to write"},
                 "from": {"type": "string", "enum": [fmt.name for fmt in IMPORT_FORMATS],
                          "description": "the notation of the input, when its extension does not say"},
-                "use": {**_USE, "description": "default: all"},
+                "use": {**_USE, "description": "models to convert"},
                 "class_diagram": {"type": "boolean", "default": False,
                                   "description": "write the class diagram derived from each knowledge graph"},
                 "dry_run": _DRY_RUN,

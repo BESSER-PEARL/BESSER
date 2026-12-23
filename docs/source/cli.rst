@@ -165,7 +165,7 @@ A ``<model>`` is one of:
    do not pipe a download you have not read into ``besser validate -``.
 
    Nothing but the files you name is executed (and those ``besser.toml`` names
-   for ``build``, and, with
+   for ``build``, the ``model.py`` that ``init`` finds, and, with
    ``validate --exec-py``, the ``.py`` files found in a directory you name). A file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
@@ -1043,7 +1043,7 @@ to the variable in code: a keyword argument (``title=``) or an attribute
 (``x.title``) spelled the same is none, and a renamed variable leaves them as
 they are.
 
-In a file that also holds a GUI model (``besser init --kind gui`` writes one),
+In a file that also holds a GUI model (its first page adds one),
 the tables bound to a class (``DataBinding``) follow it, and each line says
 what changed in them:
 

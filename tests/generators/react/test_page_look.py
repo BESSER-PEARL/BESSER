@@ -77,3 +77,13 @@ def test_a_table_is_as_high_as_its_rows(build_app, height, kept):
     app = build_app({"Book": [("title", "str")]}, {"Books": [
         {"type": "table", "attributes": {"id": "t1"}, "style": {"width": "100%", "min-height": height}}]})
     assert (height in jsx_tag(app.page("Books"), "TableBlock")) is kept
+
+
+@pytest.mark.parametrize("text", ["Start building this page.", "Commencez à construire cette page."])
+def test_the_starter_text_of_a_new_page_is_not_in_the_app(page, text):
+    # Projects made while the editor still wrote it keep it.
+    def paragraph(content):
+        return {"tagName": "p", "type": "text", "components": [{"type": "textnode", "content": content}]}
+
+    source = page({"tagName": "main", "components": [paragraph(text), paragraph("Our books")]})
+    assert text not in source and "Our books" in source

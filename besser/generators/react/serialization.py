@@ -117,6 +117,17 @@ _READABLE_TYPES = {
 }
 
 
+# What the editor once wrote on a new page, for its author: no text of an app
+_STARTER_TEXTS = frozenset({
+    "Start building this page.", "Beginne mit dem Aufbau dieser Seite.", "Commencez à construire cette page.",
+    "Empieza a construir esta página.", "Comença a construir aquesta pàgina.", "Fänkt un, dës Säit opzebauen.",
+})
+
+
+def _is_starter_text(element: ViewComponent) -> bool:
+    return isinstance(element, Text) and (element.content or "").strip() in _STARTER_TEXTS
+
+
 def _is_input_block(element: ViewComponent) -> bool:
     """Whether an input is a block of the editor, drawn as a box around a label and the control; any other is the control."""
     return isinstance(element, InputField) and any(
@@ -317,7 +328,7 @@ class GuiSerializationMixin:
 
         if isinstance(element, ViewContainer) and not isinstance(element, Form):
             # Sort children by display_order to preserve JSON ordering
-            children_list = list(element.view_elements)
+            children_list = [child for child in element.view_elements if not _is_starter_text(child)]
             children_list.sort(key=lambda e: (*display_order_key(e), e.name))
 
             children = [self._serialize_component(child) for child in children_list]

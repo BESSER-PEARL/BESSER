@@ -94,6 +94,12 @@ export const followDeviceTheme = (): void => {
   new MutationObserver((changes) => {
     if (changes.some(isDesign)) markSurfaces();
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
-  dark.addEventListener("change", markSurfaces);
+  dark.addEventListener("change", () => {
+    // A colour that is fading to its dark value would be read as the light one.
+    document.getAnimations().forEach((animation) => {
+      if (animation instanceof CSSTransition) animation.finish();
+    });
+    markSurfaces();
+  });
   markSurfaces();
 };

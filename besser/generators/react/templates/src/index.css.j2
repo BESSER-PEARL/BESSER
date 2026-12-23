@@ -116,6 +116,7 @@ code {
     --bsr-warn-surface: #352a12;
     --bsr-info-surface: #1c2a40;
     --bsr-overlay: rgba(0, 0, 0, 0.6);
+    --bsr-icon-filter: invert(1);
   }
   /* What keeps its light look: a part of the design with a light background of its own (marked by
      src/components/runtime/surfaces.ts). Without the roles, every colour in it is the light one again. */
@@ -138,6 +139,7 @@ code {
     --bsr-warn-surface: initial;
     --bsr-info-surface: initial;
     --bsr-overlay: initial;
+    --bsr-icon-filter: initial;
   }
   /* The colours a generated page writes on its form labels and fields itself, beside the design. */
   label[style*="rgb(55, 65, 81)"] {
@@ -149,9 +151,12 @@ code {
   :is(input, select, textarea)[style*="rgb(203, 213, 225)"] {
     border-color: var(--bsr-border, rgb(203, 213, 225)) !important;
   }
-  /* The chart library writes the colours of its axes and tooltips itself. */
+  /* The chart library writes the colours of its axes and tooltips itself; #e0e0e0 is a grid nobody coloured. */
   .recharts-text {
     fill: var(--bsr-muted, #666);
+  }
+  .recharts-cartesian-grid [stroke="#e0e0e0"], .recharts-polar-grid [stroke="#ccc"] {
+    stroke: var(--bsr-border, #ccc);
   }
   .recharts-default-tooltip {
     background-color: var(--bsr-surface, #fff) !important;

@@ -62,4 +62,4 @@ def test_the_narrow_screen_rule_yields_to_the_design(build_app):
 
     narrow = css[css.index("@layer base { @media (max-width: 640px) {"):]
     assert narrow.startswith("@layer base { @media (max-width: 640px) { nav, nav > * { flex-wrap: wrap; } } }")
-    assert "!important" not in css and "height" not in narrow
+    assert len(re.findall(r"\bnav\b[^{};]*\{", css)) == 1  # no other rule touches a bar

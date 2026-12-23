@@ -91,7 +91,7 @@ Dynamic data tables with:
   becomes ``min`` and ``max`` on the number input, and a value outside it is
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
-- A confirmation prompt before a row's delete icon removes the record
+- A confirmation prompt that names the record before a row's delete icon removes it
 - Backend validation error display (keeps modal open on error)
 - The dialog can be used with the keyboard and a screen reader: it takes the
   focus and gives it back, Tab stays inside it, and a refused save marks the
@@ -143,7 +143,7 @@ endpoint and selected row:
 
 - **Create** opens the table's Add dialog (POST ``/<entity>/``).
 - **Update** opens the Edit dialog on the table's selected row (PUT).
-- **Delete** deletes the selected row (DELETE), after a confirmation prompt
+- **Delete** deletes the selected row (DELETE), after a confirmation prompt that names it
   when ``confirmation_required`` is set.
 
 The table is the button's ``instance_source`` or, failing that, the table
@@ -207,6 +207,25 @@ held a character other than a letter, digit, ``_`` or ``-`` (``My.Page`` was
 (a name with repeated, leading or trailing spaces), or when the page has a URL-safe
 route of its own in the editor. Links written with an old route still open their
 page; a bookmark of an old route opens the main page.
+
+Phones and dark mode
+^^^^^^^^^^^^^^^^^^^^
+
+On a screen 640 px wide or narrower, a table shows each record as a card with a
+label and a value per line and its Edit and Delete buttons in the corner; "Sort and
+filter" opens the column headers. The Add/Edit dialog has one column. There, and on
+any touch screen, buttons, icons, links and fields are at least 44 x 44 px. The rules
+that size a design's own elements are in the ``base`` layer, so the design's own
+rules win.
+
+The app follows the light or dark setting of the device. ``src/index.css`` holds the
+dark colours, one variable per role (``--bsr-page``, ``--bsr-surface``,
+``--bsr-text``, ...); a component names a role with its light colour as the fallback,
+and the variables are set only while the device is dark. Colours set in the GUI model
+win: an element with a light background of its own keeps the light look with all it
+contains, and so does a card, or the whole page, on which the design writes text too
+dark to read on a dark one (``src/components/runtime/surfaces.ts``). The colours the
+web editor gives its default screens follow the device until they are changed.
 
 Data refresh
 ^^^^^^^^^^^^

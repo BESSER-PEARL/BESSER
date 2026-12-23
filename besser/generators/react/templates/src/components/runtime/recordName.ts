@@ -16,14 +16,14 @@ const isName = ({ value, type }: ShownValue): boolean =>
 
 /** The first text a record shows, else its first value; "" when it shows none. */
 export const recordName = (values: ShownValue[]): string => {
-  const shown = values.find(isName) ?? values.find(({ value, type }) => formatValue(value, type) !== "");
+  const shown = values.find(isName) ?? values.find(({ value, type }) => formatValue(value, type).trim() !== "");
   const name = shown ? formatValue(shown.value, shown.type).trim() : "";
   return name.length > LONGEST_NAME ? `${name.slice(0, LONGEST_NAME - 1).trimEnd()}…` : name;
 };
 
 /** Everything a record shows, to tell it from another one of the same name. */
 export const recordDetails = (values: ShownValue[]): string =>
-  values.map(({ value, type }) => formatValue(value, type)).filter((text) => text !== "").join(", ");
+  values.map(({ value, type }) => formatValue(value, type)).filter((text) => text.trim() !== "").join(", ");
 
 /** The API names a record by its class and key ("PurchaseOrder 1"); ``names`` gives what the reader calls it. */
 export const nameRecords = (message: string, names: Record<string, string>): string => {

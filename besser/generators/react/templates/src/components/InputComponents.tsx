@@ -158,7 +158,7 @@ export function RatingInput({
           style={{
             background: "none", border: "none", padding: "0 2px",
             cursor: disabled ? "default" : "pointer", fontSize: "1.5em",
-            color: star <= (hover || rating) ? "#f59e0b" : "var(--bsr-border, #d1d5db)",
+            color: star <= (hover || rating) ? "#f59e0b" : "var(--bsr-muted, #d1d5db)",
             transition: "color 0.1s",
           }}
           disabled={disabled}

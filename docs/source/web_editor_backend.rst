@@ -961,7 +961,7 @@ How the pieces fit (sign-in, sync, the push and merge rules, pull requests,
 testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 
 - ``GET /github/auth/login`` -- Initiate GitHub OAuth flow
-- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with the session in the URL fragment (``#github_session=...``), which is never sent to a server
+- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with the session in the URL fragment (``#github_session=...``), which is never sent to a server, or with ``?error=<code>`` when the sign-in failed or was cancelled on GitHub (``access_denied``)
 - ``GET /github/auth/status`` -- Check authentication status
 - ``POST /github/auth/logout`` -- End the session (JSON body ``{"session_id": ...}``) and revoke its GitHub token
 - ``GET /github/star/status``, ``PUT /github/star``, ``DELETE /github/star`` -- Read / set / clear the signed-in user's star on the BESSER repository

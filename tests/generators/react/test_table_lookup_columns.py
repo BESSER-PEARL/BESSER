@@ -90,6 +90,18 @@ def test_a_column_naming_a_class_reached_twice_takes_the_end_its_label_names(bui
     assert not [record for record in caplog.records if "Lookup column" in record.getMessage()]
 
 
+def test_the_dialog_names_a_related_record_by_the_first_of_its_columns(build_app):
+    """A second column of the customer, showing the tier, made the Add dialog offer "gold, silver" for a customer."""
+    classes = {"Order": [("code", "str")], "Customer": [("email", "str"), ("full_name", "str"), ("tier", "str")]}
+    table = {"type": "table", "attributes": {"id": "orders", "data-source": "cls-Order", "columns": json.dumps([
+        _lookup("customer", "Customer", lookupField="full_name"), _lookup("customer", "Tier", lookupField="tier")])}}
+    page = build_app(classes, {"Orders": [table]}, [
+        ("places", ("Order", "orders", "0..*"), ("Customer", "customer", "1"))]).page("Orders")
+
+    form = page[page.index('"formColumns"'):]
+    assert '"lookup_field": "full_name"' in form and '"lookup_field": "tier"' not in form
+
+
 def test_a_link_shows_the_two_records_it_links(build_app):
     """The page of an association class listed grades without a student or a course: its two ends belong to the
     association it is drawn on, so their columns were dropped."""

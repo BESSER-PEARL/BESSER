@@ -119,13 +119,37 @@
   background-color: color-mix(in srgb, var(--ds-primary, #2563eb) 16%, var(--ds-surface, #ffffff));
 }
 
+.table-select {
+  width: 1%;
+  padding: 4px 4px 4px 12px;
+}
+
+.table-select input {
+  display: block;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ds-primary, #2563eb);
+  cursor: pointer;
+}
+
 /* The row buttons stay in view while a wide table scrolls sideways. */
 .table-actions {
   position: sticky;
   right: 0;
   width: 1%;
   padding: 4px 8px;
-  background-color: inherit;
+  background: inherit;
+}
+
+/* What scrolls under them fades out instead of being cut in the middle of a word. */
+.table-actions::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 16px;
+  background: inherit;
+  mask-image: linear-gradient(to right, transparent, #000);
+  pointer-events: none;
 }
 
 .table-actions > div {
@@ -187,9 +211,9 @@
 .bsr-modal input:focus,
 .bsr-modal select:focus,
 .bsr-modal textarea:focus {
-  outline: 2px solid #6366f1;
+  outline: 2px solid var(--ds-primary, #6366f1);
   outline-offset: 1px;
-  border-color: #6366f1 !important;
+  border-color: var(--ds-primary, #6366f1) !important;
 }
 
 .bsr-modal [aria-invalid="true"] {
@@ -205,7 +229,7 @@
 }
 
 .bsr-modal button:hover[aria-label="Close"] {
-  background: #e2e8f0;
+  background: var(--ds-border, #e2e8f0);
 }
 
 .bsr-modal ::-webkit-scrollbar {

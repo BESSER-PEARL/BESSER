@@ -142,8 +142,13 @@ def test_dialog_buttons_and_inputs_follow_the_theme():
         assert len(colors) >= count, path
         assert all("--ds-on-primary" in color for color in colors), path
         assert 'background: "#2563eb"' not in text, path
+        # A dialog was a white sheet in a dark app. Only messages keep colours of their own: errors red, success green.
+        fixed = set(re.findall(r'\b(?:background(?:Color)?|color): "(#\w+)"', text))
+        assert fixed <= {"#fee2e2", "#991b1b", "#ef4444", "#10b981"}, path
     with open(os.path.join(source, "index.css.j2"), encoding="utf-8") as handle:
-        assert "accent-color: var(--ds-primary, auto);" in handle.read()
+        text = handle.read()
+        assert "accent-color: var(--ds-primary, auto);" in text
+        assert "::-webkit-calendar-picker-indicator" in text
     with open(os.path.join(source, "components", "InputComponents.tsx"), encoding="utf-8") as handle:
         assert 'checked ? "var(--ds-primary' in handle.read()
 

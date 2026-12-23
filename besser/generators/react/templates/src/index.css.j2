@@ -104,6 +104,12 @@ code {
     accent-color: var(--ds-primary, auto);
   }
 
+  /* The browser draws the icon of a date field black: this shows it white on a dark field. */
+  ::-webkit-calendar-picker-indicator {
+    filter: invert(1);
+    mix-blend-mode: difference;
+  }
+
   /* The default look of the inputs of a form. Any rule of the design wins. */
   .bsr-field {
     margin-bottom: 16px;

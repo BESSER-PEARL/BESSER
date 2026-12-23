@@ -213,8 +213,9 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
             style={{
               position: "fixed",
               ...place,
-              backgroundColor: "white",
-              border: "1px solid #e2e8f0",
+              backgroundColor: "var(--ds-surface, white)",
+              color: "var(--ds-text, inherit)",
+              border: "1px solid var(--ds-border, #e2e8f0)",
               borderRadius: "8px",
               boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)",
               padding: "16px",
@@ -224,7 +225,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+            <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "var(--ds-text, #334155)" }}>
               Filter {column.label}
             </div>
 
@@ -236,11 +237,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                 style={{
                   width: "100%",
                   padding: "6px 8px",
-                  border: "1px solid #cbd5e1",
+                  border: "1px solid var(--ds-border, #cbd5e1)",
                   borderRadius: "4px",
                   fontSize: "13px",
                   boxSizing: "border-box",
-                  backgroundColor: "white",
+                  backgroundColor: "var(--ds-surface, white)",
                 }}
               >
                 {operators.map((op) => (
@@ -261,11 +262,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid #cbd5e1",
+                      border: "1px solid var(--ds-border, #cbd5e1)",
                       borderRadius: "4px",
                       fontSize: "13px",
                       boxSizing: "border-box",
-                      backgroundColor: "white",
+                      backgroundColor: "var(--ds-surface, white)",
                     }}
                     autoFocus
                   >
@@ -281,11 +282,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid #cbd5e1",
+                      border: "1px solid var(--ds-border, #cbd5e1)",
                       borderRadius: "4px",
                       fontSize: "13px",
                       boxSizing: "border-box",
-                      backgroundColor: "white",
+                      backgroundColor: "var(--ds-surface, white)",
                     }}
                     autoFocus
                   >
@@ -305,7 +306,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid #cbd5e1",
+                      border: "1px solid var(--ds-border, #cbd5e1)",
                       borderRadius: "4px",
                       fontSize: "13px",
                       boxSizing: "border-box",
@@ -324,11 +325,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                   flex: 1,
                   padding: "6px 12px",
                   fontSize: "12px",
-                  background: "#f1f5f9",
-                  border: "1px solid #cbd5e1",
+                  background: "var(--ds-background, #f1f5f9)",
+                  border: "1px solid var(--ds-border, #cbd5e1)",
                   borderRadius: "4px",
                   cursor: "pointer",
-                  color: "#475569",
+                  color: "var(--ds-muted, #475569)",
                   fontWeight: 500,
                 }}
               >

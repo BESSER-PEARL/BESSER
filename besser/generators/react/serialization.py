@@ -674,6 +674,9 @@ class GuiSerializationMixin:
                     # The editor used to store #2c3e50 on every table, whatever colour the app showed
                     "headerColor": element.primary_color if element.primary_color != "#2c3e50" else None,
                     **self._record_collection_options(element),
+                    # A click on a row leaves the page: a button that needs a selected row needs another way to get it
+                    "selectRows": bool(element.row_screen and element.row_screen.record_class
+                                       and self._has_button_for_selected_row(element)) or None,
                 }
             )
 
@@ -777,9 +780,10 @@ class GuiSerializationMixin:
 
                 # Display fields the user configured on the table's lookup columns:
                 # the dialog's selects should show the same values as the table.
+                # Of two columns of one relation (a customer's name and tier) the first counts.
                 configured_lookup_fields = {
                     c.get("path"): c.get("field")
-                    for c in columns
+                    for c in reversed(columns)
                     if c.get("column_type") == "lookup" and c.get("path") and c.get("field")
                 }
 
@@ -1325,20 +1329,32 @@ class GuiSerializationMixin:
 
     def _tables_by_screen(self) -> List[Tuple[Any, Table]]:
         """(screen, table) for every table of the GUI model, in page order."""
+        return [(screen, table) for module in self._sorted_by_name(self.gui_model.modules)
+                for screen in self._sorted_by_name(module.screens) for table in self._elements_of(screen, Table)]
 
-        def walk(elements):
-            by_order = sorted(elements or [], key=lambda e: (e.display_order is None, e.display_order or 0, e.name))
-            for element in by_order:
-                if isinstance(element, Table):
-                    yield element
-                if isinstance(element, ViewContainer):
-                    yield from walk(element.view_elements)
+    def _elements_of(self, container: Any, kind: type) -> List[Any]:
+        """The elements of a kind in a screen or container, in page order."""
+        found: List[Any] = []
+        for element in sorted(container.view_elements or [],
+                              key=lambda e: (e.display_order is None, e.display_order or 0, e.name)):
+            if isinstance(element, kind):
+                found.append(element)
+            if isinstance(element, ViewContainer):
+                found.extend(self._elements_of(element, kind))
+        return found
 
-        index: List[Tuple[Any, Table]] = []
-        for module in self._sorted_by_name(self.gui_model.modules):
-            for screen in self._sorted_by_name(module.screens):
-                index.extend((screen, table) for table in walk(screen.view_elements))
-        return index
+    def _has_button_for_selected_row(self, table: Table) -> bool:
+        """Whether a button of the current screen acts on the row that is selected in the table."""
+        for button in self._elements_of(self._current_screen, Button):
+            crud = self._crud_button_target(button)
+            if crud:
+                if crud["action"] != "create" and crud["tableId"] in (table.component_id, table.name):
+                    return True
+            elif button.method_btn and button.instance_source and button.instance_source in (table, table.component_id):
+                _, class_level = self._method_route(button.method_btn.owner.name, button.method_btn.name.split("(")[0])
+                if not class_level:
+                    return True
+        return False
 
     def _serialize_events(self, element: Button) -> Optional[List[Dict[str, Any]]]:
         events = getattr(element, "events", None)

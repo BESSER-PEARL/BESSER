@@ -145,12 +145,22 @@ export const matchesFilter = (cellValue: any, filter: string, type?: string): bo
   }
 };
 
-/** The rows one of whose columns shows the searched text, read as the cells show it. */
+/** The rows one of whose columns shows the searched text, read as the cells show it; a number is also found as it is
+ *  typed: "1393" finds "$1,393.00". */
 export const searchRows = (rows: any[], columns: DataColumn[], text: string): any[] => {
   const wanted = text.trim().toLowerCase();
   return wanted
-    ? rows.filter((row) => columns.some((column) => getCellText(row, column).toLowerCase().includes(wanted)))
+    ? rows.filter((row) => columns.some((column) => getCellText(row, column).toLowerCase().includes(wanted)
+        || getCellValues(row, column).some((value) => typeof value === "number" && String(value).includes(wanted))))
     : rows;
+};
+
+/** White or dark text, whichever can be read on a colour: #rrggbb, or rgb() and rgba() on a white page. */
+export const textColorOn = (color: string): string => {
+  const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})/i.exec(color)?.slice(1).map((part) => parseInt(part, 16));
+  const [red, green, blue, opacity = 1] = hex ?? color.match(/[\d.]+/g)?.map(Number) ?? [];
+  const brightness = (red * 0.299 + green * 0.587 + blue * 0.114) * opacity + 255 * (1 - opacity);
+  return brightness > 160 ? "#0f172a" : "#ffffff";
 };
 
 // A spreadsheet runs a text that starts with = + - @ as a formula; a leading ' makes it text ("-5" stays a number).

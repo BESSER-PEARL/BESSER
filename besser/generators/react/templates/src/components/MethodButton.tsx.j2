@@ -469,10 +469,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%",
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           >
@@ -490,7 +490,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             })}
           </select>
           {options.length === 0 && (
-            <div style={{ marginTop: "6px", fontSize: "12px", color: "#64748b" }}>
+            <div style={{ marginTop: "6px", fontSize: "12px", color: "var(--ds-muted, #64748b)" }}>
               No options available
             </div>
           )}
@@ -508,10 +508,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             width: "100%",
             padding: "8px 12px",
             borderRadius: "6px",
-            border: "1px solid #cbd5f5",
+            border: "1px solid var(--ds-border, #cbd5f5)",
             fontSize: "15px",
-            color: "#1e293b",
-            background: "#f8fafc",
+            color: "var(--ds-text, #1e293b)",
+            background: "var(--ds-background, #f8fafc)",
             boxSizing: "border-box",
           }}
         >
@@ -540,10 +540,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           />
@@ -562,10 +562,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           />
@@ -580,7 +580,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               onChange={(e) => handleParamChange(param.name, e.target.checked)}
               style={{ width: "18px", height: "18px", cursor: "pointer" }}
             />
-            <span style={{ fontSize: "14px", color: "#64748b" }}>
+            <span style={{ fontSize: "14px", color: "var(--ds-muted, #64748b)" }}>
               {value ? "True" : "False"}
             </span>
           </div>
@@ -596,10 +596,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           />
@@ -616,10 +616,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           />
@@ -635,10 +635,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           />
@@ -657,10 +657,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid #cbd5f5",
+              border: "1px solid var(--ds-border, #cbd5f5)",
               fontSize: "15px",
-              color: "#1e293b",
-              background: "#f8fafc",
+              color: "var(--ds-text, #1e293b)",
+              background: "var(--ds-background, #f8fafc)",
               boxSizing: "border-box",
             }}
           />
@@ -747,7 +747,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           zIndex: 2200,
         }}>
           <div style={{
-            backgroundColor: "white",
+            backgroundColor: "var(--ds-surface, white)",
             padding: "20px",
             borderRadius: "10px",
             minWidth: "320px",
@@ -758,7 +758,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             <h4 style={{
               margin: 0,
               marginBottom: "12px",
-              color: "#1e293b",
+              color: "var(--ds-text, #1e293b)",
               fontSize: "18px",
             }}>
               {declined ? "Not applied" : [label || methodName, recordName].filter(Boolean).join(": ")}
@@ -771,7 +771,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 path below already surfaces data.message, so a 500 explained itself
                 while a correct business refusal did not. */}
             {declined && (
-              <p style={{ margin: "0 0 12px", color: "#92400e", fontSize: "14px" }}>
+              <p style={{ margin: "0 0 12px", color: "var(--ds-text, #92400e)", fontSize: "14px" }}>
                 {(result && (result.message || result.detail || result.error))
                   || `${label || methodName} did not apply: the conditions it checks were not met, so nothing changed.`}
               </p>
@@ -780,13 +780,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               margin: 0,
               padding: "12px",
               borderRadius: "8px",
-              backgroundColor: "#f8fafc",
-              color: "#0f172a",
+              backgroundColor: "var(--ds-background, #f8fafc)",
+              color: "var(--ds-text, #0f172a)",
               maxHeight: "320px",
               overflow: "auto",
               whiteSpace: "pre-wrap",
               wordBreak: "break-word",
-              border: "1px solid #e2e8f0",
+              border: "1px solid var(--ds-border, #e2e8f0)",
               fontSize: "14px",
               // Only a list or an object reads better in columns
               fontFamily: /^[{[]/.test(resultMessage) ? "monospace" : "inherit",
@@ -800,9 +800,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 style={{
                   padding: "8px 16px",
                   borderRadius: "6px",
-                  border: "1px solid #cbd5e1",
-                  backgroundColor: "#f8fafc",
-                  color: "#334155",
+                  border: "1px solid var(--ds-border, #cbd5e1)",
+                  backgroundColor: "var(--ds-background, #f8fafc)",
+                  color: "var(--ds-text, #334155)",
                   cursor: "pointer",
                   fontWeight: 600,
                 }}
@@ -829,7 +829,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           zIndex: 1000,
         }}>
           <div style={{
-            backgroundColor: "white",
+            backgroundColor: "var(--ds-surface, white)",
             padding: "24px",
             borderRadius: "12px",
             width: "min(500px, calc(100vw - 32px))",
@@ -842,7 +842,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               marginBottom: "20px",
               fontSize: "18px",
               fontWeight: 700,
-              color: "#1e293b",
+              color: "var(--ds-text, #1e293b)",
             }}>
               {label || methodName}
             </h3>
@@ -867,7 +867,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               handleExecute();
             }}>
               {choosesRecord && (
-                <label style={{ display: "block", marginBottom: "15px", fontWeight: 600, color: "#334155", fontSize: "14px" }}>
+                <label style={{ display: "block", marginBottom: "15px", fontWeight: 600, color: "var(--ds-text, #334155)", fontSize: "14px" }}>
                   {humanize(instanceEntity)}
                   <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>
                   <select
@@ -880,11 +880,11 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                       marginTop: "5px",
                       padding: "8px 12px",
                       borderRadius: "6px",
-                      border: "1px solid #cbd5f5",
+                      border: "1px solid var(--ds-border, #cbd5f5)",
                       fontSize: "15px",
                       fontWeight: 400,
-                      color: "#1e293b",
-                      background: "#f8fafc",
+                      color: "var(--ds-text, #1e293b)",
+                      background: "var(--ds-background, #f8fafc)",
                       boxSizing: "border-box",
                     }}
                   >
@@ -902,13 +902,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                     display: "block", 
                     marginBottom: "5px", 
                     fontWeight: 600,
-                    color: "#334155",
+                    color: "var(--ds-text, #334155)",
                     fontSize: "14px"
                   }}>
                     {humanize(param.name)}
                     {param.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
                     {param.default !== undefined && (
-                      <span style={{ fontSize: "11px", color: "#64748b", marginLeft: "6px", fontWeight: 400 }}>
+                      <span style={{ fontSize: "11px", color: "var(--ds-muted, #64748b)", marginLeft: "6px", fontWeight: 400 }}>
                         {" "}default: {String(param.default)}
                       </span>
                     )}
@@ -923,9 +923,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                   onClick={() => setShowModal(false)}
                   style={{
                     padding: "8px 18px",
-                    backgroundColor: "#f8fafc",
-                    color: "#475569",
-                    border: "1px solid #cbd5f5",
+                    backgroundColor: "var(--ds-background, #f8fafc)",
+                    color: "var(--ds-muted, #475569)",
+                    border: "1px solid var(--ds-border, #cbd5f5)",
                     borderRadius: "6px",
                     cursor: "pointer",
                     fontWeight: 500,
@@ -939,7 +939,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                   disabled={loading}
                   style={{
                     padding: "8px 18px",
-                    background: loading ? "#cbd5e1" : "var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))",
+                    background: loading ? "var(--ds-border, #cbd5e1)" : "var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))",
                     color: "var(--ds-on-primary, white)",
                     border: "none",
                     borderRadius: "6px",
@@ -962,7 +962,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 background: "none",
                 border: "none",
                 fontSize: "24px",
-                color: "#64748b",
+                color: "var(--ds-muted, #64748b)",
                 cursor: "pointer",
                 lineHeight: 1,
                 padding: "4px",

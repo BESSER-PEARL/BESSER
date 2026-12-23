@@ -1,0 +1,22 @@
+[
+  {"formula": "cost * 2", "ok": true},
+  {"formula": "+cost * 2", "ok": true},
+  {"formula": "-(cost + minutes) / 2.5", "ok": true},
+  {"formula": "cost - +minutes", "ok": true},
+  {"formula": "cost * (+2)", "ok": true},
+  {"formula": "((cost))", "ok": true},
+  {"formula": "cost - -minutes", "ok": true},
+  {"formula": ".5 * cost", "ok": true},
+  {"formula": "price * 2", "ok": false},
+  {"formula": "note + 1", "ok": false},
+  {"formula": "cost *", "ok": false},
+  {"formula": "* cost", "ok": false},
+  {"formula": "+", "ok": false},
+  {"formula": "cost minutes", "ok": false},
+  {"formula": "2 cost", "ok": false},
+  {"formula": "(cost", "ok": false},
+  {"formula": "cost)", "ok": false},
+  {"formula": "()", "ok": false},
+  {"formula": "cost; 1", "ok": false},
+  {"formula": "5.", "ok": false}
+]

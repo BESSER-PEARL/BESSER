@@ -19,12 +19,10 @@ def _nav(**style):
                             "components": [{"type": "textnode", "content": "Orders"}]}]}
 
 
-def test_a_fixed_nav_height_becomes_a_minimum_height(build_app, jsx):
-    page = build_app(CLASSES, {"Orders": [_nav(height="64px")]}).page("Orders")
+def test_a_fixed_nav_height_becomes_a_minimum_height(build_app):
+    css = build_app(CLASSES, {"Orders": [_nav(height="64px")]}).file("design.css")
 
-    nav = jsx(page, "nav", 'id="topnav"')
-    assert '"minHeight": "64px"' in nav
-    assert '"height"' not in nav
+    assert "#topnav{display:flex;min-height:64px}" in css
 
 
 def test_only_a_fixed_height_is_turned_into_a_minimum():
@@ -60,6 +58,8 @@ def test_a_nav_that_scrolls_is_out_of_the_flow_or_is_collapsed_keeps_its_height(
 def test_the_narrow_screen_rule_yields_to_the_design(build_app):
     css = re.sub(r"\s+", " ", build_app(CLASSES, {"Orders": [_nav(height="64px")]}).file("index.css"))
 
-    narrow = css[css.index("@layer base { @media (max-width: 640px) {"):]
-    assert narrow.startswith("@layer base { @media (max-width: 640px) { nav, nav > * { flex-wrap: wrap; } } }")
-    assert "!important" not in css and "height" not in narrow
+    # In a layer, so below the unlayered design; above the base layer, whose reset is taken back there.
+    components = css[css.index("@layer components {"):]
+    assert "@media (max-width: 640px) { nav, nav > * { flex-wrap: wrap; } }" in components
+    assert css.index("@layer base {") < css.index("@layer components {")
+    assert "!important" not in css

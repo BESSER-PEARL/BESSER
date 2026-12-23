@@ -118,13 +118,16 @@ def _build_styling_expr(styling):
         if getattr(layout, 'layout_type', None):
             layout_params.append(f'layout_type=LayoutType.{layout.layout_type.name}')
         for attr in ('flex_direction', 'justify_content', 'align_items', 'flex_wrap',
-                      'grid_template_columns', 'grid_template_rows', 'grid_gap', 'gap',
+                      'grid_template_columns', 'grid_template_rows', 'grid_gap', 'justify_items', 'gap',
                       'flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
             val = getattr(layout, attr, None)
             if val:
                 layout_params.append(f'{attr}="{_escape_string(val)}"')
         if layout_params:
             parts.append(f'layout=Layout({", ".join(layout_params)})')
+
+    if styling.other_css:
+        parts.append(f'other_css={styling.other_css!r}')
 
     if not parts:
         return None
@@ -523,6 +526,9 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
 
     if hasattr(button, 'confirmation_message') and button.confirmation_message:
         params.append(f'confirmation_message="{_escape_string(button.confirmation_message)}"')
+
+    if button.target_url:
+        params.append(f'target_url="{_escape_string(button.target_url)}"')
 
     # Don't write targetScreen here - deferred to after all screens are defined
     # to avoid forward reference issues
@@ -1205,6 +1211,7 @@ def _write_styling_object(f, styling_var, styling, created_vars):
                         'center': 'CENTER',
                         'left': 'LEFT',
                         'right': 'RIGHT',
+                        'justify': 'JUSTIFY',
                         'top': 'TOP',
                         'bottom': 'BOTTOM'
                     }
@@ -1275,7 +1282,8 @@ def _write_styling_object(f, styling_var, styling, created_vars):
         f.write(f'{color_var} = Color()\n')
 
     # Styling
-    f.write(f'{styling_var} = Styling(size={size_var}, position={pos_var}, color={color_var})\n')
+    other_css = f', other_css={styling.other_css!r}' if styling.other_css else ''
+    f.write(f'{styling_var} = Styling(size={size_var}, position={pos_var}, color={color_var}{other_css})\n')
 
     # Set layout if present
     if hasattr(styling, 'layout') and styling.layout:
@@ -1569,7 +1577,7 @@ def _write_layout(f, layout, created_vars, layout_var):
     if hasattr(layout, 'gap') and layout.gap:
         params.append(f'gap="{_escape_string(layout.gap)}"')
     # Flex item properties
-    for attr in ('flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
+    for attr in ('justify_items', 'flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
         val = getattr(layout, attr, None)
         if val:
             params.append(f'{attr}="{_escape_string(val)}"')

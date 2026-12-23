@@ -31,7 +31,7 @@ from besser.BUML.metamodel.gui import (
     ViewContainer,
 )
 from besser.BUML.metamodel.gui.binding import DataBinding
-from besser.BUML.metamodel.gui.graphical_ui import FORM_MODES
+from besser.BUML.metamodel.gui.graphical_ui import FORM_MODES, LOOSE_TEXT_TAG
 from besser.BUML.metamodel.gui.events_actions import (
     Create,
     Delete,
@@ -53,8 +53,8 @@ from besser.generators.structural_utils import form_parent_ends, is_server_owned
 
 from .constants import ALERT_SEVERITY_MAP, INPUT_COMPONENT_TYPES, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE, TEXT_TAGS
 from .utils import (
-    css_class_names, extract_text_content, html_to_plain_text, html_attributes, clean_attribute_name, get_element_by_id,
-    parse_choice,
+    css_class_names, extract_text_content, html_attributes, clean_attribute_name, get_element_by_id,
+    parse_choice, visible_text,
 )
 
 
@@ -322,6 +322,11 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
             html_type = str(attributes.get("type", "")).lower()
         action_type = BUTTON_ACTION_BY_HTML_TYPE.get(html_type, ButtonActionType.Navigate)
 
+    # The address of the target "Custom URL"
+    target_url = str(component.get("target-url") or attributes.get("target-url") or "").strip()
+    if target_url and target_screen_id != "custom":
+        target_url = ""
+
     # Create Button with method execution configuration
     button = Button(
         name=name,
@@ -337,6 +342,11 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
         confirmation_required=confirmation_required,
         confirmation_message=confirmation_message,
     )
+    if target_url:
+        try:
+            button.target_url = target_url
+        except ValueError as error:
+            logger.warning("Button %r: %s", label, error)
 
     # Store IDs for later resolution (class ID + method ID)
     if method_class:
@@ -1055,10 +1065,9 @@ def parse_text(component: Dict[str, Any], styling, name: str, meta: Dict) -> Tex
     Returns:
         Text instance
     """
-    content = html_to_plain_text(extract_text_content(component))
     text_element = Text(
         name=name,
-        content=content or "",
+        content=visible_text(component),
         description="Text element",
         styling=styling,
     )
@@ -1253,7 +1262,7 @@ def parse_container(component: Dict[str, Any], styling, name: str, meta: Dict, p
         styling=styling,
     )
 
-    children = parse_component_list_func(component.get("components"))
+    children = parse_component_list_func(component.get("components"), component)
     container.view_elements = set(children)
 
     # Set layout if present in styling
@@ -1285,6 +1294,8 @@ def parse_label_around_input(component: Dict[str, Any], styling, name: str, meta
     """A ``<label>`` (or other text element) around an input: a container of its
     content, its inputs labelled with its text."""
     container = parse_container(component, styling, name, meta, parse_component_list_func)
+    # The text is shown as the label of the input
+    container.view_elements = {e for e in container.view_elements if e.tag_name != LOOSE_TEXT_TAG}
     text = extract_text_content(component).strip()
     for element in collect_input_fields_recursive(container.view_elements):
         if not element.label and text:
@@ -1323,7 +1334,7 @@ def parse_generic_component(component: Dict[str, Any], styling, name: str, meta:
             styling=styling,
         )
 
-        children = parse_component_list_func(components)
+        children = parse_component_list_func(components, component)
         container.view_elements = set(children)
 
         # Set layout if present in styling

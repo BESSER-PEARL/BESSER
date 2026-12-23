@@ -251,6 +251,94 @@ def html_to_plain_text(content: str) -> str:
     return "".join(parser.parts)
 
 
+_WHITE_SPACE = re.compile(r"[ \t\r\n\f]+")
+_VOID_TAGS = {"br", "hr", "img", "input", "wbr"}
+
+
+def loose_text(component: Dict[str, Any]) -> str:
+    """The text of a GrapesJS text node, its white space collapsed as the browser draws it."""
+    return html_to_plain_text(_WHITE_SPACE.sub(" ", str(component.get("content") or "")))
+
+
+def visible_text(component: Dict[str, Any]) -> str:
+    """The text an element shows, as one string: a newline is a ``<br>``, and in a ``<pre>`` a line of its text."""
+    keep_lines = str(component.get("tagName", "")).lower() == "pre"
+
+    def text_of(node: Any) -> str:
+        if not isinstance(node, dict):
+            return ""
+        if str(node.get("tagName", "")).lower() == "br":
+            return "\n"
+        children = node.get("components") or []
+        # GrapesJS renders a component's own content only when it has no children (#821)
+        if children and node.get("type") != "textnode":
+            return "".join(text_of(child) for child in children)
+        return html_to_plain_text(str(node.get("content") or "")) if keep_lines else loose_text(node)
+
+    text = text_of(component)
+    return text.strip("\n") if keep_lines else re.sub(r" *\n *", "\n", re.sub(r" +", " ", text)).strip(" \n")
+
+
+class _MarkupParser(HTMLParser):
+    """HTML as GrapesJS components."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.root: Dict[str, Any] = {"components": []}
+        self.open = [self.root]
+
+    def _text(self, text: str) -> None:
+        siblings = self.open[-1]["components"]
+        if siblings and siblings[-1].get("type") == "textnode":
+            siblings[-1]["content"] += text
+        else:
+            siblings.append({"type": "textnode", "content": text})
+
+    def handle_data(self, data: str) -> None:
+        self._text(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self._text(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self._text(f"&#{name};")
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        attributes = {name: value or "" for name, value in attrs}
+        node: Dict[str, Any] = {"tagName": tag, "attributes": attributes, "components": []}
+        if "style" in attributes:
+            node["style"] = parse_style_string(attributes.pop("style"))
+        self.open[-1]["components"].append(node)
+        if tag not in _VOID_TAGS:
+            self.open.append(node)
+
+    def handle_startendtag(self, tag: str, attrs) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID_TAGS:
+            self.open.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        for depth in range(len(self.open) - 1, 0, -1):
+            if self.open[depth]["tagName"] == tag:
+                del self.open[depth:]
+                break
+
+
+def mixed_content(component: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The children of a text or link that holds more than text and line breaks (a bold word, a link,
+    an image), else None. GrapesJS keeps them as components or as HTML in ``content``."""
+    children = component.get("components") or []
+    if not children and "<" in str(component.get("content") or ""):
+        parser = _MarkupParser()
+        parser.feed(str(component["content"]))
+        parser.close()
+        children = parser.root["components"]
+    if any(isinstance(child, dict) and child.get("type") != "textnode"
+           and str(child.get("tagName", "")).lower() != "br" for child in children):
+        return children
+    return None
+
+
 def extract_text_content(component: Dict[str, Any]) -> str:
     """
     Collect text content from a GrapesJS component (including nested text nodes).

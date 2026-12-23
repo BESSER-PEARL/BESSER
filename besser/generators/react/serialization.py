@@ -237,13 +237,7 @@ class GuiSerializationMixin:
                 node["children"] = children
 
         if isinstance(element, Text):
-            # Ensure content is properly extracted and not empty
-            content = element.content
-            # If content is empty but we have a tag like h1, h2, h3, p, try to derive from name
-            if not content and tag and tag.lower() in ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'div']:
-                # Use name or description as fallback
-                content = self._derive_display_name(element) or element.description or ""
-            node["content"] = content or ""
+            node["content"] = element.content or ""
 
         if isinstance(element, Image):
             node["alt"] = element.description or ""
@@ -268,6 +262,9 @@ class GuiSerializationMixin:
             if target_screen:
                 node["target_screen"] = getattr(target_screen, "name", None)
                 node["target_screen_path"] = getattr(target_screen, "route_path", None)
+            node["target_url"] = element.target_url
+            if element.confirmation_required:
+                node["confirm_message"] = element.confirmation_message or "Are you sure?"
             events = self._serialize_events(element)
             if events:
                 node["events"] = events
@@ -1299,8 +1296,7 @@ class GuiSerializationMixin:
     # --------------------------------------------------------------------- #
     def _register_component_style(self, selector_id: str, styling, layout=None):
         style = self._style_from_styling(styling, layout)
-        # Only register if there are meaningful styles (not just defaults)
-        if style and self._has_meaningful_styles(style):
+        if style:
             self._add_style_entry((f"#{selector_id}",), style)
 
     def _style_from_styling(self, styling, layout=None) -> Dict[str, Any]:
@@ -1322,15 +1318,13 @@ class GuiSerializationMixin:
         if layout is None and hasattr(styling, "layout"):
             layout = styling.layout
         if layout:
-            style.update(self._extract_layout_style(layout))
-
-        # React inline styles do not accept "!important" (the declaration is
-        # dropped by the browser). Personalized variants store sizes, fonts and
-        # line heights with that flag, so strip it here for every property.
-        style = {
-            key: (value.replace(" !important", "").replace("!important", "").strip() if isinstance(value, str) else value)
-            for key, value in style.items()
-        }
+            layout_style = self._extract_layout_style(layout)
+            if "display" in style:
+                # The element's own display is stronger than the one its layout stands for
+                layout_style.pop("display", None)
+            style.update(layout_style)
+        for name, value in styling.other_css.items():
+            style[name if name.startswith("--") else self._to_camel_case(name)] = value
 
         return self._filter_style(style)
 
@@ -1445,23 +1439,22 @@ class GuiSerializationMixin:
     def _extract_color_style(self, color) -> Dict[str, Any]:
         style: Dict[str, Any] = {}
         if getattr(color, "background_color", None):
-            bg_color = str(color.background_color).replace(" !important", "").replace("!important", "").strip()
-            style["background"] = bg_color
+            style["background"] = color.background_color
         if getattr(color, "text_color", None):
-            style["color"] = str(color.text_color).replace(" !important", "").replace("!important", "").strip()
-        if getattr(color, "border_color", None):
-            style["borderColor"] = str(color.border_color).replace(" !important", "").replace("!important", "").strip()
+            style["color"] = color.text_color
         if getattr(color, "opacity", None) not in (None, ""):
             style["opacity"] = color.opacity
-        # Border properties
+        # Border properties, the shorthand before the parts it would reset
+        if getattr(color, "border", None):
+            style["border"] = color.border
+        if getattr(color, "border_color", None):
+            style["borderColor"] = color.border_color
         if getattr(color, "border_radius", None):
             style["borderRadius"] = color.border_radius
         if getattr(color, "border_width", None):
             style["borderWidth"] = color.border_width
         if getattr(color, "border_style", None):
             style["borderStyle"] = color.border_style
-        if getattr(color, "border", None):
-            style["border"] = color.border
         if getattr(color, "border_top", None):
             style["borderTop"] = color.border_top
         if getattr(color, "border_right", None):
@@ -1545,6 +1538,8 @@ class GuiSerializationMixin:
             style["gridTemplateRows"] = layout.grid_template_rows
         if getattr(layout, "grid_gap", None):
             style["gridGap"] = layout.grid_gap
+        if getattr(layout, "justify_items", None):
+            style["justifyItems"] = layout.justify_items
 
         if getattr(layout, "padding", None):
             style.setdefault("padding", layout.padding)
@@ -1589,37 +1584,6 @@ class GuiSerializationMixin:
                 "selectors": list(normalized_selectors),
                 "style": dict(style),
             }
-
-    def _has_meaningful_styles(self, style: Dict[str, Any]) -> bool:
-        """Check if the style dict has non-default meaningful values."""
-        # These are default values that don't need to be exported
-        defaults = {
-            "backgroundColor": "#FFFFFF",
-            "color": "#000000",
-            "borderColor": "#CCCCCC",
-            "margin": "0",
-            "padding": "0",
-            "height": "auto",
-            "width": "auto",
-            "position": "static",
-            "textAlign": "left",
-            "zIndex": 0,
-            "--chart-line-color": "#000000",
-            "--chart-bar-color": "#CCCCCC",
-            "--chart-color-palette": "default",
-        }
-
-        # Check if there's at least one non-default value
-        for key, value in style.items():
-            if key not in defaults:
-                # This is a non-default property
-                return True
-            if defaults.get(key) != value:
-                # This is a default property but with a different value
-                return True
-
-        # All values are defaults
-        return False
 
     # --------------------------------------------------------------------- #
     # Utility helpers
@@ -1707,7 +1671,8 @@ class GuiSerializationMixin:
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:
         if not items:
             return []
-        return sorted(items, key=lambda item: (item.label or "").lower())
+        # A set of items: their creation order is the editor's order
+        return sort_by_timestamp(items)
 
     @staticmethod
     def _sanitize_class_list(class_list) -> Optional[List[str]]:

@@ -4,10 +4,11 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from jinja2 import DictLoader
 
+from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG
 from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
@@ -68,6 +69,11 @@ class PageBuilderMixin:
         pages = components_payload.get("pages", [])
         self._page_path_map = self._build_page_path_map(pages)
         selector_style_map = self._build_selector_style_map()
+        # Style of each rendered element by its id, written to src/design.css: a phone or hover rule of the
+        # design could not win over an inline style.
+        self._element_styles: Dict[str, Dict[str, Any]] = {}
+        # Tags of the containers around the element being rendered
+        self._open_tags: List[str] = []
 
         page_infos = self._write_page_components(pages, selector_style_map)
         self._write_app_tsx(page_infos, meta)
@@ -226,7 +232,6 @@ class PageBuilderMixin:
             component_id=page_id,
             class_list=[],
             selector_style_map=selector_style_map,
-            has_children=bool(components),
         )
 
         props = self._build_element_props(
@@ -277,11 +282,6 @@ class PageBuilderMixin:
         indent: int,
     ) -> str:
         comp_type = node.get("type") or "component"
-        if comp_type == "text" and (node.get("tag") or "").lower() == "a":
-            # A text element written as <a> is a link: render it as one, not as a dead <div href>
-            comp_type = "link"
-            href = (node.get("attributes") or {}).get("href")
-            node = {**node, "url": href, "label": node.get("content") or ""}
         component_id = node.get("id") or ""
         class_list = node.get("class_list") or []
         attributes = dict(node.get("attributes") or {})
@@ -293,7 +293,6 @@ class PageBuilderMixin:
             component_id=component_id,
             class_list=class_list,
             selector_style_map=selector_style_map,
-            has_children=bool(children),
         )
         if comp_type == "menu" or (node.get("tag") or "").lower() == "nav":
             style = self._nav_style(style)
@@ -302,97 +301,45 @@ class PageBuilderMixin:
         # Continuation lines of a multi-line prop align under this component.
         self._prop_indent = indent
 
+        # Link: also a container drawn as <a>, around an image or styled words
+        if self._is_link(node):
+            return self._render_link(node, component_id, class_list, style, attributes, selector_style_map,
+                                     context, indent)
+
         # Containers
         if comp_type in {"container", "wrapper", "component"}:
-            tag = self._select_container_tag(node.get("tag"))
-            props = self._build_element_props(component_id, class_list, style, attributes, None)
-            if children:
-                children_jsx = self._render_component_list(children, selector_style_map, context, indent + 2)
-                return (
-                    f"{indent_str}<{tag}{props}>\n"
-                    + children_jsx
-                    + f"\n{indent_str}</{tag}>"
-                )
-            return f"{indent_str}<{tag}{props} />"
+            tag = self._select_container_tag(node.get("tag"), self._open_tags[-1:])
+            props = self._build_element_props(component_id, class_list, style, self._table_attributes(attributes), None)
+            if tag in ("nav", "ul", "ol"):
+                self._mark_menu(node)
+            children_jsx = self._render_inside(tag, children, selector_style_map, context, indent + 2)
+            if node.get("menu_link_class") is not None:
+                children_jsx += "\n" + self._menu_extras(node, tag, context, indent + 2)
+            if not children_jsx:
+                return f"{indent_str}<{tag}{props} />"
+            jsx = f"{indent_str}<{tag}{props}>\n{children_jsx}\n{indent_str}</{tag}>"
+            if attributes.get("data-besser-read-aloud") in (True, "true"):
+                return self._with_read_aloud(jsx, self._as_prose(node), attributes, context, indent_str)
+            return jsx
 
         # Text
         if comp_type == "text":
-            tag = self._select_text_tag(node.get("tag"))
             content = node.get("content") or ""
-            content_expr = f"{{{json.dumps(content, ensure_ascii=False)}}}"
+            if node.get("tag") == LOOSE_TEXT_TAG:
+                return f"{indent_str}{self._text_jsx(content)}"
+            tag = self._select_text_tag(node.get("tag"), self._open_tags[-1:])
             attributes.pop("data-besser-audio", None)  # Ignore legacy backend cache references.
-            props = self._build_element_props(component_id, class_list, style, attributes, None)
-            text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
-            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", False):
-                from besser.generators.gui.gui_audio import (
-                    ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
-                )
-                from besser.generators.gui.tts import create_text2speech
-                from besser.llm.environment_key import EnvironmentKeyRefused
-                spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
-                if spoken_content:
-                    self.read_aloud_budget.spend(spoken_content)
-                    provider = getattr(self, "_gui_tts_provider", None)
-                    if provider is None:
-                        try:
-                            provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
-                        except ValueError as error:
-                            raise ReadAloudAudioError(
-                                "Read-aloud audio needs a text-to-speech service, but none is available "
-                                "(no OpenAI API key is configured)."
-                            ) from error
-                    language = attributes.get("lang")
-                    asset_id = audio_signature(spoken_content, language, provider.configuration)
-                    audio_dir = self.build_generation_path("public/audio")
-                    os.makedirs(audio_dir, exist_ok=True)
-                    audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
-                    if not os.path.isfile(audio_path):
-                        try:
-                            clip = synthesize_audio_text(spoken_content, provider, language=language)
-                        except EnvironmentKeyRefused as refused:
-                            raise ReadAloudAudioError(f"Read-aloud audio is not available. {refused}") from refused
-                        with open(audio_path, "wb") as stream:
-                            stream.write(clip)
-                    context.imports.add("ReadAloud")
-                    summary = "true" if attributes.get("data-besser-gui-summary") else "false"
-                    return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
+            props = self._build_element_props(component_id, class_list, style, self._table_attributes(attributes), None)
+            text_jsx = f"{indent_str}<{tag}{props}>{self._text_jsx(content, keep_lines=tag == 'pre')}</{tag}>"
+            if attributes.get("data-besser-read-aloud") in (True, "true"):
+                return self._with_read_aloud(
+                    text_jsx, {"type": "text", "content": content, "attributes": attributes}, attributes, context,
+                    indent_str)
             return text_jsx
 
         # Button
         if comp_type in {"button", "action-button"}:
             return self._render_button(node, component_id, class_list, style, attributes, context, indent_str)
-
-        # Link
-        if comp_type in {"link", "link-button"}:
-            url = node.get("url") or ""
-            target_path = self._resolve_target_path(node)
-            if not target_path and node.get("target") != "_blank":
-                target_path = self._page_route(url)
-            on_click_expr = None
-            if target_path and (not url or url == "#" or not str(url).startswith("http")):
-                context.needs_navigate = True
-                on_click_expr = self._router_click(target_path)
-                url = target_path
-            if not url or url == "#":
-                url = target_path or "/"
-
-            link_attrs = dict(attributes)
-            link_attrs.pop("href", None)
-            props = self._build_element_props(
-                component_id,
-                class_list,
-                style,
-                link_attrs,
-                on_click_expr,
-                extra_props={
-                    "href": url,
-                    "target": node.get("target") or None,
-                    "rel": node.get("rel") or None,
-                },
-            )
-            label = node.get("label") or node.get("name") or ""
-            content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
-            return f"{indent_str}<a{props}>{content_expr}</a>"
 
         # Image
         if comp_type == "image":
@@ -449,6 +396,7 @@ class PageBuilderMixin:
                         "submitLabel": submit_label,
                         "submitClassName": node.get("submit_class"),
                     },
+                    style_as_rule=True,
                 )
                 return (
                     f"{indent_str}<FormBlock{props}>\n"
@@ -483,9 +431,7 @@ class PageBuilderMixin:
             item_lines = []
             for item in items:
                 label = item.get("label") or ""
-                url = item.get("url") or ""
-                if not url or url == "#":
-                    url = self._page_path_map.get(label) or "/"
+                url = self._link_url(item.get("url"), label)
                 target = item.get("target")
                 rel = item.get("rel")
                 on_click = ""
@@ -495,7 +441,8 @@ class PageBuilderMixin:
                 label_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
-                    f"<a href={json.dumps(url)}"
+                    "<a"
+                    + (f" href={json.dumps(url)}" if url else "")
                     + on_click
                     + (f" target={json.dumps(target)}" if target else "")
                     + (f" rel={json.dumps(rel)}" if rel else "")
@@ -523,6 +470,7 @@ class PageBuilderMixin:
                 extra_props={
                     "dataSources": node.get("data_sources") or [],
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<DataListBlock{props} />"
 
@@ -641,6 +589,171 @@ class PageBuilderMixin:
                 + f"\n{indent_str}</{tag}>"
             )
         return f"{indent_str}<{tag}{props} />"
+
+    # ------------------------------------------------------------------ #
+    # Text, links and link lists
+    # ------------------------------------------------------------------ #
+    def _render_inside(self, tag: str, children: List[Dict[str, Any]],
+                       selector_style_map: Dict[str, Dict[str, Any]], context: _PageRenderContext, indent: int) -> str:
+        """The children of an element ``tag``."""
+        self._open_tags.append(tag)
+        try:
+            return self._render_component_list(children, selector_style_map, context, indent)
+        finally:
+            self._open_tags.pop()
+
+    @staticmethod
+    def _text_jsx(text: str, keep_lines: bool = False) -> str:
+        """``text`` as a JSX expression, a newline as ``<br />``."""
+        lines = [text] if keep_lines else text.split("\n")
+        if len(lines) == 1:
+            return f"{{{json.dumps(text, ensure_ascii=False)}}}"
+        return "<br />".join(f"{{{json.dumps(line, ensure_ascii=False)}}}" if line else "" for line in lines)
+
+    @staticmethod
+    def _is_link(node: Dict[str, Any]) -> bool:
+        return node.get("type") in ("link", "link-button") or (
+            node.get("type") in ("container", "component", "text") and (node.get("tag") or "").lower() == "a")
+
+    @classmethod
+    def _node_text(cls, node: Dict[str, Any]) -> str:
+        """The text a node shows."""
+        return str(node.get("label") or node.get("content") or "") + "".join(
+            cls._node_text(child) for child in node.get("children") or [])
+
+    def _link_url(self, url: Optional[str], label: str) -> Optional[str]:
+        """Where a link leads: its address when a browser may open it, else the page its label names, else None."""
+        url = str(url or "").strip()
+        if url and url != "#":
+            # Browsers ignore control characters and spaces in a scheme
+            scheme = re.match(r"([a-z][a-z0-9+.-]*):", re.sub(r"[\x00-\x20]", "", url), re.IGNORECASE)
+            if not scheme or scheme[1].lower() in ("http", "https", "mailto", "tel"):
+                return url
+        page = self._page_path_map.get(label.strip())
+        if not page:
+            logger.warning("Link %r has no target page or address (%r): it is generated as a link that does nothing.",
+                           label, url)
+        return page
+
+    def _render_link(
+        self,
+        node: Dict[str, Any],
+        component_id: str,
+        class_list: List[str],
+        style: Dict[str, Any],
+        attributes: Dict[str, Any],
+        selector_style_map: Dict[str, Dict[str, Any]],
+        context: _PageRenderContext,
+        indent: int,
+    ) -> str:
+        indent_str = " " * indent
+        children = node.get("children") or []
+        label = self._node_text(node)
+        link_attrs = {key: value for key, value in attributes.items() if key not in ("href", "target", "rel")}
+        inside_link = "a" in self._open_tags
+        tag = "span" if inside_link else "a"  # HTML has no link in a link
+        link_props: Dict[str, Any] = {}
+        on_click_expr = None
+        if not inside_link:
+            target = node.get("target") or attributes.get("target")
+            target_path = self._resolve_target_path(node)
+            url = target_path or self._link_url(node.get("url") or attributes.get("href"),
+                                                label or str(attributes.get("aria-label") or ""))
+            if target != "_blank":
+                target_path = target_path or self._page_route(url)
+            if target_path:
+                context.needs_navigate = True
+                on_click_expr = self._router_click(target_path)
+            link_props = {"href": url, "target": target, "rel": node.get("rel") or attributes.get("rel")}
+        if not label and not children:
+            logger.warning("Link %r has no text or image: nothing of it is visible.", component_id)
+        props = self._build_element_props(component_id, class_list, style, link_attrs, on_click_expr,
+                                          extra_props=link_props)
+        if children:
+            inner = self._render_inside(tag, children, selector_style_map, context, indent + 2)
+            return f"{indent_str}<{tag}{props}>\n{inner}\n{indent_str}</{tag}>"
+        return f"{indent_str}<{tag}{props}>{self._text_jsx(label)}</{tag}>"
+
+    def _mark_menu(self, node: Dict[str, Any]) -> None:
+        """Mark, in a navigation bar or list that holds only links, the element around the links: the entries
+        of ``src/extensions.tsx`` follow them, with the class of the last one that is not the current page."""
+        links = []
+
+        def only_links(element: Dict[str, Any]) -> bool:
+            if self._is_link(element):
+                links.append(element)
+                return True
+            children = element.get("children") or []
+            return bool(children) and element.get("type") == "container" and all(map(only_links, children))
+
+        if not only_links(node):
+            return
+        host = node
+        while not any(self._is_link(child) or child.get("tag") == "li" for child in host["children"]):
+            host = host["children"][-1]
+        classes = next((link["class_list"] for link in reversed(links)
+                        if link.get("class_list") and "aria-current" not in (link.get("attributes") or {})
+                        and not any(name == "active" or name.endswith("-current") for name in link["class_list"])), [])
+        host["menu_link_class"] = " ".join(name.lstrip(".") for name in classes)
+
+    @staticmethod
+    def _menu_extras(node: Dict[str, Any], tag: str, context: _PageRenderContext, indent: int) -> str:
+        context.imports.add("MenuExtras")
+        props = "" if tag in ("ul", "ol") else " inList={false}"
+        if node["menu_link_class"]:
+            props += f" linkClassName={json.dumps(node['menu_link_class'])}"
+        return f"{' ' * indent}<MenuExtras{props} />"
+
+    @classmethod
+    def _as_prose(cls, node: Dict[str, Any]) -> Dict[str, Any]:
+        """A text with bold words or links as the component ``reading_text`` reads."""
+        kinds = {"container": "text", "text": "text", "link": "text"}
+        tag = node.get("tag") or "p"
+        prose = {"type": kinds.get(node.get("type"), node.get("type")), "attributes": node.get("attributes") or {},
+                 "content": str(node.get("content") or node.get("label") or "")}
+        if tag != LOOSE_TEXT_TAG:
+            prose["tagName"] = tag
+        prose["components"] = [cls._as_prose(child) for child in node.get("children") or []]
+        return prose
+
+    def _with_read_aloud(self, text_jsx: str, prose: Dict[str, Any], attributes: Dict[str, Any],
+                         context: _PageRenderContext, indent_str: str) -> str:
+        """``text_jsx`` with a button that plays it, when this generation makes audio."""
+        if not getattr(self, "read_aloud_audio", False):
+            return text_jsx
+        from besser.generators.gui.gui_audio import (
+            ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
+        )
+        from besser.generators.gui.tts import create_text2speech
+        from besser.llm.environment_key import EnvironmentKeyRefused
+        spoken_content = reading_text(prose)
+        if spoken_content:
+            self.read_aloud_budget.spend(spoken_content)
+            provider = getattr(self, "_gui_tts_provider", None)
+            if provider is None:
+                try:
+                    provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
+                except ValueError as error:
+                    raise ReadAloudAudioError(
+                        "Read-aloud audio needs a text-to-speech service, but none is available "
+                        "(no OpenAI API key is configured)."
+                    ) from error
+            language = attributes.get("lang")
+            asset_id = audio_signature(spoken_content, language, provider.configuration)
+            audio_dir = self.build_generation_path("public/audio")
+            os.makedirs(audio_dir, exist_ok=True)
+            audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
+            if not os.path.isfile(audio_path):
+                try:
+                    clip = synthesize_audio_text(spoken_content, provider, language=language)
+                except EnvironmentKeyRefused as refused:
+                    raise ReadAloudAudioError(f"Read-aloud audio is not available. {refused}") from refused
+                with open(audio_path, "wb") as stream:
+                    stream.write(clip)
+            context.imports.add("ReadAloud")
+            summary = "true" if attributes.get("data-besser-gui-summary") else "false"
+            return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
+        return text_jsx
 
     def _render_alert(
         self,
@@ -1037,6 +1150,7 @@ class PageBuilderMixin:
                 class_list=[],
                 style=self._FORM_CONTROL_STYLE,
                 extra_props={"name": field_id, **lookup, "required": required or None},
+                style_as_rule=True,
             )
             input_jsx = f"{indent_str}<LookupSelect{props} />"
         else:
@@ -1078,6 +1192,7 @@ class PageBuilderMixin:
                     "targetPath": crud.get("targetPath"),
                     "confirmMessage": crud.get("confirmMessage"),
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<CrudButton{props} />"
 
@@ -1150,6 +1265,7 @@ class PageBuilderMixin:
                     "instanceKeyFields": attributes.get("instance-key-fields"),
                     "confirmMessage": attributes.get("confirm-message"),
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<MethodButton{props} />"
 
@@ -1157,11 +1273,17 @@ class PageBuilderMixin:
         on_click_expr = None
         if target_path:
             context.needs_navigate = True
-            on_click_expr = f"() => navigate({json.dumps(target_path)})"
+            on_click_expr = f"navigate({json.dumps(target_path)})"
+        elif node.get("target_url"):
+            on_click_expr = f"window.location.assign({json.dumps(node['target_url'])})"
+        if on_click_expr:
+            if node.get("confirm_message"):
+                on_click_expr = f"{{ if (window.confirm({json.dumps(node['confirm_message'])})) {on_click_expr}; }}"
+            on_click_expr = f"() => {on_click_expr}"
 
         props = self._build_element_props(component_id, class_list, style, attributes, on_click_expr)
         label = node.get("label") or node.get("name") or "Button"
-        if not target_path:
+        if not on_click_expr:
             logger.warning(
                 "Button %r (%s) has no action, method or target page: it is generated as a button "
                 "that does nothing.", label, component_id,
@@ -1189,8 +1311,10 @@ class PageBuilderMixin:
         if class_names:
             props.append(f" className={json.dumps(' '.join(class_names))}")
 
-        if style:
-            props.append(f" {self._format_prop('style', style)}")
+        if style and component_id:
+            self._element_styles[component_id] = style
+        elif style:
+            props.append(f" {self._format_prop('style', self._inline_style(style))}")
 
         if on_click_expr:
             props.append(" onClick={" + on_click_expr + "}")
@@ -1218,7 +1342,10 @@ class PageBuilderMixin:
         extra_props: Dict[str, Any],
         style_prop_name: str = "style",
         include_class_name: bool = True,
+        style_as_rule: bool = False,
     ) -> str:
+        """``style_as_rule``: the component puts its ``id`` and ``className`` on the element the style is for,
+        so the style is written as a rule of that id like any element's."""
         props: List[str] = []
         if component_id:
             props.append(f" id={json.dumps(component_id)}")
@@ -1228,8 +1355,10 @@ class PageBuilderMixin:
             if class_names:
                 props.append(f" className={json.dumps(' '.join(class_names))}")
 
-        if style:
-            props.append(f" {self._format_prop(style_prop_name, style)}")
+        if style and component_id and style_as_rule:
+            self._element_styles[component_id] = style
+        elif style:
+            props.append(f" {self._format_prop(style_prop_name, self._inline_style(style))}")
 
         for key, value in (extra_props or {}).items():
             if value is None or value == "":
@@ -1264,6 +1393,14 @@ class PageBuilderMixin:
     # Style helpers for page rendering
     # ------------------------------------------------------------------ #
     @staticmethod
+    def _inline_style(style: Dict[str, Any]) -> Dict[str, Any]:
+        """``style`` for a ``style`` or ``styles`` prop, where React drops a value marked ``!important``."""
+        return {
+            key: re.sub(r"\s*!important", "", value) if isinstance(value, str) else value
+            for key, value in style.items()
+        }
+
+    @staticmethod
     def _nav_style(style: Dict[str, Any]) -> Dict[str, Any]:
         """A navigation bar's fixed height becomes its minimum height, so the bar
         grows when its items wrap on a narrow screen (``src/index.css``) instead
@@ -1285,7 +1422,6 @@ class PageBuilderMixin:
         component_id: str,
         class_list: List[str],
         selector_style_map: Dict[str, Dict[str, Any]],
-        has_children: bool,
     ) -> Dict[str, Any]:
         style: Dict[str, Any] = {}
         if component_id:
@@ -1297,24 +1433,6 @@ class PageBuilderMixin:
             selector = cls if cls.startswith((".", "#")) else f".{cls}"
             if selector in selector_style_map:
                 style.update(selector_style_map[selector])
-
-        if "gjs-cell" in (class_list or []) and has_children:
-            if "height" in style:
-                style["height"] = "auto"
-
-        if "gjs-row" in (class_list or []):
-            if style.get("display") == "table":
-                style["display"] = "flex"
-                style.setdefault("flexWrap", "wrap")
-
-        if "gjs-cell" in (class_list or []):
-            if style.get("display") in ("table-cell", "block"):
-                style.pop("display", None)
-            width = style.get("width")
-            if isinstance(width, str) and width.strip().endswith("%"):
-                style.pop("width", None)
-            style.setdefault("flex", "1 1 calc(33.333% - 20px)")
-            style.setdefault("minWidth", "250px")
 
         return style
 
@@ -1365,8 +1483,21 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # Tag helpers
     # ------------------------------------------------------------------ #
+    # Where the parts of a table may stand; anywhere else they are a ``div``
+    _TABLE_PARTS = {
+        "caption": {"table"}, "thead": {"table"}, "tbody": {"table"}, "tfoot": {"table"},
+        "tr": {"table", "thead", "tbody", "tfoot"}, "th": {"tr"}, "td": {"tr"},
+    }
+
     @staticmethod
-    def _select_container_tag(tag: Optional[str]) -> str:
+    def _table_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
+        """The attributes with those of a table cell named as React expects them."""
+        names = {"colspan": "colSpan", "rowspan": "rowSpan"}
+        return {names.get(key, key): value for key, value in attributes.items()}
+
+    @classmethod
+    def _select_container_tag(cls, tag: Optional[str], parent: Sequence[str] = ()) -> str:
+        """The tag of an element with children; ``parent``: the tag of the element around it, if any."""
         valid_tags = {
             "section",
             "article",
@@ -1380,30 +1511,39 @@ class PageBuilderMixin:
             "ol",
             "li",
             "span",
+            "table",
+            "figure",
+            "fieldset",
+            "details",
+            "dl",
+            "hr",
         }
         tag_value = (tag or "").lower()
+        if tag_value in cls._TABLE_PARTS:
+            return tag_value if cls._TABLE_PARTS[tag_value].intersection(parent) else "div"
         if tag_value in valid_tags:
             return tag_value
-        return _SVG_TAGS.get(tag_value, "div")
+        # A heading or paragraph with bold words, a link or an icon in it
+        return _SVG_TAGS.get(tag_value) or (tag_value if tag_value in cls._TEXT_ELEMENT_TAGS else "div")
 
     # Tags a text element keeps (``label`` stays a ``p``: its ``for`` is not a React prop)
     _TEXT_ELEMENT_TAGS = {
         "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "div", "li", "text", "tspan",
         "strong", "em", "b", "i", "u", "s", "strike", "small", "mark", "del", "ins", "sub", "sup",
         "code", "kbd", "samp", "var", "abbr", "cite", "q", "dfn", "time",
-        "blockquote", "pre", "figcaption", "summary", "dt", "dd", "address",
+        "blockquote", "pre", "figcaption", "summary", "dt", "dd", "address", "legend",
     }
 
     @classmethod
-    def _select_text_tag(cls, tag: Optional[str]) -> str:
+    def _select_text_tag(cls, tag: Optional[str], parent: Sequence[str] = ()) -> str:
         """The tag of a text element: its own, else the one a container of that tag
-        gets (``nav`` stays, ``td`` becomes ``div``); ``p`` when it has none."""
+        gets (``nav`` stays, ``td`` outside a table becomes ``div``); ``p`` when it has none."""
         tag_value = (tag or "").lower()
         if not tag_value or tag_value == "label":
             return "p"
         if tag_value in cls._TEXT_ELEMENT_TAGS:
             return tag_value
-        return cls._select_container_tag(tag_value)
+        return cls._select_container_tag(tag_value, parent)
 
     @staticmethod
     def _react_svg_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:

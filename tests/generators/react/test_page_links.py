@@ -88,23 +88,28 @@ def test_a_page_link_that_opens_a_new_tab_is_left_to_the_browser(build_app, jsx)
 
 
 def test_menu_items_to_pages_use_the_router(build_app):
-    menu = {"tagName": "nav", "components": [
-        _anchor("Home", href="/home"), _anchor("Orders", href="/Order List"),
+    menu = {"type": "menu", "tagName": "nav", "components": [
+        _anchor("Home", href="/home"), _anchor("Orders", href="/Order List"), _anchor("Home", href="#"),
+        _anchor("Later"),
         _anchor("Help", href="https://example.org/help"),
     ]}
     app = build_app(CLASSES, {"Home": [menu], "Order List": []})
     page = app.page("Home")
 
     assert {item.url for item in _elements(app.gui_model, Menu)[0].menuItems} == {
-        "/home", "/order-list", "https://example.org/help",
+        "/home", "/order-list", "https://example.org/help", "#", None,
     }
+    # In the order of the menu; an entry without a target opens the page it names, else nothing
+    shown = [entry.split("</a>")[0].rsplit(">", 1)[1] for entry in page.split("<li")[1:]]
+    assert shown == ['{"Home"}', '{"Orders"}', '{"Home"}', '{"Later"}', '{"Help"}']
+    assert page.count('href="/home"') == 2 and '<a>{"Later"}</a>' in page
     assert 'href="/order-list" onClick={(e) => {' in page and 'e.preventDefault(); navigate("/order-list"); }}' in page
     assert '<a href="https://example.org/help">' in page
 
 
 def test_a_modified_click_on_a_page_link_is_left_to_the_browser(build_app):
     """Ctrl/Cmd/Shift-click or a middle click opens the page in a new tab or window."""
-    menu = {"tagName": "nav", "components": [_anchor("Orders", href="/order-list")]}
+    menu = {"type": "menu", "components": [_anchor("Orders", href="/order-list")]}
     app = build_app(CLASSES, _pages(_anchor("See orders", href="/order-list"), menu))
     page = app.page("Home")
 

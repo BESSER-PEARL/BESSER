@@ -183,7 +183,13 @@ A ``Link`` or ``MenuItem`` whose URL is the route of one of the GUI's own screen
 is opened through the router, so the app is not reloaded; any other URL, and a
 link with ``target="_blank"``, stays a plain anchor. When the GUI comes from the
 web editor, a link names its page by a ``data-navigate-to`` attribute or by a
-site-relative ``href`` matching the page's route, name or id.
+site-relative ``href`` matching the page's route, name or id. A link with neither
+opens the page its label names. Without such a page, or with an address that is not
+``http``, ``https``, ``mailto``, ``tel`` or relative, it is generated without ``href``
+and the generator logs a warning.
+
+A ``Button`` that navigates to a ``target_url`` opens that address, and one with a
+confirmation message asks for confirmation first.
 
 A ``<nav>`` bar's fixed ``height`` is generated as its ``min-height``, except for a
 bar that scrolls inside its height (an ``overflow`` other than ``visible``), one
@@ -359,7 +365,9 @@ Generated Structure
    │   ├── pages/
    │   │   └── <PageName>.tsx
    │   ├── App.tsx
+   │   ├── fonts/
    │   ├── design.css
+   │   ├── index.css
    │   └── index.tsx
    ├── index.html
    ├── vite.config.ts
@@ -371,7 +379,8 @@ One ``.tsx`` file is written per page in the GUI model, named after that page
 (PascalCase), and ``App.tsx`` wires them into the router. A page whose name is one
 the app's code already uses gets the suffix ``Page`` (a page "Routes" is
 ``RoutesPage.tsx``); its route and title stay as modelled. ``MapBlock.tsx`` is
-only emitted when the model contains a ``Map`` component, ``TableBlock.tsx`` and
+only emitted when the model contains a ``Map`` component, ``fonts/`` only when a style
+names the typeface Inter or Fraunces (the two the web editor ships), ``TableBlock.tsx`` and
 ``components/table/`` only when it contains a table, and
 ``components/AgentComponent.tsx`` with its ``public/img`` background only when
 it contains an agent component.
@@ -400,22 +409,25 @@ it is written again, so new fixes reach generated apps only then.
 Design stylesheet
 -----------------
 
-When the GUI model has a non-empty ``stylesheet`` (see :doc:`../buml_language/model_types/gui`),
-it is written verbatim to ``src/design.css`` and imported from ``src/index.tsx``
-after ``App``, so the design's class, ``:root``, ``@media`` and ``:hover`` rules
+The styles of the pages are written to ``src/design.css``, which ``src/index.tsx``
+imports after ``App``. It holds one ``#id`` rule per styled element (its ``Styling``),
+then the GUI model's ``stylesheet`` as it is (see
+:doc:`../buml_language/model_types/gui`). Element styles are rules, not inline
+styles, so that the ``:hover`` and ``@media`` rules of the same element can change
+them. Data components (tables, charts, metric cards) still take theirs as a
+``styles`` prop, without the chart palette when it is ``"default"`` and no bar
+colour would take its place. The design's class, ``:root``, ``@media`` and ``:hover`` rules
 apply to the generated pages and win ties with the components' own CSS. Components
 render their ``css_classes`` as ``className``; tables, charts and metric cards
 forward it through their runtime blocks to the rendered root element.
-Per-element ``Styling`` is still emitted as inline styles, without the chart
-palette when it is ``"default"`` (what a pie chart falls back to) and no bar
-colour would take its place. Without a stylesheet neither the file nor the
-import is generated.
+Without styles neither the file nor the import is generated.
 
 A design is written against the browser's defaults, and the Tailwind reset the
-app imports (``index.css``) removes them. ``design.css`` therefore starts with a
-block in Tailwind's ``base`` layer that restores, inside the pages, the size and
-weight of headings and the look of a plain button. The design's own rules and
-utility classes take precedence over it.
+app imports removes them. ``src/index.css`` therefore restores them inside the
+pages, in Tailwind's ``base`` layer: headings, paragraphs, lists and plain buttons
+look as on the editor's canvas, which loads the same base. The design's own rules
+and utility classes take precedence over it. The data components (tables, charts,
+forms; class ``bsr-runtime``) keep the reset.
 
 Read-Aloud Audio
 ----------------
@@ -492,7 +504,7 @@ backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` outpu
 with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check its shape.
 
 A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
-the GUI model, after its own items (``to`` is a route of the app or a full URL); the key of
+the GUI model, or in a navigation bar or list that holds only links, after its own items (``to`` is a route of the app or a full URL); the key of
 ``pageSections`` is the name of the page's file in ``src/pages``. A page of yours is shown without the
 generated menu. Hand-written code that fails does not take the generated pages down: a page or a section
 that throws shows a message in its place, a column whose ``render`` throws shows ``!`` in that cell, and

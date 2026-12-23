@@ -18,11 +18,12 @@ from besser.BUML.metamodel.gui import (
     Menu,
     Module,
     Screen,
+    Text,
     ViewComponent,
     ViewContainer,
     ViewElement,
 )
-from besser.BUML.metamodel.gui.graphical_ui import RecordCollection
+from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG, RecordCollection
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.BUML.metamodel.gui.events_actions import (
     Create,
@@ -44,7 +45,7 @@ from .chart_parsers import (
     parse_radial_bar_chart,
     parse_table,
 )
-from .component_helpers import has_data_binding, has_menu_structure
+from .component_helpers import has_data_binding
 from .component_parsers import (
     is_text_element,
     parse_alert,
@@ -78,6 +79,8 @@ from .utils import (
     extract_text_content,
     get_element_by_id,
     html_attributes,
+    loose_text,
+    mixed_content,
     parse_bool,
     sanitize_name,
 )
@@ -167,6 +170,21 @@ def _holds_only_text(component: Dict[str, Any]) -> bool:
         return False
     text = html.unescape(extract_text_content(component)).strip()
     return bool(text) and not _has_template_placeholder(text)
+
+
+# Elements whose own text the browser does not draw in place
+_WITHOUT_TEXT = {"table", "thead", "tbody", "tfoot", "tr", "row", "ul", "ol", "select", "datalist"}
+
+
+def _loose_text_content(node: Dict[str, Any], parent: Dict[str, Any]) -> str:
+    """What a text node beside other elements shows; empty for the white space between blocks, a template
+    placeholder and text where HTML has none (directly in a table row)."""
+    parent_kinds = {str(parent.get(key) or "").lower() for key in ("tagName", "type")}
+    text = loose_text(node)
+    if parent_kinds & _WITHOUT_TEXT or _has_template_placeholder(text):
+        return ""
+    in_text = "a" in parent_kinds or is_text_element(parent.get("type"), parent.get("tagName"))
+    return text if in_text or text.strip() else ""
 
 
 def is_traced_component(component: Dict[str, Any]) -> bool:
@@ -337,11 +355,19 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         if not hasattr(element, 'component_type') or element.component_type is None:
             element.component_type = meta.get("type")
 
-    def parse_component_list(components: Optional[List[Dict[str, Any]]]) -> List[ViewComponent]:
-        """Parse a list of GrapesJS components into BUML ViewComponents."""
+    def parse_component_list(components: Optional[List[Dict[str, Any]]],
+                             parent: Optional[Dict[str, Any]] = None) -> List[ViewComponent]:
+        """Parse a list of GrapesJS components into BUML ViewComponents. ``parent``: the component whose
+        text beside its elements is kept as well."""
         parsed_children: List[ViewComponent] = []
         for index, child in enumerate(components or []):
             result = parse_component_node(child)
+            if parent is not None and isinstance(child, dict):
+                is_break = str(child.get("tagName", "")).lower() == "br"
+                if is_break or child.get("type") == "textnode":
+                    content = "\n" if is_break else _loose_text_content(child, parent)
+                    result = content and Text(name=get_unique_name({}, "LooseText"), content=content,
+                                              description="Text element", tag_name=LOOSE_TEXT_TAG)
             if not result:
                 continue
             if isinstance(result, list):
@@ -383,7 +409,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
         # Skip wrapper, textnode, and comment nodes
         if comp_type == "wrapper":
-            return parse_component_list(component.get("components"))
+            return parse_component_list(component.get("components"), component)
         if comp_type in ("textnode", "comment"):
             return None
 
@@ -415,6 +441,10 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 "tab-content": "div",
                 "tab": "button",
                 "comment": "div",
+                "svg": "svg",
+                "text": "div",
+                "row": "tr",
+                "cell": "td",
             }
             meta["tagName"] = default_tags.get(comp_type)
 
@@ -577,14 +607,26 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         # === LINK PARSER (before text: a text-type <a> is still a link) ===
         if comp_type in {"link", "link-button"} or tag == "a":
             name = get_unique_name(component, "Link")
-            link = parse_link(component, styling, name, meta)
+            children = mixed_content(component)
+            if children:
+                # An image, an icon or styled words in a link: a container drawn as <a>
+                meta["tagName"] = "a"
+                link = parse_container({**component, "components": children}, styling, name, meta, parse_component_list)
+            else:
+                link = parse_link(component, styling, name, meta)
             attach_meta(link, meta)
             return link
 
         # === TEXT PARSER ===
         if comp_type == "text" or tag in TEXT_TAGS:
             name = get_unique_name(component, "Text")
-            text_element = parse_text(component, styling, name, meta)
+            children = mixed_content(component) if tag != "label" else None
+            if children:
+                # Bold words, links and icons in a text: a container of its parts, with the text's own tag
+                text_element = parse_container({**component, "components": children}, styling, name, meta,
+                                               parse_component_list)
+            else:
+                text_element = parse_text(component, styling, name, meta)
             attach_meta(text_element, meta)
             return text_element
 
@@ -612,9 +654,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             return embedded
 
         # === MENU PARSER ===
-        # Check for nav tags or ul/ol with link structure
-        if comp_type == "menu" or (tag == "nav" and has_menu_structure(component)) or \
-           (tag in {"ul", "ol"} and has_menu_structure(component)):
+        # A <nav> or list of links is a container of links instead, so each link keeps its look
+        if comp_type == "menu":
             name = get_unique_name(component, "Menu")
             menu = parse_menu(component, styling, name, meta)
             attach_meta(menu, meta)
@@ -679,6 +720,13 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     raw_title = title or gui_diagram.get("title", "GUI")
     gui_name = sanitize_name(raw_title) or "GUI"
 
+    # The app's page element has the page id, not the id of the page body in the editor.
+    body_page_ids = {
+        body_id: str(page["id"]) for page in gui_model_json.get("pages", []) if page.get("id")
+        for frame in page.get("frames", [])
+        if (body_id := ((frame.get("component") or {}).get("attributes") or {}).get("id"))
+    }
+
     # Create GUI model
     gui_model = GUIModel(
         name=gui_name,
@@ -687,7 +735,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         versionName="1.0",
         modules=set(),
         description=str(raw_title or "Generated GUI"),
-        stylesheet=build_stylesheet(gui_model_json.get("styles", [])),
+        stylesheet=build_stylesheet(gui_model_json.get("styles", []), body_page_ids),
     )
     if gui_model_json.get("currency"):
         try:
@@ -920,6 +968,11 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     if target is not None:
                         item.url = target.route_path
             if isinstance(element, ViewContainer):
+                if element.tag_name == "a":  # a link around an image or styled words
+                    target = linked_screen(element.custom_attributes.get("href"),
+                                           element.custom_attributes.get("data-navigate-to"))
+                    if target is not None:
+                        element.custom_attributes["href"] = target.route_path
                 resolve_page_links(element.view_elements)
 
     def referenced_screen(element, key):

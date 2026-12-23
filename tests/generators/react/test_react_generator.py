@@ -880,7 +880,7 @@ def test_read_aloud_cap_is_shared_by_the_versions_of_one_request(domain_model, g
 
 
 def test_read_aloud_summary_keeps_its_heading_on_its_own_line(domain_model, gui_model, tmp_path):
-    # A summary's content is "heading\ntext", shown with white-space: pre-line.
+    # A summary's content is "heading\ntext".
     text = _read_aloud_text(gui_model, 'Summary\nKeep your details ready.')
     text.custom_attributes = {'data-besser-read-aloud': 'true', 'data-besser-gui-summary': 'true'}
     with patch('besser.generators.gui.tts.create_text2speech', return_value=_wav_provider()):
@@ -888,4 +888,4 @@ def test_read_aloud_summary_keeps_its_heading_on_its_own_line(domain_model, gui_
                        read_aloud_audio=True).generate()
     page = next((tmp_path / 'app' / 'src' / 'pages').glob('*.tsx')).read_text(encoding='utf-8')
     assert '<ReadAloud' in page
-    assert json.dumps('Summary\nKeep your details ready.') in page
+    assert '{"Summary"}<br />{"Keep your details ready."}' in page

@@ -56,7 +56,9 @@ Component Types
 The GUI metamodel provides a rich set of view components for building user interfaces:
 
 - **Button**: A clickable control. Configured via ``ButtonType`` (``submit``, ``reset``, ``button``)
-  and ``ButtonActionType`` (``navigate``, ``submit``, ``reset``, ``custom``).
+  and ``ButtonActionType`` (``navigate``, ``submit``, ``reset``, ``custom``). A button that
+  navigates opens its ``targetScreen``, or the web address in ``target_url`` (``http``, ``https``
+  or ``mailto``).
 - **Text**: A static or dynamic text element for displaying labels, headings, or paragraphs.
 - **Image**: Displays an image resource within the interface.
 - **InputField**: A data-entry control. Configured via ``InputFieldType`` — see `Input Fields`_ below.
@@ -376,12 +378,14 @@ The metamodel provides fine-grained control over how components are arranged and
 - **LayoutType**: Defines the arrangement strategy for child components within a container.
   Supported values: ``vertical``, ``horizontal``, ``grid``, ``stack``.
 - **Alignment**: Controls how components are aligned within their container
-  (e.g., start, center, end).
+  (e.g., start, center, end, justify).
 - **UnitSize**: Specifies the unit of measurement for size values (e.g., pixels, percentages).
 - **PositionType**: Determines how a component is positioned (e.g., ``static``, ``relative``,
   ``absolute``, ``fixed``).
 - **Style**: A dedicated class for visual customization that allows setting properties such as
-  colors, fonts, borders, padding, and margins on any view component.
+  colors, fonts, borders, padding, and margins on any view component. ``Styling.other_css``
+  (``dict[str, str]``) holds the CSS properties that have no attribute of their own, such as
+  ``{"text-transform": "uppercase"}``.
 - **Stylesheet**: ``GUIModel.stylesheet`` (``str``, default ``""``) holds raw CSS shared by the
   whole GUI: class and compound-selector rules, ``:root`` design tokens (CSS custom
   properties), ``@media`` blocks and state rules such as ``:hover``. Components opt in

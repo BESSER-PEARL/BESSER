@@ -2,6 +2,16 @@
    utility class in the generated pages is inert and the layout falls
    back to browser defaults. */
 @import "tailwindcss";
+{% for family in embedded_fonts %}
+
+@font-face {
+  font-family: '[[ family ]]';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./fonts/[[ family ]]-Variable.woff2') format('woff2');
+}
+{% endfor %}
 
 body {
   margin: 0;
@@ -17,13 +27,75 @@ code {
     monospace;
 }
 
-/* On a phone a navigation bar and its rows wrap instead of running off the side
-   (its fixed height is generated as a min-height). Layer base: any rule of the
-   design wins, so a design that handles narrow screens itself keeps its layout. */
+/* A page is designed in the editor on the browser's defaults, which the reset
+   in Tailwind's base layer removes: headings and lists lose their spacing,
+   links their look. Take the reset back inside the pages, except in the runtime
+   components (.bsr-runtime: tables, charts, maps, dialogs), which are written
+   for it. What follows is the editor canvas's own base (canvas-base.css there).
+   Any rule of the design and any utility class wins over this layer. */
 @layer base {
+  .app-main :not(.bsr-runtime, .bsr-runtime *) {
+    all: revert-layer;
+    box-sizing: border-box;
+  }
+  .app-main :is(button, input, select, textarea):not(.bsr-runtime *) {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+  }
+  .app-main img:not(.bsr-runtime *) {
+    max-width: 100%;
+  }
+  .app-main :is(th, td):not(.bsr-runtime *) {
+    padding: 4px 8px;
+  }
+}
+
+/* The columns of the editor's column blocks take the full width on a phone,
+   whatever width each was given, and grow with their content. */
+@media (max-width: 768px) {
+  .gjs-row > .gjs-cell {
+    height: auto;
+    min-height: 75px;
+    min-width: 100%;
+  }
+}
+
+@layer components {
+  /* A page fills the window above the footer, so its background does too. */
+  .app-container, .app-main {
+    display: flex;
+    flex-direction: column;
+  }
+  .app-container {
+    min-height: 100vh;
+  }
+  .app-main {
+    flex: 1 0 auto;
+  }
+  .app-main > * {
+    width: 100%;
+  }
+  .app-main > :last-child {
+    flex: 1 0 auto;
+  }
+
+  /* On a phone a navigation bar and its rows wrap instead of running off the side
+     (its fixed height is generated as a min-height). Any rule of the design wins,
+     so a design that handles narrow screens itself keeps its layout. */
   @media (max-width: 640px) {
     nav, nav > * {
       flex-wrap: wrap;
     }
+  }
+
+  /* Look of a method button without one of its own (MethodButton.tsx). */
+  .method-button {
+    padding: 8px 16px;
+    background-color: #007bff;
+    color: white;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
   }
 }

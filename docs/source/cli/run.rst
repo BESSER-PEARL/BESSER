@@ -94,7 +94,7 @@ Options
    With ``--check``, to an agent: once it has started, say this message and print the replies. Repeat the option
    for the next messages of the same conversation. A message that gets no reply within 20 seconds is marked
    ``(no reply)``, and what the agent logs as an error meanwhile is a warning; whether the replies are the right
-   ones is for you to judge.
+   ones is for you to judge. An image, a file or speech is only named.
 
    .. code-block:: console
 
@@ -104,6 +104,30 @@ Options
       We are open from 9:00 to 18:00.
       > Tell me a joke
       Sorry, I did not understand that.
+
+``--chat``
+   Talk to an agent in the terminal. The agent starts as without the option, and its log stops once it answers
+   (``-v`` keeps it; a crash prints the end of it). ``/quit``, Ctrl-D or Ctrl-C ends the conversation and the
+   agent.
+
+   .. code-block:: console
+
+      $ besser run agent --chat
+      Started: ws://localhost:8765, chat page http://localhost:5000 (/quit, Ctrl-D or Ctrl-C stop it)
+      > What can you do?
+      I can help with:
+      Choose one, and type it:
+        - When are you open?
+        - How much is a ticket?
+      > When are you open?
+      We are open from 9:00 to 18:00.
+      > /quit
+      Stopped the agent.
+
+   A reply is printed when it comes, also while you type the next message. HTML is shown as text; an image, a
+   file or speech is only named, and the chat page shows it. Lines from a pipe or a file are said one after the
+   other, each after the replies to the one before (up to 60 seconds). For a script or a coding agent there is
+   ``--check --say``, which ``--json`` works with.
 
 ``--timeout SECONDS``
    How long ``--check`` waits: 120 by default, 300 for an agent, 900 with Docker or Maven, which download and
@@ -117,7 +141,8 @@ Options
    The configuration file, ``besser.toml`` by default.
 
 Everything the application prints goes to standard error; standard output carries the result. Ctrl-C, a
-termination signal and a closed terminal stop the application the same way.
+termination signal and a closed terminal stop the application the same way. On Linux and macOS it is also stopped,
+and its containers removed, when ``besser`` itself is killed.
 
 Exit status: 0, it was stopped or the check passed; 1, it failed, or did not start in time; 2, it could not be
 started (a missing package or tool, a port in use, an output that is not an application).

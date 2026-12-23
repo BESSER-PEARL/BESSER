@@ -13,6 +13,7 @@ import dataclasses
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -26,9 +27,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
+from besser.cli import agent_chat
 from besser.cli.config import CONFIG_FILENAME, ConfigError, OutputConfig, load_config
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure
-from besser.cli.processes import ANSI, OWN_GROUP, STOPPED_OUTPUT_SECONDS, stop_process_tree
+from besser.cli.processes import ANSI, GRACE_SECONDS, OWN_GROUP, STOPPED_OUTPUT_SECONDS, guarded, stop_process_tree
 
 VENV = ".venv"
 # Seconds --check waits for an answer. An agent imports its libraries and trains its classifier before it
@@ -36,45 +38,11 @@ VENV = ".venv"
 _CHECK_TIMEOUT = 120
 _CHECK_TIMEOUT_OF_AGENT = 300
 _CHECK_TIMEOUT_WITH_BUILD = 900
-# Seconds an application may take to stop by itself before it is killed.
-_GRACE_SECONDS = 10
 # 'docker compose down' waits up to 10 s for each container, then removes the containers and the network.
 _COMPOSE_DOWN_SECONDS = 180
 _POLL_SECONDS = 0.1
 # The end of an application's output that is reported when it fails.
 _TAIL_LINES = 20
-# Run by the Python of an agent, whose BAF installs websockets: says each message of the JSON list on standard
-# input in one conversation, and prints the replies to each. An agent does not say that it is done: a reply is
-# the last one when none follows within a second.
-_SAY = """
-import json, sys
-from websockets.sync.client import connect
-
-def replies(first):
-    said, wait = [], first
-    while len(said) < 20:  # an agent can go round for ever
-        try:
-            payload = json.loads(chat.recv(timeout=wait))
-        except TimeoutError:
-            return said
-        if payload["action"].startswith("agent_reply_") and not payload.get("history") and payload["action"] not in (
-                "agent_reply_reasoning_step", "agent_reply_task_list_update"):
-            message = payload["message"]
-            if payload["action"] == "agent_reply_audio":
-                message = "(speech)"  # not the sound itself
-            elif payload["action"] == "agent_reply_rag":
-                message = message["answer"]
-            said.append(message if isinstance(message, str) else json.dumps(message, ensure_ascii=False))
-            wait = 1
-    return said
-
-with connect(f"ws://localhost:{sys.argv[1]}", max_size=None) as chat:
-    talk = [{"say": None, "replies": replies(1)}]
-    for message in json.load(sys.stdin):
-        chat.send(json.dumps({"action": "user_message", "message": message}))
-        talk.append({"say": message, "replies": replies(20)})
-print(json.dumps(talk))
-"""
 # "localhost" is either address: Node listens on one of them, Python servers on the first.
 _LOCALHOSTS = ("127.0.0.1", "::1")
 _COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
@@ -605,10 +573,17 @@ class _Process:
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", **OWN_GROUP)
-        self._reader = threading.Thread(target=self._read, args=(echo,), daemon=True)
+        self.echo = echo
+        self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
-    def _read(self, echo: bool) -> None:
+    def _read(self) -> None:
+        # Not through sys.stderr where that is a file: a write its reader does not take would keep it locked, and
+        # besser could neither say anything nor end.
+        try:
+            stderr = open(sys.stderr.fileno(), "w", encoding=sys.stderr.encoding, errors="replace", closefd=False)
+        except (AttributeError, OSError, ValueError):
+            stderr = sys.stderr
         in_traceback = False
         for line in self._popen.stdout:
             text = ANSI.sub("", line).rstrip()
@@ -622,10 +597,14 @@ class _Process:
                 self.problems.append(match[1])
             if match := _OLD_DATABASE.search(line):
                 self.old_database = match[1]
-            if echo:
+            if self.echo:
                 with contextlib.suppress(OSError, ValueError):  # the reader of besser's own output is gone
-                    sys.stderr.write(line)
-                    sys.stderr.flush()
+                    stderr.write(line)
+                    stderr.flush()
+
+    @property
+    def pid(self) -> int:
+        return self._popen.pid
 
     @property
     def exit_code(self) -> int | None:
@@ -645,10 +624,18 @@ class _Process:
         if os.name != "nt":
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self._popen.pid, signal.SIGTERM)
-            self.wait(timeout=_GRACE_SECONDS)
+            self.wait(timeout=GRACE_SECONDS)
         stop_process_tree(self._popen)
         self._popen.wait()
         self._reader.join(STOPPED_OUTPUT_SECONDS)
+
+
+def _is_full(stream: Any) -> bool:
+    """Whether a write to ``stream`` would wait for its reader (POSIX)."""
+    try:
+        return os.name != "nt" and not select.select([], [stream], [], 0)[1]
+    except (OSError, ValueError):  # not a file, or closed
+        return False
 
 
 def _listens(port: int) -> bool:
@@ -746,7 +733,7 @@ class _Run:
             "answered": False, "output_tail": []})
 
     def say(self, line: str) -> None:
-        if self.said:
+        if self.said and not (self.interrupt.requested and _is_full(sys.stderr)):
             with contextlib.suppress(OSError, ValueError):  # a closed terminal must not prevent the cleaning up
                 print(line, file=sys.stderr, flush=True)
 
@@ -796,10 +783,11 @@ class _Run:
     def step(self, argv: Sequence[str], installing: bool = False) -> Result | None:
         """Run a command to its end; the result to return when it fails or the run is stopped."""
         process = self._start(argv)
-        try:
-            code = process.wait(self.interrupt)
-        finally:
-            process.stop()
+        with guarded(process.pid, self.app.cwd, self.app.env):
+            try:
+                code = process.wait(self.interrupt)
+            finally:
+                process.stop()
         if code is None:
             return self._stopped()
         return self._ended(process, f"'{_command_line(argv)}' failed", installing) if code else None
@@ -820,17 +808,18 @@ class _Run:
         log = app.cwd / "application.log"  # BAF's
         made_log = self.args.check and app.scheme == "ws" and not log.exists()
         process = self._start(app.argv)
-        try:
-            result = self._watch(process, started)
-        finally:
-            process.stop()
-            if made_data:
-                with contextlib.suppress(OSError):  # it was not made, or holds something
-                    data.rmdir()
-            if made_log:
-                log.unlink(missing_ok=True)
-            if app.cleanup:
-                self._clean_up(app.cleanup)
+        with guarded(process.pid, app.cwd, app.env, app.cleanup):
+            try:
+                result = self._watch(process, started)
+            finally:
+                process.stop()
+                if made_data:
+                    with contextlib.suppress(OSError):  # it was not made, or holds something
+                        data.rmdir()
+                if made_log:
+                    log.unlink(missing_ok=True)
+                if app.cleanup:
+                    self._clean_up(app.cleanup)
         return result
 
     def _watch(self, process: _Process, started: float) -> Result:
@@ -851,9 +840,12 @@ class _Run:
                         if broken:
                             process.stop()
                             return self._failed(f"{app.what} started, and {broken}", process.tail)
-                        return self._talk(process, started) if self.args.say else self._succeeded(started)
-                    self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} (Ctrl-C stops it)")
+                        return self._converse(process, started) if self.args.say else self._succeeded(started)
+                    stops = f"{agent_chat.QUIT}, Ctrl-D or Ctrl-C stop" if self.args.chat else "Ctrl-C stops"
+                    self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} ({stops} it)")
                     self._warn_of_old_database(process)
+                    if self.args.chat:
+                        return self._converse(process, started)
             if deadline and time.monotonic() > deadline:
                 process.stop()
                 return self._failed(f"{app.what} did not {'start' if serves else 'end'} within "
@@ -866,21 +858,41 @@ class _Run:
         self.result.text = f"{app.what[0].upper()}{app.what[1:]} ended."
         return self.result
 
-    def _talk(self, process: _Process, started: float) -> Result:
-        """Say the messages of ``--say`` to the agent, and report what it replies to each."""
-        before = len(process.problems)
-        talk = subprocess.run([self.app.argv[0], "-c", _SAY, str(self.app.port)], input=json.dumps(self.args.say),
-                              env={**os.environ, **self.app.env}, capture_output=True, text=True, encoding="utf-8",
-                              check=False)
-        if talk.returncode:
+    def _converse(self, process: _Process, started: float) -> Result:
+        """Hold the conversation of ``--say`` or ``--chat`` with the agent."""
+        try:
+            with agent_chat.Conversation(self.app.argv[0], self.app.port, self.app.env,
+                                         lambda: self.interrupt.requested) as conversation:
+                if self.args.say:
+                    return self._say(process, conversation, started)
+                if not getattr(self.args, "verbose", False):
+                    self.echo = process.echo = False  # its log would run through the conversation
+                agent_chat.chat(conversation, lambda: self.interrupt.requested)
+                return self._stopped()
+        except agent_chat.BrokenOff as exc:
+            process.wait(timeout=2)  # an agent that crashes closes the conversation first
+            if process.exit_code is not None:
+                return self._ended(process, f"{self.app.what} stopped by itself")
             process.stop()
-            return self._failed("the conversation with the agent broke off: "
-                                f"{(talk.stderr.strip().splitlines() or ['no message'])[-1]}", process.tail)
+            return self._failed(f"the conversation with the agent broke off: {exc}", process.tail)
+
+    def _say(self, process: _Process, conversation: agent_chat.Conversation, started: float) -> Result:
+        """Say the messages of ``--say``, and report what the agent replies to each."""
+        def replies(first: float) -> list[str]:
+            return [agent_chat.text_of(*reply) for reply in conversation.replies(first)]
+
+        before = len(process.problems)
+        talk = [{"say": None, "replies": replies(1)}]
+        for message in self.args.say:
+            conversation.say(message)
+            talk.append({"say": message, "replies": replies(20)})
+            if self.interrupt.requested:
+                return self._stopped()
         # What it says before the first message is worth a line only when there is something.
-        conversation = [turn for turn in json.loads(talk.stdout) if turn["say"] is not None or turn["replies"]]
-        self.result.data["conversation"] = conversation
+        talk = [turn for turn in talk if turn["say"] is not None or turn["replies"]]
+        self.result.data["conversation"] = talk
         result = self._succeeded(started)
-        for turn in conversation:
+        for turn in talk:
             said = [f"> {turn['say']}"] if turn["say"] is not None else []
             result.text += "".join(f"\n{line}" for line in said + (turn["replies"] or ["(no reply)"]))
         # Otherwise "(no reply)", or a fallback in place of the answer, is all there is to see.
@@ -949,12 +961,22 @@ def run(args: argparse.Namespace) -> Result:
         return failure("run", "--timeout is how long --check waits: give it with --check")
     if args.say and not args.check:
         return failure("run", "--say is what --check says to an agent: give it with --check")
+    if args.chat and (args.check or getattr(args, "json", False)):
+        return failure("run", "--chat is a conversation you type, without --check and --json: "
+                              "'--check --say MESSAGE' says messages you prepared, also with --json")
+    if args.chat and sys.stdin is None:
+        return failure("run", "--chat reads your messages from standard input, which is closed")
     try:
         folder, generator_id = _find_output(args.output, args.config)
         generator_id = _generator_of(folder) or generator_id
         with _interruptible() as interrupt, _scratch(args.check) as scratch:
             request = _Request(folder, args.port, args.check, scratch)
             app = _plan(request, generator_id)
+            if (args.say or args.chat) and app.scheme != "ws":
+                raise _CannotRun(f"{'--say' if args.say else '--chat'} is for an agent, and {folder.as_posix()} holds "
+                                 f"{app.what}")
+            if args.chat and not app.port:
+                raise _CannotRun(f"{folder.as_posix()} holds an agent without a websocket, which --chat needs")
             if args.install and app.packages:
                 failed = _Run(args, folder, app, interrupt).install()
                 if failed:
@@ -962,8 +984,6 @@ def run(args: argparse.Namespace) -> Result:
                 app = _plan(request, generator_id)  # with the Python just installed
             if args.check and not args.port and _takes_port(app) and _listens(app.port):
                 app = _plan(dataclasses.replace(request, port=_free_port()), generator_id)  # any port will do
-            if args.say and app.scheme != "ws":
-                raise _CannotRun(f"--say is for an agent, and {folder.as_posix()} holds {app.what}")
             taken = [str(port) for port in filter(None, (app.port, *app.other_ports)) if _listens(port)]
             if taken:
                 raise _CannotRun(f"port {', '.join(taken)} is already in use: stop what listens there"
@@ -1046,6 +1066,9 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
     parser.add_argument("--say", action="append", metavar="MESSAGE",
                         help="with --check, to an agent: say this once it has started, and print its replies; repeat it "
                              "for the next messages of the same conversation")
+    parser.add_argument("--chat", action="store_true",
+                        help=f"talk to an agent here: type a message, read its replies, until {agent_chat.QUIT}, Ctrl-D "
+                             "or Ctrl-C, which stop it")
     parser.add_argument("--timeout", type=_seconds, metavar="SECONDS",
                         help=f"how long --check waits for the answer (default: {_CHECK_TIMEOUT}, "
                              f"{_CHECK_TIMEOUT_OF_AGENT} for an agent, {_CHECK_TIMEOUT_WITH_BUILD} with Docker or "

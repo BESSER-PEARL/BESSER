@@ -4,6 +4,7 @@ import contextlib
 import http.server
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from besser.cli import run_command
+from besser.cli import agent_chat, processes, run_command
 from besser.cli.main import main
 from besser.generators.regeneration import RECORD_FILENAME
 
@@ -110,6 +111,37 @@ def assert_nothing_left(folder: Path) -> None:
     assert [pid for pid in pids if is_running(pid)] == []
 
 
+def start(folder: Path, *args: str, env: dict | None = None, **streams) -> subprocess.Popen:
+    """'besser run ARGS' in ``folder``, in a process group of its own."""
+    # A test runner started in the background ignores SIGINT, and its children with it.
+    return subprocess.Popen(
+        [sys.executable, "-m", "besser", "run", *args], cwd=folder, text=True, start_new_session=True,
+        env={**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]), **(env or {})},
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
+        **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams})
+
+
+@contextlib.contextmanager
+def running(folder: Path, *args: str, env: dict | None = None, **streams):
+    """'besser run ARGS' once it has started. It ends with this test, and with a test run that is killed, and stops
+    its application."""
+    process = start(folder, *args, env=env, **streams)
+    with processes.guarded(process.pid, folder, {}):
+        try:
+            process.started = next((line for line in process.stderr if line.startswith("Started")), None)
+            assert process.started
+            yield process
+        finally:
+            process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(30)
+            process.kill()
+            process.wait()
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    stream.close()
+
+
 # ── --check ─────────────────────────────────────────────────────────────────
 
 def test_check_passes_once_the_app_answers_and_leaves_no_process(project, capsys):
@@ -187,17 +219,10 @@ def test_a_run_names_the_database_file_to_delete(project, exists):
     write(project / "api" / "old.txt", "")
     if exists:
         write(project / "api" / "data" / "Shop.db", "")
-    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2])}
-    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "api", "--port", str(free_port()), "--json"],
-                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=project)
-    try:
-        assert any(line.startswith("Started") for line in process.stderr)
+    with running(project, "api", "--port", str(free_port()), "--json") as process:
         process.send_signal(signal.SIGTERM)
-        # Not communicate(): it passes over what the loop above left in the buffer of stderr.
+        # Not communicate(): it passes over what reading a line left in the buffer of stderr.
         out, printed = process.stdout.read(), process.stderr.read()
-    finally:
-        process.kill()
-        process.communicate()
     warnings = json.loads(out)["warnings"]
     assert [warning.partition(",")[0] for warning in warnings] == (
         ["api/data/Shop.db was made from an earlier version of the model"] if exists else [])
@@ -249,19 +274,20 @@ def test_only_the_error_of_an_import_is_a_missing_package(project, capsys):
 @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_a_signal_stops_the_app_and_everything_it_started(project, name):
     port = free_port()
-    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2])}
-    # A test runner started in the background ignores SIGINT, and its children with it.
-    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "api", "--port", str(port)], env=env,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=project,
-                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
-    try:
-        started = next((line for line in process.stderr if line.startswith("Started")), None)
-        assert started == f"Started: http://localhost:{port}/docs (Ctrl-C stops it)\n"
+    with running(project, "api", "--port", str(port)) as process:
+        assert process.started == f"Started: http://localhost:{port}/docs (Ctrl-C stops it)\n"
         process.send_signal(getattr(signal, name))
         out, _ = process.communicate(timeout=60)
-    finally:
-        process.kill()
     assert (process.returncode, out) == (0, "Stopped the FastAPI backend.\n")
+    assert_nothing_left(project / "api")
+
+
+@posix_only
+def test_an_app_does_not_outlive_a_run_that_is_killed(project):
+    """A test run or a coding agent that is timed out kills its commands, which then can stop nothing themselves."""
+    with running(project, "api", "--port", str(free_port())) as process:
+        process.kill()
+        process.wait()
     assert_nothing_left(project / "api")
 
 
@@ -467,10 +493,10 @@ def test_generated_agent(generated, capsys):
     assert "set platforms.websocket.port in" in error_of(capsys, str(folder), "--port", "9000")
 
 
-# An agent of BAF as a client sees it: it greets, sends a step of its reasoning before a reply, and says nothing
-# to a message it has no answer for.
+# An agent of BAF as a client sees it: it greets, sends a step of its reasoning before a reply, options as BAF
+# encodes them, and nothing to a message it has no answer for.
 FAKE_AGENT = """
-import json
+import json, os, subprocess, sys, time
 from websockets.sync.server import serve
 
 def talk(chat):
@@ -491,17 +517,30 @@ def talk(chat):
             reply({"answer": "Ten cents", "docs": []}, "rag")
             reply({"audio_data_base64": "AAAA"}, "audio")
             continue
+        if said == "crash":
+            print("the reason it crashed", flush=True)
+            os._exit(3)
+        if said == "hm":
+            continue
+        if said == "slow":
+            time.sleep(3)
+        if said == "speech":
+            reply({"audio_data_base64": "AAAA" * 1000, "metadata": {}}, "audio")
+            continue
         reply({"step": 1}, "reasoning_step")
         reply(f"You said: {said}")
-        reply(["Yes", "No"], "options")
+        reply(json.dumps({"0": "Yes", "1": "No"}), "options")
 
 class Agent:
     def run(self):
         # platform.use_websocket_platform(use_ui=False)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        open("pids.txt", "w").write(f"{os.getpid()} {child.pid}")
         serve(talk, "localhost", PORT).serve_forever()
 
 def main(agent):
     open("application.log", "w").close()
+    print("a line of its log", flush=True)
     agent.run()
 
 main(Agent())
@@ -523,11 +562,11 @@ def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, proje
     assert main(["run", "bot", "--check", "--say", "Hello", "--say", "for 4"]) == 0
     printed = capsys.readouterr().out
     assert printed.split("\n", 1)[1].splitlines() == [
-        "Welcome!", "> Hello", "You said: Hello", '["Yes", "No"]', "> for 4", "You said: for 4", '["Yes", "No"]']
+        "Welcome!", "> Hello", "You said: Hello", '{"0": "Yes", "1": "No"}', "> for 4", "You said: for 4", '{"0": "Yes", "1": "No"}']
     assert not (project / "bot" / "application.log").exists()
     talk = run_json(capsys, "bot", "--check", "--say", "Hello")["conversation"]
     assert talk == [{"say": None, "replies": ["Welcome!"]},
-                    {"say": "Hello", "replies": ["You said: Hello", '["Yes", "No"]']}]
+                    {"say": "Hello", "replies": ["You said: Hello", '{"0": "Yes", "1": "No"}']}]
 
 
 def test_errors_an_agent_logs_as_it_answers_are_warnings(chatbot, capsys):
@@ -552,6 +591,177 @@ def test_an_agent_that_hangs_up_fails_the_check(chatbot, capsys):
 def test_say_is_for_the_check_of_an_agent(project, capsys):
     assert error_of(capsys, "api", "--say", "Hello") == "--say is what --check says to an agent: give it with --check"
     assert error_of(capsys, "api", "--check", "--say", "Hello") == "--say is for an agent, and api holds the FastAPI backend"
+
+
+def test_the_audio_of_a_spoken_reply_is_not_printed(chatbot, capsys):
+    assert run_json(capsys, "bot", "--check", "--say", "speech")["conversation"][1]["replies"] == ["(speech)"]
+
+
+@posix_only
+def test_a_signal_ends_a_conversation_that_waits_for_a_reply(chatbot, project):
+    process = start(project, "bot", "--check", "--say", "hm", "--say", "hm", "--say", "hm", "-v")
+    with processes.guarded(process.pid, project, {}):
+        assert any("a line of its log" in line for line in process.stderr)
+        time.sleep(3)
+        process.send_signal(signal.SIGTERM)
+        _, errors = process.communicate(timeout=15)  # not the 60 s of three messages without a reply
+    assert process.returncode == 1 and "stopped before the check was over" in errors
+    assert_nothing_left(project / "bot")
+
+
+# ── --chat ──────────────────────────────────────────────────────────────────
+
+def chat(project: Path, typed: str | None, *args: str) -> subprocess.CompletedProcess:
+    """'besser run bot --chat' with ``typed`` on standard input, which is not a terminal; None: /dev/null."""
+    process = start(project, "bot", "--chat", *args, stdin=subprocess.DEVNULL if typed is None else subprocess.PIPE)
+    with processes.guarded(process.pid, project, {}):
+        out, errors = process.communicate(typed, timeout=90)
+    return subprocess.CompletedProcess(process.args, process.returncode, out, errors)
+
+
+@posix_only
+def test_a_conversation_from_a_pipe(chatbot, project):
+    done = chat(project, "Hello\n\nslow\n/quit\nnever said\n")
+    offered = "Choose one, and type it:\n  - Yes\n  - No\n"
+    assert done.stdout == (f"Welcome!\n> Hello\nYou said: Hello\n{offered}> slow\nYou said: slow\n{offered}"
+                           "Stopped the agent.\n")
+    assert done.returncode == 0
+    assert_nothing_left(project / "bot")
+
+
+@posix_only
+def test_a_conversation_without_input_ends_after_the_greeting(chatbot, project):
+    done = chat(project, None)
+    assert (done.returncode, done.stdout) == (0, "Welcome!\nStopped the agent.\n")
+    assert_nothing_left(project / "bot")
+
+
+@posix_only
+@pytest.mark.parametrize("message, error, last", [
+    ("crash", "the agent stopped by itself (exit status 3)", "the reason it crashed"),
+    ("hang up", "the conversation with the agent broke off: the agent closed it", "a line of its log")])
+def test_a_conversation_the_agent_ends(chatbot, project, message, error, last):
+    done = chat(project, f"{message}\nmore\n")
+    assert done.returncode == 1
+    assert f"error: {error}\n" in done.stderr and done.stdout.splitlines()[-1] == last
+    assert "more" not in done.stdout
+    assert_nothing_left(project / "bot")
+
+
+class Terminal:
+    """A terminal in which a shell runs 'besser run bot --chat', then says whether it is usable."""
+
+    def __init__(self, project: Path):
+        import fcntl
+        import pty
+        import termios
+
+        self._master, slave = pty.openpty()
+
+        def control() -> None:
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            signal.signal(signal.SIGINT, signal.default_int_handler)  # as in start()
+
+        script = "trap : INT HUP; python=$1; shift; \"$python\" -m besser run bot --chat; echo \"status $?\"; stty -a"
+        self.process = subprocess.Popen(
+            ["sh", "-c", script, "sh", sys.executable], cwd=project, stdin=slave, stdout=slave, stderr=slave,
+            env={**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]), "TERM": "xterm"},
+            start_new_session=True, preexec_fn=control)
+        os.close(slave)
+        self.seen = ""
+
+    def wait_for(self, text: str) -> None:
+        """Until ``text`` appears after what was waited for before."""
+        deadline, new = time.monotonic() + 60, ""
+        while text not in new:
+            assert time.monotonic() < deadline, f"no {text!r} in {new!r}"
+            if select.select([self._master], [], [], 0.1)[0]:
+                new += os.read(self._master, 1000).decode(errors="replace")
+        self.seen += new
+
+    def type(self, keys: str) -> None:
+        os.write(self._master, keys.encode())
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            os.close(self._master)
+
+
+@pytest.fixture
+def terminal(chatbot, project):
+    terminal = Terminal(project)
+    with processes.guarded(terminal.process.pid, project, {}):
+        try:
+            terminal.wait_for("Welcome!\r\n> ")
+            yield terminal
+        finally:
+            terminal.close()  # which ends besser, and the shell
+            terminal.process.wait(60)
+    assert_nothing_left(project / "bot")
+
+
+@posix_only
+@pytest.mark.parametrize("keys", ["\x04", "\x03", "/quit\n", "half a line\x03"])
+def test_a_conversation_in_a_terminal(terminal, keys):
+    terminal.type("Hello\n")
+    terminal.wait_for("You said: Hello\r\nChoose one, and type it:\r\n  - Yes\r\n  - No\r\n> ")
+    terminal.type(keys)
+    terminal.wait_for("\r\nStopped the agent.\r\nstatus 0\r\n")
+    terminal.wait_for(" cs8 ")
+    settings = terminal.seen.rpartition("status 0")[2].split()
+    assert "echo" in settings and "icanon" in settings
+    assert "a line of its log" in terminal.seen.partition("Started")[0]
+
+
+@posix_only
+def test_a_late_reply_keeps_what_is_being_typed(terminal):
+    pytest.importorskip("readline")
+    terminal.type("slow\n")
+    terminal.wait_for("slow\r\n> ")  # the prompt is back before the reply
+    terminal.type("half")
+    terminal.wait_for("You said: slow\r\n> half")
+    time.sleep(0.5)
+    terminal.type(" a line\n")
+    terminal.wait_for("You said: half a line")
+
+
+@posix_only
+def test_a_terminal_that_closes_ends_the_conversation(terminal):
+    terminal.close()  # nothing is left: see the fixture
+
+
+@pytest.mark.parametrize("kind, content, shown", [
+    ("str", "a\r\nb\x1b[2J", "a\nb\\x1b[2J"),
+    ("markdown", "**Open** daily", "**Open** daily"),
+    ("html", "<style>p {}</style><h2>Hours</h2>\n<p>Mon &amp; <b>Tue</b>,\n see <a href='/map'>the map</a></p>"
+             "<ul><li>10:00</li><li>18:00</li></ul>", "Hours\nMon & Tue, see the map (/map)\n- 10:00\n- 18:00"),
+    ("options", '{"0": "Yes", "1": "No", "label": "Sure?"}', "Sure?\n  - Yes\n  - No"),
+    ("options", '["Yes"]', "Choose one, and type it:\n  - Yes"),
+    ("rag", {"answer": "At ten.", "docs": [{"content": "..."}]}, "At ten."),
+    ("file", {"name": "map.pdf", "base64": "AAAA"}, "(the file map.pdf)"),
+    ("image", "AAAA", "(an image)"),
+    ("location", {"latitude": 1.5}, '{"latitude": 1.5}'),
+])
+def test_what_a_person_reads_of_a_reply(kind, content, shown):
+    assert agent_chat.readable(kind, content) == shown
+
+
+def test_chat_is_for_a_person_and_an_agent(project, capsys, monkeypatch):
+    for option in ("--check", "--json"):
+        assert main(["run", "api", "--chat", option]) == 2
+        assert "'--check --say MESSAGE' says messages you prepared" in "".join(capsys.readouterr())
+    # Refused before --install downloads the packages of the backend.
+    write(project / "api" / "requirements.txt", "uvicorn\n")
+    assert main(["run", "api", "--chat", "--install"]) == 2
+    assert "error: --chat is for an agent, and api holds the FastAPI backend\n" in capsys.readouterr().err
+    assert not (project / "api" / ".venv").exists()
+    write(project / "bot" / "Bot.py", "def main(agent):\n    agent.run()\n")
+    write(project / "bot" / "config.yaml", "")
+    assert main(["run", "bot", "--chat"]) == 2
+    assert "bot holds an agent without a websocket, which --chat needs" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "stdin", None)
+    assert main(["run", "bot", "--chat"]) == 2
+    assert "standard input, which is closed" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("taken", [False, True])
@@ -697,22 +907,44 @@ def test_a_check_waits_for_no_udp_port(tmp_path, monkeypatch):
 
 
 @posix_only
-def test_the_containers_are_removed_when_the_terminal_is_gone(tmp_path):
+@pytest.mark.parametrize("end", ["SIGHUP", "SIGKILL"])
+def test_the_containers_are_removed_when_the_terminal_is_gone_or_the_run_is_killed(tmp_path, end):
     port, log = free_port(), tmp_path / "docker.log"
     write(tmp_path / "bin" / "docker", FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port))
     (tmp_path / "bin" / "docker").chmod(0o755)
     write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
-    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]),
-           "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
-    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "web"], env=env, cwd=tmp_path, text=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    try:
-        assert any(line.startswith("Started") for line in process.stderr)
+    env = {"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    with running(tmp_path, "web", env=env, stdout=subprocess.DEVNULL) as process:
         process.stderr.close()
-        process.send_signal(signal.SIGHUP)
+        process.send_signal(getattr(signal, end))
         process.wait(60)
-    finally:
-        process.kill()
+    deadline = time.monotonic() + 30
+    while not log.read_text().endswith("compose down\n") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert log.read_text().splitlines()[-1] == "None compose down"
+
+
+@posix_only
+def test_the_containers_are_removed_when_nobody_reads_the_output(tmp_path):
+    """A caller that stopped reading: its pipe is full, and a line written to it is never taken."""
+    port, log = free_port(), tmp_path / "docker.log"
+    script = FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port)
+    write(tmp_path / "bin" / "docker", script.replace(
+        'elif "up" in arguments:', 'elif "up" in arguments:\n    print("a line of the application\\n" * 100000)'))
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    process = start(tmp_path, "web", env={"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+    with processes.guarded(process.pid, tmp_path, {}):
+        while not log.exists() or "up" not in log.read_text():
+            time.sleep(0.1)
+        time.sleep(2)
+        process.send_signal(signal.SIGTERM)
+        try:
+            process.wait(20)
+        finally:
+            process.kill()
+            process.communicate()
+    assert process.returncode == 0
     assert log.read_text().splitlines()[-1] == "None compose down"
 
 

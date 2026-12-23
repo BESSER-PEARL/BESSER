@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Mapping, Sequence
 
 # A colour or cursor sequence of a terminal.
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -16,6 +19,9 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # How long a process's output may take to end once it is stopped: a process that left its group (a daemon)
 # can hold the pipes open, and what it would still print is then given up.
 STOPPED_OUTPUT_SECONDS = 5
+
+# How long an application may take to stop by itself before it is killed.
+GRACE_SECONDS = 10
 
 # A process leads a process group (on POSIX, a session) of its own, so what it starts is stopped with it.
 OWN_GROUP: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
@@ -63,3 +69,40 @@ def run_bounded(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None,
     finally:
         for stream in (process.stdout, process.stderr):
             stream.close()
+
+
+@contextlib.contextmanager
+def guarded(group: int, cwd: Path, env: Mapping[str, str], cleanup: Sequence[str] | None = None) -> Iterator[None]:
+    """Within it, the process ``group`` does not outlive this command, even when it is killed (SIGKILL) and can stop
+    nothing itself: a small process waits on a pipe that only this command holds, and at its end stops the group,
+    then runs ``cleanup``. POSIX only."""
+    if os.name == "nt":
+        yield
+        return
+    guard = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), str(group), json.dumps(cleanup)],
+                             cwd=cwd, env={**os.environ, **env}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **OWN_GROUP)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):  # it was killed
+            guard.communicate(b"stopped")
+
+
+def _guard(group: int, cleanup: list[str] | None) -> None:
+    """The process of :func:`guarded`."""
+    if sys.stdin.buffer.read():  # the command says that it stopped it
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(group, signal.SIGTERM)
+        deadline = time.monotonic() + GRACE_SECONDS
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            os.killpg(group, 0)  # raises once none is left
+        os.killpg(group, signal.SIGKILL)
+    if cleanup:
+        subprocess.run(cleanup, stdin=subprocess.DEVNULL, check=False)
+
+
+if __name__ == "__main__":
+    _guard(int(sys.argv[1]), json.loads(sys.argv[2]))

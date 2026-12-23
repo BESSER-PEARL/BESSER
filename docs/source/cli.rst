@@ -63,8 +63,8 @@ writing a Python script for each step. ``python -m besser`` runs the same comman
        :doc:`PlantUML <cli/plantuml>`, draw.io, CSV, RDF/OWL, SDMX and Python code as
        models, and writes PlantUML and RDF.
    * - ``besser run [output]``
-     - Starts what was generated, and with ``--check`` only verifies that it
-       starts and answers: :doc:`cli/run`.
+     - Starts what was generated; with ``--check`` only verifies that it starts
+       and answers, with ``--chat`` lets you talk to an agent: :doc:`cli/run`.
    * - ``besser push <owner/repo>``
      - Puts the project on GitHub, laid out as the web editor does:
        :doc:`cli/push`.

@@ -52,11 +52,13 @@ from besser.generators.structural_utils import (
     display_attribute,
     form_ends,
     get_foreign_keys,
+    heading_attribute,
     ids_repeat_between_subclasses,
     is_alternate_key,
     is_server_owned_attribute,
     key_attribute,
     needs_a_value,
+    shown_attributes,
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
@@ -553,10 +555,12 @@ class GuiSerializationMixin:
                 )
 
         if isinstance(element, RecordDetails):
-            if element.data_binding is not None:
-                attributes_by_age = sort_by_timestamp(list(element.data_binding.domain_concept.all_attributes()))
-                node["title_field"] = "name" if any(attr.name == "name" for attr in attributes_by_age) \
-                    else self._select_display_field(attributes_by_age)
+            cls = element.data_binding.domain_concept if element.data_binding is not None else None
+            # A link is known by the two records it joins: no attribute names it
+            if cls is not None and not isinstance(cls, AssociationClass):
+                heading = heading_attribute(sort_by_timestamp(cls.all_attributes()))
+                if heading is not None:
+                    node["title_field"], node["title_type"] = heading.name, self._field_type(heading)
             node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
@@ -905,25 +909,33 @@ class GuiSerializationMixin:
         return options
 
     def _record_detail_fields(self, details: RecordDetails, title_field: Optional[str]) -> List[Dict[str, Any]]:
-        """The fields of a record as table-like columns. When none is chosen: every attribute that is not the
-        heading, and each single related record (the customer of an order)."""
+        """The fields of a record as table-like columns. When none is chosen: its ``shown_attributes`` without the
+        heading, and each single related record (the customer of an order; for a link the two it joins, first)."""
         fields = details.fields
-        if not fields and details.data_binding is not None:
-            cls = details.data_binding.domain_concept
+        cls = details.data_binding.domain_concept if details.data_binding is not None else None
+        if not fields and cls is not None:
             linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
             single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
-            fields = [*(attr for attr in sort_by_timestamp(list(cls.all_attributes())) if attr.name != title_field),
-                      *sort_by_timestamp([*linked, *single])]
+            attributes = shown_attributes(sort_by_timestamp(cls.all_attributes()))
+            fields = [*sort_by_timestamp(linked), *(attr for attr in attributes if attr.name != title_field),
+                      *sort_by_timestamp(single)]
         columns = []
         for field in fields:
             if isinstance(field.type, Class):
                 column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
                 column = {key: column[key] for key in ("column_type", "field", "type", "lookup_field", "target_field")}
+                label = next((attr for attr in field.type.all_attributes() if attr.name == column["lookup_field"]), None)
+                if label is not None:
+                    column["lookup_type"] = self._field_type(label)
                 record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
                                       for screen in self._sorted_by_name(module.screens)
                                       if screen.record_class is field.type), None)
                 if record_screen is not None:
                     column["screen_path"] = record_screen.route_path
+                if isinstance(cls, AssociationClass) and field in cls.association.ends:
+                    # Its role names several records ("participants"), but a link joins one of them
+                    others = [end for end in cls.association.ends if end is not field and end.type is field.type]
+                    column["label"] = field.name if others else field.type.name
                 columns.append(column)
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
@@ -1472,7 +1484,7 @@ class GuiSerializationMixin:
                 "filter": str(data_filter) if data_filter else None,
                 "filter_expression": binding.filter_expression or None,
                 "context_end": binding.context_end.name if binding.context_end is not None else None,
-                "context": self._record_context(binding.context_end),
+                "context": self._record_context(binding),
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
                 "group_by": binding.group_by,
             }
@@ -1483,16 +1495,19 @@ class GuiSerializationMixin:
         """The type of an attribute as the runtime formats its values."""
         return "enum" if isinstance(attribute.type, Enumeration) else getattr(attribute.type, "name", "str")
 
-    def _record_context(self, end: Optional[Property]) -> Optional[Dict[str, Any]]:
-        """How the runtime finds the records at ``end`` of the record a page shows.
+    def _record_context(self, binding: DataBinding) -> Optional[Dict[str, Any]]:
+        """How the runtime finds the records at the ``context_end`` of the record a page shows.
 
         ``list`` and ``remove`` are the backend's routes for the end (a to-many end; ``remove`` only for a
         many-to-many one); ``end`` is the end that leads from such a record back to the open one, whose key
-        attribute is ``key``.
+        attribute is ``key``. The links of an association class have no such route, and lead to both records.
         """
+        end, shown = binding.context_end, binding.domain_concept
         if end is None:
             return None
         back = end.opposite_end()
+        if isinstance(shown, AssociationClass) and end in shown.association.ends:
+            return {"end": back.name, "key": self._row_key_fields(back.type)[0]}
         routes = self._class_routes(back.type.name).get("relations", {}).get(end.name, {})
         if not routes and not back.is_navigable:
             logger.warning("The records of %s cannot be listed by their %s: the association %r is navigable in no "

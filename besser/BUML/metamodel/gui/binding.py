@@ -73,7 +73,8 @@ class DataBinding(Element):
             ``records`` or ``list``; each row carries ``label_field`` and
             ``data_field``. Defaults to None (the CRUD list).
         context_end (Property, optional): Association end leading from the page's
-            ``Screen.record_class`` to the domain concept: only the records related
+            ``Screen.record_class`` to the domain concept, or to the other record of
+            the links when that is an association class: only the records related
             to the open record are shown. Defaults to None (all records).
         group_by (str, optional): Puts the dates of ``label_field`` together per
             ``"day"``, ``"week"``, ``"month"`` or ``"year"``. Defaults to None: each date

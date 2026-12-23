@@ -56,7 +56,8 @@ def test_the_details_name_the_record_and_lead_to_related_ones(build_app):
              for page, component in (("OrderDetails", "details"), ("PlainOrder", "plain"), ("TaggingDetails", "link"))}
     assert names["details"] == ["number", "placed", "customer"]
     assert names["plain"] == ["placed", "customer"]
-    assert sorted(names["link"]) == ["tagged", "tags"]  # "since" is the heading
+    # A link is headed by its class: "since" is one of its fields
+    assert sorted(names["link"]) == ["since", "tagged", "tags"]
     assert "useRecord" in app.file("components", "runtime", "RecordDetails.tsx")
 
 

@@ -747,6 +747,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     pages = gui_model_json.get("pages", [])
     screen_list: List[Screen] = []
     start_screens: List[Screen] = []  # The screens of the pages marked as start page
+    lost_record_screens: List[Screen] = []  # Those of the pages that show a record of a class that is gone
     page_id_to_screen: Dict[str, Screen] = {}  # Map page IDs to Screen objects
     routes = _page_routes(pages)
 
@@ -803,6 +804,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             if page.get("record_class") and screen.record_class is None:
                 logger.warning("The page %r shows a record of the unknown class %r; it shows none",
                                screen.description, page["record_class"])
+                lost_record_screens.append(screen)
             if frame_index == 0 and parse_bool(page.get("is_main_page"), False):
                 start_screens.append(screen)
 
@@ -973,7 +975,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         actions = button_actions(button) if button is not None else []
         return next((action.target_screen for action in actions if isinstance(action, Transition)), None)
 
-    def resolve_record_references(elements, record_class):
+    def resolve_record_references(elements, record_class, lost_class):
         """Resolve what a component of a page says about other pages and about the open record."""
         for element in elements:
             if isinstance(element, RecordCollection):
@@ -985,17 +987,22 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     logger.warning("The form %r changes the open record, but its page shows no record", element.name)
             end_name = (element.custom_attributes or {}).get("context-end")
             if end_name and getattr(element, "data_binding", None) is not None:
-                element.data_binding.context_end = find_context_end(
+                end = None if lost_class else find_context_end(
                     end_name, record_class, element.data_binding.domain_concept, class_model)
+                if end is not None or (record_class is None and not lost_class):
+                    element.data_binding.context_end = end
+                else:
+                    # The end or the class was renamed or deleted: every record would look as if it belonged to the open one
+                    element.data_binding = None
             if isinstance(element, ViewContainer):
-                resolve_record_references(element.view_elements, record_class)
+                resolve_record_references(element.view_elements, record_class, lost_class)
 
     # Apply resolution to all screens
     for screen in screen_list:
         if hasattr(screen, 'view_elements'):
             resolve_action_references(screen.view_elements)
             resolve_page_links(screen.view_elements)
-            resolve_record_references(screen.view_elements, screen.record_class)
+            resolve_record_references(screen.view_elements, screen.record_class, screen in lost_record_screens)
     warn_unconnected_components(screen_list)
 
     # Create module and finalize

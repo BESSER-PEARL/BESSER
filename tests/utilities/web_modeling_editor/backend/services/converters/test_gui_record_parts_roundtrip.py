@@ -38,12 +38,13 @@ def _edge(name, source, target, kind="ClassBidirectional", **data):
 
 
 # Author inherits its name; Book and Article both have an end "author"; the ends to and from Publisher
-# have no role; Book reaches Shelf twice; Category is linked to itself.
+# have no role; Book reaches Shelf twice; Category is linked to itself; a Stand is a link of Publisher and Shelf.
 CLASS_DIAGRAM = {
     "version": "4.0.0", "type": "ClassDiagram", "title": "Domain",
     "nodes": [_class("Person", "name", "photo"), _class("Author", "pen_name"),
               _class("Book", "title", "price", "genre", "cover"), _class("Article", "headline"),
-              _class("Publisher", "label"), _class("Shelf", "code"), _class("Category", "label")],
+              _class("Publisher", "label"), _class("Shelf", "code"), _class("Category", "label"),
+              _class("Stand", "rent")],
     "edges": [
         _edge("isa", "Author", "Person", kind="ClassInheritance"),
         _edge("wrote", "Author", "Book", sourceRole="author", targetRole="books"),
@@ -52,6 +53,8 @@ CLASS_DIAGRAM = {
         _edge("home", "Shelf", "Book", sourceRole="home", targetRole="kept"),
         _edge("lent", "Shelf", "Book", sourceRole="lent", targetRole="borrowed"),
         _edge("tree", "Category", "Category", sourceRole="parent", targetRole="children"),
+        _edge("rents", "Publisher", "Shelf", sourceRole="tenants", targetRole="shelves", sourceMultiplicity="0..*"),
+        {"id": "link", "type": "ClassLinkRel", "source": "rel-rents", "target": "cls-Stand", "data": {}},
     ],
 }
 
@@ -308,6 +311,9 @@ context_ends = pytest.mark.parametrize("record_class, bound, reference, expected
     ("cls-Shelf", "cls-Book", "kept", ("kept", "home")),
     ("cls-Category", "cls-Category", "children", ("children", "tree")),
     ("cls-Category", "cls-Category", "parent", ("parent", "tree")),
+    # The links of an association class, from either record they join
+    ("cls-Publisher", "cls-Stand", "shelves", ("shelves", "rents")),
+    ("cls-Shelf", "cls-Stand", "tenants", ("tenants", "rents")),
 ])
 
 
@@ -343,17 +349,27 @@ def test_lookup_columns_follow_each_end_of_a_class_linked_to_itself():
     assert [column.path.name for column in table.columns] == ["children", "parent"]
 
 
-@pytest.mark.parametrize("record_class, reference", [
-    ("cls-Author", "articles"),  # leads to another class
-    ("cls-Author", "nothing"),
-    (None, "books"),  # not a record page
-])
-def test_a_context_end_that_does_not_fit_is_ignored_with_a_warning(record_class, reference, caplog):
+@pytest.mark.parametrize("reference", ["articles", "nothing"])
+def test_a_lost_context_end_leaves_the_table_empty(reference, caplog):
+    """After "books" was renamed, the page of an author listed the books of every author."""
     with caplog.at_level(logging.WARNING):
-        table = _table_on_record_page(record_class, data_source="cls-Book", context_end=reference)
+        table = _table_on_record_page("cls-Author", data_source="cls-Book", context_end=reference)
 
-    assert table.data_binding.context_end is None
-    assert reference in caplog.text
+    assert table.data_binding is None
+    assert reference in caplog.text and "stays empty" in caplog.text
+
+
+def test_the_page_of_a_deleted_class_lists_no_records():
+    """After "Author" was deleted, its page listed the books of every author."""
+    assert _table_on_record_page("cls-Gone", data_source="cls-Book", context_end="books").data_binding is None
+
+
+def test_a_context_end_counts_only_on_a_record_page(caplog):
+    with caplog.at_level(logging.WARNING):
+        binding = _table_on_record_page(None, data_source="cls-Book", context_end="books").data_binding
+
+    assert (binding.domain_concept.name, binding.context_end) == ("Book", None)
+    assert "all records are shown" in caplog.text
 
 
 @pytest.mark.parametrize("reference", ["page:author", "author", "/author", "Author"])

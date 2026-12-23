@@ -64,6 +64,49 @@ def test_the_templates_get_the_new_values(build_app):
     assert _context(app)["currency"] == "USD"
 
 
+def test_a_record_starts_with_what_names_it_and_shows_no_password(build_app):
+    """The page of a member had an empty "Password", that of a contact began with "Updated at"."""
+    app = build_app({
+        "Member": [("updated_at", "datetime"), ("email", "str"), ("password", "str"), ("name", "str")],
+        "Session": [("starts_at", "datetime"), ("minutes", "int")],
+        "Visit": [("note", "str")],
+    }, {"Home": [_component("record-details", "member", data_source="cls-Member"),
+                 _component("record-details", "session", data_source="cls-Session"),
+                 _component("record-details", "visit", data_source="cls-Visit")]},
+        [("visited", ("Session", "session", "1"), ("Visit", "visits", "0..*"))])
+    nodes = _nodes(app)[1]
+
+    assert (nodes["member"]["title_field"], [field["field"] for field in nodes["member"]["fields"]]) == (
+        "name", ["email", "updated_at"])
+    # A record named by a date reads as the date does in a table, in its heading and where another one refers to it
+    details = app.file("components", "runtime", "RecordDetails.tsx")
+    assert 'titleField="starts_at" titleType="datetime"' in app.page("Home")
+    assert nodes["visit"]["fields"][0]["lookup_type"] == "datetime"
+    assert 'formatValue(open.record[titleField ?? ""], titleType) || humanize(name)' in details
+    assert 'formatValue(related[field.lookup_field ?? ""], field.lookup_type)' in details
+
+
+def test_the_page_of_a_link_is_headed_by_its_class_and_starts_with_the_two_records(build_app):
+    app = build_app(
+        {"Student": [("name", "str")], "Course": [("title", "str")], "Enrollment": [("note", "str")]},
+        {"Home": [_component("record-details", "link", data_source="cls-Enrollment")]},
+        [("takes", ("Student", "students", "0..*"), ("Course", "courses", "0..*"))], {"takes": "Enrollment"})
+    link = _nodes(app)[1]["link"]
+
+    assert "title_field" not in link and "titleField" not in app.page("Home")
+    assert [field["field"] for field in link["fields"]] == ["students", "courses", "note"]
+    # An enrollment has one student, which its page called "Students"
+    assert [field.get("label") for field in link["fields"]] == ["Student", "Course", None]
+
+
+def test_the_two_records_of_one_class_that_a_link_joins_keep_their_roles_apart(build_app):
+    app = build_app(
+        {"Person": [("name", "str")], "Friendship": [("since", "date")]},
+        {"Home": [_component("record-details", "link", data_source="cls-Friendship")]},
+        [("knows", ("Person", "friend_of", "0..*"), ("Person", "friends", "0..*"))], {"knows": "Friendship"})
+    assert [field.get("label") for field in _nodes(app)[1]["link"]["fields"]] == ["friend_of", "friends", None]
+
+
 def test_the_new_components_do_not_carry_their_editor_settings(build_app, jsx):
     page = _library(build_app).page("Author")
 

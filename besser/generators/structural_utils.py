@@ -139,10 +139,10 @@ def ids_repeat_between_subclasses(cls: Class) -> bool:
     """Whether one id can belong to records of several subclasses of ``cls``.
 
     An abstract root without associations has no table: each direct subclass numbers its own records, so
-    ``/person/1/`` could be a student or a teacher. A key the model declares is not numbered by the server.
+    ``/person/1/`` could be a student or a teacher. Nothing keeps a key the model declares unique across
+    those tables either.
     """
-    return (is_tableless(cls) and len(cls.specializations()) > 1
-            and not any(attribute.is_id for attribute in cls.attributes))
+    return is_tableless(cls) and len(cls.specializations()) > 1
 
 
 def is_shadowed_by_association_end(attribute: Property) -> bool:
@@ -239,6 +239,46 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
         or next((attr for attr in attributes if not is_key(attr)), None)
         or attributes[0]
     )
+
+
+#: What names a record, best first, without "_" and capitals. A person's title ("Dr") comes after their name.
+_RECORD_NAMES = ("name", "fullname", "displayname", "firstname", "givenname", "middlename", "lastname", "familyname",
+                 "surname", "title")
+_MEDIA_WORDS = {"url", "uri", "link", "image", "picture", "photo", "avatar", "logo", "icon", "thumbnail"}
+
+
+def shown_attributes(attributes: List[Property]) -> List[Property]:
+    """The attributes of a record in the order someone reads them, without its passwords (the API never sends one).
+
+    What names the record comes first (a name, the ``display_attribute``, a declared key, the email), then the
+    others in the given order (inherited ones first), then pictures and links, creation and update time and ``id``.
+    The web editor's ``getShownAttributes`` follows the same order; both are tested on ``record_layout_cases.json``.
+    """
+    shown = [attr for attr in attributes if not is_password_field(attr.name, attr.type.name)]
+    display = display_attribute(shown)
+
+    def rank(attr: Property) -> int:
+        key = attr.name.replace("_", "").lower()
+        if key in _RECORD_NAMES:
+            return _RECORD_NAMES.index(key)
+        if key in ("id", "createdat", "updatedat"):
+            return 101 if key == "id" else 100
+        if attr is display and key != "email":
+            return 20
+        if attr.is_id or key == "email":
+            return 21 if attr.is_id else 22
+        words = _NAME_WORDS.findall(attr.name)
+        return 99 if words and words[-1].lower() in _MEDIA_WORDS else 50
+
+    return sorted(shown, key=lambda attr: (rank(attr), len(attr.owner.all_parents()) if attr.owner else 0))
+
+
+def heading_attribute(attributes: List[Property]) -> Optional[Property]:
+    """The attribute in the heading of a record's page: its name or title, else its ``display_attribute``."""
+    shown = shown_attributes(attributes)
+    if shown and shown[0].name.replace("_", "").lower() in ("name", "fullname", "displayname", "title"):
+        return shown[0]
+    return display_attribute(shown)
 
 
 def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:

@@ -1,0 +1,8 @@
+[
+  {"name": "the first class by name stores it when both are optional", "ends": [["Member", "owner", "0..1"], ["Locker", "locker", "0..1"]], "fields": {"Member": [], "Locker": ["owner"]}},
+  {"name": "and when both are mandatory", "ends": [["Employee", "employee", "1"], ["Contract", "contract", "1"]], "fields": {"Employee": [], "Contract": ["employee"]}},
+  {"name": "the record that needs the other one stores it", "ends": [["Badge", "badge", "0..1"], ["Person", "holder", "1"]], "fields": {"Badge": ["holder"], "Person": []}},
+  {"name": "also when it is the second by name", "ends": [["Account", "account", "1"], ["Profile", "profile", "0..1"]], "fields": {"Account": [], "Profile": ["account"]}},
+  {"name": "both ends of a class linked to itself", "ends": [["Person", "spouse_of", "0..1"], ["Person", "spouse", "0..1"]], "fields": {"Person": ["spouse", "spouse_of"]}},
+  {"name": "one of several is stored on the side of the many", "ends": [["Order", "orders", "0..*"], ["Customer", "customer", "1"]], "fields": {"Order": ["customer"], "Customer": ["orders"]}}
+]

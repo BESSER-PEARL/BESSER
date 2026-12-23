@@ -128,3 +128,24 @@ def test_subclass_records_are_changed_linked_and_deleted_through_the_parent(resu
     # The bulk delete route is there (it refuses: a Note requires its party).
     assert through_parent["bulk_delete"] == 409
     assert result["after"] == ["Acme", "Ann B"]
+
+
+def test_a_declared_id_repeats_between_subclasses_too(run_generated_backend):
+    """The student and the teacher could both have id 1, and DELETE /person/1/ removed the student."""
+    person = Class(name="Person", is_abstract=True, attributes={
+        Property(name="id", type=IntegerType, is_id=True), Property(name="name", type=StringType)})
+    student, teacher = Class(name="Student", attributes=set()), Class(name="Teacher", attributes=set())
+    model = DomainModel(name="School", types={person, student, teacher}, generalizations={
+        Generalization(general=person, specific=student), Generalization(general=person, specific=teacher)})
+
+    result = run_generated_backend(model, """
+        created = [client.post(f"/{kind}/", json={"id": 1, "name": kind}).status_code for kind in ("student", "teacher")]
+        by_id = [client.request(method, "/person/1/", json={"id": 1, "name": "X"}).status_code
+                 for method in ("GET", "PUT", "DELETE")]
+        print(json.dumps({"created": created, "by_id": by_id,
+                          "names": sorted(item["name"] for item in client.get("/person/").json())}))
+    """)
+
+    assert result["created"] == [200, 200]
+    assert set(result["by_id"]) <= {404, 405}
+    assert result["names"] == ["student", "teacher"]

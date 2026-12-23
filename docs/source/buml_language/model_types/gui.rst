@@ -64,7 +64,9 @@ The GUI metamodel provides a rich set of view components for building user inter
 - **Alert**: An inline message banner for status feedback — see `Alert`_ below.
 - **Menu** and **MenuItem**: Navigation components for organizing links and actions
   into hierarchical menus.
-- **DataList**: Displays a collection of data records, typically bound to a domain model class.
+- **DataList**: Displays a list of named data sources, or the records of a domain model class as
+  cards or rows — see `Record Pages`_ below.
+- **RecordDetails**: Shows the fields of one record, read-only — see `Record Pages`_ below.
 - **Link**: A hyperlink element for navigation between screens or to external URLs.
 - **EmbeddedContent**: Embeds external content (e.g., iframes, media players) within a screen.
 
@@ -126,9 +128,57 @@ editor's own radio block keeps its shape), and ``data-options`` /
 ``data-option-labels`` hold the option values and labels, as a JSON list when
 one of them contains a comma.
 
+``mode`` is ``"create"`` (default: a submit adds a record) or ``"edit"`` (the form
+changes the open record of its page, see `Record Pages`_). After a successful submit,
+``success_message`` is the text to show and ``success_screen`` the ``Screen`` to open;
+both are optional.
+
 The React generator
 renders a bound form as a ``FormBlock`` that POSTs to ``/<class>/`` (see
 :doc:`../../generators/react`).
+
+Record Pages
+------------
+
+A ``Screen`` with a ``record_class`` shows **one** record of that class. Its address is its
+``route_path`` followed by the key of the record (``/book/:id``). Because it needs a record
+to show, it is not a start page: when the editor's project marks a record page as the start
+page, the first other page is used.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.gui import DataBinding, DataList, RecordDetails, Screen
+    from besser.BUML.metamodel.gui.dashboard import FieldColumn, Table
+
+    # Author (name) 1 -- 0..* Book (title, price, cover); the end at Book is called "books"
+    author_page = Screen(
+        name="AuthorPage", description="Author", record_class=author,
+        view_elements={
+            RecordDetails(name="details", data_binding=DataBinding(domain_concept=author), fields=[name]),
+            DataList(
+                name="books_of_author", layout="cards", title_field=title, image_field=cover,
+                sort_field=price, sort_direction="desc",
+                data_binding=DataBinding(domain_concept=book, context_end=books),
+            ),
+        },
+    )
+    authors = Table(
+        name="authors", data_binding=DataBinding(domain_concept=author),
+        columns=[FieldColumn("Name", name)], row_screen=author_page, sort_field=name,
+    )
+
+- ``DataBinding.context_end`` is the association end that leads from the ``record_class`` of
+  the page to the class of the binding: only the records related to the open record are shown.
+- ``RecordDetails.fields`` lists attributes and association ends in the order they are shown;
+  an empty list means every attribute of the class.
+- ``DataList`` with a ``data_binding`` shows records: ``layout`` is ``"cards"`` (default) or
+  ``"list"``, and ``title_field``, ``subtitle_field``, ``badge_field`` and ``image_field`` name
+  the attributes shown.
+- ``row_screen`` (``Table`` and ``DataList``) is the record page a click on a record opens.
+  ``sort_field`` and ``sort_direction`` (``"asc"``, the default, or ``"desc"``) are the first sort.
+- ``Table.searchable`` (default ``True``) says whether the table has a search box.
+
+All of it is kept by an export to Python and an import into the editor.
 
 Alert
 -----
@@ -150,6 +200,11 @@ For data visualization and dashboard-style interfaces, the metamodel includes:
   - ``Column``: A basic table column.
   - ``FieldColumn``: A column bound to a specific class attribute.
   - ``LookupColumn``: A column that resolves values through an association.
+  - ``ExpressionColumn``: A column computed from an expression.
+
+  Every column has a ``format``: ``"auto"`` (default, from the attribute's type), ``"number"``,
+  ``"currency"``, ``"percent"``, ``"badge"``, ``"link"`` or ``"image"``. Amounts are shown in
+  ``GUIModel.currency``, a three-letter ISO 4217 code (default ``"USD"``).
 
 - **Map**: An interactive multi-layer map backed by `OpenStreetMap <https://www.openstreetmap.org/>`_
   via the Leaflet library. Supports static and data-bound layers of types: ``points``,

@@ -1,7 +1,7 @@
 import warnings
 from enum import Enum
 from typing import Optional, Sequence
-from besser.BUML.metamodel.gui.graphical_ui import ViewComponent
+from besser.BUML.metamodel.gui.graphical_ui import RecordCollection, ViewComponent, _require_choice
 from besser.BUML.metamodel.gui.style import Alignment
 from besser.BUML.metamodel.gui.binding import DataBinding
 from besser.BUML.metamodel.gui.style import Styling
@@ -844,17 +844,24 @@ class RadialBarChart(Chart):
             f"end_angle={self.end_angle}, inner_radius={self.inner_radius})"
         )
 
+COLUMN_FORMATS = ("auto", "number", "currency", "percent", "badge", "link", "image")
+
+
 class Column:
     """Represents a column in a table.
 
     Args:
         label (str): The display label of the column.
+        format (str): How the values are shown: ``"auto"`` (from the attribute's type), ``"number"``,
+            ``"currency"``, ``"percent"``, ``"badge"``, ``"link"`` or ``"image"`` (default: ``"auto"``).
 
     Attributes:
         label (str): The display label of the column.
+        format (str): How the values are shown.
     """
-    def __init__(self, label: str):
+    def __init__(self, label: str, format: str = "auto"):
         self.label = label
+        self.format = format
 
     @property
     def label(self) -> str:
@@ -865,6 +872,20 @@ class Column:
     def label(self, value: str):
         """Property: Set the label of the column."""
         self._label = value
+
+    @property
+    def format(self) -> str:
+        """Property: Get how the values of the column are shown."""
+        return self._format
+
+    @format.setter
+    def format(self, value: str):
+        """Property: Set how the values of the column are shown.
+
+        Raises:
+            ValueError: If the value is not one of ``COLUMN_FORMATS``.
+        """
+        self._format = _require_choice(value, COLUMN_FORMATS, "format")
 
 class FieldColumn(Column):
     """Represents a field column in a table.
@@ -877,8 +898,8 @@ class FieldColumn(Column):
         field (Property): The property representing the field.
     """
 
-    def __init__(self, label: str, field: Property):
-        super().__init__(label)
+    def __init__(self, label: str, field: Property, format: str = "auto"):
+        super().__init__(label, format)
         self.field = field
 
     @property
@@ -912,9 +933,10 @@ class LookupColumn(Column):
         self,
         label: str,
         path: Property,
-        field: Property
+        field: Property,
+        format: str = "auto",
     ):
-        super().__init__(label)
+        super().__init__(label, format)
         self.path = path
         self.field = field
 
@@ -953,8 +975,8 @@ class ExpressionColumn(Column):
         expression (str): The expression used to compute the column value.
     """
 
-    def __init__(self, label: str, expression: str):
-        super().__init__(label)
+    def __init__(self, label: str, expression: str, format: str = "auto"):
+        super().__init__(label, format)
         self.expression = expression
 
     @property
@@ -970,8 +992,10 @@ class ExpressionColumn(Column):
     def __repr__(self):
         return f"ExpressionColumn(label={self.label}, expression={self.expression})"
 
-class Table(ViewComponent):
+class Table(RecordCollection):
     """Represents a table component in the dashboard.
+
+    ``row_screen``, ``sort_field`` and ``sort_direction`` are those of :class:`RecordCollection`.
 
     Args:
         name (str): The name of the table.
@@ -981,12 +1005,14 @@ class Table(ViewComponent):
         rows_per_page (int): Number of rows shown per page.
         title (str | None): Optional title of the table.
         primary_color (str | None): Optional primary color used for the header/background.
+        searchable (bool): Whether the table has a search box (default: True).
 
     Attributes:
         show_header (bool): Whether to render the table header.
         striped_rows (bool): Whether to alternate row backgrounds.
         show_pagination (bool): Whether to display pagination controls.
         rows_per_page (int): Number of rows per page when pagination is enabled.
+        searchable (bool): Whether the table has a search box.
     """
 
     def __init__(
@@ -1000,6 +1026,7 @@ class Table(ViewComponent):
         primary_color: Optional[str] = None,
         columns: Optional[Sequence[Column]] = None,
         action_buttons: bool = False,
+        searchable: bool = True,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -1011,6 +1038,7 @@ class Table(ViewComponent):
         self.rows_per_page = rows_per_page
         self.columns = list(columns or [])
         self.action_buttons = action_buttons
+        self.searchable = searchable
 
     @property
     def title(self) -> Optional[str]:
@@ -1098,6 +1126,16 @@ class Table(ViewComponent):
     def action_buttons(self, value: bool):
         """Property: Set whether action buttons are displayed."""
         self._action_buttons = bool(value)
+
+    @property
+    def searchable(self) -> bool:
+        """Property: Get whether the table has a search box."""
+        return self._searchable
+
+    @searchable.setter
+    def searchable(self, value: bool):
+        """Property: Set whether the table has a search box."""
+        self._searchable = bool(value)
 
     def __repr__(self):
         return (

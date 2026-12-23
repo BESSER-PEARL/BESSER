@@ -1,0 +1,81 @@
+"""On a phone a menu is folded behind a button.
+
+The menu of an app with ten pages filled the top third of every page. The cases are those of the editor's
+``menuButton.test.ts``: canvas and app fold the same menus at the same place.
+"""
+import copy
+
+import pytest
+
+from besser.generators.react.menu_button import add_menu_buttons
+
+
+def _link(name, *classes):
+    return {"type": "link", "tag": "a", "id": name, "class_list": list(classes)}
+
+
+def _box(tag, name, *children, classes=()):
+    return {"type": "container", "tag": tag, "id": name, "class_list": list(classes), "children": list(children)}
+
+
+LINKS = [_link("one"), _link("two"), _link("three")]
+ITEMS = [_box("li", f"item-{link['id']}", link) for link in LINKS]
+TITLE = {"type": "text", "tag": "h2", "id": "title"}
+
+MENUS = {
+    "a panel with a title": (_box("nav", "nav", TITLE, _box("div", "links", *LINKS)), "links"),
+    "a bar of links": (_box("nav", "nav", _link("home", "ds-brand"), *LINKS), "one"),
+    "a list in a box": (_box("nav", "nav", _box("div", "box", TITLE, _box("ul", "list", *ITEMS))), "list"),
+    "links and a button at the right": (
+        _box("nav", "nav", TITLE, _box("div", "right", _box("ul", "list", *ITEMS), _link("start", "ds-btn"))), "right"),
+    "a menu by its class": (_box("div", "bar", TITLE, _box("div", "links", *LINKS), classes=["assistant-nav-header"]), "links"),
+    "a menu in a page header": (_box("header", "header", _box("div", "row", TITLE, _box("nav", "nav", *LINKS))), "nav"),
+    "two links": (_box("nav", "nav", TITLE, _box("div", "links", *LINKS[:2])), None),
+    "links in the content": (_box("main", "main", _box("nav", "nav", *LINKS)), None),
+    "links in a footer": (_box("div", "end", _box("nav", "nav", *LINKS), classes=["ds-footer"]), None),
+    "a menu that folds itself": (_box("details", "fold", _box("nav", "nav", *LINKS)), None),
+}
+
+
+def _behind_button(components):
+    for index, node in enumerate(components):
+        if node["type"] == "menu-button":
+            return components[index + 1]["id"]
+        found = _behind_button(node.get("children") or [])
+        if found:
+            return found
+    return None
+
+
+@pytest.mark.parametrize("menu, first", MENUS.values(), ids=MENUS.keys())
+def test_the_button_stands_before_the_links(menu, first):
+    page = [copy.deepcopy(menu)]
+    add_menu_buttons(page)
+    assert _behind_button(page) == first
+
+
+def _menu():
+    return {"tagName": "nav", "attributes": {"id": "nav"}, "components": [
+        {"tagName": "a", "type": "link", "attributes": {"href": f"/{name}"},
+         "components": [{"type": "textnode", "content": name}]} for name in ("books", "authors", "loans")]}
+
+
+def test_the_app_shows_the_button_and_keeps_the_entries_of_extensions(build_app):
+    app = build_app({"Book": [("title", "str")]}, {"Books": [_menu()], "Authors": [_menu()], "Empty": []})
+    page = app.page("Books")
+
+    assert 'import { MenuButton } from "../components/runtime/MenuButton";' in page
+    assert page.index("<MenuButton />") < page.index('"/books"') < page.index("<MenuExtras")
+    assert "MenuButton" not in app.page("Empty")
+
+
+def test_the_button_says_whether_the_menu_is_open_and_closes_it(build_app):
+    app = build_app({"Book": [("title", "str")]}, {"Books": [_menu()]})
+    button = app.file("components", "runtime", "MenuButton.tsx")
+    styles = app.file("components", "runtime", "MenuButton.css")
+
+    assert 'aria-label="Menu" aria-expanded={open}' in button
+    assert 'closest("a")) setOpen(false)' in button and '"Escape"' in button
+    assert '.bsr-menu-button[aria-expanded="false"] ~ * {\n    display: none !important;' in styles
+    # Wider screens show the menu as it was designed
+    assert styles.index("display: none;") < styles.index("@media (max-width: 640px)")

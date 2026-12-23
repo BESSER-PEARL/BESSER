@@ -105,6 +105,7 @@ def _value_range_keys(attribute: Any) -> Dict[str, Any]:
 
 _FRACTIONAL_TYPES = frozenset({"float", "double", "decimal"})
 _MULTIPLE_CHOICE = frozenset({InputFieldType.CheckboxGroup, InputFieldType.MultiSelect})
+_CHOICE_TYPES = _MULTIPLE_CHOICE | {InputFieldType.Dropdown, InputFieldType.RadioGroup}
 # What an input without a label is called where the name of its type is no plain word
 _READABLE_TYPES = {
     InputFieldType.TextArea: "Text", InputFieldType.RichText: "Text", InputFieldType.Spinner: "Number",
@@ -114,6 +115,24 @@ _READABLE_TYPES = {
     InputFieldType.DateTime: "Date and time", InputFieldType.DateRange: "Dates", InputFieldType.Tel: "Phone",
     InputFieldType.URL: "Web address", InputFieldType.OTP: "Code", InputFieldType.ImageUpload: "Image",
 }
+
+
+# What the editor once wrote on a new page, for its author: no text of an app
+_STARTER_TEXTS = frozenset({
+    "Start building this page.", "Beginne mit dem Aufbau dieser Seite.", "Commencez à construire cette page.",
+    "Empieza a construir esta página.", "Comença a construir aquesta pàgina.", "Fänkt un, dës Säit opzebauen.",
+})
+
+
+def _is_starter_text(element: ViewComponent) -> bool:
+    return isinstance(element, Text) and (element.content or "").strip() in _STARTER_TEXTS
+
+
+def _is_input_block(element: ViewComponent) -> bool:
+    """Whether an input is a block of the editor, drawn as a box around a label and the control; any other is the control."""
+    return isinstance(element, InputField) and any(
+        str(kind or "").startswith("gui-input-")
+        for kind in (element.component_type, (element.custom_attributes or {}).get("data-gui-component")))
 
 
 def readable_name(name: str) -> str:
@@ -280,6 +299,8 @@ class GuiSerializationMixin:
     def _serialize_component(self, element: ViewComponent) -> Dict[str, Any]:
         if element in self._form_parts:
             return self._form_parts[element]
+        if _is_input_block(element):  # Outside a form, it looks as in one
+            return {"type": "form-field", "field": self._form_input(None, element)}
         component_type = self._map_component_type(element)
 
         # Use metadata from BUML metamodel (no getattr needed - these are real attributes!)
@@ -307,7 +328,7 @@ class GuiSerializationMixin:
 
         if isinstance(element, ViewContainer) and not isinstance(element, Form):
             # Sort children by display_order to preserve JSON ordering
-            children_list = list(element.view_elements)
+            children_list = [child for child in element.view_elements if not _is_starter_text(child)]
             children_list.sort(key=lambda e: (*display_order_key(e), e.name))
 
             children = [self._serialize_component(child) for child in children_list]
@@ -360,6 +381,10 @@ class GuiSerializationMixin:
                 if method_name and class_name:
                     # Clean the method name (remove visibility and parameters if present)
                     clean_method_name = method_name.split('(')[0] if '(' in method_name else method_name
+
+                    # Older projects label the button with the method's code name; a typed label stays
+                    if (element.label or "").strip() in (clean_method_name, f"+ {clean_method_name}"):
+                        node["label"] = attributes["button-label"] = readable_name(clean_method_name)
 
                     # Update attributes with clean names (not IDs)
                     if 'data-method-name' in attributes:
@@ -1128,16 +1153,14 @@ class GuiSerializationMixin:
             node["success_path"] = form.success_screen.route_path
         node["success_message"] = form.success_message
 
-    def _form_input(self, form: Form, input_field: InputField) -> Dict[str, Any]:
-        """One input of a form: its control, what it is called and what it saves."""
+    def _form_input(self, form: Optional[Form], input_field: InputField) -> Dict[str, Any]:
+        """One input: its control, what it is called and what it saves in its form, if it is in one."""
         binding = self._form_input_binding(form, input_field)
         custom = input_field.custom_attributes or {}
         # A plain <input placeholder="..."> keeps it as an attribute
         placeholder = input_field.placeholder or custom.get("placeholder")
         attribute_label = binding.pop("label", None)
-        # The editor's blocks are drawn as a box around the control; any other input is the control
-        is_block = any(str(kind or "").startswith("gui-input-")
-                       for kind in (input_field.component_type, custom.get("data-gui-component")))
+        is_block = _is_input_block(input_field)
         dom_id = custom.get("id")
         if dom_id:
             self._register_component_style(dom_id, input_field.styling, None)
@@ -1158,6 +1181,9 @@ class GuiSerializationMixin:
         default_value = input_field.default_value
         if default_value is None:
             default_value = binding.pop("default", None)
+        options = [{"value": o.value, "label": o.label} for o in input_field.options]
+        if not options and is_block and "field" not in binding and input_field.field_type in _CHOICE_TYPES:
+            options = [{"value": name, "label": name} for name in ("Option 1", "Option 2")]  # As on the canvas
         return self._clean_dict({
             "id": input_field.name,
             **{key: value for key, value in binding.items() if key != "default"},
@@ -1172,7 +1198,7 @@ class GuiSerializationMixin:
             "placeholder": placeholder,
             "required": input_field.required or binding.get("required"),
             "default_value": default_value,
-            "options": [{"value": o.value, "label": o.label} for o in input_field.options],
+            "options": options,
             "min_value": min_value,
             "max_value": max_value,
             "step": step,
@@ -1184,10 +1210,10 @@ class GuiSerializationMixin:
             "pattern": rules.get("pattern"),
         })
 
-    def _form_input_binding(self, form: Form, input_field: InputField) -> Dict[str, Any]:
+    def _form_input_binding(self, form: Optional[Form], input_field: InputField) -> Dict[str, Any]:
         """The attribute a bound form's input posts (``field``) and what the class says about its value;
         for an association end, the related records it selects (``lookup``)."""
-        if form.data_binding is None:
+        if form is None or form.data_binding is None:
             return {}
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
         if attribute is None or is_server_owned_attribute(attribute):

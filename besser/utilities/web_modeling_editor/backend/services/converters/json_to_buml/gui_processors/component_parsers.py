@@ -806,6 +806,7 @@ _INPUT_BLOCK_NAMES = {
     "Text", "Number", "Password", "Email", "Search", "URL", "Phone", "Date", "Time", "Date & Time", "Slider",
     "Spinner", "Dropdown", "Toggle", "Checkbox", "Radio Group", "Checkbox Group", "Multi-Select", "Text Area",
     "Rating", "Color Picker", "File Upload",
+    "Web address", "Date and time", "Yes or no", "Choice", "Choices", "Color", "File",
 }
 # What an empty form shows on the canvas
 _CANVAS_HINT = "Drag input fields here"

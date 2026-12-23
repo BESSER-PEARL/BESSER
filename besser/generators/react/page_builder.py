@@ -13,6 +13,7 @@ from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
 from .current_link import mark_current_links
+from .menu_button import add_menu_buttons
 from .routes import page_route
 from .serialization import readable_name
 
@@ -51,7 +52,7 @@ _RESERVED_COMPONENT_NAMES = frozenset({
     "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton",
     "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
-    "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider",
+    "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
 })
 
 
@@ -133,6 +134,7 @@ class PageBuilderMixin:
             # A record page is in no menu: the mark its menu was stored with (the list it belongs to) stays
             if not page.get("record_class"):
                 mark_current_links(page.get("components") or [], page.get("route_path"))
+            add_menu_buttons(page.get("components") or [])
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
@@ -216,6 +218,8 @@ class PageBuilderMixin:
             used = [name for name in names if name in context.imports]
             if used:
                 imports.append(f'import {{ {", ".join(used)} }} from "../components/runtime/{module}";')
+        if "MenuButton" in context.imports:
+            imports.append("import { MenuButton } from \"../components/runtime/MenuButton\";")
         if "CrudButton" in context.imports:
             imports.append("import { CrudButton } from \"../components/runtime/CrudButton\";")
 
@@ -432,13 +436,22 @@ class PageBuilderMixin:
             context.imports.add("MenuExtras")
             item_lines.append(f"{indent_str}    <MenuExtras {list_item_style.replace('style=', 'itemStyle=', 1)} />")
             items_jsx = "\n".join(item_lines)
+            button = ""
+            if node.get("menu_button"):
+                context.imports.add("MenuButton")
+                button = f"{indent_str}  <MenuButton />\n"
             return (
                 f"{indent_str}<nav{props}>\n"
+                + button +
                 f"{indent_str}  <ul {menu_list_style}>\n"
                 + items_jsx
                 + f"\n{indent_str}  </ul>\n"
                 + f"{indent_str}</nav>"
             )
+
+        if comp_type == "menu-button":
+            context.imports.add("MenuButton")
+            return f"{indent_str}<MenuButton />"
 
         # Data List
         if comp_type == "data-list":
@@ -489,6 +502,9 @@ class PageBuilderMixin:
 
         # Embedded content (iframe)
         if comp_type == "embedded-content":
+            if not node.get("src"):
+                logger.warning("Embedded content %r has no address: the app leaves it out.", component_id)
+                return ""
             iframe_attrs = dict(attributes)
             iframe_attrs.pop("src", None)
             props = self._build_element_props(
@@ -527,6 +543,8 @@ class PageBuilderMixin:
         # Table
         if comp_type == "table":
             context.imports.add("TableBlock")
+            if style.get("minHeight") == "400px":  # the editor's former default: empty space below a few rows
+                del style["minHeight"]
             props = self._build_component_props(
                 component_id=component_id,
                 class_list=class_list,
@@ -693,9 +711,9 @@ class PageBuilderMixin:
             if self._is_link(element):
                 links.append(element)
                 return True
-            # The spaces between the links are no content
-            children = [child for child in element.get("children") or []
-                        if child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip()]
+            # The spaces between the links are no content, nor is the button that opens them
+            children = [child for child in element.get("children") or [] if child.get("type") != "menu-button"
+                        and (child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip())]
             return bool(children) and element.get("type") == "container" and all(map(only_links, children))
 
         if not only_links(node):
@@ -1187,8 +1205,9 @@ class PageBuilderMixin:
                             indent_str: str) -> str:
         """The label of a form's input: as designed, else in the default look (src/index.css)."""
         label_id = field.get("label_id")
+        default_look = ["bsr-label", "ds-label"] if field.get("is_block") else ["bsr-label"]
         props = self._build_element_props(
-            label_id, field.get("label_class") or ["bsr-label"], selector_style_map.get(f"#{label_id}") or {}, {}, None)
+            label_id, field.get("label_class") or default_look, selector_style_map.get(f"#{label_id}") or {}, {}, None)
         text = f"{{{json.dumps(field['label'], ensure_ascii=False)}}}"
         if field.get("required"):
             required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
@@ -1203,7 +1222,7 @@ class PageBuilderMixin:
 
     def _render_form_field(self, node: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
                            context: _PageRenderContext, indent: int) -> str:
-        """An input of a form with its label, unless the form shows that elsewhere (``own_label``)."""
+        """An input with its label, unless the form shows that elsewhere (``own_label``)."""
         field = node["field"]
         control_id = self._control_id(field)
         style = selector_style_map.get(f"#{field.get('dom_id')}") or {}
@@ -1215,7 +1234,8 @@ class PageBuilderMixin:
         inner_indent = indent + 2 if boxed else indent
         indent_str = " " * inner_indent
         initial = f"initial[{json.dumps(field['id'])}]" if context.form_is_edit and field.get("field") else None
-        control_classes = [] if is_block else class_list
+        # In a block of the editor the parts have the classes they have on the canvas
+        control_classes = ["bsr-control", "ds-input"] if is_block else class_list
         control_style = {} if is_block else style
 
         lookup = field.get("lookup")

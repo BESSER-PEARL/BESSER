@@ -89,6 +89,20 @@ code {
     }
   }
 
+  /* What stands below each other on a default screen, or side by side as buttons and links, keeps apart. */
+  :is(.screen-content, .auto-page-main) > :not(.screen-back) + * {
+    margin-top: 16px;
+  }
+  :is(.screen-content, .auto-page-main, .ds-container, .ds-section, .ds-card, .ds-page, .assistant-main, .gjs-cell, form, .app-main > div)
+    > :is(.action-button-component, .method-button, .ds-btn, a):has(+ :is(.action-button-component, .method-button, .ds-btn, a)) {
+    margin-right: 8px;
+  }
+  :is(.ds-container, .ds-section, .ds-card, .ds-page, .assistant-main, .gjs-cell, .app-main > div)
+    > :is(.action-button-component, .method-button, .ds-btn) {
+    margin-top: 4px;
+    margin-bottom: 4px;
+  }
+
   /* Look of a method button without one of its own (MethodButton.tsx). */
   .method-button {
     padding: 8px 16px;
@@ -110,7 +124,7 @@ code {
     mix-blend-mode: difference;
   }
 
-  /* The default look of the inputs of a form. Any rule of the design wins. */
+  /* The default look of inputs. Any rule of the design wins. */
   .bsr-field {
     margin-bottom: 16px;
   }
@@ -118,6 +132,15 @@ code {
     display: block;
     margin-bottom: 5px;
     font-weight: 500;
+  }
+  .ds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 16px;
+  }
+  .ds-field > .bsr-label {
+    margin-bottom: 0;
   }
   .bsr-check {
     display: flex;

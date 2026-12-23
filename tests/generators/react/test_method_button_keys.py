@@ -13,20 +13,21 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 from tests.generators.react.conftest import GeneratedApp, class_diagram, function_source, gui_json, jsx_tag
 
 
-def _build(tmp_path, key):
+def _build(tmp_path, key, method="attach", label="Attach", where="setting"):
     classes = class_diagram({"Product": [
         ("made_on", "date"), ("title", "str"), ("sku", "str", {"isId": key == "sku"}),
     ]})
     classes["nodes"][0]["data"]["methods"] = [{
-        "id": "meth-attach", "name": "attach", "visibility": "public", "attributeType": "any",
-        "code": "def attach(self, other: Product):\n    return 1\n", "implementationType": "code",
+        "id": "meth-attach", "name": method, "visibility": "public", "attributeType": "any",
+        "code": f"def {method}(self, other: Product):\n    return 1\n", "implementationType": "code",
         "parameters": [{"id": "p-other", "name": "other", "parameterType": "Product"}],
     }]
     button = {
-        "type": "action-button", "tagName": "button", "button-label": "Attach", "action-type": "run-method",
+        "type": "action-button", "tagName": "button", "action-type": "run-method",
         "method-class": "cls-Product", "method": "meth-attach", "instance-source": "products",
         "attributes": {"id": "btn-attach"},
     }
+    (button if where == "setting" else button["attributes"])["button-label"] = label
     table = {"type": "table", "attributes": {"id": "products", "data-source": "cls-Product"}}
     domain = process_class_diagram({"title": "Domain", "model": classes})
     gui_model = process_gui_diagram(gui_json({"Products": [table, button]}), classes, domain)

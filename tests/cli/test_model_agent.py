@@ -432,12 +432,14 @@ def test_info_cuts_long_texts_unless_asked(edit, besser):
 
 def test_convert_says_what_the_editor_has_no_place_for(edit, besser):
     edit(STARTER, 'add-reply borrowing --code "def log(session): print(1)"', 'add-transition idle welcome --when "age >= 18"',
-         'add-transition idle hours --when "visits == 3"')
+         'add-transition idle hours --when "visits == 3"', 'add-transition idle hours --when "vip != true"',
+         'add-transition idle hours --when "name == None"')
     run = besser("convert", "model.py", "-o", "model.json", output=None)
 
     assert run.returncode == 0
-    # A target is text there: '18' is ordered as the number, and 3 is not '3'. Code beside other code is kept.
-    assert run.stderr.rstrip().endswith("the editor's diagram has no place for it: state idle: -> hours when visits == 3")
+    # A target is text there, and the agent compares '18', '3' and 'True' as what they read as; None asks whether the
+    # variable is set. Code beside other code is kept.
+    assert run.stderr.rstrip().endswith("the editor's diagram has no place for it: state idle: -> hours when name == None")
     edit(STARTER, "remove borrowing", "remove borrow_book")
     assert besser("convert", "model.py", "-o", "model.json", output=None).stderr == ""
 

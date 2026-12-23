@@ -537,10 +537,10 @@ from baf.library.entity.base_entities import {{ entity.name }}
 {% endfor %}
 {% endif %}
 
-{% set helpers = namespace(variable_matches=false) %}
+{% set helpers = namespace(variable_matches=false, variable_equals=false) %}
 {% macro render_custom_condition_functions(agent_model, suffix=None) %}
 {% if agent_model and agent_model.states %}
-{% if not helpers.variable_matches and compares_variables(agent_model) %}
+{% if not helpers.variable_matches and any_condition(agent_model, needs_set_variable) %}
 {% set helpers.variable_matches = true %}
 def _variable_matches(var_name, operation, target):
     """The condition that a session variable compares to ``target``, as numbers when both are, '18' included: false
@@ -553,6 +553,22 @@ def _variable_matches(var_name, operation, target):
             return operation(float(value), float(target))
         except (TypeError, ValueError):  # not two numbers
             return isinstance(value, str) == isinstance(target, str) and operation(value, target)
+    condition.__name__ = f"{var_name} {operation.__name__} {target}"  # what BAF logs
+    return condition
+
+
+{% endif %}
+{% if not helpers.variable_equals and any_condition(agent_model, equals_a_value) %}
+{% set helpers.variable_equals = true %}
+def _variable_equals(var_name, operation, target):
+    """The condition that a session variable is, or is not, ``target``: a number or True/False, which the variable may
+    hold as text ('3' is 3, '03' is not). A variable that is not set equals nothing."""
+    text = str(target)
+    literal = json.loads(text.lower())
+
+    def condition(session: Session):
+        value = session.get(var_name)
+        return operation(value, text if isinstance(value, str) else literal)
     condition.__name__ = f"{var_name} {operation.__name__} {target}"  # what BAF logs
     return condition
 
@@ -1077,6 +1093,8 @@ _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}
 {% if needs_set_variable(primary_condition) %}
 {{ state_name }}.when_condition(_variable_matches({{ primary_condition.var_name | python_repr }}, operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }})).go_to({{ dest_name }})
+{% elif equals_a_value(primary_condition) %}
+{{ state_name }}.when_condition(_variable_equals({{ primary_condition.var_name | python_repr }}, operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }})).go_to({{ dest_name }})
 {% else %}
 {{ state_name }}.when_variable_matches_operation({{ primary_condition.var_name | python_repr }}, operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }}).go_to({{ dest_name }})
 {% endif %}

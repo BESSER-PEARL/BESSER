@@ -2,9 +2,10 @@
 bodies and BAF's own names are all variables."""
 
 import ast
+import json
 import operator
 import textwrap
-from typing import Dict, Iterable, List, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Set, Tuple
 
 from besser.BUML.metamodel.state_machine.agent import Agent, VariableOperationMatcher
 from besser.BUML.metamodel.state_machine.state_machine import Condition, CustomCodeAction
@@ -121,9 +122,20 @@ def needs_set_variable(condition: Condition) -> bool:
         and condition.operation in (operator.lt, operator.le, operator.gt, operator.ge)
 
 
-def compares_variables(agent: Agent) -> bool:
-    """Whether a transition of ``agent`` has such a condition."""
-    return any(needs_set_variable(condition) for state in agent.states for transition in state.transitions
+def equals_a_value(condition: Condition) -> bool:
+    """Whether ``condition`` tests ``==`` or ``!=`` with a number or True/False, or a text that reads as one: the web
+    editor keeps every target as text, and an answer of the user is text too, so 3 has to equal '3'."""
+    if not isinstance(condition, VariableOperationMatcher) or condition.operation not in (operator.eq, operator.ne):
+        return False
+    try:
+        return isinstance(json.loads(str(condition.target).lower()), (int, float))
+    except ValueError:
+        return False
+
+
+def any_condition(agent: Agent, test: Callable[[Condition], bool]) -> bool:
+    """Whether a transition of ``agent`` has a condition for which ``test`` is true."""
+    return any(test(condition) for state in agent.states for transition in state.transitions
                for condition in (transition.conditions if isinstance(transition.conditions, list)
                                  else [transition.conditions]))
 

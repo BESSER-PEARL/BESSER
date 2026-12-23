@@ -66,6 +66,8 @@ This method will generate a modular project (rather than one large file) so each
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
+   + ``README.md``: How to run the backend and create a first record, as commands to copy. ``generate()`` updates it
+     as long as its last line, a BESSER comment, is there; a ``README.md`` without that line is yours and is kept.
 
 Install the dependencies in the application's own environment, then start it from the output folder:
 
@@ -77,6 +79,10 @@ Install the dependencies in the application's own environment, then start it fro
 
 It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
+
+The routes are plain ``def`` functions, which FastAPI runs in worker threads: a request that waits for the database
+does not hold up the others. SQLite takes one writer at a time, so a write waits up to 30 seconds for the writes
+before it.
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
 folder, for the elements that have an ``id`` (as every element drawn in the web editor does): the lines of each
@@ -762,6 +768,8 @@ The generator creates:
 
    The ``database`` parameter is automatically injected by the API framework and should not be passed in the request body.
    Any ``print()`` statements executed during method execution are captured and returned in the ``output`` field of the response.
+   An instance method whose Python code uses ``await`` becomes an ``async def`` route: it runs on the event loop, so
+   a slow query or other blocking call written in it holds up the other requests. Leave ``await`` out to avoid that.
 
 .. _backend-nn-methods:
 

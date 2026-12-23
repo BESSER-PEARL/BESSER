@@ -204,6 +204,7 @@ Generated Output Structure
    │   ├── sql_alchemy.py       # Database ORM models
    │   ├── api_contract.json    # Every route, its body keys and response shapes
    │   ├── API.md               # The same, as a reference
+   │   ├── README.md            # How to run the backend on its own
    │   ├── Dockerfile           # Backend container
    │   └── requirements.txt     # Python dependencies
    ├── frontend/

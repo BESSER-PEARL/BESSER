@@ -118,7 +118,9 @@ def test_import_response_round_trips_analysis_and_diagram():
 def test_deployment_urls_keep_only_the_links_that_were_set():
     urls = GitHubService("token").get_deployment_urls("octocat", "shop")
     response = dict(success=True, repo_url="u", repo_name="shop", owner="octocat",
-                    files_uploaded=1, message="m", is_first_deploy=True, deployment_type="chatbot")
+                    files_uploaded=1, message="m", is_first_deploy=True, deployment_type="chatbot",
+                    status="pushed", branch="main", conflict_branch=None, commit_sha="c", own_commit_sha="c",
+                    warnings=[], missing_elements=[])
 
     first = DeployToGitHubResponse(**response, deployment_urls=urls).model_dump()
     redeploy = DeployToGitHubResponse(

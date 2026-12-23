@@ -112,7 +112,8 @@ READS = """
         "duplicate": again.status_code,
         "by_code": [client.get(f"/book/{{key}}/").json()["book"]["title"] for key in keys],
         "publications": sorted(item["title"] for item in publications),
-        "through_parent": client.get(f"/publication/{{publications[0][{parent_key!r}]}}/").status_code,
+        "through_parent": client.get(f"/publication/{{publications[0][{parent_key!r}]}}/",
+                                     params={{"type": publications[0]["type"]}}).status_code,
         "keys": {{table.name: [column.name for column in table.primary_key] for table in Base.metadata.sorted_tables}},
         "book": sorted(client.get(f"/book/{{keys[0]}}/").json()["book"]),
     }}))
@@ -134,8 +135,7 @@ def test_records_are_addressed_by_the_identifier_and_listed_by_the_parent(where,
     assert result["duplicate"] == 409
     assert result["by_code"] == ["B0", "B1"]
     assert result["publications"] == ["B0", "B1", "M"]
-    # A book and a map can have the same key, also one the parent declares: no route of the parent takes it
-    assert result["through_parent"] == 404
+    assert result["through_parent"] == 200
     key = "code" if on_parent else "id"
     assert result["keys"] == {"book": [key], "map": [key]}
 

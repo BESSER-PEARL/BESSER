@@ -44,7 +44,7 @@ SCRIPT = """
         "delete": status("DELETE", f"/party/{extra['id']}/"),
         "bulk_delete": status("DELETE", "/party/bulk/", json=[company["id"]]),
     }
-    # The car and the truck both have id 1: nothing may be read or changed through that id of the parent
+    # The car and the truck both have id 1: nothing is read or changed through that id alone
     by_repeated_id = {
         "get": status("GET", "/vehicle/1/"),
         "update": status("PUT", "/vehicle/1/", json={"plate": "XX-0"}),
@@ -110,12 +110,12 @@ def test_an_abstract_class_is_read_across_its_subclasses(result):
     assert reads["vehicle_count"] == 2
 
 
-def test_no_route_addresses_a_record_by_an_id_two_subclasses_share(result):
+def test_an_id_two_subclasses_share_names_no_record(result):
     """PUT and DELETE /vehicle/1/ changed the car when the user meant the truck."""
     assert result["reads"]["vehicle_ids"] == [1, 1]
     by_id = result["by_repeated_id"]
     assert by_id.pop("plates_after") == ["AB-1", "CD-2"]
-    assert set(by_id.values()) <= {404, 405}
+    assert set(by_id.values()) == {409}
 
 
 def test_subclass_records_are_changed_linked_and_deleted_through_the_parent(result):
@@ -130,7 +130,7 @@ def test_subclass_records_are_changed_linked_and_deleted_through_the_parent(resu
     assert result["after"] == ["Acme", "Ann B"]
 
 
-def test_a_declared_id_repeats_between_subclasses_too(run_generated_backend):
+def test_a_declared_id_is_not_given_to_two_subclasses(run_generated_backend):
     """The student and the teacher could both have id 1, and DELETE /person/1/ removed the student."""
     person = Class(name="Person", is_abstract=True, attributes={
         Property(name="id", type=IntegerType, is_id=True), Property(name="name", type=StringType)})
@@ -140,12 +140,7 @@ def test_a_declared_id_repeats_between_subclasses_too(run_generated_backend):
 
     result = run_generated_backend(model, """
         created = [client.post(f"/{kind}/", json={"id": 1, "name": kind}).status_code for kind in ("student", "teacher")]
-        by_id = [client.request(method, "/person/1/", json={"id": 1, "name": "X"}).status_code
-                 for method in ("GET", "PUT", "DELETE")]
-        print(json.dumps({"created": created, "by_id": by_id,
-                          "names": sorted(item["name"] for item in client.get("/person/").json())}))
+        print(json.dumps({"created": created, "names": [item["name"] for item in client.get("/person/").json()]}))
     """)
 
-    assert result["created"] == [200, 200]
-    assert set(result["by_id"]) <= {404, 405}
-    assert result["names"] == ["student", "teacher"]
+    assert result == {"created": [200, 409], "names": ["student"]}

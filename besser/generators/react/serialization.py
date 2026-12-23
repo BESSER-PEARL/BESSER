@@ -808,7 +808,7 @@ class GuiSerializationMixin:
             if domain_concept is not None and domain_concept.is_abstract:
                 node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
                 if ids_repeat_between_subclasses(domain_concept):
-                    node["chart"]["actionButtons"] = False  # no route changes a record of it either
+                    node["chart"]["actionButtons"] = False  # an id alone does not say which record is meant
 
             # Remove raw GrapesJS columns from attributes - we use the processed columns in chart
             if "attributes" in node and isinstance(node["attributes"], dict) and "columns" in node["attributes"]:

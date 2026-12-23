@@ -873,7 +873,8 @@ class _Run:
         file = self.app.cwd / process.old_database if process.old_database else None
         if file and file.is_file():  # not the path in a container, nor the name of a server's database
             warning = (f"{file.as_posix()} was made from an earlier version of the model, so requests can fail (500): "
-                       "stop the application and delete that file to start with an empty database (its data is lost)")
+                       "stop the application, then 'besser migrate' keeps the rows, or delete that file to start with an "
+                       "empty database (its data is lost)")
             self.say(f"warning: {warning}")
             if getattr(self.args, "json", False):
                 self.result.warnings.append(warning)

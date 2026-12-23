@@ -867,11 +867,12 @@ def test_apply_says_when_the_database_of_the_app_has_the_earlier_tables(besser, 
     besser("init")
     assert besser("apply", output=None).returncode == 0
     write("backend/data/Library.db", "an SQLite file the app wrote")
+    write("backend/data/Library.backup-1.db", "what 'besser migrate' keeps, which no app reads")
     assert besser("model", "add-attribute", "Book", "isbn:str?").returncode == 0
 
     changed = besser("apply", output=None)
 
     assert changed.returncode == 0, changed.stdout + changed.stderr
-    assert ("warning: backend: the tables changed and backend/data/Library.db still has the earlier ones: delete "
-            "it before you start the backend (it would answer 500)") in changed.stderr
+    assert ("warning: backend: the tables changed and backend/data/Library.db still has the earlier ones, on "
+            "which the backend answers 500: 'besser migrate' keeps its rows, or delete it") in changed.stderr
     assert "still has the earlier ones" not in besser("apply", output=None).stderr  # nothing changed since

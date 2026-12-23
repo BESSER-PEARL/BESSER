@@ -32,7 +32,7 @@ def schema_mismatch(engine):
     ``create_all`` adds missing tables and never alters one. After the model changed, a database made
     from the earlier model lacks the new columns (every request on that table fails) or still requires
     a column the model dropped (every insert fails). Column types are not compared. Nothing is changed
-    here: the data is yours to migrate or to delete.
+    here: ``besser migrate`` changes the tables and keeps the rows, or the data is yours to delete.
     """
     inspector = sa_inspect(engine)
     differences = []
@@ -52,10 +52,12 @@ def schema_mismatch(engine):
     # the host or the credentials of DATABASE_URL.
     if engine.url.get_backend_name() == "sqlite" and engine.url.database:
         name = engine.url.database
-        remedy = f"delete the file {name} to start with an empty database (its data is lost)"
+        remedy = (f"run 'besser migrate' to keep the rows, or delete the file {name} to start with an empty database "
+                  "(its data is lost)")
     else:
         name = f"{engine.url.get_backend_name()} database {engine.url.database or ''}".rstrip()
-        remedy = "drop those tables to have them created again (their data is lost)"
+        remedy = ("run the SQL that 'besser migrate --dry-run' prints, or drop those tables to have them created again "
+                  "(their data is lost)")
     return (f"The {'database ' if name == engine.url.database else ''}{name} was created from an earlier "
             f"version of the model: {'; '.join(differences)}. Existing tables are never altered: "
             f"{remedy}, or alter them to match sql_alchemy.py, or set DATABASE_URL to another database, "

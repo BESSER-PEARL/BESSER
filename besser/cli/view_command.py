@@ -7,11 +7,11 @@ import html
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from besser.cli import commands
 from besser.cli.browser import open_for_user
 from besser.cli.loading import (
     LoadedModel,
@@ -121,9 +121,13 @@ def run(args: argparse.Namespace) -> Result:
     from besser.cli.mermaid import draw
 
     data: dict[str, Any] = {"model": args.model, "output": args.output, "models": [], "opened": False}
-    form = Path(args.output).suffix.lower() if args.output else ".html"
+    form = ".html" if args.output is None else Path(args.output).suffix.lower()
     if form not in (".mmd", ".html", ".svg"):
-        return failure("view", f"view writes a .mmd, .html or .svg file; got {Path(args.output).name}", data=data)
+        return failure("view", f"view writes a .mmd, .html or .svg file; got {Path(args.output).name or repr('')}",
+                       data=data)
+    problem = commands._output_file_problem(Path(args.output)) if args.output else None
+    if problem:
+        return failure("view", problem, data=data)
     try:
         loaded = load_models(args.model)
         models, warnings = _drawn_models(loaded, args.use, one=form != ".html")
@@ -184,6 +188,10 @@ def _drawn_models(loaded: LoadedModels, use: str | None, one: bool) -> tuple[lis
     if not drawn:
         raise ModelLoadError(f"{loaded.path} holds no model to draw (it holds: {held}): a gui model is a set of pages, "
                              "which 'besser info' describes and the editor shows ('besser open')")
+    if one and use is not None and len(drawn) > 1:
+        raise ModelLoadError(f"--use {use} names {len(drawn)} models of {loaded.path} "
+                             f"({', '.join(m.diagram or m.label for m in drawn)}) and the file takes one: give them "
+                             "names of their own, or write an .html page, which draws them all")
     if one and len(drawn) > 1:
         raise ModelLoadError(f"{loaded.path} holds {len(drawn)} models to draw ({', '.join(m.label for m in drawn)}) "
                              "and the file takes one: name it with --use NAME, or write an .html page, which draws "
@@ -278,13 +286,14 @@ def _mmdc_svg(text: str) -> str:
         Path(scratch, "in.mmd").write_text(text, encoding="utf-8")
         Path(scratch, "config.json").write_text(json.dumps(_RAISED_LIMITS), encoding="utf-8")
         try:
-            done = subprocess.run([command, "-i", "in.mmd", "-o", "out.svg", "-c", "config.json"], cwd=scratch,
-                                  capture_output=True, encoding="utf-8", errors="replace", check=False,
-                                  timeout=_MMDC_TIMEOUT_SECONDS)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            # Runs any command; it stops the browser that mmdc started too, after the timeout or Ctrl-C.
+            status, said = commands._run_tests([command, "-i", "in.mmd", "-o", "out.svg", "-c", "config.json"],
+                                               Path(scratch), _MMDC_TIMEOUT_SECONDS)
+        except OSError as exc:
             raise _CannotDraw(f"mmdc did not run: {exc}", EXIT_FAILED) from exc
+        if status is None:
+            raise _CannotDraw(f"mmdc was stopped: it ran for over {_MMDC_TIMEOUT_SECONDS} seconds", EXIT_FAILED)
         drawn = Path(scratch, "out.svg")
-        if done.returncode or not drawn.is_file():
-            said = " ".join((done.stderr or done.stdout).split())[:300]
-            raise _CannotDraw(f"mmdc failed (exit status {done.returncode}): {said}", EXIT_FAILED)
+        if status or not drawn.is_file():
+            raise _CannotDraw(f"mmdc failed (exit status {status}): {' '.join(said.split())[:300]}", EXIT_FAILED)
         return drawn.read_text(encoding="utf-8")

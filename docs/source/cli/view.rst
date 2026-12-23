@@ -54,8 +54,8 @@ checks that GitHub serves the file and that the editor's importer reads all of i
    $ besser open tests/BUML/metamodel/structural/library/library.py
    Opened https://editor.besser-pearl.org/?buml=https://github.com/BESSER-PEARL/BESSER/blob/af81622ea29510c942fb4b1d2a8e6b1af7201581/tests/BUML/metamodel/structural/library/library.py
 
-Otherwise the model is written as an editor project beside it (or to ``-o``), for you to import. A
-``.json`` export is imported as it is:
+Otherwise the model is written as an editor project beside it (or to ``-o``), for you to import. So is a file
+that ``besser convert`` imports, such as a PlantUML ``.puml`` one. A ``.json`` export is imported as it is:
 
 .. code-block:: console
 

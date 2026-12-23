@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import logging
 import os
 import re
 import subprocess
@@ -14,6 +15,7 @@ from urllib.parse import quote, urlsplit
 
 from besser.cli import commands
 from besser.cli.browser import open_for_user
+from besser.cli.importing import format_of
 from besser.cli.loading import STDIN, ModelLoadError, load_json_text, load_models
 from besser.cli.output import Result, failure, stdout_to_stderr
 from besser.utilities.provenance import EDITOR_URL
@@ -43,7 +45,8 @@ def add_parser(add_command: Callable[..., argparse.ArgumentParser]) -> None:
         "The address is printed and no browser is opened with --json, in CI and when standard output is\n"
         "not a terminal. A .py model is Python code and is executed to load it.",
     )
-    open_.add_argument("model", help="a B-UML .py file or an editor .json export")
+    open_.add_argument("model", help="a B-UML .py file, an editor .json export, or a file 'besser convert' imports "
+                                    "(.puml, .drawio, .ttl, ...)")
     open_.add_argument("-o", "--output", metavar="FILE",
                        help="write the editor project to this .json file, and make no link; overwritten if it exists")
     open_.add_argument("--editor", default=EDITOR_URL, metavar="URL", help=f"the editor to open (default: {EDITOR_URL})")
@@ -52,14 +55,17 @@ def add_parser(add_command: Callable[..., argparse.ArgumentParser]) -> None:
 def run(args: argparse.Namespace) -> Result:
     data: dict[str, Any] = {"model": args.model, "url": None, "import_file": None, "no_link": None, "opened": False}
     path, editor = Path(args.model), args.editor.rstrip("/")
-    address = urlsplit(editor)
+    try:
+        address = urlsplit(editor)
+    except ValueError:  # http://[
+        address = urlsplit("")
     if address.scheme not in ("http", "https") or not address.netloc or address.query or address.fragment:
         return failure("open", f"--editor takes the address of an editor, such as http://localhost:8080; got "
                                f"{args.editor}", data=data)
     if args.model == STDIN:
         return failure("open", "open takes a file, not standard input", data=data)
-    if args.output and Path(args.output).suffix.lower() != ".json":
-        return failure("open", f"-o takes the .json file to write; got {Path(args.output).name}", data=data)
+    if args.output is not None and Path(args.output).suffix.lower() != ".json":
+        return failure("open", f"-o takes the .json file to write; got {Path(args.output).name or repr('')}", data=data)
 
     if path.suffix.lower() == ".json":
         if args.output:
@@ -73,6 +79,8 @@ def run(args: argparse.Namespace) -> Result:
         data["import_file"] = path.as_posix()
     else:
         try:
+            if path.suffix.lower() != ".py" and format_of(path) is None:
+                load_models(path)  # says what is wrong: missing, a directory, or not a model file
             if args.output:
                 raise _NoLink("-o asks for a file")
             data["url"] = f"{editor}/?buml={quote(_github_file(path), safe=':/')}"
@@ -157,8 +165,9 @@ def _served(repository: str, commit: str, in_repository: str) -> str | None:
     import requests
 
     try:
+        # The auth that adds nothing keeps out the user's ~/.netrc, with which a private file looks public.
         response = requests.get(f"https://raw.githubusercontent.com/{repository}/{commit}/{in_repository}",
-                                timeout=_GITHUB_TIMEOUT_SECONDS)
+                                auth=lambda request: request, timeout=_GITHUB_TIMEOUT_SECONDS)
     except requests.RequestException as exc:
         raise _NoLink(f"GitHub does not answer ({type(exc).__name__})") from exc
     # The newlines of a checkout may differ from those of the repository.
@@ -178,6 +187,10 @@ def _check_editor_reads(path: Path, text: str) -> None:
         return sorted(((model.kind, describe_model(model)["counts"]) for model in loaded.models), key=str)
 
     own = content(load_models(path))
+    # The importer warns about each line that only runs the script: no concern of a user who gets the whole model.
+    importer = logging.getLogger("besser.utilities.web_modeling_editor")
+    level = importer.level
+    importer.setLevel(logging.ERROR)
     try:
         from besser.utilities.web_modeling_editor.backend.services.converters import project_to_json
 
@@ -189,5 +202,7 @@ def _check_editor_reads(path: Path, text: str) -> None:
         raise _NoLink("the editor backend's packages are not installed, so its import could not be checked") from exc
     except Exception as exc:  # the importer raises what the script and the metamodel raise
         raise _NoLink(f"the editor cannot import the .py file as it is ({type(exc).__name__}: {exc})") from exc
+    finally:
+        importer.setLevel(level)
     if imported != own:
         raise _NoLink("the editor would import only a part of the .py file as it is")

@@ -1,8 +1,9 @@
 """besser view: Mermaid text, an HTML page and an SVG image of a model."""
 
 import json
+import os
 import re
-import subprocess
+import time
 import webbrowser
 from pathlib import Path
 
@@ -111,6 +112,42 @@ def test_class_diagram_notation(tmp_path, write, capsys):
         assert line in text.splitlines()
 
 
+def test_a_parent_outside_the_model_shows_its_name(tmp_path, write, capsys):
+    model = tmp_path / write("m.py", "from besser.BUML.metamodel.structural import *\nA, B = Class('A'), Class('B')\n"
+                                     "g = Generalization(general=A, specific=B)\nm = DomainModel('m', types={B})\n")
+    assert run(capsys, model, "-o", tmp_path / "m.mmd")[0] == 0
+    assert '  class n_A["A"]' in (tmp_path / "m.mmd").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("model", ["DomainModel('m')", "ObjectModel('m')"])
+def test_an_empty_class_diagram_has_the_statement_mermaid_needs(model, tmp_path, write, capsys):
+    script = tmp_path / write("m.py", "from besser.BUML.metamodel.structural import *\n"
+                                      f"from besser.BUML.metamodel.object import *\nm = {model}\n")
+    assert run(capsys, script, "-o", tmp_path / "m.mmd")[0] == 0
+    assert (tmp_path / "m.mmd").read_text(encoding="utf-8") == "classDiagram\n  direction TB\n"
+
+
+LINKS = '''
+from besser.BUML.metamodel.structural import *
+from besser.BUML.metamodel.object import *
+A = Class("A")
+ends = [Property(f"e{i}", A, multiplicity=Multiplicity(0, "*")) for i in range(3)]
+trio = Association("trio", ends=set(ends))
+objects = [Object("first", A), Object("second", A), Object(None, A)]
+Link("l", trio, [LinkEnd(f"x{i}", ends[i], objects[i]) for i in range(3)])
+model = ObjectModel("m", objects=set(objects))
+'''
+
+
+def test_a_link_between_three_objects(tmp_path, write, capsys):
+    status, result = run(capsys, tmp_path / write("m.py", LINKS), "-o", tmp_path / "m.mmd")
+    assert status == 0, result
+    lines = (tmp_path / "m.mmd").read_text(encoding="utf-8").splitlines()
+    for line in ('  class n_trio["trio"] {', "    <<link>>", '  class n_A["#58; A"]', '  n_trio -- "x0" n_first_A',
+                 '  n_trio -- "x2" n_A'):
+        assert line in lines
+
+
 def test_a_model_from_standard_input(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", (STARTERS / "domain.py").open(encoding="utf-8"))
     status, _ = run(capsys, "-", "-o", tmp_path / "x.html")
@@ -143,12 +180,16 @@ def test_html_draws_every_model_with_a_pinned_mermaid(tmp_path, capsys):
     assert (tmp_path / "p.html").read_text(encoding="utf-8").count("<pre>") == 3
 
 
-def test_one_diagram_per_file_is_chosen_with_use(tmp_path, capsys):
+def test_one_diagram_per_file_is_chosen_with_use(tmp_path, write, capsys):
     target = tmp_path / "objects.mmd"
     status, result = run(capsys, STARTERS / "object.py", "-o", target)
     assert status == 2 and "--use" in result["errors"][0] and not target.exists()
     status, result = run(capsys, STARTERS / "object.py", "-o", target, "--use", "library_objects")
     assert status == 0 and result["models"][0]["kind"] == "object"
+    twins = tmp_path / write("twins.py", "from besser.BUML.metamodel.structural import *\n"
+                                         "a, b = DomainModel('same'), DomainModel('same')\n")
+    status, result = run(capsys, twins, "-o", tmp_path / "t.mmd", "--use", "same")
+    assert status == 2 and "names of their own" in result["errors"][0]
     status, result = run(capsys, STARTERS / "object.py", "-o", target, "--use", "nothing")
     assert status == 2 and "no model named nothing" in result["errors"][0]
 
@@ -156,6 +197,11 @@ def test_one_diagram_per_file_is_chosen_with_use(tmp_path, capsys):
 def test_refusals(tmp_path, capsys):
     assert run(capsys, STARTERS / "domain.py", "-o", tmp_path / "x.png")[0] == 2
     assert run(capsys, tmp_path / "missing.py")[0] == 2
+    # An empty name is a script's unset variable, not a page to open.
+    assert run(capsys, STARTERS / "domain.py", "-o", "")[0] == 2
+    (tmp_path / "file").touch()
+    status, result = run(capsys, STARTERS / "domain.py", "-o", tmp_path / "file" / "x.html")
+    assert status == 2 and "file is a file" in result["errors"][0]
     status, result = run(capsys, STARTERS / "gui.py", "--use", "library_gui")
     assert status == 2 and "no model to draw" in result["errors"][0]
 
@@ -212,15 +258,15 @@ def test_svg_from_the_editor_server(starter, use, kind, tmp_path, monkeypatch, c
 def test_svg_from_mmdc_when_the_named_server_fails(tmp_path, monkeypatch, capsys):
     commands = []
 
-    def mmdc(command, cwd, **_kwargs):
+    def mmdc(command, cwd, _timeout):
         commands.append(command)
         assert Path(cwd, "in.mmd").read_text(encoding="utf-8").startswith("classDiagram")
         Path(cwd, "out.svg").write_text(SVG, encoding="utf-8")
-        return subprocess.CompletedProcess(command, 0, "", "")
+        return 0, ""
 
     monkeypatch.setenv("WME_NODE_SERVER_URL", "http://render.test:1")
     monkeypatch.setattr(view_command.shutil, "which", lambda name: "/bin/mmdc")
-    monkeypatch.setattr(view_command.subprocess, "run", mmdc)
+    monkeypatch.setattr(view_command.commands, "_run_tests", mmdc)
     status, result = run(capsys, STARTERS / "domain.py", "-o", tmp_path / "x.svg")
     assert (status, result["renderer"]) == (0, "mmdc")
     assert "not by the editor's render server" in result["warnings"][0]
@@ -229,10 +275,23 @@ def test_svg_from_mmdc_when_the_named_server_fails(tmp_path, monkeypatch, capsys
 
 def test_mmdc_failure_is_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(view_command.shutil, "which", lambda name: "/bin/mmdc")
-    monkeypatch.setattr(view_command.subprocess, "run",
-                        lambda command, **_kwargs: subprocess.CompletedProcess(command, 1, "", "no browser"))
+    monkeypatch.setattr(view_command.commands, "_run_tests", lambda *_args: (1, "no browser"))
     status, result = run(capsys, STARTERS / "kg.py", "-o", tmp_path / "x.svg")
     assert status == 1 and "exit status 1): no browser" in result["errors"][0]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in for mmdc is a shell script")
+def test_mmdc_over_its_time_is_stopped_with_its_browser(tmp_path, monkeypatch, capsys):
+    """The stand-in's child, as mmdc's browser, writes a file if it outlives it."""
+    alive, script = tmp_path / "alive", tmp_path / "mmdc"
+    script.write_text(f"#!/bin/sh\n(sleep 3; touch '{alive}') &\nwait\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(view_command.shutil, "which", lambda name: str(script))
+    monkeypatch.setattr(view_command, "_MMDC_TIMEOUT_SECONDS", 1)
+    status, result = run(capsys, STARTERS / "kg.py", "-o", tmp_path / "x.svg")
+    assert status == 1 and "stopped" in result["errors"][0]
+    time.sleep(3)
+    assert not alive.exists()
 
 
 def test_a_big_mmd_warns_about_the_limits(tmp_path, write, capsys):

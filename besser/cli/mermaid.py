@@ -124,6 +124,9 @@ class _ClassDiagram:
 
     def link(self, first: Any, arrow: str, second: Any, label: str = "", ends: tuple[str, str] = ("", "")) -> None:
         near, far = (f'"{end}" ' if end else "" for end in ends)
+        for element in (first, second):
+            if element not in self.ids:  # a parent the model does not list: Mermaid would show its id
+                self.box(element, element.name)
         self._lines.append(f"  {self.ids(first)} {near}{arrow} {far}{self.ids(second)}"
                            + (f" : {escape(label)}" if label else ""))
         self._links += 1
@@ -133,6 +136,8 @@ class _ClassDiagram:
         self._lines.append(f'  note for {self.ids(element)} "{text}"')
 
     def drawing(self) -> Drawing:
+        if len(self._lines) == 1:  # Mermaid refuses a class diagram without a statement
+            self._lines.append("  direction TB")
         return Drawing("\n".join(self._lines) + "\n", self._links)
 
 
@@ -206,12 +211,18 @@ def _domain(model: DomainModel) -> Drawing:
 def _object(model: ObjectModel) -> Drawing:
     diagram = _ClassDiagram()
     for instance in sort_by_timestamp(model.objects):
-        diagram.box(instance, f"{instance.name} : {_name(instance.classifier)}", [
+        diagram.box(instance, f"{instance.name or ''} : {_name(instance.classifier)}", [
             f"{escape(slot.attribute.name)} = {escape(_cut(_value(slot.value.value)))}" for slot in instance.slots
         ])
     # By name: a script often makes the links from a set, in an order that changes from run to run.
-    for link in sorted(model.links, key=lambda link: sorted(end.object.name for end in link.connections)):
-        first, second = sort_by_timestamp(link.connections)
+    for link in sorted(model.links, key=lambda link: sorted(end.object.name or "" for end in link.connections)):
+        ends = sort_by_timestamp(link.connections)
+        if len(ends) != 2:  # as for an association of more than two classes
+            diagram.box(link, link.association.name, stereotype="link")
+            for end in ends:
+                diagram.link(link, "--", end.object, ends=("", escape(end.name)))
+            continue
+        first, second = ends
         diagram.link(first.object, "--", second.object, link.association.name,
                      (escape(first.name), escape(second.name)))
     return diagram.drawing()

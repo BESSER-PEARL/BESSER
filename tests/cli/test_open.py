@@ -72,6 +72,17 @@ def test_link_to_a_pushed_file(pushed, capsys):
     assert result["url"].startswith("http://localhost:8080/?buml=https://github.com/acme/shop/blob/")
 
 
+def test_a_line_that_only_runs_the_script_is_no_warning(pushed, capsys, caplog):
+    model, _, served = pushed
+    model.write_text(model.read_text(encoding="utf-8") + "\nprint('done')\n", encoding="utf-8")
+    git(model.parent, "commit", "-q", "-a", "-m", "print")
+    commit = git(model.parent, "rev-parse", "HEAD")
+    git(model.parent, "update-ref", "refs/remotes/origin/main", commit)
+    served[f"https://raw.githubusercontent.com/acme/shop/{commit}/my%20models/library.py"] = model.read_bytes()
+    assert run(capsys, model)[1]["no_link"] is None
+    assert "Skipped line" not in caplog.text
+
+
 def test_ssh_remote(pushed, capsys):
     model, _, _ = pushed
     git(model.parent, "remote", "set-url", "origin", "git@github.com:acme/shop.git")
@@ -143,10 +154,35 @@ def test_editor_json_is_imported_as_it_is(tmp_path, capsys):
 def test_refusals(tmp_path, capsys):
     starter = STARTERS / "domain.py"
     for arguments in (["-"], [tmp_path / "missing.py"], [starter, "-o", tmp_path / "x.py"],
-                      [starter, "--editor", "editor.example"], [starter, "--editor", "file:///x"]):
+                      [starter, "-o", ""], [starter, "--editor", "editor.example"], [starter, "--editor", "file:///x"],
+                      [starter, "--editor", "http://["]):
         status, result = run(capsys, *arguments)
         assert status == 2 and result["errors"], arguments
     assert list(tmp_path.iterdir()) == []
+
+
+def test_what_is_no_model_file(tmp_path, capsys):
+    (tmp_path / "notes.txt").touch()
+    for path in (tmp_path, tmp_path / "notes.txt"):
+        status, result = run(capsys, path)
+        assert status == 2 and "B-UML .py file" in result["errors"][0]
+        assert "--from" not in result["errors"][0]  # an option of convert, not of open
+
+
+def test_github_is_asked_without_the_credentials_of_netrc(pushed, tmp_path, monkeypatch, capsys):
+    """With them GitHub serves a private file, which the editor then cannot read."""
+    model, _, _ = pushed
+    (tmp_path / "netrc").write_text("machine raw.githubusercontent.com login me password token\n", encoding="utf-8")
+    monkeypatch.setenv("NETRC", str(tmp_path / "netrc"))
+    asked, fake = [], requests.get
+
+    def get(url, auth=None, **given):
+        asked.append(requests.Session().prepare_request(requests.Request("GET", url, auth=auth)))
+        return fake(url, **given)
+
+    monkeypatch.setattr(requests, "get", get)
+    assert run(capsys, model)[1]["no_link"] is None
+    assert [request.headers.get("Authorization") for request in asked] == [None]
 
 
 def test_opens_the_browser_for_a_person(tmp_path, monkeypatch, capsys):

@@ -2,8 +2,10 @@
 
 import re
 
+import pytest
+
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.spring import SpringBackendGenerator
 
@@ -19,9 +21,10 @@ def _association(name, first, second):
         for role, cls, high, *navigable in (first, second)})
 
 
-def _columns(tmp_path, types, associations):
+def _columns(tmp_path, types, associations, generalizations=()):
     """Class name -> the join columns its entity declares, in order; stable over two runs of one generator."""
-    generator = SpringBackendGenerator(DomainModel("Shop", types=set(types), associations=set(associations)),
+    generator = SpringBackendGenerator(DomainModel("Shop", types=set(types), associations=set(associations),
+                                                   generalizations=set(generalizations)),
                                        output_dir=str(tmp_path))
     found = []
     for _ in range(2):
@@ -63,3 +66,41 @@ def test_a_role_gives_way_to_an_attribute_of_the_same_column(tmp_path):
     columns = _columns(tmp_path, [airport, flight], [
         _association("Leaves", ("origin", airport, 1), ("departures", flight, "*"))])
     assert columns["Flight"] == ["origin_id_fk"]
+
+
+@pytest.mark.parametrize("abstract, second", [(False, "source_id_fk"), (True, "source_id")])
+def test_the_subclasses_of_an_entity_share_its_table(tmp_path, abstract, second):
+    """JPA stores the subclasses of an entity in its table: the card and the account of two kinds of payment were
+    one column, with a foreign key to both tables. Subclasses of an abstract class have a table each."""
+    card, account = _class("Card"), _class("Account")
+    payment = Class("Payment", attributes={Property("id", IntegerType, is_id=True)}, is_abstract=abstract)
+    by_bank, by_card = Class("BankPayment"), Class("CardPayment")
+    columns = _columns(tmp_path, [card, account, payment, by_bank, by_card], [
+        _association("Bank", ("source", account, 1), ("bankPayments", by_bank, "*")),
+        _association("Cards", ("source", card, 1), ("cardPayments", by_card, "*"))],
+        [Generalization(general=payment, specific=by_bank), Generalization(general=payment, specific=by_card)])
+    assert sorted(columns["BankPayment"] + columns["CardPayment"]) == ["source_id", second]
+
+
+@pytest.mark.parametrize("owner", ["BankPayment", "CardPayment"])
+def test_a_role_gives_way_to_an_attribute_of_a_subclass(tmp_path, owner):
+    """The attribute ``sourceId`` of a subclass, or of a sibling, is a column of the same table."""
+    account, payment = _class("Account"), _class("Payment")
+    subclasses = {name: Class(name) for name in ("BankPayment", "CardPayment")}
+    subclasses[owner].attributes = {Property("sourceId", StringType)}
+    by_bank = subclasses["BankPayment"]
+    columns = _columns(tmp_path, [account, payment, *subclasses.values()], [
+        _association("Bank", ("source", account, 1), ("bankPayments", by_bank, "*")),
+        _association("Any", ("target", account, 1), ("payments", payment, "*"))],
+        [Generalization(general=payment, specific=cls) for cls in subclasses.values()])
+    assert (columns["Payment"], columns["BankPayment"]) == (["target_id"], ["source_id_fk"])
+
+
+def test_the_columns_of_an_abstract_class_are_in_every_subclass_table(tmp_path):
+    account = _class("Account")
+    payment = Class("Payment", attributes={Property("id", IntegerType, is_id=True)}, is_abstract=True)
+    by_bank, by_card = Class("BankPayment"), Class("CardPayment", attributes={Property("sourceId", StringType)})
+    columns = _columns(tmp_path, [account, payment, by_bank, by_card], [
+        _association("Any", ("source", account, 1, True), ("payments", payment, "*", False))],
+        [Generalization(general=payment, specific=cls) for cls in (by_bank, by_card)])
+    assert columns["Payment"] == ["source_id_fk"]

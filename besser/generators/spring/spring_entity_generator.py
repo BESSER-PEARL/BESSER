@@ -53,11 +53,12 @@ class SpringEntityGenerator(SpringSubGenerator):
         self.package_name: str = validate_java_package(package_name)
         self.association_views: dict[str, List[AssociationView]] = self._build_association_views(model)
         self.relation_owners: dict[BinaryAssociation, str] = self._get_relation_owner_map(model)
-        # Class name -> the columns its table has so far.
-        self._columns: dict[str, set[str]] = {}
+        # Class name -> the entities whose tables store its fields, and each of these -> the columns of its table.
+        self._tables: defaultdict[str, set[str]] = defaultdict(set)
+        self._columns: defaultdict[str, set[str]] = defaultdict(set)
 
     def generate(self):
-        self._columns.clear()
+        self._map_tables()
         for enum in sorted(self.enumerations, key=lambda e: e.name):
             self._generate_enum_file(enum)
 
@@ -121,17 +122,32 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         return owners
 
+    def _map_tables(self):
+        """Find the table of each class: JPA stores an entity and all its subclasses in one table, and the fields
+        of an abstract class in the tables of its subclasses."""
+        self._tables.clear()
+        self._columns.clear()
+        for cls in self.concrete_classes():
+            line = [cls]
+            while parents := line[-1].parents() - set(line):
+                line.append(min(parents, key=lambda parent: parent.name))  # the one the Java class extends
+            table = [member.name for member in line if not member.is_abstract][-1]
+            for member in line:
+                self._tables[member.name].add(table)
+                self._columns[table].update(to_snake_case(attr.name) for attr in member.attributes)
+
     def _foreign_key_column(self, holder: Class, role: Property) -> str:
         """The column of the table of ``holder`` that stores the end ``role``.
 
         It is named after the role, as two associations may lead to the same class (the origin and the
-        destination of a flight), and gives way to an attribute stored under that name.
+        destination of a flight), and gives way to any other column of that name in the table.
         """
-        taken = self._columns.setdefault(holder.name, {to_snake_case(attr.name) for attr in holder.all_attributes()})
+        tables = [self._columns[table] for table in self._tables[holder.name]]
         column = f"{to_snake_case(role.name)}_id"
-        while column in taken:
+        while any(column in columns for columns in tables):
             column += "_fk"
-        taken.add(column)
+        for columns in tables:
+            columns.add(column)
         return column
 
     def _prepare_relations(self, views: List[AssociationView]) -> List[dict]:

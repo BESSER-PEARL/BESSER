@@ -74,7 +74,8 @@ What is Generated
   ``@JoinColumn`` on the owning side, ``@JoinTable`` for many-to-many, and
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
   A foreign key column is named after the role it stores, ``origin_id`` for the end
-  ``origin``, or ``origin_id_fk`` when an attribute already uses that column.
+  ``origin``, or ``origin_id_fk`` when the table already has that column. A class and its subclasses
+  share one table, unless the parent is abstract.
 - **Repositories**: one ``I<Class>Repository extends JpaRepository`` per concrete
   class, with a derived finder for each simple attribute, plus a ``...Between``
   finder for date and time attributes.

@@ -68,6 +68,18 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 
 Check out the BAF documentation for more details on how to use the generated agent: `BESSER Agentic Framework Documentation <https://besser-agentic-framework.readthedocs.io/latest/>`_.
 
+Checks before the agent is returned
+-----------------------------------
+
+``generate()`` raises a ``ValueError`` with the element concerned when:
+
+- the name of a state, intent or entity is not a valid Python identifier, because the agent uses it as a variable;
+- a custom condition has another signature than ``(session)`` or ``(session, params)``, the two BAF accepts
+  (``params`` is an empty dictionary in a generated agent);
+- an action refers to an LLM that is not registered on the agent;
+- the generated ``<AgentName>.py`` does not parse, for example because of a syntax error in a custom code action. The
+  message gives the line.
+
 Intent classifier
 -----------------
 

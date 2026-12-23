@@ -14,6 +14,7 @@ from typing import Any, Callable, Sequence
 from besser.cli import commands
 from besser.cli.browser import open_for_user
 from besser.cli.loading import LoadedModel, LoadedModels, ModelLoadError, load_models
+from besser.cli.processes import run_bounded
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, failure, stdout_to_stderr
 
 # The build of Mermaid a page loads. The hash is that of the file: a browser refuses any other content.
@@ -281,7 +282,7 @@ def _mmdc_svg(text: str) -> str:
         Path(scratch, "config.json").write_text(json.dumps(_RAISED_LIMITS), encoding="utf-8")
         try:
             # Runs any command; it stops the browser that mmdc started too, after the timeout or Ctrl-C.
-            status, said = commands._run_tests([command, "-i", "in.mmd", "-o", "out.svg", "-c", "config.json"],
+            status, said = run_bounded([command, "-i", "in.mmd", "-o", "out.svg", "-c", "config.json"],
                                                Path(scratch), _MMDC_TIMEOUT_SECONDS)
         except OSError as exc:
             raise _CannotDraw(f"mmdc did not run: {exc}", EXIT_FAILED) from exc

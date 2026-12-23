@@ -44,6 +44,7 @@ from besser.cli.model_edit import (
     EditError,
     Edited,
     ModelEditor,
+    _a,
     _callee,
     _items,
     _q,
@@ -51,6 +52,7 @@ from besser.cli.model_edit import (
     _rename_variable,
     _snake,
     _string_code,
+    argument,
     multiplicity_text,
     parse_multiplicity,
 )
@@ -593,23 +595,13 @@ class ElementEditor(ModelEditor):
         """Import ``names`` of ``module`` before the model: with the names the file imports from it, else after
         its first imports (``besser convert`` writes others at the end of the file)."""
         classes = [name.split()[0] for name in names]
-        first = []
         for statement in self.src.tree.body:
             if isinstance(statement, ast.ImportFrom) and f"{statement.module}.".startswith(f"{module}.") and all(
                     hasattr(importlib.import_module(statement.module), name) for name in classes) \
                     and not any(alias.name == "*" for alias in statement.names):
                 self._add_imported(statement, names)
                 return
-        for statement in self.src.tree.body:
-            if not isinstance(statement, (ast.Import, ast.ImportFrom)) and not (
-                    isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)):
-                break
-            first.append(statement)
-        line = f"from {module} import {', '.join(names)}\n"
-        if first:
-            self.src.insert_after(first[-1], line)
-        else:
-            self.src.insert_before(self.src.tree.body[0], line, separate=False)
+        super()._import(module, names)
 
     def variable_for(self, new: _New) -> str:
         """The variable of a new element, spelled as those of its neighbours: ``task_pack_order`` beside
@@ -677,14 +669,6 @@ class ElementEditor(ModelEditor):
                                         "function)")
         return call
 
-    def argument(self, call: ast.Call, cls: type, name: str) -> ast.expr | None:
-        """The value ``call`` gives the constructor argument ``name`` of ``cls``, by name or by position."""
-        for keyword_ in call.keywords:
-            if keyword_.arg == name:
-                return keyword_.value
-        position = list(inspect.signature(cls.__init__).parameters).index(name) - 1
-        return call.args[position] if position < len(call.args) else None
-
     def settings(self, element: Any, attribute: str) -> list[ast.stmt]:
         """The statements ``element.attribute = ...``."""
         return [statement for statement in ast.walk(self.src.tree)
@@ -741,7 +725,7 @@ class ElementEditor(ModelEditor):
             return self._literal(statements[-1].value)
         if slot.attribute not in _parameters(type(owner)) or self.built.get(id(owner)) is None:
             return None
-        value = self.argument(self.built[id(owner)], type(owner), slot.attribute)
+        value = argument(self.built[id(owner)], type(owner).__init__, slot.attribute)
         return self._literal(value) if value is not None else None
 
     def _refuse_shared(self, owner: Any, literal: ast.AST) -> None:
@@ -787,7 +771,7 @@ class ElementEditor(ModelEditor):
         call = self.built.get(id(owner))
         by_statement = bool(additions) or any(self._additions(owner, self.inventory.slots(owner)))
         if not by_statement and call is not None and slot.attribute in _parameters(type(owner)) \
-                and self.argument(call, type(owner), slot.attribute) is None:
+                and argument(call, type(owner).__init__, slot.attribute) is None:
             return _Place(owner, slot, call=self.constructor(owner))
         if slot.many and slot.adder is None:
             raise self.line_error(call or self.src.tree.body[0],
@@ -1222,10 +1206,6 @@ def _shell(text: str) -> str:
     return text if re.fullmatch(r"[\w.:/-]+", text) else _q(text)
 
 
-def _a(noun: str) -> str:
-    return f"a{'n' if noun[0] in 'AEIOaeio' else ''} {noun}"
-
-
 def _listed(names: Sequence[str]) -> str:
     return ", ".join(names) or "none"
 
@@ -1488,7 +1468,7 @@ def _set_argument(editor: ElementEditor, element: Any, call: ast.Call, name: str
                 attribute.ctx, ast.Load) and editor._gave(node, element) and editor._started_by(node) is not None:
             raise editor.line_error(node, f"changes {name} of {editor.inventory.text(element)} in place")
     editor.require_defined(value.refs, statements[-1] if statements else editor.src.top_statement(call))
-    old = statements[-1].value if statements else editor.argument(call, type(element), name)
+    old = statements[-1].value if statements else argument(call, type(element).__init__, name)
     if old is None:
         if not value.none:
             editor.add_argument(call, f"{name}={value.code}")
@@ -1652,7 +1632,7 @@ def rename(editor: ElementEditor, path: str, new_name: str) -> Edited:
         text = _object_calls(editor, element)[0].args[0]
     else:
         call = editor.constructor(element)
-        text = editor.argument(call, cls, identity or "name")
+        text = argument(call, cls.__init__, identity or "name")
     if text is None:
         editor.add_argument(call, f"{identity or 'name'}={_q(new_name)}")
     elif isinstance(text, ast.Constant) and isinstance(text.value, str):
@@ -1681,13 +1661,13 @@ def _rename_references(editor: ElementEditor, element: Any, old: str, new: str) 
         used = [name for name in names if getattr(other, name, None) == old or (
             isinstance(getattr(other, name, None), list) and old in getattr(other, name))]
         for name in used:
-            value = editor.argument(editor.constructor(other), type(other), name)
+            value = argument(editor.constructor(other), type(other).__init__, name)
             for node in (_items(value) or [value]) if value is not None else ():
                 if isinstance(node, ast.Constant) and node.value == old:
                     editor.src.replace(editor.src.start(node), editor.src.end(node),
                                        _string_code(editor.src.segment(node), old, new))
     if editor.kind == "kg" and getattr(element, "label", None) == old:
-        value = editor.argument(editor.constructor(element), type(element), "label")
+        value = argument(editor.constructor(element), type(element).__init__, "label")
         if isinstance(value, ast.Constant):
             editor.src.replace(editor.src.start(value), editor.src.end(value),
                                _string_code(editor.src.segment(value), old, new))

@@ -23,11 +23,14 @@ from besser.cli.model_edit import (
     EditError,
     Edited,
     _callee,
+    _constructor_keyword,
     _items,
+    _name_argument,
     _q,
     _references,
     _rename_variable,
     _snake,
+    argument,
     escaped_lines,
 )
 from besser.cli.state_machine_edit import (
@@ -35,10 +38,8 @@ from besser.cli.state_machine_edit import (
     Trigger,
     _binds,
     _call_code,
-    _constructor_keyword,
     _define_function,
     _function,
-    _name_argument,
     _replace_string,
     body_statements,
     place_body,
@@ -258,7 +259,7 @@ def _sentences(editor: AgentEditor, intent_name: str) -> tuple[Any, ast.Call, as
     """An intent, the call that creates it and the list of its training sentences there."""
     _, intent = editor.find(intent_name, ("intent",))
     _, call = editor.definition("intent", intent)
-    value = editor.argument(call, "training_sentences", Agent.new_intent)
+    value = argument(call, Agent.new_intent, "training_sentences")
     if isinstance(value, ast.Constant) and value.value is None:
         return intent, call, None
     if value is not None and not isinstance(value, ast.List):
@@ -764,7 +765,7 @@ def set_option(editor: AgentEditor, path: str, options: Sequence[str]) -> Edited
         editor.set_argument(call, key, _text_code(value) if isinstance(value, str) else repr(value), method)
     if nested:
         held = {**element.parameters, **nested}
-        written = editor.argument(call, "parameters", method)
+        written = argument(call, method, "parameters")
         if written is not None and not isinstance(written, ast.Dict):
             raise EditError(f"the parameters of '{path}' are not written as a dict; edit them by hand")
         editor.set_argument(call, "parameters",

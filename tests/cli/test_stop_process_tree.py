@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from besser.cli import commands
+from besser.cli import processes
 
 
 class _Process:
@@ -29,6 +29,6 @@ def test_on_windows_the_test_process_is_killed_even_when_taskkill_fails(monkeypa
     monkeypatch.setattr(commands.subprocess, "run", taskkill)
     process = _Process()
 
-    commands._stop_process_tree(process)
+    processes.stop_process_tree(process)
 
     assert process.killed

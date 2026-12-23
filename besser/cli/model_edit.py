@@ -27,6 +27,7 @@ import ast
 import builtins
 import datetime
 import io
+import inspect
 import itertools
 import json
 import keyword
@@ -168,6 +169,23 @@ def _name_argument(call: ast.Call) -> ast.Constant | None:
     if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
         return call.args[0]
     return None
+
+
+def _constructor_keyword(call: ast.Call, name: str) -> ast.keyword | None:
+    return next((keyword_ for keyword_ in call.keywords if keyword_.arg == name), None)
+
+
+def argument(call: ast.Call, method: Callable, name: str) -> ast.expr | None:
+    """The value ``call`` gives the argument ``name`` of ``method``, by name or by position."""
+    given = _constructor_keyword(call, name)
+    if given is not None:
+        return given.value
+    position = list(inspect.signature(method).parameters).index(name) - 1  # without self
+    return call.args[position] if position < len(call.args) else None
+
+
+def _a(noun: str) -> str:
+    return f"a{'n' if noun[0] in 'AEIOaeio' else ''} {noun}"
 
 
 def _builds(node: ast.AST, element: Any) -> bool:

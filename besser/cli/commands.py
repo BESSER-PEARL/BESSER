@@ -12,8 +12,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -67,6 +65,7 @@ from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
 from besser.cli.element_edit import ELEMENT_KINDS, lost_elements
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
+from besser.cli.processes import ANSI, run_bounded
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
@@ -2197,7 +2196,6 @@ _ERROR_LINES_BYTES = 600
 # A test that fails or errors in pytest's short summary: 'FAILED path::test - reason', 'ERROR path'.
 _PYTEST_FAILING = re.compile(r"^(?:FAILED|ERROR) (\S+)")
 # Colour codes, which a runner can print even to a pipe: matched lines must not carry them.
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # pytest's exit status when it collected no test.
 _PYTEST_NO_TESTS = 5
 
@@ -2274,60 +2272,6 @@ def _test_argv(command: str) -> list[str]:
     return argv
 
 
-# How long the test command's output may take to end once its processes are stopped: a process that left
-# their group (a daemon) can hold the pipes open, and what it would still print is then given up.
-_STOPPED_OUTPUT_SECONDS = 5
-
-
-# A command leads a process group (on POSIX, a session) of its own, so what it starts is stopped with it.
-_OWN_GROUP: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-                              else {"start_new_session": True})
-
-
-def _stop_process_tree(process: subprocess.Popen) -> None:
-    """Kill ``process`` and every process it started: its process group on POSIX (it leads a session of
-    its own), its tree with ``taskkill`` on Windows."""
-    if os.name == "nt":
-        # A taskkill that is missing or hangs must not keep the test process itself alive (below).
-        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False,
-                           timeout=_STOPPED_OUTPUT_SECONDS)
-    else:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-    with contextlib.suppress(ProcessLookupError):
-        process.kill()
-
-
-def _run_tests(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None, str]:
-    """Run the test command; return its exit status, ``None`` when it ran past ``timeout`` seconds and was
-    stopped with every process it started, and its output (standard output, then standard error).
-
-    The command leads a process group (a session, on POSIX) of its own, so a server or a watcher it
-    starts is stopped with it; Ctrl-C, which that group does not receive from the terminal, stops it too.
-    """
-    # Wide lines: pytest cuts each line of its summary, cause included, at the terminal's width (80 in a pipe).
-    env = {**os.environ, "COLUMNS": os.environ.get("COLUMNS", "200")}
-    process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env,
-                               stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **_OWN_GROUP)
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-        return process.returncode, stdout + stderr
-    except subprocess.TimeoutExpired:
-        _stop_process_tree(process)
-        try:
-            stdout, stderr = process.communicate(timeout=_STOPPED_OUTPUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            stdout, stderr = "", ""
-        return None, (stdout or "") + (stderr or "")
-    except BaseException:  # Ctrl-C while the tests run
-        _stop_process_tree(process)
-        raise
-    finally:
-        for stream in (process.stdout, process.stderr):
-            stream.close()
-
-
 # Where an output's frontend is, from the output's dir: its 'frontend' folder ('web_app') or the dir ('react').
 _FRONTEND_FOLDERS = ("frontend", "")
 _VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs")
@@ -2391,11 +2335,11 @@ def _check_frontends(config_path: str, timeout: float, notes: list[str]) -> list
                 continue
             for name, argv in checks:
                 try:
-                    returncode, printed = _run_tests(argv, frontend, timeout)
+                    returncode, printed = run_bounded(argv, frontend, timeout)
                 except OSError as exc:
                     notes.append(f"frontend not checked: cannot run the {name} of {where}: {exc}")
                     continue
-                output = _ANSI.sub("", printed).strip().splitlines()
+                output = ANSI.sub("", printed).strip().splitlines()
                 records.append({"dir": where, "check": name, "exit_code": returncode,
                                 "output": _frontend_error_lines(name, output) if returncode != 0 else []})
                 if returncode != 0:
@@ -2441,10 +2385,10 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
         result.notes.append(f"no tests run: {config_path} has no 'test' command")
         return _with_tests(result, built, f"none (set 'test' in {config_name})")
     try:
-        returncode, printed = _run_tests(_test_argv(command), Path(config_path).parent, test.timeout)
+        returncode, printed = run_bounded(_test_argv(command), Path(config_path).parent, test.timeout)
     except (OSError, ValueError) as exc:
         return _tests_not_run(result, built, f"cannot run the test command '{command}': {exc}", EXIT_FAILED, exc)
-    output = _ANSI.sub("", printed).strip().splitlines()
+    output = ANSI.sub("", printed).strip().splitlines()
     tail = output[-_TEST_TAIL_LINES:]
     result.data["test"] = {"command": command, "exit_code": returncode, "timed_out": returncode is None,
                            "output_tail": tail, "failing": _failing_tests(output)}

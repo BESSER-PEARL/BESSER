@@ -276,7 +276,7 @@ def test_svg_from_mmdc_when_the_named_server_fails(tmp_path, monkeypatch, capsys
 
     monkeypatch.setenv("WME_NODE_SERVER_URL", "http://render.test:1")
     monkeypatch.setattr(view_command.shutil, "which", lambda name: "/bin/mmdc")
-    monkeypatch.setattr(view_command.commands, "_run_tests", mmdc)
+    monkeypatch.setattr(view_command, "run_bounded", mmdc)
     status, result = run(capsys, STARTERS / "domain.py", "-o", tmp_path / "x.svg")
     assert (status, result["renderer"]) == (0, "mmdc")
     assert "not by the editor's render server" in result["warnings"][0]
@@ -285,7 +285,7 @@ def test_svg_from_mmdc_when_the_named_server_fails(tmp_path, monkeypatch, capsys
 
 def test_mmdc_failure_is_reported(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(view_command.shutil, "which", lambda name: "/bin/mmdc")
-    monkeypatch.setattr(view_command.commands, "_run_tests", lambda *_args: (1, "no browser"))
+    monkeypatch.setattr(view_command, "run_bounded", lambda *_args: (1, "no browser"))
     status, result = run(capsys, STARTERS / "kg.py", "-o", tmp_path / "x.svg")
     assert status == 1 and "exit status 1): no browser" in result["errors"][0]
 

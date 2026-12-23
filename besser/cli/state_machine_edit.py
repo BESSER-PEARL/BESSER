@@ -20,7 +20,6 @@ A conversational agent is a state machine: ``besser.cli.agent_edit`` edits one w
 from __future__ import annotations
 
 import ast
-import inspect
 import itertools
 import keyword
 import re
@@ -33,7 +32,9 @@ from besser.cli.model_edit import (
     EditError,
     Edited,
     ModelEditor,
+    _a,
     _callee,
+    _constructor_keyword,
     _name_argument,
     _q,
     _references,
@@ -43,6 +44,7 @@ from besser.cli.model_edit import (
     _string_code,
     _Text,
     _top_level_names,
+    argument,
     with_line_breaks,
 )
 
@@ -309,7 +311,7 @@ class StateMachineEditor(ModelEditor):
 
     def set_argument(self, call: ast.Call, name: str, code: str, method: Callable) -> None:
         """Make the argument ``name`` of ``call`` (of ``method``) the value ``code``."""
-        value = self.argument(call, name, method)
+        value = argument(call, method, name)
         if value is not None:
             self.src.replace(self.src.start(value), self.src.end(value), code)
             return
@@ -317,18 +319,6 @@ class StateMachineEditor(ModelEditor):
             code = _q(ast.literal_eval(code))
         arguments = sorted([*call.args, *call.keywords], key=self.src.start)
         self.src.add_item(arguments, self.src.end(call) - 1, f"{name}={code}")
-
-    def argument(self, call: ast.Call, name: str, method: Callable) -> ast.expr | None:
-        """The value ``call`` gives the argument ``name`` of ``method``, by name or by position."""
-        keyword_ = _constructor_keyword(call, name)
-        if keyword_ is not None:
-            return keyword_.value
-        position = list(inspect.signature(method).parameters).index(name) - 1  # without self
-        return call.args[position] if position < len(call.args) else None
-
-
-def _constructor_keyword(call: ast.Call, name: str) -> ast.keyword | None:
-    return next((keyword_ for keyword_ in call.keywords if keyword_.arg == name), None)
 
 
 def _root(statement: ast.stmt) -> str | None:
@@ -354,10 +344,6 @@ def _binds(statement: ast.stmt, name: str) -> bool:
     targets = statement.targets if isinstance(statement, ast.Assign) else \
         [statement.target] if isinstance(statement, ast.AnnAssign) else []
     return any(isinstance(target, ast.Name) and target.id == name for target in targets)
-
-
-def _a(kind: str) -> str:
-    return f"a{'n' if kind[0] in 'aeio' else ''} {kind}"
 
 
 def _elements(model: StateMachine, kinds: Kinds, kind: str) -> list[Any]:

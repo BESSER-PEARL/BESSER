@@ -25,9 +25,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from besser.cli.commands import _ANSI, _OWN_GROUP, _STOPPED_OUTPUT_SECONDS, _stop_process_tree
 from besser.cli.config import CONFIG_FILENAME, ConfigError, OutputConfig, load_config
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure
+from besser.cli.processes import ANSI, OWN_GROUP, STOPPED_OUTPUT_SECONDS, stop_process_tree
 
 VENV = ".venv"
 # Seconds --check waits for an answer. An agent imports its libraries and trains its classifier before it
@@ -421,7 +421,7 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
 
 
 def _last_line(text: str) -> str:
-    lines = _ANSI.sub("", text).strip().splitlines()
+    lines = ANSI.sub("", text).strip().splitlines()
     return lines[-1].strip() if lines else "no message"
 
 
@@ -568,13 +568,13 @@ class _Process:
         self.old_database: str | None = None  # the file it says an earlier model made
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                       encoding="utf-8", errors="replace", **_OWN_GROUP)
+                                       encoding="utf-8", errors="replace", **OWN_GROUP)
         self._reader = threading.Thread(target=self._read, args=(echo,), daemon=True)
         self._reader.start()
 
     def _read(self, echo: bool) -> None:
         for line in self._popen.stdout:
-            self.tail.append(_ANSI.sub("", line).rstrip())
+            self.tail.append(ANSI.sub("", line).rstrip())
             if match := _OLD_DATABASE.search(line):
                 self.old_database = match[1]
             if echo:
@@ -601,9 +601,9 @@ class _Process:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self._popen.pid, signal.SIGTERM)
             self.wait(timeout=_GRACE_SECONDS)
-        _stop_process_tree(self._popen)
+        stop_process_tree(self._popen)
         self._popen.wait()
-        self._reader.join(_STOPPED_OUTPUT_SECONDS)
+        self._reader.join(STOPPED_OUTPUT_SECONDS)
 
 
 def _listens(port: int) -> bool:

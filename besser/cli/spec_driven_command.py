@@ -121,7 +121,7 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "  besser spec-driven run --model model.py --spec \"A REST API with a statistics page\" -o app\n"
         "  besser spec-driven run --model model.py --spec @spec.md -o app --max-cost 1\n"
         "  besser spec-driven run --model model.py --spec \"Add a search page\" -o app --modify\n\n"
-        f"The API key is read from {API_KEY_ENV}, else from the provider's own variable:\n"
+        f"The API key is read from the provider's own variable, else from {API_KEY_ENV}:\n"
         + "".join(f"  {provider:<10} {' or '.join(names)}\n" for provider, names in _KEY_VARIABLES.items())
         + f"  {LOCAL_PROVIDER:<10} none needed: an OpenAI-compatible server of yours (default: Ollama at\n"
         f"             {LOCAL_BASE_URL}); --base-url names another\n\n"

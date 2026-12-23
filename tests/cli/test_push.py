@@ -320,6 +320,17 @@ def test_the_gitignore_of_the_repository_around_the_folder_counts(github, projec
     ("app/config.yaml", f"nlp:\n  openai:\n    api_key: {OPENAI_KEY}\n", "app/config.yaml: nlp.openai.api_key"),
     ("app/config.yaml", "db:\n  sql: {password: hunter2hunter2}\n", "app/config.yaml: db.sql.password"),
     ("app/config.ini", "[nlp]\nnlp.openai.api_key = hunter2hunter2\n", "app/config.ini: nlp.nlp.openai.api_key"),
+    ("app/settings.yaml", "openai_api_key: hunter2hunter2\n", "app/settings.yaml: openai_api_key"),
+    ("app/api.yml", "env:\n- name: DB_PASSWORD\n  value: hunter2\n", "app/api.yml: env.0.DB_PASSWORD"),
+    ("app/compose.yaml", "db:\n  environment:\n    - DB_PASSWORD=hunter2\n", "app/compose.yaml: db.environment.DB_PASSWORD"),
+    ("app/chart.yaml", "{{ if .x }}\npassword: hunter2\n{{ end }}\n", "app/chart.yaml: password"),
+    ("app/credentials.json", '{"db": {"dbPassword": "hunter2"}}', "app/credentials.json: db.dbPassword"),
+    ("app/tsconfig.json", '{\n  // mine\n  "clientSecret": "hunter2",\n}\n', "app/tsconfig.json: clientSecret"),
+    ("app/app.toml", 'token = "hunter2"\n', "app/app.toml: token"),
+    ("app/cluster.conf", 'secret_key = "hunter2"\n', "app/cluster.conf: secret_key"),
+    ("app/cluster.tf", 'provider "aws" {\n  secret_key = "hunter2"\n}\n', "app/cluster.tf: secret_key"),
+    ("app/application.properties", "spring.datasource.password=hunter2\n",
+     "app/application.properties: spring.datasource.password"),
 ])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_secret_stops_the_push_and_its_value_is_not_printed(github, project, push, path, content, where, dry_run):
@@ -331,6 +342,80 @@ def test_a_secret_stops_the_push_and_its_value_is_not_printed(github, project, p
     assert "nothing was sent" in result.error and where in result.error
     assert "hunter2" not in json.dumps(result.json) + result.stderr
     assert not github.repos
+
+    assert push("ana/shop", "--create", "--send-anyway", path).status == 0
+    assert path in texts(github, github.repos["ana/shop"])
+
+
+@pytest.mark.parametrize("name, content", [
+    ("application.properties", "spring.datasource.username=sa\nspring.datasource.password=\n"),
+    ("docker-compose.yml", "db:\n  environment:\n    - POSTGRES_PASSWORD=postgres\n    - DB_PASSWORD=${DB_PASSWORD}\n"),
+    ("ci.yml", "permissions:\n  id-token: write\nenv:\n  TOKEN: ${{ secrets.TOKEN }}\n"),
+    ("package-lock.json", '{"dependencies": {"registry-auth-token": "3.3.2"}}'),
+    ("prices.json", '{"gpt": {"input_cost_per_token": 2e-06, "output_cost_per_token": 0}}'),
+    ("cluster.tf", 'provider "x" {\n  token = data.x.auth.token\n  password = "${var.password}"\n}\n'),
+    ("locales/es.json", '{"password": "Contraseña"}'),
+    ("package.json", '{"max_tokens": "four thousand"}'),
+])
+def test_a_configuration_without_a_secret_is_sent(github, project, push, name, content):
+    """Each was found in the output of a generator or in a generated application."""
+    (project / "app" / name).parent.mkdir(exist_ok=True)
+    (project / "app" / name).write_text(content, encoding="utf-8")
+    result = push("ana/shop", "--create")
+    assert result.status == 0, result.error
+    assert f"app/{name}" in result.json["sent"]
+
+
+def test_the_files_tools_keep_credentials_in_are_left_out(github, project, push):
+    left_out = [".aws/credentials", ".kube/config", ".netrc", ".npmrc", ".pypirc", ".streamlit/secrets.toml",
+                "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "infra/prod.tfvars", "kubeconfig"]
+    for path in [*left_out, "infra/prod.tfvars.example"]:
+        (project / path).parent.mkdir(exist_ok=True)
+        (project / path).write_text("legacy-peer-deps=true\n", encoding="utf-8")
+
+    result = push("ana/shop", "--dry-run", "--send-anyway", ".npmrc")
+
+    assert result.status == 0, result.error
+    assert {".npmrc", "infra/prod.tfvars.example"} == {*left_out, "infra/prod.tfvars.example"} & set(result.json["would_send"])
+    reasons = {entry["path"]: entry["reason"] for entry in result.json["skipped"]}
+    assert reasons[".netrc"] == reasons[".aws"] == "a file tools keep credentials in"
+
+
+@pytest.mark.parametrize("path, message", [
+    (".env", ".env is not sent: an environment file"), ("app/gone.py", ". has no such file"),
+    (".aws/credentials", ".aws/credentials is not sent: a file tools keep credentials in"),
+])
+def test_send_anyway_names_a_file_the_push_would_not_send(github, project, push, path, message):
+    (project / ".env").write_text("A=1\n", encoding="utf-8")
+    (project / ".aws").mkdir()
+    result = push("ana/shop", "--create", "--send-anyway", path)
+    assert result.status == 2 and message in result.error and not github.repos
+
+
+def test_the_import_file_of_open_is_left_out(github, project, push):
+    for name in ("library.editor.json", "alone.editor.json", "drawn.puml", "drawn.editor.json"):
+        (project / name).write_text("{}", encoding="utf-8")
+    result = push("ana/shop", "--dry-run")
+    assert result.status == 0, result.error
+    assert {"alone.editor.json", "drawn.puml"} <= set(result.json["would_send"])
+    reasons = {entry["path"]: entry["reason"] for entry in result.json["skipped"]}
+    assert set(reasons) == {"library.editor.json", "drawn.editor.json"}
+    assert "which 'besser open' wrote" in reasons["library.editor.json"]
+
+
+def test_an_object_with_a_password_in_the_model_is_no_secret(github, project, push):
+    source = LIBRARY_MODEL + """
+from besser.BUML.metamodel.object import AttributeLink, DataValue, Object, ObjectModel
+
+account = Class(name="Account", attributes={Property(name="password", type=StringType)})
+library_model.types = library_model.types | {account}
+ana = Object("ana", account, [AttributeLink(DataValue(StringType, "sesame-open"), next(iter(account.attributes)))])
+objects = ObjectModel("Accounts", {ana})
+"""
+    (project / "library.py").write_text(source, encoding="utf-8")
+    result = push("ana/shop", "--create")
+    assert result.status == 0, result.error
+    assert "sesame-open" in texts(github, github.repos["ana/shop"])["buml/diagrams.json"]
 
 
 def test_a_key_in_the_model_stops_the_push(github, project, push):
@@ -355,14 +440,10 @@ def test_a_generated_agent_is_sent_with_its_placeholders(github, project, push):
     assert any(path.startswith("buml/agent_model_") for path in result.json["sent"])
 
 
-@pytest.mark.parametrize("name, content", [
-    ("settings.py", 'SECRET_KEY = "django-insecure-abcdefgh"\n'),
-    ("secrets.yaml", "password: hunter2hunter2\n"),
-])
-def test_a_password_written_as_a_text_is_a_warning(github, project, push, name, content):
-    (project / "app" / name).write_text(content, encoding="utf-8")
+def test_a_password_written_in_source_code_is_a_warning(github, project, push):
+    (project / "app" / "settings.py").write_text('SECRET_KEY = "django-insecure-abcdefgh"\n', encoding="utf-8")
     result = push("ana/shop", "--dry-run")
-    assert result.status == 0 and f"is written as a text in app/{name}" in result.warnings
+    assert result.status == 0 and "is written as a text in app/settings.py" in result.warnings
 
 
 def test_a_secret_in_a_utf_16_file_stops_the_push(github, project, push):
@@ -682,6 +763,15 @@ def test_render_does_not_replace_a_blueprint_of_the_repository(github, backend, 
     assert texts(github, repo) == {"render.yaml": "services: []\n"}
 
 
+def test_render_does_not_take_a_service_called_chatbot_for_its_own(github, backend, push):
+    """The year of the name read as the suffix BESSER gives a chatbot's service, and the file was replaced."""
+    mine = "services:\n  - type: web\n    name: acme-chatbot-2024\n    startCommand: ./mine.sh\n"
+    (backend / "render.yaml").write_text(mine, encoding="utf-8")
+    result = push("ana/shop", "--create", "--render")
+    assert result.status == 2 and "a render.yaml that BESSER did not write" in result.error
+    assert not github.repos
+
+
 def test_render_names_what_it_supports(github, project, push):
     result = push("ana/shop", "--create", "--render")
     assert result.status == 2 and not github.repos
@@ -694,14 +784,16 @@ def test_render_refuses_a_folder_name_a_shell_would_read(github, backend, push):
     assert result.status == 2 and "rename the folder" in result.error
 
 
-def test_render_deploys_an_agent_pushed_as_its_own_repository(github, project, push):
+@pytest.mark.parametrize("repo, service", [("bot", "-chatbot-"), ("library-opening-hours-assistant", "name: besser-")])
+def test_render_deploys_an_agent_pushed_as_its_own_repository(github, project, push, repo, service):
     assert push("bot.py", "--kind", "agent", command="new").status == 0
     assert push("agent", "bot.py", "-o", "bot", command="generate").status == 0
-    result = push("ana/bot", "bot", "--model", "bot.py", "--create", "--render")
+    result = push(f"ana/{repo}", "bot", "--model", "bot.py", "--create", "--render")
     assert result.status == 0, result.error
-    blueprint = texts(github, github.repos["ana/bot"])["render.yaml"]
-    assert push("ana/bot", "bot", "--model", "bot.py", "--render").json["status"] == "unchanged"
-    assert "-chatbot-" in blueprint and 'python -u "LibraryAgent.py"' in blueprint
+    blueprint = texts(github, github.repos[f"ana/{repo}"])["render.yaml"]
+    again = push(f"ana/{repo}", "bot", "--model", "bot.py", "--render")
+    assert again.json.get("status") == "unchanged", again.error
+    assert service in blueprint and 'python -u "LibraryAgent.py"' in blueprint
 
 
 # ── the command among the others ────────────────────────────────────────────

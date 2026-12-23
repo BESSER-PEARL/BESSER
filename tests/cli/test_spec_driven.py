@@ -342,6 +342,17 @@ def test_the_default_provider_is_asked_with_its_own_client(capsys, monkeypatch):
     assert logging.getLogger("besser").level != logging.CRITICAL
 
 
+@pytest.mark.parametrize("variables, used", [
+    (("ANTHROPIC_API_KEY", "BESSER_API_KEY"), "ANTHROPIC_API_KEY"), (("BESSER_API_KEY", "OPENAI_API_KEY"), "BESSER_API_KEY"),
+])
+def test_the_provider_s_own_variable_is_read_first(monkeypatch, variables, used):
+    from besser.cli.language_model import find_key
+
+    for name in variables:
+        monkeypatch.setenv(name, f"key-of-{name}")
+    assert find_key(("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")) == (f"key-of-{used}", used)
+
+
 # ── refusals: before anything is sent ───────────────────────────────────────
 
 

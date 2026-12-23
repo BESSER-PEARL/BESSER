@@ -76,8 +76,9 @@ class _Refused(Exception):
     """A tool argument the server does not accept; carries the message."""
 
 
-# The operations of 'besser model' whose --code or --condition is a function of the model file.
-_RUN_CODE = frozenset({"add-reply", "set-reply", "add-transition"})
+# The operations of 'besser model' whose --code or --condition does not run when the model file is loaded: the
+# file holds the code as a text, or the argument is only a name. Every other one makes it a function of the file.
+_CODE_NOT_RUN = frozenset({"add-method", "add-tool", "remove-transition"})
 # The tools that do not write files but load the model files they are given.
 _LOADS_MODELS = frozenset({"validate", "info"})
 
@@ -315,8 +316,8 @@ def _model(tools: Tools, args: dict[str, Any]) -> Result:
     except _UsageError as exc:
         raise _Refused(str(exc)) from None
     for operation in operations:
-        # These two put the client's code at the top level of the model file, which the next load executes.
-        given = [name for name in ("code", "condition") if operation.name in _RUN_CODE and operation.args.get(name)]
+        given = [name for name in ("code", "condition")
+                 if operation.name not in _CODE_NOT_RUN and operation.args.get(name)]
         if given:
             raise _Refused(f"{operation.name} --{given[0]} writes Python code that loading the model executes: "
                            "this server does not take it; run 'besser model' yourself, or edit the file")
@@ -331,7 +332,7 @@ def _generate(tools: Tools, args: dict[str, Any]) -> Result:
     return commands.generate(
         args["generator"], str(tools.model_path(args["model"])), str(tools.output_path(args["output_dir"], "output_dir")),
         commands.option_assignments(args.get("options")), args.get("use", []), args.get("force", False),
-        dry_run=args.get("dry_run", False),
+        dry_run=args.get("dry_run", False), root=tools.root,
     )
 
 

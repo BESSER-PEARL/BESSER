@@ -647,28 +647,26 @@ def _agent_config(json_data: dict) -> dict:
     }
 
 
-def _translation_language(config: dict) -> Optional[str]:
-    """The language ``config`` asks the agent's texts to be translated to, or ``None``."""
-    language = config.get('language')
+def translation_language(json_data: dict) -> Optional[str]:
+    """The language the configuration of the agent diagram ``json_data`` asks its texts to be translated to, or
+    ``None``."""
+    language = _agent_config(json_data).get('language')
     language = language.lower() if isinstance(language, str) else None
     return language if language in PERSONALIZATION_LANGUAGE_CODES else None
 
 
-def untranslated_reason(json_data: dict) -> Optional[str]:
-    """Why the texts of the agent diagram ``json_data`` stay as written although its configuration names a
-    language: deep-translator is not installed. ``None`` when it is, or when no translation is asked for."""
-    language = _translation_language(_agent_config(json_data))
-    if language is None:
-        return None
+def _has_translator(language: str) -> bool:
+    """Whether deep-translator is installed; when not, that the texts stay as written is logged."""
     try:
         import deep_translator  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import
     except ModuleNotFoundError:
-        return (f"the agent's texts are not translated to {language}: deep-translator is not installed; "
-                'install it with: pip install "besser[agents]"')
-    return None
+        logger.warning("the agent's texts are not translated to %s: deep-translator is not installed; "
+                       'install it with: pip install "besser[agents]"', language)
+        return False
+    return True
 
 
-def process_agent_diagram(json_data, warnings: Optional[list] = None):
+def process_agent_diagram(json_data, warnings: Optional[list] = None, translate: bool = True):
     """Process an Agent Diagram in the v4 wire shape and return an Agent, validated.
 
     Canvas: ``model.nodes`` (``AgentState`` with inline ``data.bodies`` /
@@ -682,19 +680,21 @@ def process_agent_diagram(json_data, warnings: Optional[list] = None):
     instead of raising. A ``when_intent_matched`` transition naming no intent is
     dropped, and an ``auto`` transition beside another transition of its state is
     kept. Agent generation and the simulator pass none, so both raise.
+
+    When the configuration names a language, the texts are sent to Google Translate;
+    with ``translate`` false they stay as written.
     """
     first_warning = len(warnings) if warnings is not None else 0
     reject_unreadable_model(json_data, "AgentDiagram")
     config = _agent_config(json_data)
-    language = _translation_language(config)
+    language = translation_language(json_data) if translate else None
     source_language = config.get('source_language')
-    untranslated = untranslated_reason(json_data)
-    if untranslated:
-        logger.warning("%s", untranslated)
+    if language and not _has_translator(language):
+        language = None
 
     def translate_text(text, lang, src_lang=None):
         # Use deep-translator's GoogleTranslator for free translation
-        if untranslated or not lang or lang == 'none':
+        if not lang or lang == 'none':
             return text
         lang_map = {'none': 'auto', **PERSONALIZATION_LANGUAGE_CODES}
         target_lang = lang_map.get(lang.lower()) if isinstance(lang, str) else None

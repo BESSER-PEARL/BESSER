@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import tomllib
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -45,7 +46,10 @@ _NO_DESCRIPTION = "No description"  # what the converters write for a model with
 _JUNK_NAMES = frozenset({".DS_Store", ".tox", ".nox", ".idea"})
 _JUNK_SUFFIXES = (".db-wal", ".db-shm", ".sqlite-wal", ".sqlite-shm", ".sqlite3-wal", ".sqlite3-shm",
                   ".sqlite-journal", ".sqlite3-journal", ".egg-info")
+# The configuration of a BAF agent: one that cannot be read stops the push.
 _CONFIG_NAMES = ("config.yaml", "config.yml", "config.ini")
+# Their files hold the words of the screens, under keys such as "password".
+_TRANSLATION_FOLDERS = frozenset({"i18n", "lang", "locale", "locales", "translations"})
 # A folder name that goes into the shell commands of a render.yaml as it is.
 _PLAIN_PATH_RE = re.compile(r"[A-Za-z0-9._/-]+")
 _RENDER_SUPPORTS = ("--render supports the output of the 'backend' generator, of 'web_app' without agents, and of "
@@ -68,8 +72,11 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "Commit the files of DIR to a GitHub repository, with the model as the web editor keeps it (buml/), so\n"
         "the editor opens the repository too ('Continue from GitHub').\n\n"
         "The token is read from GITHUB_TOKEN or GH_TOKEN, or asked of GitHub's command line ('gh auth token').\n\n"
-        "Never sent: what .gitignore excludes, .env files, dependencies, build output, databases and caches. A\n"
-        "file with a secret in it stops the push.\n\n"
+        "Never sent: what .gitignore excludes, .env files, files of credentials (.npmrc, .netrc, *.tfvars, ...),\n"
+        "dependencies, build output, databases and caches.\n\n"
+        "A token or private key of a known form stops the push, and so does a value under a name such as\n"
+        "password or api_key in a configuration file (YAML, JSON, TOML, INI, .properties, .conf, .tf). In source\n"
+        "code such a value is only a warning: --dry-run shows it before anything is sent.\n\n"
         "History is never rewritten. The commit of the last push is recorded in DIR, so commits made on the\n"
         "branch since are merged, and a file deleted from DIR is deleted from the repository. Without that\n"
         "record the push only adds files: one that would replace a different file is refused.\n\n"
@@ -89,6 +96,9 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
                         help="push to a new branch (named by --branch) and open a pull request to the default branch")
     parser.add_argument("--render", action="store_true",
                         help="add a render.yaml, and print the link that deploys the repository on Render")
+    parser.add_argument("--send-anyway", metavar="FILE", action="append", default=[],
+                        help="send this file of DIR, named as the message names it, although it holds a secret or is of "
+                             "a kind that does; repeat for several")
     parser.add_argument("--dry-run", action="store_true",
                         help="print the files that would be sent; nothing is sent and GitHub is not asked anything")
 
@@ -229,7 +239,7 @@ def _run(args: argparse.Namespace, owner: str, repo: str, folder: Path, token: s
         with stdout_to_stderr():  # the model file and the model writers print
             package = _package(args, folder, staged)
         data["skipped"] = package.skipped
-        _refuse_secrets(package)
+        _refuse_secrets(package, args.send_anyway)
         if args.dry_run:
             return _dry_run(args, owner, repo, package, data)
         return _send(args, owner, repo, package, token, data)
@@ -242,7 +252,12 @@ def _package(args: argparse.Namespace, folder: Path, staged: str) -> _Package:
 
     model_path = args.model or _default_model(folder)
     try:
-        files, skipped = _collect(folder)
+        files, skipped = _collect(folder, model_path, args.send_anyway)
+        for path in args.send_anyway:
+            if path not in files:
+                why = next((entry["reason"] for entry in skipped if f"{path}/".startswith(f"{entry['path']}/")),
+                           f"{folder} has no such file (its path there is meant, with /)")
+                raise _Refused(f"--send-anyway: {path} is not sent: {why}")
         if not files:
             raise _Refused(f"{folder}: no file to push" + (f" ({_listed(_reasons(skipped))})" if skipped else ""))
         for path in files:
@@ -266,26 +281,33 @@ def _package(args: argparse.Namespace, folder: Path, staged: str) -> _Package:
     return package
 
 
-def _collect(folder: Path) -> tuple[list[str], list[dict[str, str]]]:
+def _collect(folder: Path, model_path: str | None = None,
+             send_anyway: Iterable[str] = ()) -> tuple[list[str], list[dict[str, str]]]:
     """The files of ``folder`` a push sends, and per file or folder it leaves out its path and the reason."""
     from besser.generators.regeneration import RECORD_FILENAME
     from besser.spec_driven_agent.pipeline.constants import is_excluded_output_file
-    from besser.utilities.secret_redaction import is_env_file
+    from besser.utilities.secret_redaction import is_credential_file, is_env_file
     from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GITHUB_MAX_FILE_BYTES
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import GITHUB_SOURCE_FILENAME
     from besser.utilities.workspace_fs import is_plain_entry
 
-    def reason(path: str, name: str, is_folder: bool) -> str | None:
+    model = Path(model_path).resolve() if model_path else None
+
+    def reason(path: str, name: str, is_folder: bool, repo_path: str, beside: list[str]) -> str | None:
         if not is_plain_entry(path):
             return "a link or a special file"
         if (is_excluded_output_file(name) or name in _JUNK_NAMES or name.lower().endswith(_JUNK_SUFFIXES)):
             return "dependencies, build output, a database, a log or a cache"
+        if is_credential_file(name) and repo_path not in send_anyway:
+            return "a file tools keep credentials in"
         if is_folder:
             return "a Python virtual environment" if os.path.isfile(os.path.join(path, "pyvenv.cfg")) else None
         if is_env_file(name):
             return "an environment file"
         if name.startswith(".besser_") and name != RECORD_FILENAME:
             return "a record of BESSER's own"
+        if _is_import_file(name, beside) and Path(path).resolve() != model:
+            return "a copy of the model beside it, which 'besser open' wrote"
         if os.path.getsize(path) > GITHUB_MAX_FILE_BYTES:
             return f"over {GITHUB_MAX_FILE_BYTES // 1024 ** 2} MB, which GitHub refuses"
         return None
@@ -299,7 +321,7 @@ def _collect(folder: Path) -> tuple[list[str], list[dict[str, str]]]:
                 continue
             path = os.path.join(root, name)
             repo_path = Path(path).relative_to(folder).as_posix()
-            why = reason(path, name, name in dirs)
+            why = reason(path, name, name in dirs, repo_path, names)
             if why:
                 skipped.append({"path": repo_path, "reason": why})
             elif name in dirs:
@@ -314,6 +336,16 @@ def _collect(folder: Path) -> tuple[list[str], list[dict[str, str]]]:
             raise error
     skipped += [{"path": path, "reason": "excluded by .gitignore"} for path in sorted(ignored)]
     return sorted(set(files) - ignored), skipped
+
+
+def _is_import_file(name: str, beside: list[str]) -> bool:
+    """Whether ``name`` is what 'besser open' writes for a model among the files ``beside`` it."""
+    from besser.cli.importing import format_of
+    from besser.cli.open_command import IMPORT_FILE_SUFFIX
+
+    model = name.removesuffix(IMPORT_FILE_SUFFIX)
+    return model != name and any(other.stem == model and (other.suffix.lower() == ".py" or format_of(other) is not None)
+                                 for other in map(Path, beside))
 
 
 def _gitignored(folder: Path, files: list[str]) -> set[str]:
@@ -366,7 +398,7 @@ def _read_model(package: _Package, model_path: str) -> None:
     from besser.cli.commands import write_editor_json
     from besser.cli.loading import ModelLoadError, load_models
     from besser.cli.schema import editor_diagram_type
-    from besser.utilities.secret_redaction import credential_keys, redact_credentials
+    from besser.utilities.secret_redaction import credential_keys, redact_data
     from besser.utilities.web_modeling_editor.backend.services.deployment.repo_model import (
         AGENT_CONFIG_YAML_FIELDS, is_besser_project, project_of,
     )
@@ -392,8 +424,8 @@ def _read_model(package: _Package, model_path: str) -> None:
     diagrams = project_of(package.export)["diagrams"]
     for diagram_type in [name for name, held in diagrams.items() if isinstance(held, list) and all(map(_is_blank, held))]:
         del diagrams[diagram_type]
-    if redact_credentials(package.export, AGENT_CONFIG_YAML_FIELDS)[1]:
-        keys = credential_keys(package.export, AGENT_CONFIG_YAML_FIELDS)
+    keys = credential_keys(package.export, AGENT_CONFIG_YAML_FIELDS)
+    if keys or redact_data(package.export, env_style=False)[1]:
         raise _Refused(_secret_message([f"{model_path}: {', '.join(keys) or 'a token in a text'}"]), EXIT_FAILED)
 
 
@@ -416,16 +448,18 @@ def _is_blank(diagram: Any) -> bool:
 # ── secrets ─────────────────────────────────────────────────────────────────
 
 
-def _refuse_secrets(package: _Package) -> None:
-    """Stop the push when a file it sends holds a secret, naming the file and what it is, never the value."""
+def _refuse_secrets(package: _Package, send_anyway: Iterable[str]) -> None:
+    """Stop the push when a file it sends holds a secret, naming the file and what it is, never the value. The files
+    of ``send_anyway`` are not looked at."""
     from besser.utilities.secret_redaction import redact_shared_file, redact_text
 
     found, suspect = [], []
     for path in package.all_files():
-        text = _decoded(Path(package.path(path)).read_bytes())
+        text = None if path in send_anyway else _decoded(Path(package.path(path)).read_bytes())
         if text is None:
             continue
-        keys = _config_credentials(path, text) if path.rsplit("/", 1)[-1].lower() in _CONFIG_NAMES else []
+        translation = bool(_TRANSLATION_FOLDERS & {part.lower() for part in path.split("/")[:-1]})
+        keys = [] if translation else _config_credentials(path, text)
         kinds: set[str] = set()
         redacted, count = redact_text(text, env_style=False, kinds=kinds)
         if keys:
@@ -433,10 +467,10 @@ def _refuse_secrets(package: _Package) -> None:
         elif count:
             line = text.count("\n", 0, len(os.path.commonprefix((text, redacted)))) + 1
             found.append(f"{path}, line {line}: {', '.join(sorted(kinds)).replace('_', ' ')}")
-        elif redact_shared_file(path, text)[1]:
+        elif not translation and redact_shared_file(path, text)[1]:
             suspect.append(path)
     if found:
-        raise _Refused(_secret_message(found), EXIT_FAILED)
+        raise _Refused(f"{_secret_message(found)}. If it is no secret, --send-anyway FILE sends the file", EXIT_FAILED)
     if suspect:
         package.warnings.append(f"a password or a key is written as a text in {_listed(suspect)}: it is sent as it is, "
                                 "so replace it before anyone uses the application")
@@ -455,25 +489,62 @@ def _secret_message(found: list[str]) -> str:
 
 
 def _config_credentials(path: str, text: str) -> list[str]:
-    """The keys of a configuration file that hold a credential."""
+    """The keys of a configuration file that hold a credential; none for a file of another format."""
     import yaml
 
     from besser.utilities.secret_redaction import credential_keys
 
-    unread = f"{path} cannot be read as {{}}, so a key in it would not be found: correct it, or exclude it in .gitignore"
-    if path.lower().endswith(".ini"):
-        parser = configparser.RawConfigParser(strict=False, allow_no_value=True)
-        try:
-            parser.read_string(text)
-        except configparser.Error:
-            raise _Refused(unread.format("an INI file")) from None
-        return credential_keys({section: dict(parser[section]) for section in parser if parser[section]})
-    for loader in (yaml.SafeLoader, yaml.BaseLoader):  # the second reads a custom tag or a wrong date as a text
-        try:
-            return [key for document in yaml.load_all(text, Loader=loader) for key in credential_keys(document)]
-        except (yaml.YAMLError, ValueError, RecursionError):  # RecursionError: an alias that holds itself
-            continue
-    raise _Refused(unread.format("YAML"))
+    name = path.rsplit("/", 1)[-1].lower()
+    read = _CONFIG_READERS.get(name) or _CONFIG_READERS.get(PurePosixPath(name).suffix)
+    if read is None:
+        return []
+    try:
+        return [key for document in read(text) for key in credential_keys(document)]
+    # A ValueError is also what the JSON and TOML readers raise; RecursionError: an alias that holds itself.
+    except (ValueError, yaml.YAMLError, configparser.Error, RecursionError):
+        if name in _CONFIG_NAMES:
+            raise _Refused(f"{path} cannot be read as {'an INI file' if name.endswith('.ini') else 'YAML'}, so a key in "
+                           "it would not be found: correct it, or exclude it in .gitignore") from None
+        return [key for document in _read_lines(text) for key in credential_keys(document)]
+
+
+def _read_yaml(text: str) -> list[Any]:
+    import yaml
+
+    try:
+        return list(yaml.safe_load_all(text))
+    except (yaml.YAMLError, ValueError):  # a custom tag or a wrong date, which this loader reads as a text
+        return list(yaml.load_all(text, Loader=yaml.BaseLoader))
+
+
+def _read_ini(text: str) -> list[Any]:
+    parser = configparser.RawConfigParser(strict=False, allow_no_value=True)
+    parser.optionxform = str
+    parser.read_string(text)
+    return [{section: dict(parser[section])} for section in parser if parser[section]]
+
+
+def _read_lines(text: str) -> list[Any]:
+    """Each ``name = value`` or ``name: value`` line, for what has no parser here or does not parse."""
+    return [{name: value.strip().rstrip(",").strip("\"'")} for name, value in _SETTING_LINE_RE.findall(text)]
+
+
+def _read_terraform(text: str) -> list[Any]:
+    """The settings of a Terraform file that are texts: ``token = data.x.token`` is an expression."""
+    return [{name: value} for name, value in _TERRAFORM_TEXT_RE.findall(text)]
+
+
+_SETTING_LINE_RE = re.compile(r"""(?m)^[^\S\n]*+(?:-[ \t]+|export[ \t]+)?["']?([\w.-]++)["']?[ \t]*[:=][ \t]*(\S[^\n]*)""")
+_TERRAFORM_TEXT_RE = re.compile(r'(?m)^[^\S\n]*+"?([\w.-]++)"?[ \t]*[:=][ \t]*"([^"\n]*)"')
+# The configuration formats, by extension or name -> what reads the text as documents.
+_CONFIG_READERS: dict[str, Callable[[str], list[Any]]] = {
+    ".yaml": _read_yaml, ".yml": _read_yaml,
+    ".json": lambda text: [json.loads(text)],
+    ".toml": lambda text: [tomllib.loads(text)],
+    ".ini": _read_ini, ".cfg": _read_ini, ".conf": _read_ini,
+    ".properties": _read_lines, "env": _read_lines, "env.txt": _read_lines,
+    ".tf": _read_terraform,
+}
 
 
 # ── Render ──────────────────────────────────────────────────────────────────
@@ -485,15 +556,14 @@ def _add_render(package: _Package, repo: str, in_repository: str | None) -> list
     from besser.utilities.web_modeling_editor.backend.services.deployment import chatbot_blueprint, render_blueprint
 
     present = [text for text in (in_repository, package.text("render.yaml")) if text]
-    chatbots = [chatbot_blueprint.CHATBOT_NAME_RE.search(text) for text in present]
-    if not all(render_blueprint.is_managed(text) or chatbot for text, chatbot in zip(present, chatbots)):
+    if not all(render_blueprint.is_managed(text) or chatbot_blueprint.is_chatbot_blueprint(text) for text in present):
         raise _Refused("--render: there is already a render.yaml that BESSER did not write, and it is not replaced: "
                        "push without --render, or remove that file first")
 
     agents = package.models.of_kind("agent") if package.models else []
     if len(agents) == 1 and os.path.isfile(package.path(f"{safe_var_name(agents[0].model.name, lowercase=False)}.py")) \
             and os.path.isfile(package.path("config.yaml")):
-        suffix = next((match[1] for match in chatbots if match), None)
+        suffix = next((match[1] for match in map(chatbot_blueprint.CHATBOT_NAME_RE.search, present) if match), None)
         chatbot_blueprint.add_chatbot_deployment_configs(package.staged, repo, agents[0].model, service_suffix=suffix)
         return ["render.yaml"]
     try:

@@ -305,7 +305,7 @@ def _load_json(path: Path, text: str) -> LoadedModels:
     from besser.utilities.web_modeling_editor.backend.models import ProjectInput
     from besser.utilities.web_modeling_editor.backend.services.converters import json_to_buml_project
     from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
-        untranslated_reason,
+        translation_language,
     )
 
     try:
@@ -318,7 +318,7 @@ def _load_json(path: Path, text: str) -> LoadedModels:
         raise ModelLoadError(f"{path}: not an editor project or diagram: {'; '.join(shown)}") from exc
     try:
         with stdout_to_stderr():
-            project = json_to_buml_project(project_input)
+            project = json_to_buml_project(project_input, translate=False)
     except Exception as exc:
         # The converters raise what the metamodel setters raise (ValueError), ConversionError,
         # and KeyError / TypeError / AttributeError on a malformed payload.
@@ -333,12 +333,14 @@ def _load_json(path: Path, text: str) -> LoadedModels:
         diagram_id = project_input.diagrams[diagram_type][index].id
         models[position] = replace(models[position], diagram=f"{diagram_type} {index} (id {diagram_id!r})")
     current, unresolved = _current_models(project_input, models, positions, problems)
-    untranslated = (untranslated_reason(diagram.model_dump())
-                    for diagram in project_input.diagrams.get("AgentDiagram", []))
+    languages = dict.fromkeys(translation_language(diagram.model_dump())
+                              for diagram in project_input.diagrams.get("AgentDiagram", []))
     return LoadedModels(
         path=path, models=models, suffix=".json", project=project,
         errors=list(project._cross_diagram_errors["errors"]),
-        warnings=list(dict.fromkeys(filter(None, untranslated))),
+        warnings=[f"the agent's texts are not translated to {language}: that would send them to a translation "
+                  "service, which only the web editor does, when it generates the agent"
+                  for language in languages if language],
         current=current, current_unresolved=unresolved,
     )
 

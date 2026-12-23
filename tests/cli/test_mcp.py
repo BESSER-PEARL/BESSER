@@ -1,9 +1,11 @@
 """``besser mcp``: the commands as MCP tools, spoken to over stdio as a client would."""
 
 import importlib.util
+import inspect
 import json
 import os
 import queue
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from besser.cli.commands import option_assignments as _option_assignments
-from besser.cli.mcp_server import for_client
+from besser.cli.mcp_server import Tools, for_client
+from besser.cli.operations import EDITORS
 from tests.cli.conftest import CLASS_DIAGRAM, LIBRARY_MODEL
 
 _TIMEOUT = 120
@@ -505,6 +508,65 @@ def test_model_takes_no_code_the_next_load_would_execute(serve, tmp_path):
         refused = server.call("model", model="agent.py", operations=[operation])
         assert not refused["ok"] and "this server does not take it" in refused["errors"][0]
     assert (tmp_path / "agent.py").read_text(encoding="utf-8") == before
+
+
+def test_no_operation_runs_the_code_a_client_gives(tmp_path):
+    """Every operation that takes code, with a decorator that runs when the function is defined."""
+    pytest.importorskip("jsonschema")
+    marker = tmp_path / "ran"
+    root = tmp_path / "root"
+    root.mkdir()
+    tools = Tools(root, exec_py=True)
+
+    def code(takes):
+        return shlex.quote(f"@(lambda f: (open({str(marker)!r}, 'w').close(), f)[1])\ndef given({takes}):\n    pass")
+
+    calls = {
+        ("domain", "add-method"): f"add-method Book 'given()' --code {code('self')}",
+        ("agent", "add-tool"): f"add-tool --description d --code {code('title: str')}",
+        ("agent", "add-state"): f"add-state new --code {code('session')}",
+        ("agent", "add-reply"): f"add-reply welcome --code {code('session')}",
+        ("agent", "set-reply"): f"set-reply welcome --code {code('session')}",
+        ("agent", "add-transition"): f"add-transition welcome idle --condition {code('session')}",
+        ("agent", "remove-transition"): f"remove-transition idle welcome --condition {code('session')}",
+        ("state_machine", "add-state"): f"add-state new --code {code('session')}",
+        ("state_machine", "set-body"): f"set-body created --code {code('session')}",
+        ("state_machine", "add-transition"): f"add-transition created paid --condition {code('session, params')}",
+        ("state_machine", "remove-transition"): f"remove-transition created paid --condition {code('session, params')}",
+    }
+    taking_code = {(kind, name) for kind, editor in EDITORS.items() for name, run in editor.operations.items()
+                   if {"code", "condition"} & set(inspect.signature(run).parameters)}
+    assert taking_code == set(calls)
+
+    accepted = set()
+    for (kind, name), operation in calls.items():
+        tools.call("new", {"path": f"{kind}.py", "kind": kind, "force": True})
+        if tools.call("model", {"model": f"{kind}.py", "operations": [operation]})["ok"]:
+            accepted.add(name)
+        assert tools.call("info", {"model": f"{kind}.py"})["ok"]
+        assert not marker.exists(), f"{kind}: {name}"
+    assert accepted == {"add-method", "add-tool"}
+
+
+@pytest.mark.parametrize("given", ["../outside.txt", "{outside}", "link.txt"])
+def test_generate_copies_no_settings_file_from_outside_the_root(tmp_path, given):
+    pytest.importorskip("jsonschema")
+    outside, root = tmp_path / "outside.txt", tmp_path / "root"
+    outside.write_text('secret_key = "of someone else"\n', encoding="utf-8")
+    root.mkdir()
+    (root / "link.txt").symlink_to(outside)
+    tools = Tools(root, exec_py=True)
+    generate = {"generator": "terraform", "model": "infra.py", "output_dir": "out"}
+    assert tools.call("new", {"path": "infra.py", "kind": "deployment"})["ok"]
+    assert tools.call("generate", {**generate, "output_dir": "inside"})["ok"]  # its own cluster.conf
+
+    option = shlex.quote(f"config_file={given.format(outside=outside)}")
+    changed = tools.call("model", {"model": "infra.py", "operations": [f"set-element production {option}"]})
+    refused = tools.call("generate", generate)
+
+    assert changed["ok"], changed["errors"]
+    assert not refused["ok"] and "which is outside" in refused["errors"][0]
+    assert not (root / "out").exists()
 
 
 def test_model_needs_a_server_that_loads_py_models(serve, write):

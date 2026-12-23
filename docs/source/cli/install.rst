@@ -34,12 +34,6 @@ Some commands need an extra:
      - ``pip install "besser[django]"``
    * - serve the commands to an AI agent (``besser mcp``)
      - ``pip install "besser[mcp]"``
-   * - translate an agent whose configuration in the editor names a language
-     - ``pip install "besser[agents]"``
-
-Without ``deep-translator`` (in ``besser[agents]``) such an agent is read with
-its texts as they were written, and a warning says so. With it, they are sent
-to Google Translate when the file is read.
 
 An MCP server that works by default
 -----------------------------------

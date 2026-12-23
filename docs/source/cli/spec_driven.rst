@@ -20,9 +20,9 @@ model says, a language model writes the rest of the specification, and the resul
 The API key
 -----------
 
-The key is read from the environment only: from ``BESSER_API_KEY`` when it is set, else from the provider's
-variable. There is no option for it, because a command line stays in the shell history. The command names the
-variable it used and never prints the key.
+The key is read from the environment only: from the provider's variable when it is set, else from
+``BESSER_API_KEY``, which goes to whichever provider the command calls. There is no option for it, because a
+command line stays in the shell history. The command names the variable it used and never prints the key.
 
 ==============  ========================================================================
 ``--provider``  Variable

@@ -185,8 +185,10 @@ defines. Without a ``Project``, it takes every model bound to a top-level name
 knowledge-graph and feature models).
 
 A plain install reads both formats. Only ``validate --ocl`` needs a package more
-(``besser[ocl]``), and an agent whose configuration asks for a translation
-(``besser[agents]``); see :doc:`cli/install`.
+(``besser[ocl]``); see :doc:`cli/install`. Reading a file sends nothing anywhere:
+the texts of an agent whose configuration names a language stay as they were
+written, with a warning. The web editor translates them when it generates the
+agent.
 
 .. _cli-several-diagrams:
 
@@ -2165,13 +2167,15 @@ The server confines the tools:
 
 * every path is resolved, ``..`` and symbolic links included, and refused
   unless it is inside ``--root``; so is a folder holding a symbolic link that
-  leads out of it;
+  leads out of it, and the ``config_file`` of a cluster, which the ``terraform``
+  generator copies;
 * ``-`` (standard input) is not a model file: standard input is the protocol;
 * a ``.py`` model is refused unless the server was started with ``--exec-py``;
 * ``generate`` refuses a non-empty ``output_dir`` unless ``force`` is true,
   as the command does;
-* ``model`` refuses the ``--code`` of a reply and the ``--condition`` of a transition:
-  they are functions of the model file, which the next load would execute.
+* ``model`` refuses the ``--code`` of a reply, a state or a body and the
+  ``--condition`` of a transition: they are functions of the model file, which
+  the next load would execute.
 
 .. warning::
 

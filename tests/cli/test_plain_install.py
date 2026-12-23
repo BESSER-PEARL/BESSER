@@ -11,6 +11,7 @@ import pytest
 from packaging.requirements import Requirement
 
 from besser.cli.main import main
+from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
 
 _REQUIREMENTS = Path(__file__).resolve().parents[2] / "requirements.txt"
 
@@ -30,6 +31,7 @@ for name in [name for name in sys.modules if name.partition(".")[0] in missing]:
     del sys.modules[name]  # what the environment's .pth files imported
 sys.meta_path.insert(0, NotInstalled)
 from besser.cli.main import main
+from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
 
 for command in commands:
     out = io.StringIO()
@@ -96,7 +98,7 @@ def test_csv_and_python_code_are_imported_without_an_extra(plain, write):
     assert [results[index]["models"][0]["classes"][0]["name"] for index in (1, 3)] == ["book", "Author"]
 
 
-def test_an_agent_to_translate_stays_as_written_and_a_warning_says_what_to_install(plain, tmp_path):
+def test_an_agent_to_translate_stays_as_written_and_a_warning_says_so(plain, tmp_path):
     [created] = plain(["new", "agent.json", "--kind", "agent"])
     export = json.loads((tmp_path / "agent.json").read_text(encoding="utf-8"))
     export["project"]["diagrams"]["AgentDiagram"][0]["config"] = {"language": "French"}
@@ -105,8 +107,8 @@ def test_an_agent_to_translate_stays_as_written_and_a_warning_says_what_to_insta
         ["info", "agent.json"], ["validate", "agent.json"], ["convert", "agent.json", "-o", "agent.py"],
         ["new", "shop.json"], ["validate", "agent.json", "shop.json", "--strict"])
 
-    warning = ("the agent's texts are not translated to french: deep-translator is not installed; "
-               'install it with: pip install "besser[agents]"')
+    warning = ("the agent's texts are not translated to french: that would send them to a translation service, which "
+               "only the web editor does, when it generates the agent")
     assert created["ok"]
     for result in (info, validated, converted):
         assert result["ok"] and warning in result["warnings"]
@@ -117,8 +119,8 @@ def test_an_agent_to_translate_stays_as_written_and_a_warning_says_what_to_insta
     assert strict["diagnostics"] == [{"severity": "warning", "file": "agent.json", "message": warning}]
 
 
-def test_with_deep_translator_an_agent_is_translated(monkeypatch, tmp_path, capsys):
-    """The import moved from the top of the module to the translation: it still translates."""
+def test_with_deep_translator_only_the_editor_translates_an_agent(monkeypatch, tmp_path, capsys):
+    """Every command that read the file sent its texts to Google Translate, 'besser open' included."""
     class Translator:
         def __init__(self, source, target):
             self.target = target
@@ -136,5 +138,8 @@ def test_with_deep_translator_an_agent_is_translated(monkeypatch, tmp_path, caps
     capsys.readouterr()
 
     assert main(["convert", str(path), "-o", str(script), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["warnings"] == []
-    assert "[fr] " in script.read_text(encoding="utf-8")
+    assert "not translated to french" in json.loads(capsys.readouterr().out)["warnings"][0]
+    assert "[fr] " not in script.read_text(encoding="utf-8")
+
+    agent = process_agent_diagram(export["project"]["diagrams"]["AgentDiagram"][0])
+    assert "[fr] Hello" in [sentence for intent in agent.intents for sentence in intent.training_sentences]

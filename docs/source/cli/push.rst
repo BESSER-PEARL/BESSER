@@ -49,7 +49,11 @@ What is never sent
 - what ``.gitignore`` excludes, in the folder or in the git repository around it. A repository that
   excludes the whole folder, as is common for generated code, is not asked about its files;
 - ``.env`` files (``.env.example`` is sent), virtual environments, ``node_modules``, build output,
-  databases, logs, caches, links, and files over 100 MB.
+  databases, logs, caches, links, and files over 100 MB;
+- files and folders that tools keep credentials in: ``.netrc``, ``.npmrc``, ``.pypirc``, ``.pgpass``,
+  ``.htpasswd``, ``.git-credentials``, ``.aws``, ``.kube``, ``kubeconfig``, ``secrets.toml``, ``*.tfvars`` and
+  ``*.tfstate``;
+- the ``MODEL.editor.json`` that ``besser open`` writes beside a model.
 
 A secret in a file that would be sent stops the push. The message names the file and the key, not the
 value:
@@ -57,12 +61,22 @@ value:
 .. code-block:: console
 
     $ besser push ana/bot bot --model bot.py
-    error: nothing was sent: a secret would be, and a repository keeps it in its history (config.yaml: nlp.openai.api_key). Read it from an environment variable, or exclude the file in .gitignore
+    error: nothing was sent: a secret would be, and a repository keeps it in its history (config.yaml: nlp.openai.api_key). Read it from an environment variable, or exclude the file in .gitignore. If it is no secret, --send-anyway FILE sends the file
 
-Tokens and private keys with a known form are found in every text file. In ``config.yaml``,
-``config.yml`` and ``config.ini``, and in the settings of an agent in the model, any value under a key
-such as ``api_key``, ``token`` or ``password`` counts, except a placeholder. Elsewhere, a password
-written as a text (``SECRET_KEY = "..."``) is only a warning.
+What counts as a secret:
+
+- a token or a private key with a known form, in every text file;
+- in a configuration file (``.yaml``, ``.json``, ``.toml``, ``.ini``, ``.cfg``, ``.conf``, ``.properties``,
+  ``.tf``) and in the settings of an agent in the model, any value under a key such as ``api_key``, ``token``,
+  ``secret_key`` or ``password``. A placeholder is not one, nor is a reference (``${DB_PASSWORD}``) or the
+  ``postgres``, ``admin`` or ``password`` of a database on your own computer. Translation files, in a folder
+  such as ``locales``, are not looked at for keys.
+
+In source code, a password written as a text (``SECRET_KEY = "..."``, as Django generates it) is only a
+warning, and the file is sent: ``--dry-run`` shows it before anything is.
+
+``--send-anyway FILE`` sends one file whatever it holds, such as an ``.npmrc`` without a token. ``FILE`` is its
+path in the folder, as the message gives it.
 
 The next pushes
 ---------------

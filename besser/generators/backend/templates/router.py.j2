@@ -742,15 +742,20 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% set related_var = 'related_' ~ x[0] | lower %}
     if {{ class.name | lower }}_data.{{x[2]}}:
         # Validate that all {{x[0]}} IDs exist
+        {{x[2]}}_to_attach = []
         for related_{{x[0] | lower}}_id in {{ class.name | lower }}_data.{{x[2]}}:
             {{ related_var }} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == related_{{x[0] | lower}}_id).first()
             if not {{ related_var }}:
                 raise HTTPException(status_code=400, detail=f"{{x[0]}} with id {% raw %}{{% endraw %}related_{{x[0] | lower}}_id{% raw %}}{% endraw %} not found")
+            {{x[2]}}_to_attach.append({{ related_var }})
 
         # Update the related entities with the new foreign key
         database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{ class.name | lower }}_data.{{x[2]}})).update(
             {{"{"}}{{x[0]}}.{{x[1]}}_id: db_{{ class.name | lower }}.{{ pk }}{{"}"}}, synchronize_session=False
         )
+        # The statement shows listeners the whole new list; setting the key on each record runs them
+        for {{ related_var }} in {{x[2]}}_to_attach:
+            {{ related_var }}.{{x[1]}}_id = db_{{ class.name | lower }}.{{ pk }}
         database.flush()
     {% endfor %}
     {% endif %}
@@ -1153,16 +1158,17 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% if ns.one_to_many %}
     {% for x in ns.one_to_many %}
     {# x[0] = related class, x[1] = foreign key field name, x[2] = relationship name #}
+    {% set related_var = 'related_' ~ x[0] | lower %}
     if {{ class.name | lower }}_data.{{x[2]}} is not None:
         {# Diff the current members against the requested ones instead of nulling
            every FK first: with a mandatory end ({{x[1]}}, min {{x[3]}}) that null-out
            violated NOT NULL even when the same entities were re-selected. #}
         requested_{{x[2]}} = set({{ class.name | lower }}_data.{{x[2]}})
         current_{{x[2]}} = {
-            getattr(item, '{{ x[0] | pk }}')
+            getattr(item, '{{ x[0] | pk }}'): item
             for item in database.query({{x[0]}}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower }}.{{ pk }}).all()
         }
-        {{x[2]}}_to_detach = current_{{x[2]}} - requested_{{x[2]}}
+        {{x[2]}}_to_detach = current_{{x[2]}}.keys() - requested_{{x[2]}}
         {% if x[3] > 0 %}
         if {{x[2]}}_to_detach:
             raise HTTPException(status_code=409, detail="{{x[0]}} " + ", ".join(str(item) for item in sorted({{x[2]}}_to_detach)) + " requires a {{ x[1] | model_name }}: reassign it instead of removing it")
@@ -1171,17 +1177,24 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
             database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{x[2]}}_to_detach)).update(
                 {{"{"}}{{x[0]}}.{{x[1]}}_id: None{{"}"}}, synchronize_session=False
             )
+            # Also set on each record, which runs its before_update listeners
+            for {{ related_var }}_id in {{x[2]}}_to_detach:
+                current_{{x[2]}}[{{ related_var }}_id].{{x[1]}}_id = None
         {% endif %}
-        {{x[2]}}_to_attach = requested_{{x[2]}} - current_{{x[2]}}
-        {% set related_var = 'related_' ~ x[0] | lower %}
+        {{x[2]}}_to_attach = requested_{{x[2]}} - current_{{x[2]}}.keys()
+        attached_{{x[2]}} = []
         for related_{{x[0] | lower}}_id in {{x[2]}}_to_attach:
             {{ related_var }} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == related_{{x[0] | lower}}_id).first()
             if not {{ related_var }}:
                 raise HTTPException(status_code=400, detail="{{x[0]}} with id " + str(related_{{x[0] | lower}}_id) + " not found")
+            attached_{{x[2]}}.append({{ related_var }})
         if {{x[2]}}_to_attach:
             database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{x[2]}}_to_attach)).update(
                 {{"{"}}{{x[0]}}.{{x[1]}}_id: db_{{ class.name | lower }}.{{ pk }}{{"}"}}, synchronize_session=False
             )
+            # Also set on each record, which runs its before_update listeners
+            for {{ related_var }} in attached_{{x[2]}}:
+                {{ related_var }}.{{x[1]}}_id = db_{{ class.name | lower }}.{{ pk }}
     {% endfor %}
     {% endif %}
     {# 1:1 to itself, end without the column. An omitted value leaves the link
@@ -1191,9 +1204,14 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
         related_{{ x[1] }} = database.query({{ x[2] }}).filter({{ x[2] }}.{{ x[2] | pk }} == {{ class.name | lower }}_data.{{ x[1] }}).first()
         if not related_{{ x[1] }}:
             raise HTTPException(status_code=400, detail="{{ x[2] }} not found")
-        database.query({{ x[2] }}).filter(
+        detached_{{ x[1] }} = database.query({{ x[2] }}).filter(
             ({{ x[2] }}.{{ x[0] }}_id == db_{{ class.name | lower }}.{{ pk }}) & ({{ x[2] }}.{{ x[2] | pk }} != related_{{ x[1] }}.{{ x[2] | pk }})
-        ).update({{"{"}}{{ x[2] }}.{{ x[0] }}_id: None{{"}"}}, synchronize_session=False)
+        )
+        {# The key is unique: at most one record holds it, and it lets go before the other takes it #}
+        former_{{ x[1] }} = detached_{{ x[1] }}.first()
+        if former_{{ x[1] }}:
+            detached_{{ x[1] }}.update({{"{"}}{{ x[2] }}.{{ x[0] }}_id: None{{"}"}}, synchronize_session=False)
+            former_{{ x[1] }}.{{ x[0] }}_id = None
         related_{{ x[1] }}.{{ x[0] }}_id = db_{{ class.name | lower }}.{{ pk }}
     {% endfor %}
     {# Reconcile the association class links -#}

@@ -21,7 +21,8 @@ B-UML model, by the rules the generated code follows:
 A read-only attribute (``is_read_only``) is the server's to set, so the test also sends a value for it, on
 the update and on a second create, and expects that value not to be stored. The value sent is chosen when
 the test runs, other than the one the server holds, and nothing is expected of what the server stores
-instead: a default, or what hand-written code computes.
+instead: a default, or what hand-written code computes. A password (``is_password_field``) is posted, but
+neither compared nor updated: no answer carries it and PUT ignores it.
 
 ``samples.py`` gives hand-written tests the same payloads at run time: ``make(client, "<Class>", **values)``
 posts a valid object after the objects its required ends name, each call with fresh values, and ``seed``
@@ -54,6 +55,7 @@ from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, 
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
+    is_password_field,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
@@ -578,7 +580,8 @@ def _update(shape: _ApiShape, planner: _Planner, obj: _Object) -> tuple[str, Any
     # Never a key, own or inherited: a subclass's row is addressed by its parent's is_id attribute, which
     # is not the class's own primary key name.
     attributes = [a for a in shape.attributes(obj.cls)
-                  if a.name != pk and not a.is_id and not a.is_external_id and _type_name(a) in _UPDATE_ORDER]
+                  if a.name != pk and not a.is_id and not a.is_external_id and _type_name(a) in _UPDATE_ORDER
+                  and not is_password_field(a.name, a.type.name)]
     attributes.sort(key=lambda a: (_UPDATE_ORDER.index(_type_name(a)), a.name))
     for attribute in attributes:
         current = obj.values[attribute.name]
@@ -600,8 +603,9 @@ def _payload_source(obj: _Object) -> str:
 
 
 def _compared(shape: _ApiShape, cls: Class) -> set[str]:
-    """The attributes of ``cls`` whose value the read-back compares."""
-    return {a.name for a in shape.attributes(cls) if _type_name(a) in _COMPARED_TYPES}
+    """The attributes of ``cls`` whose value the read-back compares: no password, which no answer carries."""
+    return {a.name for a in shape.attributes(cls)
+            if _type_name(a) in _COMPARED_TYPES and not is_password_field(a.name, a.type.name)}
 
 
 def _expected(shape: _ApiShape, obj: _Object, names=None) -> str:

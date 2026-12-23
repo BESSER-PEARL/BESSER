@@ -796,7 +796,7 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert any("reference" in err.lower() for err in data["errors"])
 
-    def test_validate_user_diagram_has_no_reference_model_warnings(self, client):
+    def test_validate_user_diagram_has_no_reference_model_warnings(self, client, monkeypatch):
         """A user diagram is not warned about BESSER's own user reference model.
 
         The editor asks before generating a model with warnings (WME #752); the
@@ -805,7 +805,8 @@ class TestValidateDiagram:
         """
         from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
 
-        assert vr.user_reference_domain_model.validate(raise_exception=False)["warnings"]
+        monkeypatch.setattr(vr.user_reference_domain_model, "validate", lambda raise_exception=True: {
+            "success": True, "errors": [], "warnings": ["a warning on the reference model"]})
         payload = {"title": "UserProfile", "model": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}}
 
         data = client.post("/besser_api/validate-diagram", json=payload).json()

@@ -178,7 +178,11 @@ def test_every_promoted_prefix_starts_a_real_warning():
     })
     writes = BinaryAssociation(name="writes", ends={
         Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
-        Property(name="books", type=book, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    favours = BinaryAssociation(name="favours", ends={  # with 'writes', a cycle of required classes
+        Property(name="fans", type=author, multiplicity=Multiplicity(0, "*")),
+        Property(name="favourite", type=book, multiplicity=Multiplicity(1, 1)),
     })
     student = Class(name="Student", attributes={Property(name="id", type=StringType)})
     course = Class(name="course", attributes={Property(name="t", type=StringType)})
@@ -191,7 +195,7 @@ def test_every_promoted_prefix_starts_a_real_warning():
     empty = Enumeration(name="Status", literals=set())
     used = Enumeration(name="Level", literals={EnumerationLiteral(name="HIGH")})
     model = _model(author, book, student, course, course_upper, child, enums=[empty, used],
-                   associations=[writes, enrollment],
+                   associations=[writes, favours, enrollment],
                    generalizations=[Generalization(general=student, specific=child)])
     warnings = [w.lower() for w in model.validate(raise_exception=False)["warnings"]]
 

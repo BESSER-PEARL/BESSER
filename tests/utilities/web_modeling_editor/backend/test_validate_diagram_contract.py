@@ -56,10 +56,10 @@ def _diagram(elements, relationships=None):
                                        "edges": edges}}
 
 
-def _one_to_one(source, target):
+def _many_to_many(source, target):
     return {"source": source, "target": target,
-            "data": {"sourceMultiplicity": "1", "sourceRole": "booking",
-                     "targetMultiplicity": "1", "targetRole": "room", "points": []}}
+            "data": {"sourceMultiplicity": "1..*", "sourceRole": "booking",
+                     "targetMultiplicity": "1..*", "targetRole": "room", "points": []}}
 
 
 def _validate(client, payload) -> dict:
@@ -70,7 +70,7 @@ def _validate(client, payload) -> dict:
 
 CYCLE = _diagram(
     {"c1": _cls("Booking"), "c2": _cls("Room")},
-    {"r1": _one_to_one("c1", "c2")},
+    {"r1": _many_to_many("c1", "c2")},
 )
 CASE_CLASSES = _diagram({"c1": _cls("Order"), "c2": _cls("order")})
 CASE_ATTRIBUTES = _diagram({"c1": _cls("Person", ["a1", "a2"]), "a1": _attr("Name"), "a2": _attr("name")})

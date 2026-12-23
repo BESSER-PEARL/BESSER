@@ -257,6 +257,22 @@ def test_class_routes_follow_association_classes_and_read_only_classes(besser, w
     assert "    Solo routes:" not in summary
 
 
+def test_the_report_says_which_attributes_the_backend_never_returns(besser, write):
+    model = write("m.py", '''
+from besser.BUML.metamodel.structural import Class, DomainModel, Generalization, IntegerType, Property, StringType
+
+account = Class(name="Account", attributes={Property(name="login", type=StringType),
+                                            Property(name="password", type=StringType)})
+admin = Class(name="Admin", attributes={Property(name="passcode", type=IntegerType)})
+shop = DomainModel(name="Shop", types={account, admin}, generalizations={Generalization(general=account, specific=admin)})
+''')
+
+    line = "backend passwords: {}: set by POST, in no answer, not changed by PUT\n"
+    assert "    " + line.format("Account.password") in besser("info", model).stdout
+    assert "  " + line.format("password") in besser("info", model, "--class", "Admin").stdout
+    assert besser("info", model, "--class", "Admin", "--json").json["classes"][0]["backend_passwords"] == ["password"]
+
+
 def test_a_large_model_is_summarised_by_its_names(besser, tmp_path):
     # Why: at 48 classes the full report is 17,000 characters, read at the start of every session of a coding
     # agent that then changes one class; --class gives that class, with the page that shows it.

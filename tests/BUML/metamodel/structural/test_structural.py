@@ -1077,9 +1077,8 @@ def _assoc(name, cls_a, role_a, mult_a, cls_b, role_b, mult_b):
 def test_mandatory_creation_cycle_is_reported():
     """Neither end can be created first — the aggregate is unconstructible.
 
-    A warning here, not an error: 1..1 on both ends is legal UML and BESSER's
-    own user_reference_domain_model ships three such pairs. The Spec-Driven
-    Agent promotes it to a blocker, where generating a CRUD API is the intent.
+    A warning here, not an error: the model is legal UML. The Spec-Driven Agent
+    promotes it to a blocker, where generating a CRUD API is the intent.
     """
     booking = Class(name="Booking", attributes=set())
     reserved = Class(name="ReservedRoom", attributes=set())
@@ -1118,6 +1117,49 @@ def test_one_optional_end_breaks_the_cycle():
     result = model.validate(raise_exception=False)
     assert result["success"] is True
     assert not any("cycle" in w.lower() for w in result["warnings"])
+
+
+@pytest.mark.parametrize("order, line, creatable", [
+    ((1, 1), (1, 9999), True),      # the lines name their order, which is created first
+    ((1, 1), (1, 1), True),         # one of the two holds the link
+    ((0, 1), (1, 9999), True),
+    ((1, 9999), (1, 9999), False),  # each is created with a list of the other
+])
+def test_one_association_mandatory_on_both_ends_is_a_cycle_only_when_many_to_many(order, line, creatable):
+    """The backend creates one object first and links the other to it: the warning said it could create none."""
+    order_class, line_class = Class(name="Order", attributes=set()), Class(name="Line", attributes=set())
+    model = DomainModel(name="Shop", types={order_class, line_class}, associations={
+        _assoc("order_lines", order_class, "order", order, line_class, "lines", line)})
+
+    warnings = model.validate(raise_exception=False)["warnings"]
+
+    assert any("Mandatory creation cycle" in warning for warning in warnings) is not creatable
+
+
+@pytest.mark.parametrize("link, creatable", [((1, 9999), False), ((1, 1), True)])
+def test_an_association_class_is_a_cycle_when_both_ends_require_a_list(link, creatable):
+    student, course = Class(name="Student", attributes=set()), Class(name="Course", attributes=set())
+    enrolled = _assoc("enrolled", student, "student", link, course, "courses", (1, 9999))
+    enrollment = AssociationClass(name="Enrollment", attributes=set(), association=enrolled)
+    model = DomainModel(name="School", types={student, course, enrollment}, associations={enrolled})
+
+    warnings = model.validate(raise_exception=False)["warnings"]
+
+    assert any("Mandatory creation cycle" in warning for warning in warnings) is not creatable
+
+
+@pytest.mark.parametrize("child_required, creatable", [((1, 1), False), ((0, 1), True)])
+def test_a_subclass_needs_what_its_parent_needs(child_required, creatable):
+    """A Person holds the key of its Badge, so a Clerk needs a Badge; the Badge needs a Clerk."""
+    badge, clerk, person = (Class(name=name, attributes=set()) for name in ("Zbadge", "Clerk", "Person"))
+    model = DomainModel(name="Office", types={badge, clerk, person}, associations={
+        _assoc("wears", person, "person", (1, 1), badge, "badge", (1, 1)),
+        _assoc("issued", clerk, "issuer", child_required, badge, "issued", (0, 9999)),
+    }, generalizations={Generalization(general=person, specific=clerk)})
+
+    warnings = model.validate(raise_exception=False)["warnings"]
+
+    assert any("Mandatory creation cycle" in warning for warning in warnings) is not creatable
 
 
 def test_a_chain_of_mandatory_ends_is_not_a_cycle():

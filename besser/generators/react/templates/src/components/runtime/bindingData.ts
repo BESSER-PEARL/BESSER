@@ -55,6 +55,24 @@ const parseScalar = (value: string): any => {
   return trimmed;
 };
 
+// `text` with its quoted values and lists blanked out, at the same length: what is left holds the operators
+// and separators. A quote opens only where a value starts, so the apostrophe of O'Brien is text.
+const maskValues = (text: string): string =>
+  text
+    .replace(/((?:^|[=<>~:,;([]|&&|\b(?:in|contains|and)\b)\s*)('[^']*'|"[^"]*")/gi, (_, before, quoted) => before + "_".repeat(quoted.length))
+    .replace(/\([^()]*\)|\[[^[\]]*\]/g, (list) => "_".repeat(list.length));
+
+const splitOutsideValues = (text: string, separator: RegExp): string[] => {
+  const parts: string[] = [];
+  let start = 0;
+  maskValues(text).replace(separator, (found, offset: number) => {
+    parts.push(text.slice(start, offset));
+    start = offset + found.length;
+    return found;
+  });
+  return [...parts, text.slice(start)];
+};
+
 const parseList = (value: string): any[] => {
   const trimmed = value.trim();
   const inner =
@@ -62,7 +80,7 @@ const parseList = (value: string): any[] => {
       ? trimmed.slice(1, -1)
       : trimmed;
   if (!inner.trim()) return [];
-  return inner.split(",").map((item) => parseScalar(item));
+  return splitOutsideValues(inner, /,/g).map((item) => parseScalar(item));
 };
 
 const normalizeOperator = (op: string): FilterOperator => {
@@ -123,35 +141,19 @@ const parseConditionString = (expr: string): FilterCondition | null => {
   const trimmed = expr.trim();
   if (!trimmed) return null;
 
-  const inMatch = trimmed.match(/^(.+?)\s+(not\s+in|in)\s+(.+)$/i);
-  if (inMatch) {
-    const field = inMatch[1].trim();
-    const op = normalizeOperator(inMatch[2]);
-    const value = parseList(inMatch[3]);
-    return { field, op, value };
-  }
+  const masked = maskValues(trimmed);
+  const match =
+    masked.match(/^([^=<>!~:]+?)\s+(not\s+in|in|contains)\s+(.+)$/i) ||
+    masked.match(/^(.+?)\s*(==|=|!=|>=|<=|>|<|~=|~|:)\s*(.+)$/);
+  if (!match) return null;
 
-  const containsMatch = trimmed.match(/^(.+?)\s+contains\s+(.+)$/i);
-  if (containsMatch) {
-    const field = containsMatch[1].trim();
-    const value = parseScalar(containsMatch[2]);
-    return { field, op: "contains", value };
-  }
-
-  const opMatch = trimmed.match(/^(.+?)\s*(==|=|!=|>=|<=|>|<|~=|~|:)\s*(.+)$/);
-  if (opMatch) {
-    const field = opMatch[1].trim();
-    const op = normalizeOperator(opMatch[2] === ":" ? "=" : opMatch[2]);
-    const value = parseScalar(opMatch[3]);
-    return { field, op, value };
-  }
-
-  return null;
+  const op = normalizeOperator(match[2] === ":" ? "=" : match[2].replace(/\s+/g, " "));
+  const value = trimmed.slice(-match[3].length);
+  return { field: match[1].trim(), op, value: op === "in" || op === "notin" ? parseList(value) : parseScalar(value) };
 };
 
 const parseExpressionConditions = (raw: string): FilterCondition[] => {
-  const parts = raw
-    .split(/&&|\band\b|;|,/i)
+  const parts = splitOutsideValues(raw, /&&|\band\b|;|,/gi)
     .map((part) => part.trim())
     .filter(Boolean);
   const conditions: FilterCondition[] = [];

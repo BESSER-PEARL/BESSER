@@ -144,7 +144,8 @@ one of them contains a comma.
 ``mode`` is ``"create"`` (default: a submit adds a record) or ``"edit"`` (the form
 changes the open record of its page, see `Record Pages`_). After a successful submit,
 ``success_message`` is the text to show and ``success_screen`` the ``Screen`` to open;
-both are optional.
+both are optional. A record page as ``success_screen`` has to show the class of the form (it opens the
+record just saved) or the record that is open already.
 
 The React generator
 renders a bound form as a ``FormBlock`` that saves to ``/<class>/`` (see

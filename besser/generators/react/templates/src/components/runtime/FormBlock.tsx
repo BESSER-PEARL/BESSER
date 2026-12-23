@@ -6,6 +6,7 @@ import { errorText } from "./errorText";
 import { FormBlockField, KeptValue, formPayload, initialValues, keptPayload } from "./formData";
 import { humanize } from "./humanize";
 import { useRecord } from "./recordContext";
+import { recordPath, savedRecord } from "./recordPath";
 
 export interface FormBlockProps {
   id?: string;
@@ -18,6 +19,9 @@ export interface FormBlockProps {
   kept?: KeptValue[];
   // The page to open after saving, else the text to show
   successPath?: string;
+  // That page shows one record: the one just saved, whose key is in `keyFields`, or the one open here
+  successRecord?: "saved" | "open";
+  keyFields?: string[];
   successMessage?: string;
   // The submit button: below the content, unless the content holds a <FormSubmit />
   submitLabel?: string;
@@ -62,6 +66,8 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   mode = "create",
   kept = [],
   successPath,
+  successRecord,
+  keyFields,
   successMessage,
   submitLabel = "Submit",
   submitId,
@@ -106,18 +112,21 @@ export const FormBlock: React.FC<FormBlockProps> = ({
     setSaving(true);
     setStatus(null);
     try {
+      let saved: any;
       if (editing) {
         await apiRequest("PUT", `${endpoint}${open.id}/${open.query}`, { body: payload });
       } else {
-        await apiRequest("POST", endpoint, { body: payload });
+        const answer = await apiRequest("POST", endpoint, { body: payload });
+        saved = savedRecord(answer, entity);
         setAdded((count) => count + 1);
       }
       notifyDataChanged();
-      if (successPath) {
-        navigate(successPath);
-        return;
-      }
       setStatus({ ok: true, text: successMessage || `${entity ? humanize(entity) : "Record"} saved.` });
+      if (successPath) {
+        const record = successRecord === "saved" ? `/${recordPath(saved, keyFields)}`
+          : successRecord === "open" ? `/${page.id}${page.query ?? ""}` : "";
+        navigate(successPath + record);
+      }
     } catch (err) {
       console.error("[FormBlock] Error saving:", err);
       setStatus({ ok: false, text: errorText(err, Object.fromEntries(fields.map(({ field, label }) => [field, label]))) });

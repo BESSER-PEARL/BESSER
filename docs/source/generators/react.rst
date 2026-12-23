@@ -170,6 +170,10 @@ component of the page, again after each write. ``useRecord()`` returns
 ``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
 ``loading``, ``ready``, ``missing``, ``several`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
 
+A button, a link or an entry of a menu to a record page opens it with the open record when both pages
+show the same class (an "Edit" page of an order). Anywhere else no record is known: it does nothing,
+and the generator logs a warning.
+
 ``RecordDetails`` shows the fields of the open record under a heading that names
 it (its name or title, else what labels it in a choice; a link of an association class is
 headed by the class and starts with the two records it joins). Without ``fields`` it shows
@@ -243,7 +247,8 @@ sends every choice; a file input sends the name of the file, because the app sto
 Only the submit button and Enter in an input save the form, not a method button, a table or a chat
 inside it. An error names the fields by their labels. After a success the
 form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
-and starts again from its defaults.
+and starts again from its defaults. When that screen is the record page of the form's class,
+it opens the record just saved.
 
 An input is required when it says so or when its attribute is mandatory without a
 default (a yes/no field never is), and it shows the attribute's default. Its rows,

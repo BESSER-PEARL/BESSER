@@ -1186,9 +1186,26 @@ class GuiSerializationMixin:
             if form.data_binding is not None and form.data_binding.domain_concept is not None:
                 node["kept"] = self._kept_values(form.data_binding.domain_concept,
                                                  {field.get("field") for field in node["inputs"]})
-        if form.success_screen is not None:
-            node["success_path"] = form.success_screen.route_path
+        node.update(self._success_page(form))
         node["success_message"] = form.success_message
+
+    def _success_page(self, form: Form) -> Dict[str, Any]:
+        """The page a form opens after saving and, for a record page, the record it opens there: the one just saved
+        or the one that is open already. Nothing for a page of any other record: the message is shown."""
+        screen, cls = form.success_screen, getattr(form.data_binding, "domain_concept", None)
+        if screen is None:
+            return {}
+        if screen.record_class is None:
+            return {"success_path": screen.route_path}
+        if screen.record_class is cls and form.mode == "create":
+            return {"success_path": screen.route_path, "success_record": "saved",
+                    "success_key_fields": self._row_key_fields(cls)}
+        if screen.record_class is self._current_screen.record_class:
+            return {"success_path": screen.route_path, "success_record": "open"}
+        logger.warning("The form %r opens the page %r after saving, which shows one %s, but the form saves none: "
+                       "the app stays on the page and says that it was saved.",
+                       form.name, screen.description or screen.name, screen.record_class.name)
+        return {}
 
     def _form_input(self, form: Optional[Form], input_field: InputField) -> Dict[str, Any]:
         """One input: its control, what it is called and what it saves in its form, if it is in one."""
@@ -1397,6 +1414,8 @@ class GuiSerializationMixin:
             return None
         target_path = None
         if table_screen is not None and table_screen is not current:
+            if table_screen.record_class is not None:
+                return None  # Its table is shown for a record only
             target_path = table_screen.route_path or page_route(table_screen.name)
         return self._clean_dict(
             {

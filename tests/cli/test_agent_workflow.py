@@ -20,6 +20,11 @@ PASSING_TEST = f'test = "{sys.executable} -c \\"print(\'3 passed\')\\""\n'
 FAILING_TEST = f'test = "{sys.executable} -c \\"print(\'1 failed\'); raise SystemExit(3)\\""\n'
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _config(write, test: str = "") -> None:
     write("besser.toml", f'model = "library.py"\n{test}\n[output.api]\ngenerator = "backend"\ndir = "api"\n')
 
@@ -171,6 +176,7 @@ def test_the_agent_files_keep_their_line_endings(besser, write, tmp_path):
     assert {name: (tmp_path / name).read_bytes() for name in files} == written
 
 
+@needs_pygit2
 def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
     run = besser("init", "shop", output=None)
     applied = besser("apply", "-c", "shop/besser.toml", output=None)

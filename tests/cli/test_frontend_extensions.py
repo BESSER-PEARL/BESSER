@@ -20,6 +20,11 @@ export const tableLinks: Extensions["tableLinks"] = { Book: [{ label: "Export CS
 
 
 @pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
+@pytest.fixture
 def frontend(besser, tmp_path):
     """A project of ``besser init --kind gui`` with a menu, built: its ``web_app/frontend/src`` folder."""
     assert besser("init", "--kind", "gui").returncode == 0

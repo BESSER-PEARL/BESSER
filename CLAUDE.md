@@ -111,7 +111,8 @@ Tests mirror the source tree under `tests/`. Reuse the fixtures of `tests/confte
 (`library_book_author_model`, `simple_library_book_model`, `player_team_domain_model`, ...) and
 `tests/generators/conftest.py` instead of rebuilding models. Generator tests assert both structure (file names,
 endpoints) and content. `--import-mode=importlib` (pyproject) is why test files may share source file names.
-`tests/cli/` runs the command as a subprocess (`sys.executable -m besser`), never a `besser` found on `PATH`.
+`tests/cli/` runs the command as a process (`sys.executable -m besser`), never a `besser` found on `PATH`, or in the
+test's own process where a file overrides the `besser` fixture (`tests/cli/conftest.py`).
 `tests/live/` runs only against a live backend when explicitly enabled; `TEST.md` maps the suite.
 
 ## Documentation Sync

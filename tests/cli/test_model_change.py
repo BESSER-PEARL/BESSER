@@ -23,6 +23,11 @@ STARTER_BOOK = (
 )
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _changed_lines(before: str, after: str) -> tuple[list[str], list[str]]:
     """The lines removed from ``before`` and those added in ``after``."""
     diff = list(difflib.ndiff(before.splitlines(), after.splitlines()))
@@ -123,6 +128,7 @@ with TestClient(main_api.app) as client:
 def post_book(besser, tmp_path):
     """Check model.py with 'validate --ocl', generate the backend from it, run its API on a new SQLite
     database, POST a book (dict) and return the status and the book the API answers."""
+    pytest.importorskip("fastapi")
     count = iter(range(100))
 
     def run(book: dict) -> tuple[int, dict]:

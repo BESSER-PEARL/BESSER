@@ -185,10 +185,10 @@ code {
     [data-lightened] {
       color: var(--design-text) !important;
     }
-    /* What the dark page would show through: a half-transparent background, or a picture that is not there, does not
-       fill its part or has holes. surfaces.ts gives the colour. */
+    /* Under a picture that is not there, does not fill its part or has holes: the "background" that sets it also sets
+       no colour. */
     [data-paper] {
-      background-color: var(--design-paper) !important;
+      background-color: #fff !important;
     }
     ::placeholder {
       color: var(--bsr-muted, #64748b);

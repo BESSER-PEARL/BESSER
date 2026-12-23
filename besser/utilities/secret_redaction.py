@@ -717,12 +717,14 @@ def is_env_file(name: str) -> bool:
 
 # Files and folders that tools keep credentials in.
 _CREDENTIAL_FILES = (".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".aws", ".kube",
+                     ".dockercfg", ".docker/config.json",
                      "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "secrets.toml")
 
 
-def is_credential_file(name: str) -> bool:
-    """Whether ``name`` is a file or folder a tool keeps credentials in (``.npmrc``, ``terraform.tfvars``)."""
-    return any(fnmatch.fnmatchcase(name.lower(), pattern) for pattern in _CREDENTIAL_FILES)
+def is_credential_file(path: str) -> bool:
+    """Whether ``path`` is a file or folder a tool keeps credentials in (``.npmrc``, ``infra/terraform.tfvars``)."""
+    parts = path.lower().split("/")
+    return any(fnmatch.fnmatchcase("/".join(parts[-1 - pattern.count("/"):]), pattern) for pattern in _CREDENTIAL_FILES)
 
 
 def looks_like_secret_env(content: str) -> bool:

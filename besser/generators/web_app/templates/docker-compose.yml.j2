@@ -12,7 +12,7 @@ services:
         # JSON map keyed by agent name so each AgentComponent in the React app
         # can connect to its own backing service. Quoted so the YAML parser
         # treats it as a literal string, not an inline mapping.
-        VITE_AGENT_URLS: '{ {%- for agent in agent_models %}"{{ agent.name }}":"ws://localhost:{{ 8765 + loop.index0 }}"{% if not loop.last %},{% endif %}{% endfor %} }'
+        VITE_AGENT_URLS: '{ {%- for agent in agent_models %}{{ agent.name | tojson }}:"ws://localhost:{{ 8765 + loop.index0 }}"{% if not loop.last %},{% endif %}{% endfor %} }'
 {% endif %}
     ports:
       - "3000:3000"
@@ -25,7 +25,7 @@ services:
       - VITE_API_URL=http://localhost:8000
 {% if agent_models %}
       - VITE_AGENT_URL=ws://localhost:8765
-      - 'VITE_AGENT_URLS={ {%- for agent in agent_models %}"{{ agent.name }}":"ws://localhost:{{ 8765 + loop.index0 }}"{% if not loop.last %},{% endif %}{% endfor %} }'
+      - 'VITE_AGENT_URLS={ {%- for agent in agent_models %}{{ agent.name | tojson }}:"ws://localhost:{{ 8765 + loop.index0 }}"{% if not loop.last %},{% endif %}{% endfor %} }'
 {% endif %}
 
   backend:

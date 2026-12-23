@@ -10,6 +10,7 @@ BAFGenerator is patched so tests don't depend on its runtime behavior — we onl
 verify the WebAppGenerator wiring around it.
 """
 
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
@@ -191,6 +192,26 @@ def test_docker_compose_agent_urls_parse_as_yaml(domain_model, gui_model, tmpdir
         "Alpha": "ws://localhost:8765",
         "Beta": "ws://localhost:8766",
     }
+
+
+def test_agent_name_with_quotes_keeps_compose_and_dockerfile_valid(domain_model, gui_model, tmpdir, mock_baf_generator):
+    """The agent name was written as is inside a single-quoted YAML string and a JSON one, so an agent
+    called ``it's ok`` made docker-compose.yml invalid and ``say "hi"`` broke the Dockerfile's CMD."""
+    yaml = pytest.importorskip("yaml")
+    names = ["it's_ok", 'say_"hi"']
+    WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmpdir),
+                    agent_models=[_fake_agent(name) for name in names]).generate()
+
+    with open(os.path.join(str(tmpdir), "docker-compose.yml"), encoding="utf-8") as f:
+        frontend = yaml.safe_load(f)["services"]["frontend"]
+    environment = next(entry for entry in frontend["environment"] if entry.startswith("VITE_AGENT_URLS="))
+    for value in (frontend["build"]["args"]["VITE_AGENT_URLS"], environment.partition("=")[2]):
+        assert list(json.loads(value)) == names
+
+    for name in names:
+        with open(os.path.join(str(tmpdir), "agents", agent_slug(name), "Dockerfile"), encoding="utf-8") as f:
+            command = next(line for line in f if line.startswith("CMD "))
+        assert json.loads(command[4:]) == ["python", f"{name}.py"]
 
 
 def test_agent_config_passed_through_per_agent(domain_model, gui_model, tmpdir, mock_baf_generator):

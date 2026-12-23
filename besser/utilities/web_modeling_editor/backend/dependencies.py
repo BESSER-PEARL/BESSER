@@ -6,12 +6,14 @@ from typing import Annotated, Optional
 from fastapi import Depends, Header, Request
 from starlette.requests import HTTPConnection
 
+from besser.llm.environment_key import guard_environment_key
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import (
     AgentSimulatorState,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import (
     GitHubSessions,
 )
+from besser.utilities.web_modeling_editor.backend.services.server_ai_key import ServerAIKeyGuard
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_access import (
     PRINCIPAL_HEADER,
     is_principal,
@@ -75,3 +77,11 @@ SemanticCheckSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_semant
 # ``app.dependency_overrides[get_settings]``. Fields read per call stay
 # ``BackendSettings()`` reads.
 SettingsDep = Annotated[BackendSettings, Depends(get_settings)]
+
+
+async def guard_server_ai_key(connection: HTTPConnection, settings: SettingsDep) -> None:
+    """Applied to every route by ``backend.py``: see ``services/server_ai_key.py``.
+
+    ``async`` on purpose: a sync dependency runs in a thread, where the context it sets is lost.
+    """
+    guard_environment_key(ServerAIKeyGuard(connection, settings))

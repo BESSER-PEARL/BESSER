@@ -247,8 +247,9 @@ and asks it to return a valid configuration JSON. The output is parsed by
 ``extract_json_object`` (robust to light markdown wrapping) and validated by
 ``normalize_recommended_agent_config`` before being returned to the caller.
 
-The LLM backend requires an OpenAI API key. The model name is caller-selectable
-(``gpt-5.5``, ``gpt-5``, ``gpt-5-nano``).
+The LLM backend requires an OpenAI API key. The model name is caller-selectable:
+any OpenAI model with the caller's own key, only ``gpt-6-luna`` (the default) on
+the server's.
 
 
 Variants
@@ -319,11 +320,15 @@ key. The key is looked up in this order:
 1. ``openai_api_key`` constructor argument on ``BAFGenerator``.
 2. ``openai_api_key`` / ``openaiApiKey`` / ``OPENAI_API_KEY`` / ``apiKey``
    inside the ``config`` dict (top-level or under ``system``).
-3. ``OPENAI_API_KEY`` environment variable.
+3. ``OPENAI_API_KEY`` environment variable. In the web editor backend this is the
+   server's key: the request then needs a GitHub session and is limited, see
+   :doc:`../web_editor_backend`.
+
+A Spec-Driven run passes its own key as ``openai_api_key`` in the config when its provider is OpenAI.
 
 If no key is found and a pipeline stage needs one, ``configure_agent`` raises
-``RuntimeError`` with the failing stage. The BAF generator then continues with
-any non-LLM fields already applied. For deployments to external hosting
+``RuntimeError`` and the agent is left as modeled. A Spec-Driven run then generates
+the web app without these features and says so. For deployments to external hosting
 (GitHub + Render), the generated ``render.yaml`` declares ``OPENAI_API_KEY``
 as a secret env var the user is expected to set on Render's side.
 

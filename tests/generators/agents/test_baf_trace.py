@@ -13,7 +13,11 @@ from besser.BUML.metamodel.state_machine.agent import (
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body
 from besser.generators.agents import agent_personalization
-from besser.generators.agents.agent_personalization import configure_agent, personalization_uses_llm
+from besser.generators.agents.agent_personalization import (
+    configure_agent,
+    personalization_uses_llm,
+    without_llm_personalization,
+)
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 from besser.utilities.generation_trace import trace_source
 
@@ -201,6 +205,17 @@ def test_personalization_uses_llm_matches_the_calls_configure_agent_makes(config
     with patch.object(agent_personalization, "call_openai_chat", side_effect=_numbered) as chat:
         configure_agent(agent, dict(config), openai_api_key="k")
     assert personalization_uses_llm(config) == (chat.call_count > 0)
+    assert not personalization_uses_llm(without_llm_personalization(config))
+
+
+def test_a_config_without_its_llm_personalization_keeps_the_rest():
+    config = {"presentation": {"agentLanguage": "french", "avatar": "robot"},
+              "content": {"adaptContentToUserProfile": True}, "userProfileModel": {"name": "p"},
+              "system": {"agentPlatform": "streamlit"}}
+    kept = without_llm_personalization(config)
+    assert not personalization_uses_llm(kept)
+    assert (kept["avatar"], kept["agentPlatform"]) == ("robot", "streamlit")
+    assert config["presentation"]["agentLanguage"] == "french"
 
 
 def test_adapting_content_to_the_profile_makes_the_personalization_use_an_llm():

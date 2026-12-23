@@ -394,6 +394,10 @@ generated tests and gives the project's own tests a ``client`` fixture, and
 what the ``backend`` generator's API answers, so that an agent needs neither
 the generated code nor this documentation. The guide follows ``besser.toml``:
 
+* a project without a web application (a neural network, a quantum circuit, a
+  process, a deployment, Python classes, ...) gets a guide of under 1 KB for its
+  kind of model instead: how to read, change, build and run it;
+
 * it names the project's file for hand-written backend code by its path
   (``web_app/backend/extensions.py``), when the project has one such file;
 

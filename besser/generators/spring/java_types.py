@@ -14,6 +14,7 @@ name, a Java type, a field or a SQL identifier is therefore funnelled through
 
 import re
 from datetime import date, datetime, time, timedelta
+from typing import Any
 
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
@@ -32,7 +33,7 @@ from besser.BUML.metamodel.structural import (
     TimeType,
     Type,
 )
-from besser.generators.attribute_defaults import TEMPORAL_TYPES, temporal_default
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, temporal_default
 from besser.generators.default_literals import InvalidDefaultValueError, python_default
 
 #: Single source of truth for the B-UML primitive type -> Java type mapping.
@@ -277,12 +278,18 @@ _MAX_FLOAT = 3.4028234e38
 
 
 def java_default(attribute: Property) -> str:
-    """str: The default of ``attribute`` as a Java expression of its type.
+    """str: The default of ``attribute`` as a Java expression of its type; for an attribute with several
+    values, the elements separated by commas.
 
     Raises:
         InvalidDefaultValueError: If the default is no value of the attribute's type.
     """
-    raw, type_name = attribute.default_value, attribute.type.name
+    return ", ".join(_java_value(attribute, raw) for raw in default_values(attribute))
+
+
+def _java_value(attribute: Property, raw: Any) -> str:
+    """str: One value ``raw`` of ``attribute`` as a Java expression."""
+    type_name = attribute.type.name
     owner = f"{attribute.owner.name}.{attribute.name}" if attribute.owner else attribute.name
 
     if isinstance(attribute.type, Enumeration):
@@ -295,7 +302,10 @@ def java_default(attribute: Property) -> str:
     if type_name in (StringType.name, AnyType.name):
         return java_string_literal(raw)
     if type_name == BooleanType.name:
-        return python_default(raw, type_name, owner=owner).lower()
+        try:
+            return python_default(raw, type_name).lower()
+        except InvalidDefaultValueError as exc:
+            raise InvalidDefaultValueError(f"default value for {owner}: {exc}") from None
     if type_name in (IntegerType.name, FloatType.name):
         literal = python_default(raw, type_name, owner=owner)
         # Written this way, "nan" is refused as well.

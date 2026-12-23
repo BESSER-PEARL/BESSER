@@ -10,7 +10,7 @@ from besser.BUML.metamodel.structural import (
     DateTimeType, TimeType, Enumeration,
 )
 from besser.generators import GeneratorInterface
-from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, has_default, temporal_default
 from besser.generators.default_literals import InvalidDefaultValueError, enum_default, python_default
 from besser.generators.generator_interface import path_inside
 from besser.generators.json.json_trace import JsonTraceBuilder, write_json_traced
@@ -82,10 +82,8 @@ class JSONSchemaGenerator(GeneratorInterface):
                 return ast.literal_eval(literal)
             return raw if isinstance(raw, (bool, int, float, str)) else str(raw)
 
-        raw = attr.default_value
-        if attr.multiplicity.max > 1:
-            return [convert(item) for item in (raw if isinstance(raw, (list, tuple)) else [raw])]
-        return convert(raw)
+        values = [convert(raw) for raw in default_values(attr)]
+        return values if attr.multiplicity.max > 1 else values[0]
 
     def _get_property_description(self, attr, prop_type):
         """

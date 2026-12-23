@@ -55,9 +55,13 @@ def test_default_is_written_as_java(tmp_path, attribute_type, value, expression)
     assert re.search(r" field = (.*);$", source, re.MULTILINE).group(1) == expression
 
 
-def test_default_of_a_list_becomes_its_element(tmp_path):
-    source = _item(tmp_path, Property("rates", FloatType, multiplicity=Multiplicity(0, "*"), default_value="1.5"))
-    assert "List<Float> rates = new ArrayList<>(Arrays.asList(1.5f));" in source
+@pytest.mark.parametrize("attribute_type, value, elements", [
+    (FloatType, "1.5", "1.5f"), (IntegerType, "1, 2", "1, 2"), (IntegerType, [1, 2], "1, 2"),
+    (StringType, "a, b", '"a, b"'), (StringType, ["a", "b"], '"a", "b"')])
+def test_default_of_a_list_is_its_elements(tmp_path, attribute_type, value, elements):
+    source = _item(tmp_path, Property("field", attribute_type, multiplicity=Multiplicity(0, "*"),
+                                      default_value=value))
+    assert f" field = new ArrayList<>(Arrays.asList({elements}));" in source
 
 
 def test_empty_text_is_no_default(tmp_path):
@@ -70,7 +74,7 @@ def test_empty_text_is_no_default(tmp_path):
     (FloatType, "1e39"), (BooleanType, "maybe"), (STATUS, "CLOSED")])
 def test_a_value_of_another_type_is_refused(tmp_path, attribute_type, value):
     """It was copied into the Java source as it was."""
-    with pytest.raises(InvalidDefaultValueError, match="Item.field|is not a boolean"):
+    with pytest.raises(InvalidDefaultValueError, match="Item.field"):
         _item(tmp_path, Property("field", attribute_type, default_value=value))
 
 

@@ -28,6 +28,18 @@ def has_default(attribute: Property) -> bool:
     return attribute.default_value is not None and attribute.default_value != ""
 
 
+def default_values(attribute: Property) -> list:
+    """The default of ``attribute`` as a list: its elements when the attribute holds several values, else the
+    default alone. The elements are those of a list, or of ``1, 2`` text when they are numbers or booleans."""
+    raw = attribute.default_value
+    if attribute.multiplicity.max > 1:
+        if isinstance(raw, (list, tuple)):
+            return list(raw)
+        if isinstance(raw, str) and attribute.type.name in ("int", "float", "bool"):
+            return raw.split(",")
+    return [raw]
+
+
 def _duration(text: str) -> timedelta:
     match = _CLOCK.fullmatch(text) or _ISO_DURATION.fullmatch(text)
     if text and match:

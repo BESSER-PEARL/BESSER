@@ -110,9 +110,9 @@ def test_defaults_are_json_values(tmp_path, attribute_type, value, expected):
 def test_defaults_of_references_and_lists(tmp_path):
     schema = _schema(tmp_path, Class("Item", attributes={
         Property("status", STATUS, default_value="Status.OPEN"),
-        Property("sizes", IntegerType, multiplicity=Multiplicity(0, "*"), default_value="4")}))
+        Property("sizes", IntegerType, multiplicity=Multiplicity(0, "*"), default_value="4, 5")}))
     assert _attribute(schema, "status") == {"allOf": [{"$ref": "#/definitions/Status"}], "default": "OPEN"}
-    assert _attribute(schema, "sizes") == {"type": "array", "items": {"type": "integer"}, "default": [4]}
+    assert _attribute(schema, "sizes") == {"type": "array", "items": {"type": "integer"}, "default": [4, 5]}
 
 
 @pytest.mark.parametrize("attribute_type, value", [

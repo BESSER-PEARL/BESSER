@@ -218,14 +218,20 @@ any touch screen, buttons, icons, links and fields are at least 44 x 44 px. The 
 that size a design's own elements are in the ``base`` layer, so the design's own
 rules win.
 
+A table wider than its card scrolls sideways; on a touch screen each row's Edit and
+Delete stay in view at its end.
+
 The app follows the light or dark setting of the device. ``src/index.css`` holds the
 dark colours, one variable per role (``--bsr-page``, ``--bsr-surface``,
 ``--bsr-text``, ...); a component names a role with its light colour as the fallback,
-and the variables are set only while the device is dark. Colours set in the GUI model
-win: an element with a light background of its own keeps the light look with all it
-contains, and so does a card, or the whole page, on which the design writes text too
-dark to read on a dark one (``src/components/runtime/surfaces.ts``). The colours the
-web editor gives its default screens follow the device until they are changed.
+and the variables are set only while the device is dark. The colours the web editor
+gives its own blocks and default screens are written the same way, until they are
+changed (``besser/generators/react/editor_colors.py``).
+
+Colours set in the GUI model win (``src/components/runtime/surfaces.ts``): an element
+with a light background of its own keeps the light look with all it contains. Only a
+text colour too dark to read on the dark page is lightened, in its own hue, to a
+contrast of at least 4.5:1.
 
 Data refresh
 ^^^^^^^^^^^^

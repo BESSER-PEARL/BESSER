@@ -23,7 +23,7 @@ import logging
 import os
 import re
 import uuid
-from typing import Iterable, Mapping, NamedTuple, Optional
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Optional
 
 import httpx
 
@@ -49,6 +49,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.model_merg
     merge_documents,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+    is_legacy_v3_model,
     project_holds_legacy_diagrams,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
@@ -93,6 +94,7 @@ LINK_SCHEMA_VERSION = 1
 # a user's BESSER repos without opening each one.
 BESSER_TOPIC = "besser"
 ORIGIN_TRAILER = "BESSER-Origin"
+RUN_TRAILER = "BESSER-Run"
 ORIGIN_AGENT = "spec-driven-agent"
 ORIGIN_EDITOR = "editor"
 # The agent diagram's config.yaml text (frontend ``ProjectDiagram``, shared/types/project.ts).
@@ -122,11 +124,16 @@ def with_origin(message: str, origin: str,
 
 
 def commit_origin(message: str) -> Optional[str]:
-    """The ``BESSER-Origin`` of a commit message's trailer block (its last paragraph), or None for a person's commit."""
+    """The ``BESSER-Origin`` of a commit message, or None for a person's commit."""
+    return commit_trailer(message, ORIGIN_TRAILER)
+
+
+def commit_trailer(message: str, name: str) -> Optional[str]:
+    """The value of the trailer ``name`` in a commit message's trailer block (its last paragraph), or None."""
     paragraphs = message.replace("\r\n", "\n").rstrip().split("\n\n")
     if len(paragraphs) < 2:
         return None
-    prefix = f"{ORIGIN_TRAILER}:"
+    prefix = f"{name}:"
     for line in reversed(paragraphs[-1].splitlines()):
         if line.startswith(prefix):
             return line[len(prefix):].strip() or None
@@ -248,14 +255,94 @@ def link_record(export: dict, sources: Optional[Mapping[str, str]] = None) -> di
 
 def project_diagrams(export: dict) -> list[dict]:
     """Each diagram of ``export`` as ``{type, id, title, sha256}``; the hash is the one a run records."""
+    entries = [{"type": diagram_type, "id": diagram.get("id"), "title": diagram.get("title"),
+                "sha256": diagram_sha256(diagram.get("model"))} for diagram_type, diagram in _each_diagram(export)]
+    return entries[:_MAX_LINKED_DIAGRAMS]
+
+
+def _each_diagram(export: dict) -> Iterator[tuple[str, dict]]:
     diagrams = project_of(export).get("diagrams")
-    entries = []
     for diagram_type, value in (diagrams.items() if isinstance(diagrams, dict) else ()):
         for diagram in (value if isinstance(value, list) else [value]):
             if isinstance(diagram, dict):
-                entries.append({"type": diagram_type, "id": diagram.get("id"), "title": diagram.get("title"),
-                                "sha256": diagram_sha256(diagram.get("model"))})
-    return entries[:_MAX_LINKED_DIAGRAMS]
+                yield diagram_type, diagram
+
+
+def holds_changes(before: dict, theirs: dict, ours: dict) -> bool:
+    """Whether the diagrams of ``ours`` hold everything ``theirs`` changed since ``before``: merging them adds nothing."""
+    def models(export: dict) -> dict:
+        found = {}
+        for diagram_type, diagram in _each_diagram(export):
+            found.setdefault(diagram_type, []).append({"id": diagram.get("id"), "model": diagram.get("model")})
+        return found
+
+    # Compared as stored: the repo copy has its credentials redacted.
+    own = models(redact_credentials(ours, yaml_fields=AGENT_CONFIG_YAML_FIELDS)[0])
+    try:
+        return merge_documents(models(before), own, models(theirs)) == own
+    except (MergeConflict, RecursionError):
+        return False
+
+
+# v3 elements the v4 editor keeps as fields of another element, or drops: their ids are gone after an upgrade.
+_FOLDED_IN_V4 = re.compile(r"Attribute[A-Z]|NNSectionTitle|AgentIntentDescription|AgentStateTransition$")
+
+
+def missing_elements(theirs: dict, ours: dict) -> list[str]:
+    """The names of what the diagrams of ``theirs`` hold and those of ``ours`` do not, compared by id.
+
+    A member goes by ``Class.member``, a nameless association by its two ends, any other nameless
+    element by what holds it. Only the outermost of nested missing elements is named.
+    """
+    known = {diagram["id"] for _, diagram in _each_diagram(ours) if isinstance(diagram.get("id"), str)}
+    for _, diagram in _each_diagram(ours):
+        known.update(item["id"] for item, _ in _elements(diagram.get("model")))
+    missing = {}
+    for diagram_type, diagram in _each_diagram(theirs):
+        title = _one_line(diagram.get("title")) or diagram_type
+        elements = _elements(diagram.get("model"), known)
+        if not elements:
+            continue
+        if not isinstance(diagram.get("id"), str) or diagram["id"] not in known:
+            missing[title] = None
+            continue
+        is_v3 = is_legacy_v3_model(diagram.get("model"), diagram_type)
+        names = {item["id"]: _own_name(item) for item, _ in elements}
+        for item, holder in elements:
+            if item["id"] in known or (is_v3 and _FOLDED_IN_V4.search(str(item.get("type")))):
+                continue
+            ends = [names.get(end) for end in (item.get("source"), item.get("target")) if isinstance(end, str)]
+            name = names[item["id"]] or (" - ".join(ends) if len(ends) == 2 and all(ends) else "")
+            missing[".".join(filter(None, (holder, name))) or title] = None
+    return list(missing)
+
+
+def _elements(model: Any, known: Optional[set] = None) -> list[tuple[dict, str]]:
+    """Each object with an id inside a diagram's ``model``, with the names of what holds it; nothing inside
+    one whose id is not in ``known``. Not recursive: a repository's file may nest deeper than Python calls."""
+    found = []
+    stack = [(value, "") for value in reversed(list(model.values()))] if isinstance(model, dict) else []
+    while stack:
+        value, holder = stack.pop()
+        if isinstance(value, dict):
+            if isinstance(value.get("id"), str):
+                found.append((value, holder))
+                if known is not None and value["id"] not in known:
+                    continue
+                holder = ".".join(filter(None, (holder, _own_name(value))))
+            value = list(value.values())
+        if isinstance(value, list):
+            stack.extend((inner, holder) for inner in reversed(value))
+    return found
+
+
+def _own_name(element: dict) -> str:
+    data = element.get("data")
+    return _one_line(element.get("name")) or (_one_line(data.get("name")) if isinstance(data, dict) else "")
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(text.split())[:60] if isinstance(text, str) else ""
 
 
 def run_model_record(export: Optional[dict], run: Optional[dict], source: str,
@@ -709,7 +796,9 @@ class ModelMerge:
     model_file = MODEL_FILE
     is_model_path = staticmethod(is_model_path)
 
-    def __init__(self, ours_export: dict):
+    def __init__(self, ours_export: dict, base_sha: Optional[str] = None):
+        #: The commit ``ours_export`` was derived from, when it is not the parent of the commit to merge.
+        self.base_sha = base_sha
         # Compared as stored: the repo copy has its credentials redacted.
         self.ours, _ = redact_credentials(ours_export, yaml_fields=AGENT_CONFIG_YAML_FIELDS)
 
@@ -727,7 +816,7 @@ class ModelMerge:
                 return None
             merged = merge_documents(base, _keeping_records(ours, base), _keeping_records(theirs, base))
             merged = _keeping_active_diagrams(merged, self.ours)
-        except ValueError:
+        except (ValueError, RecursionError):
             logger.warning("The repo's %s is not valid JSON; the model is not merged", MODEL_FILE)
             return None
         except MergeConflict as conflict:

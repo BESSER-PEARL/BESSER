@@ -2286,7 +2286,8 @@ class TestStandaloneChatbotDeploy:
                     "branch": branch,
                     "commit_message": commit_message,
                 })
-                return {"total_files": 7, "commit_sha": "deadbeef"}
+                return {"total_files": 7, "commit_sha": "deadbeef", "own_commit_sha": "deadbeef",
+                        "status": "pushed", "conflict_branch": None, "warnings": []}
 
             def get_deployment_urls(self, owner: str, repo_name: str):
                 # The two links GitHubService.get_deployment_urls always returns.

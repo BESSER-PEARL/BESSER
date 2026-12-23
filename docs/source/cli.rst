@@ -287,8 +287,10 @@ that imports it (``@AGENTS.md``); and a block of ``.ignore`` that keeps the
 generated folders of ``besser.toml`` out of searches. Elsewhere it writes the
 model alone and a note says why: the guide sends the agent to ``besser apply``
 and ``besser model``, which read ``besser.toml``. What people wrote in those
-files is kept: each block sits between markers and is replaced in place, and a
-file already up to date is not rewritten. ``--no-agent-files`` writes the model
+files is kept, and so are their line endings: each block sits between markers and
+is replaced in place, and a file already up to date is not rewritten. A block
+whose end marker is missing is left as it is, with a warning naming the marker to
+put back. ``--no-agent-files`` writes the model
 alone.
 
 The guide's block sits between ``<!-- besser-guide:begin -->`` and
@@ -319,8 +321,9 @@ API tests (the ``tests`` option, see :doc:`generators/backend`),
 ``test = "python -m pytest -q"`` runs them, and a ``conftest.py`` in the folder
 gives every test of the project, such as yours in ``tests/``, the generated
 ``client`` fixture (``from backend.tests.conftest import client``; before the
-first build it says to run ``besser apply``). That ``conftest.py`` follows the
-``besser.toml`` in place: a kept one whose outputs do not generate their tests
+first build a test that takes it fails with a line that says to run ``besser
+apply``, and the project's other tests run). That ``conftest.py`` follows the
+``besser.toml`` in place, and a build brings it up to an output that moved: a kept one whose outputs do not generate their tests
 gets none, and a note says which option turns them on. So the
 first ``besser apply`` reports the generated tests passing:
 
@@ -328,6 +331,10 @@ first ``besser apply`` reports the generated tests passing:
 
    $ besser apply
    OK: 1 output, 0 failed: [backend] Generated 12 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
+
+In a project that has a ``backend/`` folder of its own (files BESSER did not
+generate), the output goes to ``generated/backend`` instead, and the report says
+so; the same for the folder of another kind's generator.
 
 When the interpreter running ``besser`` lacks ``pytest``, ``fastapi`` or
 ``httpx``, the ``test`` line is written commented out and the report says what
@@ -853,8 +860,8 @@ name one of each).
        The line names the title when it is not the screen's name
        (``added screen DealLines titled 'Deal lines'``).
        The first page of a file without a GUI model adds the model too, and a
-       warning gives the lines to add when no output of ``besser.toml`` builds
-       it. Refused when the class has no attribute (own or inherited), a screen shows it already, or
+       warning says what to change in ``besser.toml`` when no output builds
+       it: a ``backend`` output becomes the ``web_app`` (see :ref:`cli-build`). Refused when the class has no attribute (own or inherited), a screen shows it already, or
        a screen has its route or name but for case (the app's routes ignore case) or
        would have the same page file but for case (the React generator names
        it after the title, ``OrderLines`` -> ``Orderlines.tsx``, ``Order_lines``
@@ -1581,10 +1588,27 @@ Each output is built as the two commands above build it:
 
 * into a missing or empty directory, as :ref:`besser generate <cli-generate>`;
 * into a directory that holds something, as :ref:`besser regenerate
-  <cli-regenerate>`: the model's changes are merged into the edits made there;
+  <cli-regenerate>`: the model's changes are merged into the edits made there.
+  One that holds other files and no record of generated code is refused (exit
+  status 2): give the output another ``dir``, or adopt the folder if BESSER did
+  generate it. The hand-written file a build loads (``extensions.py``) may be
+  there first;
 * with ``overwrite = true``, as ``besser generate --force``, every time. A
   generator that does not support ``regenerate`` needs it for a second build,
   and the error says so.
+
+When ``besser.toml`` gives a generated backend another folder, the build moves
+the old one there first, with your ``extensions.py`` and edits in it, and points
+the ``conftest.py`` of ``besser init`` at it. So a ``backend`` output becomes a web
+app by changing its ``generator`` and its ``dir`` to ``web_app``:
+
+.. code-block:: console
+
+   $ besser build
+   OK: 1 output, 0 failed: [backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app' generator (57 written)
+
+The old folder is the one the ``.ignore`` block lists from the last build; one
+that cannot be moved, as the new one has a backend already, is named in a warning.
 
 ``besser build api db`` builds the outputs named; ``-c FILE`` reads another
 file than ``besser.toml`` in the current directory; ``--dry-run`` writes
@@ -1745,8 +1769,8 @@ When the tests fail it prints only the failing tests, then a line starting with
 ``FAILED: tests (exit status N)`` (said once: no ``error:`` line follows;
 ``--json`` has the test command in ``errors``), and exits with status 1: pytest's short test
 summary (one line per failing test with its first error line, then the counts,
-preceded by pytest's first ``E`` lines, about 600 bytes, when a test module
-does not import, so the cause and its file are shown), else the lines that
+preceded by pytest's first ``E`` lines, or by what it says of a module it cannot
+collect, about 600 bytes, when a test module does not import, so the cause and its file are shown), else the lines that
 name a failure (``FAILED``, ``ERROR``, ``FAIL:``, ``not ok``; under unittest's
 ``FAIL:`` and ``ERROR:``, the exception line of its traceback) and the last line,
 else the last 40 lines of the output. Colour codes are removed first. A
@@ -1819,7 +1843,9 @@ back when the round trip keeps everything (see the limits below); its times
 ``1970-01-01T00:00:00+00:00``;
 the editor's own import still gives each import fresh ids and the current time.
 The project takes the input file's name, so ``besser new`` of the same kind
-under the same file name also writes the same file. An existing output file is overwritten. With ``-`` as the
+under the same file name also writes the same file. An existing output file is overwritten,
+except one ``convert`` reads: the input itself, or a Python file of the folder ``--from code`` reads that
+``convert`` did not write (exit status 2). With ``-`` as the
 input, the direction follows the output's extension and what standard input
 holds. ``-o`` names a file: a directory there, or a file at one of its parents,
 is exit status 2 (``out/library.json cannot be created: out is a file``).

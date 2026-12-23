@@ -482,6 +482,16 @@ def test_convert_imports_another_notation(serve, write):
     assert server.call("info", model="library.json")["models"][0]["classes"][0]["name"] == "Book"
 
 
+def test_convert_does_not_overwrite_the_file_it_reads(serve, write, tmp_path):
+    turtle = "@prefix ex: <http://example.org/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nex:Book a owl:Class .\n"
+    write("graph.ttl", turtle)
+
+    refused = serve().call("convert", input="graph.ttl", output="graph.ttl")
+
+    assert not refused["ok"] and "is the file convert reads: name another output" in refused["errors"][0]
+    assert (tmp_path / "graph.ttl").read_text() == turtle
+
+
 def test_model_changes_a_py_model_in_place(serve, write):
     server = serve("--exec-py")
     server.call("new", path="agent.py", kind="agent")

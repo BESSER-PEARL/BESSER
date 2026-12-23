@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from besser.utilities.three_way_merge import lf, same_text, with_endings_of
+
 AGENTS_FILENAME = "AGENTS.md"
 CLAUDE_FILENAME = "CLAUDE.md"
 # ripgrep (and so Claude Code's Grep tool), fd and ag skip what it lists; git does not read it.
@@ -258,11 +260,19 @@ class GeneratedDir:
     frontend_extension_file: str | None = None
 
 
-def _with_block(text: str, begin: str, end: str, block: str) -> str:
-    """``text`` with ``block`` (markers included) in place of the one between ``begin`` and ``end``, or appended."""
-    pattern = re.compile(re.escape(begin) + r".*?" + re.escape(end), re.DOTALL)
+def _block_pattern(begin: str, end: str) -> re.Pattern[str]:
+    # A block holds no second begin marker: from an unclosed one to a later block's end is the user's text.
+    return re.compile(f"{re.escape(begin)}(?:(?!{re.escape(begin)}).)*?{re.escape(end)}", re.DOTALL)
+
+
+def _with_block(text: str, begin: str, end: str, block: str) -> str | None:
+    """``text`` with ``block`` (markers included) in place of the one between ``begin`` and ``end``, or appended;
+    None when ``begin`` has no ``end``: where the old block stops, and the user's text starts, is not known."""
+    pattern = _block_pattern(begin, end)
     if pattern.search(text):
         return pattern.sub(lambda _: block, text, count=1)
+    if begin in text:
+        return None
     body = text.rstrip()
     return f"{body}\n\n{block}\n" if body else f"{block}\n"
 
@@ -274,16 +284,30 @@ def _has_block(path: Path, begin: str) -> bool:
         return False
 
 
-def _update(path: Path, new_text: str, changed: list[str]) -> None:
-    """Write ``new_text`` to ``path`` when it differs, and add the path to ``changed``."""
-    old_text = path.read_text(encoding="utf-8") if path.exists() else None
-    if new_text != old_text:
-        path.write_text(new_text, encoding="utf-8", newline="\n")
+def update_file(path: Path, new_text: str, changed: list[str]) -> None:
+    """Write ``new_text`` (LF) to ``path``, with the line endings the file has, when it differs from what
+    ``read_lf`` reads there, and add the path to ``changed``."""
+    old = path.read_bytes() if path.exists() else b""
+    new = with_endings_of(old, new_text.encode("utf-8"))
+    if not same_text(old, new):
+        path.write_bytes(new)
         changed.append(path.as_posix())
 
 
-def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+def read_lf(path: Path) -> str:
+    """The text of ``path`` with LF line endings; empty when there is no such file."""
+    return lf(path.read_bytes()).decode("utf-8") if path.exists() else ""
+
+
+def _update_block(path: Path, begin: str, end: str, block: str, changed: list[str], warnings: list[str]) -> None:
+    """Bring the block of ``path`` between ``begin`` and ``end`` up to ``block``; a block without its end marker
+    is left as it is, with a warning."""
+    new_text = _with_block(read_lf(path), begin, end, block)
+    if new_text is None:
+        warnings.append(f"{path.as_posix()} was not updated: its '{begin}' has no '{end}' after it; put that line back "
+                        "where BESSER's block ends")
+    else:
+        update_file(path, new_text, changed)
 
 
 def ignore_block(generated: Sequence[GeneratedDir]) -> str:
@@ -306,31 +330,41 @@ def ignore_block(generated: Sequence[GeneratedDir]) -> str:
     return "\n".join(lines)
 
 
-def write_agent_files(folder: Path, generated: Sequence[GeneratedDir]) -> list[str]:
+def ignored_dirs(folder: Path) -> list[str]:
+    """The folders the ``.ignore`` block of ``folder`` hides: the outputs of ``besser.toml`` at the last build."""
+    try:
+        block = _block_pattern(_IGNORE_BEGIN, _IGNORE_END).search(read_lf(folder / IGNORE_FILENAME))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [line[1:-2] for line in block[0].splitlines() if line.startswith("/") and line.endswith("/*")] if block else []
+
+
+def _guide_block(generated: Sequence[GeneratedDir]) -> str:
+    return f"{_GUIDE_BEGIN}\n{guide_for(generated)}{_GUIDE_END}"
+
+
+def write_agent_files(folder: Path, generated: Sequence[GeneratedDir], warnings: list[str]) -> list[str]:
     """Write or update the guide in ``AGENTS.md``, the import of it in ``CLAUDE.md``, and ``.ignore``.
 
     What people wrote in those files is kept: the guide and the ignore rules are blocks between
-    markers, replaced in place. Returns the files that changed.
+    markers, replaced in place. A block that cannot be replaced is a warning in ``warnings``. Returns the
+    files that changed.
 
     Raises:
         OSError, UnicodeDecodeError: A file cannot be read or written.
     """
     changed: list[str] = []
-    agents = folder / AGENTS_FILENAME
-    guide = guide_for(generated)
-    _update(agents, _with_block(_read(agents), _GUIDE_BEGIN, _GUIDE_END, f"{_GUIDE_BEGIN}\n{guide}{_GUIDE_END}"),
-            changed)
+    _update_block(folder / AGENTS_FILENAME, _GUIDE_BEGIN, _GUIDE_END, _guide_block(generated), changed, warnings)
     claude = folder / CLAUDE_FILENAME
-    claude_text = _read(claude)
+    claude_text = read_lf(claude)
     if CLAUDE_IMPORT not in claude_text.split():
-        _update(claude, f"{claude_text.rstrip()}\n\n{CLAUDE_IMPORT}\n" if claude_text.strip() else f"{CLAUDE_IMPORT}\n",
-                changed)
-    ignore = folder / IGNORE_FILENAME
-    _update(ignore, _with_block(_read(ignore), _IGNORE_BEGIN, _IGNORE_END, ignore_block(generated)), changed)
+        update_file(claude, f"{claude_text.rstrip()}\n\n{CLAUDE_IMPORT}\n" if claude_text.strip()
+                    else f"{CLAUDE_IMPORT}\n", changed)
+    _update_block(folder / IGNORE_FILENAME, _IGNORE_BEGIN, _IGNORE_END, ignore_block(generated), changed, warnings)
     return changed
 
 
-def sync_guide(folder: Path, generated: Sequence[GeneratedDir]) -> list[str]:
+def sync_guide(folder: Path, generated: Sequence[GeneratedDir], warnings: list[str]) -> list[str]:
     """Bring the guide in ``AGENTS.md`` up to the outputs of ``besser.toml`` and their options, when it has
     the guide's block; ``AGENTS.md`` without one is left alone. Returns the files that changed."""
     agents = folder / AGENTS_FILENAME
@@ -338,12 +372,11 @@ def sync_guide(folder: Path, generated: Sequence[GeneratedDir]) -> list[str]:
     if not _has_block(agents, _GUIDE_BEGIN) or any(output.unknown for output in generated):
         return []
     changed: list[str] = []
-    block = f"{_GUIDE_BEGIN}\n{guide_for(generated)}{_GUIDE_END}"
-    _update(agents, _with_block(_read(agents), _GUIDE_BEGIN, _GUIDE_END, block), changed)
+    _update_block(agents, _GUIDE_BEGIN, _GUIDE_END, _guide_block(generated), changed, warnings)
     return changed
 
 
-def sync_ignore(folder: Path, generated: Sequence[GeneratedDir]) -> list[str]:
+def sync_ignore(folder: Path, generated: Sequence[GeneratedDir], warnings: list[str]) -> list[str]:
     """Bring the ``.ignore`` block up to the outputs of ``besser.toml``, when the project has one.
 
     A project whose ``.ignore`` has no BESSER block did not ask for one: it is left alone.
@@ -353,5 +386,5 @@ def sync_ignore(folder: Path, generated: Sequence[GeneratedDir]) -> list[str]:
     if not _has_block(ignore, _IGNORE_BEGIN):
         return []
     changed: list[str] = []
-    _update(ignore, _with_block(_read(ignore), _IGNORE_BEGIN, _IGNORE_END, ignore_block(generated)), changed)
+    _update_block(ignore, _IGNORE_BEGIN, _IGNORE_END, ignore_block(generated), changed, warnings)
     return changed

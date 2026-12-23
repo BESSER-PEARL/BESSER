@@ -547,14 +547,45 @@ def recorded_version(folder: str) -> str | None:
 
     A generator can change between versions, so a different one explains changes the model does not.
     """
+    return _recorded(folder, _VERSION_KEY)
+
+
+def recorded_generator(folder: str) -> str | None:
+    """The class name of the generator whose output ``folder`` holds; ``None`` when no record says so."""
+    return _recorded(folder, "generator")
+
+
+def _recorded(folder: str, key: str) -> str | None:
     path = os.path.join(folder, RECORD_FILENAME)
     if not os.path.lexists(path) or not is_plain_entry(path):
         return None
     try:
-        version = json.loads(read_plain_text(path, root=folder, encoding="utf-8") or "").get(_VERSION_KEY)
+        value = json.loads(read_plain_text(path, root=folder, encoding="utf-8") or "").get(key)
     except (OSError, ValueError, AttributeError, RecursionError):
         return None
-    return version if isinstance(version, str) else None
+    return value if isinstance(value, str) else None
+
+
+def move_output(folder: str, output_dir: str, inside: str, generator_name: str) -> None:
+    """Move the generated ``folder``, with everything in it, to ``output_dir``; or to its folder ``inside``,
+    when ``generator_name`` is a generator that writes the same files there (a web app its backend). The
+    record moves along, so ``regenerate()`` of that generator keeps the edits.
+
+    Raises:
+        RegenerationError: The record of ``folder`` cannot be used; nothing was moved.
+        OSError: The folder cannot be moved.
+    """
+    record = _load_record(folder, recorded_generator(folder))
+    if record is None:
+        raise RegenerationError(f"{folder} has no {RECORD_FILENAME}.")
+    target = os.path.join(output_dir, inside) if inside else output_dir
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    os.rename(folder, target)
+    if inside:
+        _save_record(output_dir, {f"{inside}/{rel}": content for rel, content in record["files"].items()},
+                     [f"{inside}/{rel}" for rel in record["binaries"]],
+                     [f"{inside}/{rel}" for rel in record["conflicted"]], generator_name)
+        os.remove(os.path.join(target, RECORD_FILENAME))
 
 
 def _inside(rel: str) -> bool:

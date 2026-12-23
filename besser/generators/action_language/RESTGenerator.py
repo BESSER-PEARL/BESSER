@@ -7,8 +7,12 @@ from besser.BUML.metamodel.action_language.action_language import Condition, Blo
     Assignment, BoolType, EnumType, IntType, StringType, RealType, Type, FunctionType, SequenceType, ObjectType, \
     Multiplicity, AnyType, OptionalType, FunctionDefinition, Parameter, AssignTarget, Nothing
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, Enumeration, MethodImplementationType, Property, ValidationIssue,
+)
+from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
-    check_bal
+    check_bal, constructor_attributes
 from besser.generators.default_literals import enum_default
 
 
@@ -24,6 +28,27 @@ def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
         raise ValueError(f"Method {class_name}.{method.name} has errors in its code:\n" + "\n".join(msgs))
     generator = BALRESTGenerator(class_name)
     return generator.generate(method)
+
+def method_issues(model: DomainModel) -> list[ValidationIssue]:
+    """One issue for each BAL method of ``model`` that :func:`bal_to_rest` refuses, about that method."""
+    issues = []
+    for cls in sorted(model.get_classes(), key=lambda c: c.name):
+        for method in sorted(cls.methods, key=lambda m: m.name):
+            if method.implementation_type != MethodImplementationType.BAL:
+                continue
+            try:
+                bal_to_rest(parse_bal(model, cls, method.code or ""), cls.name)
+            except Exception as exc:  # also a defect of the parser: it must not fail the whole validation
+                issues.append(ValidationIssue(
+                    f"The Backend and Web Application generators refuse this diagram. {exc}", method, cls))
+    return issues
+
+
+def _create_value(attribute: Property, value: str) -> str:
+    """``value`` as ``<Class>Create`` takes it: an enumeration by name, the schemas have enums of their own."""
+    if isinstance(attribute.type, Enumeration):
+        return f"(_literal.name if (_literal := {value}) is not None else None)"
+    return value
 
 class RESTGenerationContext:
     def __init__(self):
@@ -128,7 +153,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
             if isinstance(a_access.receiver, FieldAccess):
                 a_receiver = a_access.receiver.accept(self, context)[0]
                 index = a_access.index.accept(self, context)[0]
-                list_update = [f"list_update = [x.id for x in {a_receiver}]", f"list_update[{index}] = {assignee_by_id}"]
+                list_update = [f"list_update = {a_receiver}", "list_update = [x.id for x in list_update]",
+                               f"list_update[{index}] = {assignee_by_id}"]
                 target = a_access.receiver
                 assignee = assignee_by_id = "list_update"
 
@@ -150,17 +176,16 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
                 class_name = type.clazz.name
                 mapping = []
                 for attr in sorted(type.clazz.all_attributes(), key=lambda a: a.name):
-                    if attr.name == f_access.field.name:
-                        mapping.append(f"{attr.name} = {assignee}")
-                    else:
-                        mapping.append(f"{attr.name} = inst_to_update.{attr.name}")
+                    value = assignee if attr.name == f_access.field.name else f"inst_to_update.{attr.name}"
+                    mapping.append(f"{attr.name} = {_create_value(attr, value)}")
 
                 # <Class>Create takes related ids, not ORM objects
                 for end in sorted(type.clazz.all_association_ends(), key=lambda e: e.name):
                     many = end.multiplicity.max > 1
                     if end.name == f_access.field.name:
                         if many and list_update is None:
-                            mapping.append(f"{end.name} = [x.id for x in {assignee}]")
+                            out.append(f"list_update = {assignee}")
+                            mapping.append(f"{end.name} = [x.id for x in list_update]")
                         else:
                             mapping.append(f"{end.name} = {assignee_by_id}")
                     elif many:
@@ -196,13 +221,17 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         body = []
         context.loops += 1
         loop = context.loops
-        first = f"_{node.iterators[0].var_name.name}_seq{loop}"
+        lengths = []
         for iterator in node.iterators:
             expr = iterator.sequence.accept(self, context)[0]
-            lines.append(f"_{iterator.var_name.name}_seq{loop} = {expr}")
-            body.append(f"{iterator.var_name.name} = {first}[i]")
+            sequence = f"_{iterator.var_name.name}_seq{loop}"
+            lines.append(f"{sequence} = {expr}")
+            lengths.append(f"len({sequence})")
+            body.append(f"{iterator.var_name.name} = {sequence}[_i{loop}]")
 
-        lines.append(f"for i in range(0, len({first})):")
+        # the shortest sequence ends the loop
+        count = lengths[0] if len(lengths) == 1 else f"min({', '.join(lengths)})"
+        lines.append(f"for _i{loop} in range(0, {count}):")
         body.extend(node.body.accept(self, context))
         lines.extend(indent(body))
 
@@ -270,11 +299,14 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
 
     def visit_New(self, node: New, context: RESTGenerationContext) -> list[str]:
         param_mapping_str = []
-        for param, arg in zip(node.clazz.clazz.all_attributes(), node.arguments):
+        name = node.clazz.clazz.name
+        for param, arg in zip(constructor_attributes(node.clazz.clazz), node.arguments):
             expr = arg.accept(self, context)[0]
-            param_mapping_str.append(f"{param.name} = {expr}")
+            param_mapping_str.append(f"{param.name} = {_create_value(param, expr)}")
 
-        return [f"(await create_{node.clazz.clazz.name.lower()}({node.clazz.clazz.name}Create({', '.join(param_mapping_str)}), database))"]
+        created = f"await create_{name.lower()}({name}Create({', '.join(param_mapping_str)}), database)"
+        # create_<class> of a class with to-many ends answers {"<class>": obj, "<end>_ids": [...]}
+        return [f"(_created['{name.lower()}'] if isinstance(_created := {created}, dict) else _created)"]
 
     def visit_MethodCall(self, node: MethodCall, context: RESTGenerationContext) -> list[str]:
         param_dict_str = []
@@ -290,11 +322,10 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"(await execute_{owner.lower()}_{node.method.name}({receiver}.id, {{ {', '.join(param_dict_str)} }}, database))"]
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: RESTGenerationContext) -> list[str]:
-        args = []
+        args = [node.receiver.accept(self, context)[0]]
         for arg in node.arguments:
             args.append(arg.accept(self, context)[0])
-        receiver = node.receiver.accept(self, context)[0]
-        return [f"BAL_{node.function}({receiver}, {', '.join(args)})"]
+        return [f"(await BAL_{node.function}({', '.join(args)}))"]
 
     def visit_ProcedureCall(self, node: ProcedureCall, context: RESTGenerationContext) -> list[str]:
         args = []
@@ -307,7 +338,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
 
     def visit_FieldAccess(self, node: FieldAccess, context: RESTGenerationContext) -> list[str]:
         receiver = node.receiver.accept(self, context)[0]
-        if node.field.type.name in ['int', 'float', 'str', 'bool', 'time', 'date', 'datetime', 'timedelta', 'any']:
+        if not isinstance(node.field.type, Class):
             return [f"{receiver}.{node.field.name}"]
         elif node.field.multiplicity.max > 1:
             assoc = node.field.owner
@@ -327,14 +358,15 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return node.instance.accept(self, context)
 
     def visit_NullCoalessing(self, node: NullCoalessing, context: RESTGenerationContext) -> list[str]:
-        nullable = node.nullable.accept(self, context)
-        elze = node.elze.accept(self, context)
-        return [f"({nullable} if {nullable} is not None else {elze})"]
+        nullable = node.nullable.accept(self, context)[0]
+        elze = node.elze.accept(self, context)[0]
+        # bound to a name, so a call on the left runs once
+        return [f"(_nullable if (_nullable := {nullable}) is not None else {elze})"]
 
     def visit_Ternary(self, node: Ternary, context: RESTGenerationContext) -> list[str]:
-        expr = node.expr.accept(self, context)
-        then = node.then.accept(self, context)
-        elze = node.elze.accept(self, context)
+        expr = node.expr.accept(self, context)[0]
+        then = node.then.accept(self, context)[0]
+        elze = node.elze.accept(self, context)[0]
         return [f"({then} if {expr} else {elze})"]
 
     def visit_Arithmetic(self, node: Arithmetic, context: RESTGenerationContext) -> list[str]:
@@ -378,8 +410,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"(str({left}) + str({right}))"]
 
     def visit_InstanceOf(self, node: InstanceOf, context: RESTGenerationContext) -> list[str]:
-        instance = node.instance.accept(self, context)
-        the_type = node.type.accept(self, context)
+        instance = node.instance.accept(self, context)[0]
+        the_type = node.type.accept(self, context)[0]
         return [f"isinstance({instance}, {the_type})"]
 
     def visit_Reference(self, node: Reference, context: RESTGenerationContext) -> list[str]:
@@ -392,7 +424,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"{node.value}"]
 
     def visit_StringLiteral(self, node: StringLiteral, context: RESTGenerationContext) -> list[str]:
-        return [f"'{node.value}'"]
+        return [repr(node.value)]
 
     def visit_BoolLiteral(self, node: BoolLiteral, context: RESTGenerationContext) -> list[str]:
         return [f"{'True' if node.value else 'False'}"]
@@ -413,8 +445,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"[{', '.join(elems)}]"]
 
     def visit_RangeLiteral(self, node: RangeLiteral, context: RESTGenerationContext) -> list[str]:
-        first = node.first.accept(self, context)
-        last = node.last.accept(self, context)
+        first = node.first.accept(self, context)[0]
+        last = node.last.accept(self, context)[0]
         return [f"list(range({first}, 1+{last}))"]
 
     def visit_Iterator(self, node: Iterator, context: RESTGenerationContext) -> list[str]:

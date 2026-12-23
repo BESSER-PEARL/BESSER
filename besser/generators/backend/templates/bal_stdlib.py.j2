@@ -20,40 +20,41 @@ async def BAL_remove(sequence:list, elem) -> None:
 async def BAL_contains(sequence:list, elem) -> bool:
     return elem in sequence
 
+# A function given as an argument is one the method defines: every BAL function is generated as async.
 async def BAL_filter(sequence:list, predicate) -> list:
-    return [elem for elem in sequence if predicate(elem)]
+    return [elem for elem in sequence if await predicate(elem)]
 
 async def BAL_forall(sequence:list, predicate) -> bool:
     for elem in sequence:
-        if not predicate(elem):
+        if not await predicate(elem):
             return False
     return True
 
 async def BAL_exists(sequence:list, predicate) -> bool:
     for elem in sequence:
-        if predicate(elem):
+        if await predicate(elem):
             return True
     return False
 
 async def BAL_one(sequence:list, predicate) -> bool:
     found = False
     for elem in sequence:
-        if predicate(elem):
+        if await predicate(elem):
             if found:
                 return False
             found = True
     return found
 
 async def BAL_is_unique(sequence:list, mapping) -> bool:
-    mapped = [mapping(elem) for elem in sequence]
+    mapped = [await mapping(elem) for elem in sequence]
     return len(set(mapped)) == len(mapped)
 
 async def BAL_map(sequence:list, mapping) -> list:
-    return [mapping(elem) for elem in sequence]
+    return [await mapping(elem) for elem in sequence]
 
 async def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
     for elem in sequence:
-        aggregator = reduce_fn(aggregator, elem)
+        aggregator = await reduce_fn(aggregator, elem)
     return aggregator
 
 

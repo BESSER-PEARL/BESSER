@@ -95,6 +95,14 @@ def test_enumerations_inheritance_methods_and_other_model_kinds(besser, write):
     assert "react" in run.stdout.splitlines()[-1]
 
 
+def test_an_abstract_class_has_its_own_routes_line_without_the_ones_that_create(besser, write):
+    run = besser("info", write("app.py", GUI_AND_ENUM_MODEL))
+
+    line = next(line for line in run.stdout.splitlines() if line.startswith("    Novel routes: "))
+    assert line.startswith("    Novel routes: GET /novel/, GET|PUT|DELETE /novel/{novel_id}/, DELETE /novel/bulk/, ")
+    assert "POST" not in line
+
+
 def test_each_screen_says_the_class_and_the_columns_of_its_tables(besser):
     assert besser("init", "--kind", "gui").returncode == 0
     run = besser("info", "model.py")

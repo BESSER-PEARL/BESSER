@@ -2179,8 +2179,8 @@ Each command adds its own:
      - ``generator``, ``model``, ``output_dir``, ``dry_run``, ``used``,
        ``adopted``, and one list of paths per outcome:
        ``written``, ``merged``, ``conflicted``, ``deleted``,
-       ``kept_removed_from_model``, ``not_restored``, ``not_merged`` and
-       ``differs_from_model`` (the fields of ``RegenerationReport``); with
+       ``kept_removed_from_model``, ``kept_as_yours``, ``not_restored``,
+       ``not_merged`` and ``differs_from_model`` (the fields of ``RegenerationReport``); with
        ``--dry-run``, ``would_write``: path -> ``written``, ``merged``,
        ``conflicted`` or ``deleted``.
    * - ``new``

@@ -162,6 +162,9 @@ class RegenerationReport:
     #: Files the model no longer produces and that may hold your work, left in place: edited
     #: text, any binary file, and an old name when both case variants of a rename exist.
     kept_removed_from_model: list[str] = field(default_factory=list)
+    #: The README, once you made it yours by deleting or writing below its last line: left in place, and not
+    #: generated any more.
+    kept_as_yours: list[str] = field(default_factory=list)
     #: Files someone deleted and the model changed, left deleted.
     not_restored: list[str] = field(default_factory=list)
     #: Files that clash with the model but cannot be merged as text, left as they were.
@@ -210,6 +213,11 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
             _require_no_generated_files(folder, output)
             # A crash from here on resumes with the next run, rather than needing an adoption.
             save({}, [])
+        if (README_FILE in current and README_FILE not in output and _is_bessers_readme(base.get(README_FILE, b""))
+                and is_users_readme(os.path.join(folder, README_FILE))):
+            # The model still has one: it was left out by generate_in_scratch().
+            report.kept_as_yours.append(README_FILE)
+            del base[README_FILE], current[README_FILE]
         report.kept_removed_from_model.extend(_follow_case_renames(folder, base, current, new))
         _apply(folder, base, current, new, modes, report, save)
         _write_binaries(folder, output, new, modes, report)
@@ -397,13 +405,17 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         generator.generate()
         files, modes = _read_tree(scratch)
         users = os.path.join(output_dir, README_FILE)
-        if files.get(README_FILE, b"").rstrip().endswith(README_MARKER.encode("utf-8")) and is_users_readme(users):
+        if _is_bessers_readme(files.get(README_FILE, b"")) and is_users_readme(users):
             logger.warning("%s was not written by BESSER and is kept as it is.", users)
             del files[README_FILE]
         return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
     finally:
         generator.output_dir = output_dir
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _is_bessers_readme(content: bytes) -> bool:
+    return content.rstrip().endswith(README_MARKER.encode("utf-8"))
 
 
 def _read_tree(top: str) -> tuple[dict[str, bytes], dict[str, int]]:
@@ -645,6 +657,7 @@ def _log(folder: str, report: RegenerationReport) -> None:
     if report.conflicted:
         logger.warning("Conflicts to resolve in %s: %s", folder, ", ".join(report.conflicted))
     for paths, what in ((report.kept_removed_from_model, "the model no longer produces, and that may hold your work: kept"),
+                        (report.kept_as_yours, "are yours now, and no longer generated: kept"),
                         (report.not_restored, "deleted, and the model changed them: left deleted"),
                         (report.not_merged, "clash with the model but cannot be merged as text: left as they were"),
                         (report.differs_from_model, "differ from this model's output, and read as edits from now on")):

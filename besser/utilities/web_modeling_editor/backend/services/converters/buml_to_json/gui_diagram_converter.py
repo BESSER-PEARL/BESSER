@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
+from besser.utilities import sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -64,6 +65,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
+from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG
 from besser.BUML.metamodel.gui.style import Layout, LayoutType, PositionType, Styling
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     SAFE_DATETIME_MODULE,
@@ -312,11 +314,7 @@ def _serialize_screen(screen: Screen) -> Dict[str, Any]:
     wrapper_style = _styling_to_css(getattr(screen, "styling", None))
     if wrapper_style:
         wrapper_component["style"] = wrapper_style
-    children = []
-    for child in _sorted_elements(getattr(screen, "view_elements", [])):
-        serialized = _serialize_component(child)
-        if serialized:
-            children.append(serialized)
+    children = _serialize_children(getattr(screen, "view_elements", []))
     if children:
         wrapper_component["components"] = children
     page_attrs = {}
@@ -344,6 +342,26 @@ def _serialize_screen(screen: Screen) -> Dict[str, Any]:
     if page_attrs:
         page["attributes"] = page_attrs
     return page
+def _text_nodes(content: str) -> List[Dict[str, Any]]:
+    """The text nodes of ``content``, with a ``<br>`` for each newline."""
+    nodes: List[Dict[str, Any]] = []
+    for index, line in enumerate(content.split("\n")):
+        if index:
+            nodes.append({"tagName": "br"})
+        if line:
+            nodes.append({"type": "textnode", "content": line})
+    return nodes
+def _serialize_children(elements: Any) -> List[Dict[str, Any]]:
+    """The components inside a page or container, in order."""
+    children: List[Dict[str, Any]] = []
+    for child in _sorted_elements(elements):
+        if isinstance(child, Text) and child.tag_name == LOOSE_TEXT_TAG:
+            children.extend(_text_nodes(child.content))
+        else:
+            serialized = _serialize_component(child)
+            if serialized:
+                children.append(serialized)
+    return children
 def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     """Serialize a BUML view element into a GrapesJS component object."""
     component_type = getattr(element, "component_type", None) or _infer_component_type(
@@ -374,15 +392,11 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         node["style"] = style
     children: List[Dict[str, Any]] = []
     if isinstance(element, ViewContainer):
-        for child in _sorted_elements(getattr(element, "view_elements", [])):
-            serialized_child = _serialize_component(child)
-            if serialized_child:
-                children.append(serialized_child)
+        children.extend(_serialize_children(getattr(element, "view_elements", [])))
     if isinstance(element, Form):
         children.extend(_serialize_form_children(element))
     if isinstance(element, Text):
-        content = element.content or element.description or element.name or ""
-        children = [{"type": "textnode", "content": content}]
+        children = _text_nodes(element.content or "")
     if isinstance(element, Button):
         label = (
             getattr(element, "label", None)
@@ -392,6 +406,8 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         )
         if not children:
             children = [{"type": "textnode", "content": label}]
+    elif isinstance(element, Link) and element.label and not children:
+        children = [{"type": "textnode", "content": element.label}]
     elif isinstance(element, Menu) and not children:
         children = _build_menu_components(element)
     if children:
@@ -672,6 +688,8 @@ def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
         action_type = _infer_button_action_type(button)
         if action_type:
             attrs["action-type"] = action_type
+    if button.target_url:
+        attrs["target-screen"], attrs["target-url"] = "custom", button.target_url
     if action_type == "navigate":
         target_screen_attr = attrs.get("target-screen") or attrs.get("data-target-screen")
         if not target_screen_attr:
@@ -1361,10 +1379,7 @@ def _empty_gui_project() -> Dict[str, Any]:
         "version": "0.21.13",
     }
 def _build_menu_components(menu: Menu) -> List[Dict[str, Any]]:
-    items = sorted(
-        getattr(menu, "menuItems", []) or [],
-        key=lambda item: getattr(item, "label", ""),
-    )
+    items = sort_by_timestamp(getattr(menu, "menuItems", []) or [])
     components: List[Dict[str, Any]] = []
     for item in items:
         label = getattr(item, "label", None) or "Menu Item"

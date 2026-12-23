@@ -235,13 +235,7 @@ class GuiSerializationMixin:
                 node["children"] = children
 
         if isinstance(element, Text):
-            # Ensure content is properly extracted and not empty
-            content = element.content
-            # If content is empty but we have a tag like h1, h2, h3, p, try to derive from name
-            if not content and tag and tag.lower() in ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'div']:
-                # Use name or description as fallback
-                content = self._derive_display_name(element) or element.description or ""
-            node["content"] = content or ""
+            node["content"] = element.content or ""
 
         if isinstance(element, Image):
             node["alt"] = element.description or ""
@@ -266,6 +260,9 @@ class GuiSerializationMixin:
             if target_screen:
                 node["target_screen"] = getattr(target_screen, "name", None)
                 node["target_screen_path"] = getattr(target_screen, "route_path", None)
+            node["target_url"] = element.target_url
+            if element.confirmation_required:
+                node["confirm_message"] = element.confirmation_message or "Are you sure?"
             events = self._serialize_events(element)
             if events:
                 node["events"] = events
@@ -1666,7 +1663,8 @@ class GuiSerializationMixin:
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:
         if not items:
             return []
-        return sorted(items, key=lambda item: (item.label or "").lower())
+        # A set of items: their creation order is the editor's order
+        return sort_by_timestamp(items)
 
     @staticmethod
     def _sanitize_class_list(class_list) -> Optional[List[str]]:

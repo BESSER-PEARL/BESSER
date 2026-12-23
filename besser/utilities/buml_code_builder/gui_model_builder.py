@@ -527,6 +527,9 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
     if hasattr(button, 'confirmation_message') and button.confirmation_message:
         params.append(f'confirmation_message="{_escape_string(button.confirmation_message)}"')
 
+    if button.target_url:
+        params.append(f'target_url="{_escape_string(button.target_url)}"')
+
     # Don't write targetScreen here - deferred to after all screens are defined
     # to avoid forward reference issues
 

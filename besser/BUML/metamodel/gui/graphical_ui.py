@@ -1009,6 +1009,8 @@ class Button(ViewComponent):
         buttonType (ButtonType): The visual type of the button.
         actionType (ButtonActionType): The action performed when clicked.
         targetScreen (Screen | None): Target screen for navigation actions.
+        target_url (str | None): Address the button opens instead of a screen of the app
+            (``https:``, ``http:`` or ``mailto:``).
         method_btn (Method | None): The actual Method object to execute (Run Method action).
         entity_class (Class | None): Target class for CRUD operations (Create/Update/Delete actions).
         instance_source (ViewComponent | str | None): Table/component providing instance data, or component ID.
@@ -1027,12 +1029,14 @@ class Button(ViewComponent):
                  timestamp: int = None, visibility: str = "public", styling: Styling = None,
                  # Legacy parameters (kept for backward compatibility)
                  method_entity: Class = None, method_entity_id = None, method_parameters: dict = None,
-                 method_class: Class = None, method_name: str = None, method = None, **kwargs):
+                 method_class: Class = None, method_name: str = None, method = None,
+                 target_url: str = None, **kwargs):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
         self.label = label
         self.buttonType = buttonType
         self.actionType = actionType
         self.targetScreen = targetScreen
+        self.target_url = target_url
         # Method execution properties
         self.method_btn = method_btn or method  # Support new name and legacy 'method'
         # CRUD properties
@@ -1071,6 +1075,23 @@ class Button(ViewComponent):
     @actionType.setter
     def actionType(self, actionType: ButtonActionType):
         self.__actionType = actionType
+
+    @property
+    def target_url(self) -> Optional[str]:
+        """str | None: The address the button opens instead of a screen of the app."""
+        return self.__target_url
+
+    @target_url.setter
+    def target_url(self, target_url: Optional[str]):
+        """
+        Set the address the button opens.
+
+        Raises:
+            ValueError: If it is not an ``https:``, ``http:`` or ``mailto:`` address.
+        """
+        if target_url and not target_url.lower().startswith(("https://", "http://", "mailto:")):
+            raise ValueError(f"A button opens an https:, http: or mailto: address, not {target_url!r}.")
+        self.__target_url = target_url or None
 
     @property
     def targetScreen(self) -> Screen:
@@ -1728,8 +1749,16 @@ class Menu(ViewComponent):
         return f'Menu({self.name},{self.description}, {self.menuItems}, {self.visibility}, {self.timestamp}, {self.styling})'
 
 #Text
+# The ``tag_name`` of a Text that is bare text beside other elements, without an element of its own
+LOOSE_TEXT_TAG = "#text"
+
+
 class Text(ViewComponent):
     """Represents a text component.
+
+    A text with bold words, links or icons in it is a ``ViewContainer`` with the tag of the text, and its
+    plain parts are ``Text`` elements whose ``tag_name`` is ``LOOSE_TEXT_TAG``. A newline in ``content`` is a
+    line break.
 
     Args:
         name (str): The name of the text component.

@@ -81,6 +81,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     INPUT_TYPE_MAP,
 )
 
+# The editor's blocks that come with a look of their own.
+_STYLED_BLOCKS = ("action-button", "embedded-content")
+
 # Namespace root used to decide which objects a GUI BUML section may name.
 _METAMODEL_PREFIX = "besser.BUML.metamodel"
 # ---------------------------------------------------------------------------
@@ -446,7 +449,11 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         children = _build_menu_components(element)
     if children:
         node["components"] = children
-    return _clean_dict(node)
+    node = _clean_dict(node)
+    # Without the key the editor would draw the element like a new block of its type
+    if "style" not in node and node.get("type") in _STYLED_BLOCKS and (element.component_type or classes):
+        node["style"] = {}
+    return node
 def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
     """The content of a form as the editor's canvas shows it: its own elements with the inputs, their
     labels and the submit button in their places, or, for a form without content, one input below the
@@ -585,6 +592,16 @@ def _set_attribute(attrs: Dict[str, Any], key: str, value: Any) -> None:
         attrs.pop(key, None)
     else:
         attrs[key] = value
+def _set_text(attrs: Dict[str, Any], key: str, value: Optional[str]) -> None:
+    """Write a label, title or address as the model says it; an empty one stays as it is stored."""
+    if value or attrs.get(key):
+        _set_attribute(attrs, key, value or None)
+def _set_title(attrs: Dict[str, Any], key: str, component: Any) -> None:
+    """Write the title of a chart, table or map: its name where the model gives none."""
+    if component.title is None:
+        attrs.setdefault(key, component.name)
+    else:
+        attrs[key] = component.title
 def _page_ref(screen: Optional[Screen]) -> Optional[str]:
     """How the editor refers to a page."""
     return f"page:{_screen_id(screen)}" if screen is not None else None
@@ -803,7 +820,7 @@ def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> N
 def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.title or chart.name)
+    _set_title(attrs, "chart-title", chart)
     if chart.primary_color:
         attrs.setdefault("chart-color", chart.primary_color)
     attrs.setdefault("line-width", chart.line_width)
@@ -815,7 +832,7 @@ def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> Non
 def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.title or chart.name)
+    _set_title(attrs, "chart-title", chart)
     if chart.primary_color:
         attrs.setdefault("chart-color", chart.primary_color)
     attrs.setdefault("bar-width", chart.bar_width)
@@ -826,7 +843,7 @@ def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
 def _apply_pie_chart_attributes(chart: PieChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.title or chart.name)
+    _set_title(attrs, "chart-title", chart)
     attrs.setdefault("show-legend", chart.show_legend)
     attrs.setdefault("show-labels", chart.show_labels)
     attrs.setdefault("label-position", _enum_value(chart.label_position))
@@ -835,7 +852,7 @@ def _apply_pie_chart_attributes(chart: PieChart, attrs: Dict[str, Any]) -> None:
 def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.title or chart.name)
+    _set_title(attrs, "chart-title", chart)
     if chart.primary_color:
         attrs.setdefault("chart-color", chart.primary_color)
     attrs.setdefault("show-grid", chart.show_grid)
@@ -844,13 +861,13 @@ def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> N
 def _apply_radial_bar_chart_attributes(chart: RadialBarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.title or chart.name)
+    _set_title(attrs, "chart-title", chart)
     attrs.setdefault("start-angle", chart.start_angle)
     attrs.setdefault("end-angle", chart.end_angle)
 def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
     """Apply Table-specific attributes to the attributes dict."""
     _apply_chart_data_binding_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.name if chart.title is None else chart.title)
+    _set_title(attrs, "chart-title", chart)
     if chart.primary_color:
         attrs.setdefault("chart-color", chart.primary_color)
     attrs.setdefault("show-header", chart.show_header)
@@ -900,7 +917,9 @@ def _apply_metric_card_attributes(card: MetricCard, attrs: Dict[str, Any]) -> No
     _apply_chart_data_binding_attributes(card, attrs)
     # metric_title defaults to "Metric Title"; a card titled only via ``title`` keeps it.
     metric_title = card.metric_title if card.metric_title != "Metric Title" else None
-    attrs.setdefault("metric-title", metric_title or card.title or card.metric_title or card.name)
+    if metric_title or card.title:
+        attrs["metric-title"] = metric_title or card.title
+    attrs.setdefault("metric-title", card.metric_title or card.name)
     attrs.setdefault("format", getattr(card, "format", None) or "number")
     attrs.setdefault("value-color", getattr(card, "value_color", "#2c3e50"))
     attrs.setdefault("value-size", getattr(card, "value_size", 32))
@@ -918,7 +937,7 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
     The JSON→BUML parser accepts both names and UUIDs; the editor's layer-manager
     trait likewise resolves either form when populating its selects.
     """
-    attrs.setdefault("map-title", getattr(map_comp, "title", None) or map_comp.name)
+    _set_title(attrs, "map-title", map_comp)
     attrs.setdefault("map-latitude", getattr(map_comp, "center_latitude", 0.0))
     attrs.setdefault("map-longitude", getattr(map_comp, "center_longitude", 0.0))
     attrs.setdefault("map-zoom", getattr(map_comp, "zoom", 10))
@@ -972,12 +991,14 @@ def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     severity = _enum_value(getattr(alert, "severity", None))
     if severity:
         attrs.setdefault("data-severity", severity)
-    if getattr(alert, "title", None):
-        attrs.setdefault("data-title", alert.title)
-    content = getattr(alert, "content", None)
-    if content:
-        attrs.setdefault("data-content", content)
+    _set_text(attrs, "data-title", alert.title)
+    _set_text(attrs, "data-content", alert.content)
     attrs.setdefault("data-dismissible", "true" if getattr(alert, "dismissible", False) else "false")
+def _as_number(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 def _option_list_attribute(items: List[str]) -> str:
     """Option values or labels as ``data-options`` keeps them: comma-separated,
     or a JSON list when one of them holds a comma."""
@@ -998,15 +1019,13 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
         if html_type and field.tag_name == "input":
             attrs.setdefault("type", html_type)
         if field.placeholder:
-            attrs.setdefault("placeholder", field.placeholder)
+            attrs["placeholder"] = field.placeholder
     else:
         # data-gui-type is the primary key parse_input_field reads to resolve the
         # InputFieldType, and it routes the component back to the input parser.
         attrs.setdefault("data-gui-type", _enum_value(field.field_type))
-    if getattr(field, "label", None):
-        attrs.setdefault("data-label", field.label)
-    if getattr(field, "placeholder", None):
-        attrs.setdefault("data-placeholder", field.placeholder)
+    _set_text(attrs, "data-label", field.label)
+    _set_text(attrs, "data-placeholder", field.placeholder)
     if getattr(field, "required", False):
         attrs.setdefault("data-required", "true")
     default_value = getattr(field, "default_value", None)
@@ -1027,8 +1046,8 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
             attrs.setdefault("data-option-labels", _option_list_attribute([label for _, label in options]))
     maximum = "data-max-stars" if field.field_type == InputFieldType.Rating else "data-max"
     for key, value in (("data-min", field.min_value), (maximum, field.max_value), ("data-step", field.step)):
-        if value is not None:
-            attrs.setdefault(key, f"{value:g}")
+        if value is not None and _as_number(attrs.get(key)) != value:
+            attrs[key] = str(int(value)) if float(value).is_integer() else repr(value)
     if getattr(field, "multiple", False):
         attrs.setdefault("data-multiple", "true")
     if field.rows is not None:
@@ -1042,14 +1061,11 @@ def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
     """Write the form's settings as the ``data-*`` attributes of the other blocks, without the defaults."""
     attrs.setdefault("method", getattr(form, "method", "post"))
     attrs.setdefault("data-gui-type", "Form")
-    if getattr(form, "title", None):
-        attrs.setdefault("data-title", form.title)
-    if form.submit_label and form.submit_label != "Submit":
-        attrs.setdefault("data-submit-label", form.submit_label)
+    _set_text(attrs, "data-title", form.title)
+    _set_text(attrs, "data-submit-label", form.submit_label if form.submit_label != "Submit" else None)
     if getattr(form, "show_cancel", False):
         attrs.setdefault("data-show-cancel", "true")
-    if form.cancel_label and form.cancel_label != "Cancel":
-        attrs.setdefault("data-cancel-label", form.cancel_label)
+    _set_text(attrs, "data-cancel-label", form.cancel_label if form.cancel_label != "Cancel" else None)
     if form.columns not in (None, 1):
         attrs.setdefault("data-columns", form.columns)
     domain = getattr(getattr(form, "data_binding", None), "domain_concept", None)
@@ -1059,20 +1075,17 @@ def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
     _set_attribute(attrs, "data-success-screen", _page_ref(form.success_screen))
     _set_attribute(attrs, "data-success-message", form.success_message)
 def _apply_image_attributes(image: Image, attrs: Dict[str, Any]) -> None:
-    if getattr(image, "source", None):
-        attrs.setdefault("src", image.source)
-    if image.description and image.description != "Image component":  # what parse_image writes without an alt text
-        attrs.setdefault("alt", image.description)
+    _set_text(attrs, "src", image.source)
+    if image.description != "Image component":  # what parse_image writes without an alt text
+        _set_text(attrs, "alt", image.description)
 def _apply_link_attributes(link: Link, attrs: Dict[str, Any]) -> None:
-    if getattr(link, "url", None):
-        attrs.setdefault("href", link.url)
+    _set_text(attrs, "href", link.url)
     if getattr(link, "target", None):
         attrs.setdefault("target", link.target)
     if getattr(link, "rel", None):
         attrs.setdefault("rel", link.rel)
 def _apply_embedded_content_attributes(content: EmbeddedContent, attrs: Dict[str, Any]) -> None:
-    if getattr(content, "source", None):
-        attrs.setdefault("src", content.source)
+    _set_text(attrs, "src", content.source)
 # ---------------------------------------------------------------------------
 # Utility helpers
 # ---------------------------------------------------------------------------

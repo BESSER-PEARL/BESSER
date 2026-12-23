@@ -220,6 +220,25 @@ def test_a_button_names_its_method_by_name():
         assert button.method_btn.name == "print_all"
 
 
+@pytest.mark.parametrize("component", [
+    {"type": "action-button", "classes": ["shop-btn"], "attributes": {"id": "b", "type": "button"}, "style": {}},
+    {"type": "action-button", "attributes": {"id": "b"}, "style": ""},
+    {"tagName": "button", "classes": ["shop-btn"], "attributes": {"id": "b"}},
+    {"type": "embedded-content", "attributes": {"id": "e", "src": "https://example.org/"}, "style": {}},
+])
+def test_a_component_without_a_style_does_not_get_the_look_of_its_block(component):
+    """The editor gives a component without the key ``style`` the look of a new block."""
+    project = _project(("p", "P", [component]))
+    for _ in range(2):
+        project = _trip(project)
+        assert _components(project)[0]["style"] == {}
+
+
+def test_a_button_of_a_hand_written_file_looks_like_the_block():
+    code = _python(_project(("p", "P", [{"type": "action-button", "attributes": {"id": "b"}}])))
+    assert "style" not in _components(_import(re.sub(r'component_type="[^"]*",?\s*', "", code)))[0]
+
+
 def test_buttons_that_open_a_page_or_change_records():
     project = _project(("p", "P", [
         {"type": "action-button", "attributes": {"id": "go", "button-label": "Next", "data-action-type": "navigate",
@@ -297,6 +316,42 @@ def test_the_model_wins_over_a_stored_binding():
     assert _components(imported)[0]["attributes"]["data-field"] == _ids(imported, "Book")["version"]
 
 
+@pytest.mark.parametrize("component, old, new, attribute", [
+    ({"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-label": "Old"}}, 'label="Old"', 'label="New"', "data-label"),
+    ({"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-placeholder": "Old"}},
+     'placeholder="Old"', 'placeholder="New"', "data-placeholder"),
+    ({"type": "gui-alert", "attributes": {"data-gui-type": "Alert", "data-content": "Old"}}, 'content="Old"', 'content="New"', "data-content"),
+    ({"type": "gui-alert", "attributes": {"data-gui-type": "Alert", "data-title": "Old", "data-content": "Hi"}},
+     'title="Old"', 'title="New"', "data-title"),
+    ({"type": "table", "attributes": {"chart-title": "Old", "data-source": "cls-Book"}}, 'title="Old"', 'title="New"', "chart-title"),
+    ({"type": "bar-chart", "attributes": {"chart-title": "Old"}}, 'title="Old"', 'title="New"', "chart-title"),
+    ({"type": "metric-card", "attributes": {"metric-title": "Old", "data-source": "cls-Book"}},
+     'metric_title="Old"', 'metric_title="New"', "metric-title"),
+    ({"type": "image", "attributes": {"src": "Old", "alt": "A"}}, 'source="Old"', 'source="New"', "src"),
+    ({"type": "image", "attributes": {"src": "a.png", "alt": "Old"}}, 'description="Old"', 'description="New"', "alt"),
+    ({"type": "embedded-content", "attributes": {"src": "https://example.org/Old"}},
+     'source="https://example.org/Old"', 'source="https://example.org/New"', "src"),
+    ({"type": "link", "attributes": {"href": "https://example.org/Old"}, "content": "Go"},
+     'url="https://example.org/Old"', 'url="https://example.org/New"', "href"),
+    ({"type": "gui-input-slider", "attributes": {"data-gui-type": "Slider", "data-max": "50"}}, "max_value=50.0", "max_value=70.0", "data-max"),
+])
+def test_a_text_or_address_changed_in_the_file_is_imported(component, old, new, attribute):
+    component["attributes"]["id"] = "c"
+    code = _python(_project(("p", "P", [component])))
+    assert code.count(old) == 1
+    before, after = (_components(_import(text))[0]["attributes"] for text in (code, code.replace(old, new)))
+    assert before == {**before, **component["attributes"]}
+    assert after == {**before, attribute: before[attribute].replace("Old", "New").replace("50", "70")}
+
+
+@pytest.mark.parametrize("value, written", [(1234567.0, "1234567"), (0.1234567, "0.1234567"), (-3.0, "-3")])
+def test_a_number_of_a_hand_written_file_is_not_rounded(value, written):
+    slider = {"type": "gui-input-slider", "attributes": {"id": "s", "data-gui-type": "Slider", "data-max": "50"}}
+    code = re.sub(r'"data-max": "50",?\s*', "", _python(_project(("p", "P", [slider]))))
+    imported = _import(code.replace("max_value=50.0", f"max_value={value}"))
+    assert _components(imported)[0]["attributes"]["data-max"] == written
+
+
 def test_embedded_content():
     embed = {"type": "embedded-content", "attributes": {"id": "e", "src": "https://example.org/", "title": "Tour"}}
     project = _project(("p", "P", [embed]))
@@ -317,6 +372,8 @@ STYLE = {
     "line-height": "1.4", "text-align": "right", "color": "#112233", "background-color": "#ffffff",
     "border": "1px solid #ccc", "border-radius": "12px", "border-bottom": "2px solid red", "box-shadow": "0 1px 4px rgba(0,0,0,0.1)",
     "opacity": "0.8", "position": "relative", "top": "3px", "z-index": "0",
+    "border-top-left-radius": "0", "object-fit": "cover", "aspect-ratio": "16 / 9", "row-gap": "4px", "column-gap": "6px",
+    "float": "left", "outline": "1px dotted red", "grid-column": "span 2", "vertical-align": "middle",
 }
 
 

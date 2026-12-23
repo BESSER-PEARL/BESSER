@@ -324,8 +324,8 @@ Sandbox and network
   session: on a private network an sdist's build code (which pip runs) cannot
   reach the worker's API on ``127.0.0.1`` or the worker's own address, and an
   install whose private network does not come up is refused. The frontend
-  install is ``npm ci`` when the folder has a lockfile, else ``npm install``,
-  and runs no package scripts (``--ignore-scripts``). pip is not limited to
+  install is ``npm ci`` when the folder has a lockfile that matches its
+  ``package.json``, else ``npm install``, and runs no package scripts (``--ignore-scripts``). pip is not limited to
   wheels: the generated agent's framework pin needs a package published only
   as an sdist. When the sandbox cannot start, the install is skipped with a
   logged reason, and the frontend build check then reports the frontend's

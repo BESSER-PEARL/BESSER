@@ -26,8 +26,8 @@ length. See :doc:`../../buml_language/model_types/structural`.
      hold is left out, with a warning (see :doc:`../../generators/alchemy`).
    * The Django generator writes ``CharField(max_length=n)`` (255 without a
      length); Pydantic and the FastAPI backend ``Field(max_length=n)``, so a
-     longer value gets HTTP 422; Spring ``@Column(length = n)``; JSON Schema
-     ``maxLength``. The React generator is not changed: the generated backend
+     longer value gets HTTP 422; Spring ``@Column(length = n)``, with
+     texts that fit in the project's own tests; JSON Schema ``maxLength``. The React generator is not changed: the generated backend
      already refuses a longer value.
 
 .. admonition:: Editor and tooling

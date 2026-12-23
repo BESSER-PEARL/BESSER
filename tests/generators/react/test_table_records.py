@@ -1,5 +1,6 @@
 """What a table does with its records: formulas, formats, search, start order, row click, related records."""
 import json
+import re
 
 import pytest
 
@@ -98,6 +99,25 @@ def test_the_search_reads_what_the_cells_show(values):
                    f"searchRows({json.dumps(rows)}, {json.dumps(columns)}, text).map((row) => row.id))")
 
     assert found == [[1], [1], [1], [2], [], [1, 2]]
+
+
+def test_the_values_of_several_related_records_are_formatted_one_by_one(values):
+    """A column of the orders of a product read "2026-01-02T10:30:00, 2026-01-03T10:30:00"."""
+    column = json.dumps({"field": "orders", "columnType": "lookup", "lookupField": "due", "type": "list", "itemType": "date"})
+    row = json.dumps({"id": 1, "orders": [{"due": "2026-03-10"}, {"due": None}, {"due": "2026-04-01"}]})
+
+    assert values(f"[getCellText({row}, {column}), searchRows([{row}], [{column}], 'apr').length,"
+                  f" getCellText({{ id: 2 }}, {column})]") == ["Mar 10, 2026, Apr 1, 2026", 1, ""]
+
+
+def test_a_relation_column_carries_the_type_of_its_attribute(build_app):
+    columns = [{"columnType": "lookup", "field": "tags", "lookupField": "label", "label": "Tags"}, COLUMNS[2]]
+    page = build_app(CLASSES, {"Products": [_table(columns=columns)]}, ASSOCIATIONS).page("Products")
+
+    options = json.loads(re.search(r"options=\{(\{.*?\})\}", page, re.DOTALL).group(1))
+    tags, shop = options["columns"]
+    assert (tags["type"], tags["itemType"], shop["type"]) == ("list", "str", "str")
+    assert "itemType" not in shop
 
 
 def test_a_column_format_changes_what_is_shown(values):

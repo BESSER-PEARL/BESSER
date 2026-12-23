@@ -7,12 +7,12 @@ import { useTableContext } from "../../contexts/TableContext";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
-import { type FieldFormat, FieldValue, formatField } from "../runtime/FieldValue";
+import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
 import { recordPath } from "../runtime/recordPath";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
-import { type DataColumn, columnKey, findColumn, getCellValue, matchesFilter, searchRows, sortRows, toCsv } from "./tableData";
+import { type DataColumn, columnKey, findColumn, getCellText, getCellValue, getCellValues, matchesFilter, searchRows, sortRows, toCsv } from "./tableData";
 import "./TableComponent.css";
 
 // Attribute of an association class carried by an N:M relationship
@@ -44,6 +44,7 @@ interface TableColumn {
   relationshipKey?: string;
   expression?: string;
   format?: FieldFormat;
+  itemType?: string;
   associationClass?: AssociationClassMeta;
   // The model's default for the attribute (e.g. an enumeration literal); preselected for new records
   defaultValue?: any;
@@ -323,6 +324,7 @@ export const TableComponent: React.FC<Props> = ({
           relationshipKey: relationshipKey,
           expression: (col as any).expression,
           format: (col as any).format,
+          itemType: (col as any).itemType,
           associationClass: col.column_type === "lookup" ? associationClass : undefined,
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
           nullable: Boolean((col as any).nullable),
@@ -398,7 +400,8 @@ export const TableComponent: React.FC<Props> = ({
     return searchRows(normalizedRows, columns, searchText).filter((row) =>
       filters.every(([key, filterValue]) => {
         const column: DataColumn = findColumn(columns, key) ?? { field: key };
-        return matchesFilter(getCellValue(row, column), filterValue, column.type);
+        // The values of several related records are filtered as the text of their cell
+        return matchesFilter(column.type === "list" ? getCellText(row, column) : getCellValue(row, column), filterValue, column.type);
       })
     );
   }, [normalizedRows, columnFilters, searchText, columns]);
@@ -1799,7 +1802,7 @@ export const TableComponent: React.FC<Props> = ({
                   }}
                 >
                   {columns.map((column) => {
-                    const cellValue = getCellValue(row, column);
+                    const separator = column.format === "badge" || column.format === "image" ? " " : ", ";
 
                     return (
                       <td
@@ -1811,9 +1814,15 @@ export const TableComponent: React.FC<Props> = ({
                           overflow: "hidden",
                           maxWidth: "200px",
                         }}
-                        title={formatField(cellValue, column.type, column.format)}
+                        title={getCellText(row, column)}
                       >
-                        <FieldValue value={cellValue} type={column.type} format={column.format} options={column.options} />
+                        {getCellValues(row, column).map((value, index) => (
+                          <React.Fragment key={index}>
+                            {index > 0 && separator}
+                            <FieldValue value={value} type={column.itemType ?? column.type} format={column.format}
+                                        options={column.options} />
+                          </React.Fragment>
+                        ))}
                       </td>
                     );
                   })}

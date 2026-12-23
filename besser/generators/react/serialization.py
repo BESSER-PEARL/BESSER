@@ -670,15 +670,15 @@ class GuiSerializationMixin:
                     column_dict["path"] = col.path.name if hasattr(col.path, "name") else str(col.path)
                     column_dict["entity"] = col.path.type.name if hasattr(col.path, "type") and hasattr(col.path.type, "name") else ""
                     column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
-                    # Determine type based on path multiplicity
-                    if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "max"):
-                        is_list = col.path.multiplicity.max > 1 or col.path.multiplicity.max == "*"
-                        if is_list:
-                            column_dict["type"] = "list"
-                        else:
-                            column_dict["type"] = getattr(col.field, "type", {}).name if hasattr(getattr(col.field, "type", None), "name") else "str"
-                    else:
-                        column_dict["type"] = getattr(col.field, "type", {}).name if hasattr(getattr(col.field, "type", None), "name") else "str"
+                    field_type = getattr(col.field, "type", None)
+                    column_dict["type"] = getattr(field_type, "name", "str")
+                    if isinstance(field_type, Enumeration):
+                        column_dict["type"] = "enum"
+                        column_dict["options"] = _enum_options(field_type)
+                    # Several related records: the values of one cell, each of the attribute's type
+                    if getattr(getattr(col.path, "multiplicity", None), "max", 1) > 1:
+                        column_dict["itemType"] = column_dict["type"]
+                        column_dict["type"] = "list"
 
                     # Check if the lookup path is required based on minimum multiplicity
                     if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "min"):

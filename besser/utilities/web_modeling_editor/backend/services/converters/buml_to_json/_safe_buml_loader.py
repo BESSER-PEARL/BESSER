@@ -32,6 +32,7 @@ import ast
 import datetime as _datetime
 import logging
 import sys
+import time
 import types
 from typing import Any, Dict, Mapping, Optional, Set
 
@@ -153,6 +154,11 @@ _CALL_COUNTER_NAME = "_besser_count_call"
 _MAX_BUILT_SIZE = 20_000_000
 _ITEM_SIZE = 10
 _CONTAINER_TYPES = (list, tuple, set, frozenset, dict)
+
+# CPU seconds the statements of a file may take, per load. Some metamodel methods copy their whole
+# collection on each call (``DomainModel.add_type``), so the time is not bounded by the file size.
+# A large file as the exporters write it runs in under a second.
+_MAX_RUN_SECONDS = 10
 
 # The methods a file may call on a built-in value. Others, such as ``str.ljust`` or
 # ``str.replace``, can return a value of any size in one call.
@@ -526,8 +532,9 @@ def _charged(node: ast.expr) -> ast.expr:
 
 
 def _make_growth_guards():
-    """The run-time side of ``_GuardGrowth``, with one budget per load: ``(charge, guarded call)``."""
+    """The run-time side of ``_GuardGrowth``, with one size and time budget per load: ``(charge, guarded call)``."""
     built = 0
+    deadline = time.thread_time() + _MAX_RUN_SECONDS
 
     def _spend(size: int) -> None:
         nonlocal built
@@ -539,6 +546,12 @@ def _make_growth_guards():
 
     def _charge(value: Any) -> Any:
         """Count ``value`` and return it. A nested container counts every time it occurs, as its text would."""
+        # Every call and attribute write passes here. The thread's CPU time: a busy server does not count.
+        if time.thread_time() > deadline:
+            raise SafeBumlLoaderError(
+                f"The B-UML file takes more than {_MAX_RUN_SECONDS} seconds to build its model. "
+                "Split it into several diagrams"
+            )
         pending = [value]
         while pending:
             item = pending.pop()

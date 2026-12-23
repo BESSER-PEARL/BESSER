@@ -620,6 +620,21 @@ def test_a_small_file_cannot_build_a_huge_value(allowed_names, source):
         safe_load_buml(source, allowed_names)
 
 
+@pytest.mark.parametrize("line", [
+    "model.add_type(Class(name='C{i}'))",
+    # No call at all: an attribute write.
+    "book.synonyms = names",
+], ids=["method calls", "attribute writes"])
+def test_a_small_file_cannot_keep_the_server_busy(allowed_names, monkeypatch, line):
+    """``add_type`` copies all types on each call: a 0.5 MB file of 12,000 such lines took 20 s of CPU,
+    and one of 40,000 lines did not finish in 8 minutes."""
+    monkeypatch.setattr(_safe_buml_loader, "_MAX_RUN_SECONDS", 0.001, raising=False)
+    source = "model = DomainModel(name='D')\nbook = Class(name='Book')\nnames = ['a']\n" + "".join(
+        line.format(i=i) + "\n" for i in range(3000))
+    with pytest.raises(SafeBumlLoaderError, match="seconds to build its model"):
+        safe_load_buml(source, allowed_names)
+
+
 @pytest.mark.parametrize("call", [
     "a.ljust(100)", "a.center(100)", "a.zfill(100)", 'a.replace("x", "yy")', "a.join([a, a])",
     "a.expandtabs(100)", "a.translate({120: a})", "m(100)",

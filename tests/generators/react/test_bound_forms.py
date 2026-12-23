@@ -144,9 +144,10 @@ def test_the_binding_survives_export_and_reimport(build_app):
         code = handle.read()
     assert ".data_binding = " in code and 'submit_label="Register guest"' in code
 
-    entry = project_to_json(code)["diagrams"]["GUINoCodeDiagram"]
-    reimported = (entry[0] if isinstance(entry, list) else entry)["model"]
-    again = process_gui_diagram(reimported, class_json, domain)
+    diagrams = project_to_json(code)["diagrams"]
+    class_json = diagrams["ClassDiagram"][0]["model"]
+    domain = process_class_diagram({"title": "Domain", "model": class_json})
+    again = process_gui_diagram(diagrams["GUINoCodeDiagram"][0]["model"], class_json, domain)
 
     forms = {}
     for module in again.modules:

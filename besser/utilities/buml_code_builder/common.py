@@ -361,6 +361,11 @@ class NameDispenser:
         return name
 
 
+def assigned_names(source: str) -> set:
+    """Return the variables that generated Python ``source`` assigns at the top level."""
+    return set(re.findall(r"^(\w+)(?::[^=\n]+)? = ", source, re.MULTILINE))
+
+
 def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
     """Return ``<var>.layout = {...}``, or ``None`` when there is no layout.
 

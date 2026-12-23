@@ -5,11 +5,14 @@ This module generates Python code from BUML GUI models.
 It creates executable Python code that can recreate the GUI model programmatically.
 """
 
+import inspect
 import os
+from collections.abc import Iterable
+from enum import Enum
 from besser.BUML.metamodel.gui import GUIModel
-from besser.utilities.utils import display_order_key, sort_by_timestamp
+from besser.utilities.utils import display_order_key, sort_by_timestamp, sort_screens
 from besser.utilities.buml_code_builder.common import (
-    _comment_safe, _escape_python_string, attribute_var_name, buml_header, identifier_part, method_var_name,
+    _comment_safe, _escape_python_string, assigned_names, attribute_var_name, buml_header, identifier_part, method_var_name,
     safe_class_name, safe_var_name, NameDispenser,
 )
 from besser.BUML.metamodel.gui.graphical_ui import (
@@ -30,6 +33,7 @@ from besser.BUML.metamodel.gui.dashboard import (
     LineChart, BarChart, PieChart, RadarChart, RadialBarChart, Table, AgentComponent,
     FieldColumn, LookupColumn, ExpressionColumn, Map, MetricCard
 )
+from besser.BUML.metamodel.gui.style import Color, Position, Size
 from besser.BUML.metamodel.gui.events_actions import Transition, Create, Read, Update, Delete
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
 
@@ -46,89 +50,30 @@ def _get_attr_name(element) -> str | None:
     return getattr(element, "name", None) if element is not None else None
 
 
+def _style_part_expr(part) -> str:
+    """The constructor call of a Size, Position, Color or Layout, with every setting that is not its default."""
+    params = []
+    for name, parameter in inspect.signature(type(part)).parameters.items():
+        value = getattr(part, name)
+        if value is None or value == "" or value == parameter.default:
+            continue
+        if isinstance(value, Enum):
+            params.append(f"{name}={type(value).__name__}.{value.name}")
+        elif isinstance(value, str):
+            params.append(f'{name}="{_escape_string(value)}"')
+        else:
+            params.append(f"{name}={value!r}")
+    return f'{type(part).__name__}({", ".join(params)})'
+
+
 def _build_styling_expr(styling):
     """Build an inline Styling(...) expression string. Returns None if no meaningful styles."""
     if not styling:
         return None
-
-    parts = []
-
-    # Size
-    size = getattr(styling, 'size', None)
-    if size:
-        size_params = []
-        for attr in ('width', 'height', 'padding', 'margin', 'font_size', 'line_height',
-                      'font_weight', 'font_family', 'font_style', 'text_decoration', 'text_transform',
-                      'letter_spacing', 'word_spacing', 'white_space', 'word_break',
-                      'min_width', 'max_width', 'min_height', 'max_height',
-                      'padding_top', 'padding_right', 'padding_bottom', 'padding_left',
-                      'margin_top', 'margin_right', 'margin_bottom', 'margin_left'):
-            val = getattr(size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-        if getattr(size, 'unit_size', None):
-            size_params.append(f'unit_size=UnitSize.{size.unit_size.name}')
-        if size_params:
-            parts.append(f'size=Size({", ".join(size_params)})')
-
-    # Position
-    pos = getattr(styling, 'position', None)
-    if pos:
-        pos_params = []
-        if getattr(pos, 'p_type', None):
-            pos_params.append(f'p_type=PositionType.{pos.p_type.name}')
-        if getattr(pos, 'alignment', None):
-            alignment_val = pos.alignment
-            if hasattr(alignment_val, 'name'):
-                pos_params.append(f'alignment=Alignment.{alignment_val.name}')
-        for attr in ('top', 'left', 'right', 'bottom'):
-            val = getattr(pos, attr, None)
-            if val:
-                pos_params.append(f'{attr}="{_escape_string(val)}"')
-        if getattr(pos, 'z_index', None) is not None:
-            pos_params.append(f'z_index={pos.z_index}')
-        for attr in ('display', 'overflow', 'overflow_x', 'overflow_y', 'visibility',
-                      'cursor', 'box_sizing', 'transform', 'transition', 'animation', 'filter'):
-            val = getattr(pos, attr, None)
-            if val:
-                pos_params.append(f'{attr}="{_escape_string(val)}"')
-        if pos_params:
-            parts.append(f'position=Position({", ".join(pos_params)})')
-
-    # Color
-    color = getattr(styling, 'color', None)
-    if color:
-        color_params = []
-        for attr in ('background_color', 'text_color', 'border_color', 'opacity',
-                      'line_color', 'bar_color', 'color_palette', 'primary_color',
-                      'border_radius', 'border_width', 'border_style', 'border',
-                      'border_top', 'border_right', 'border_bottom', 'border_left',
-                      'box_shadow', 'text_shadow',
-                      'background_image', 'background_size', 'background_position', 'background_repeat'):
-            val = getattr(color, attr, None)
-            if val:
-                color_params.append(f'{attr}="{_escape_string(val)}"')
-        if color_params:
-            parts.append(f'color=Color({", ".join(color_params)})')
-
-    # Layout
-    layout = getattr(styling, 'layout', None)
-    if layout:
-        layout_params = []
-        if getattr(layout, 'layout_type', None):
-            layout_params.append(f'layout_type=LayoutType.{layout.layout_type.name}')
-        for attr in ('flex_direction', 'justify_content', 'align_items', 'flex_wrap',
-                      'grid_template_columns', 'grid_template_rows', 'grid_gap', 'gap',
-                      'flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
-            val = getattr(layout, attr, None)
-            if val:
-                layout_params.append(f'{attr}="{_escape_string(val)}"')
-        if layout_params:
-            parts.append(f'layout=Layout({", ".join(layout_params)})')
-
-    if not parts:
-        return None
-    return f'Styling({", ".join(parts)})'
+    parts = [(name, _style_part_expr(part)) for name in ("size", "position", "color", "layout")
+             if (part := getattr(styling, name))]
+    parts = [f"{name}={expr}" for name, expr in parts if not expr.endswith("()")]
+    return f'Styling({", ".join(parts)})' if parts else None
 
 
 def _build_metadata_kwargs(component):
@@ -137,6 +82,8 @@ def _build_metadata_kwargs(component):
     cid = getattr(component, 'component_id', None)
     if cid:
         params.append(f'component_id="{_escape_string(cid)}"')
+    if component.component_type:
+        params.append(f'component_type="{_escape_string(component.component_type)}"')
     tag = getattr(component, 'tag_name', None)
     if tag:
         params.append(f'tag_name="{_escape_string(tag)}"')
@@ -182,7 +129,8 @@ def _write_constructor(f, var_name, class_name, params, component):
         f.write(')\n')
 
 
-def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_var_name: str = "gui_model"):
+def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_var_name: str = "gui_model",
+                      reserved_names: Iterable[str] = (), domain_model_var: str = "domain_model"):
     """
     Generates Python code for a BUML GUI model and writes it to a specified file.
 
@@ -191,6 +139,10 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         file_path (str): The path where the generated code will be saved
         domain_model (DomainModel, optional): Structural model to emit before the GUI so that
             data bindings can reference the same `domain_model` variable.
+        reserved_names (Iterable[str], optional): Variables the same file already uses, which no page,
+            module or component may take.
+        domain_model_var (str, optional): The variable of the structural model the GUI refers to, when the
+            file holds several.
 
     Outputs:
         A Python file containing the code representation of the BUML GUI model
@@ -201,6 +153,8 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         os.makedirs(output_dir)
     if domain_model is not None:
         domain_model_to_code(domain_model, output_path)
+        with open(output_path, encoding='utf-8') as f:
+            reserved_names = {*reserved_names, *assigned_names(f.read())}
         file_mode = 'a'
     else:
         file_mode = 'w'
@@ -226,7 +180,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write("    Form, Menu, MenuItem, DataList, RecordDetails,\n")
         f.write("    DataSource, DataSourceElement, EmbeddedContent,\n")
         f.write("    Styling, Size, Position, Color, Layout, LayoutType,\n")
-        f.write("    UnitSize, PositionType, Alignment\n")
+        f.write("    UnitSize, PositionType, Alignment, JustificationType\n")
         f.write(")\n")
         f.write("from besser.BUML.metamodel.gui.dashboard import (\n")
         f.write("    LineChart, BarChart, PieChart, RadarChart, RadialBarChart, Table, AgentComponent,\n")
@@ -243,16 +197,20 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write(")\n")
         f.write("\n")
 
+        if domain_model_var != "domain_model":
+            f.write(f"# The classes this GUI refers to\ndomain_model = {domain_model_var}\n\n")
+
         modules = sorted(model.modules, key=lambda m: m.name)
         # Screens and modules get their variables first: other elements refer to
         # them, so no component may take one of these names.
-        names = NameDispenser(reserved={model_var_name, "domain_model"})
+        reserved = {model_var_name, "domain_model", "set", *reserved_names}
+        names = NameDispenser(reserved=reserved)
         screen_vars = {id(screen): names.unique(safe_var_name(screen.name))
-                       for module in modules for screen in sorted(module.screens, key=lambda s: s.name)}
+                       for module in modules for screen in sort_screens(module.screens)}
         module_vars = [names.unique(safe_var_name(module.name)) for module in modules]
 
         # Track created variables to avoid duplicates
-        created_vars = {model_var_name, "domain_model", *screen_vars.values(), *module_vars}
+        created_vars = {*reserved, *screen_vars.values(), *module_vars}
         # Track pending button and form events to write after all screens are defined
         pending_button_events = []
 
@@ -261,7 +219,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
             f.write(f"# Module: {_comment_safe(module.name)}\n")
 
             # Process each screen in the module
-            for screen in sorted(module.screens, key=lambda s: s.name):
+            for screen in sort_screens(module.screens):
                 screen_var = screen_vars[id(screen)]
 
                 f.write(f"\n# Screen: {_comment_safe(screen.name)}\n")
@@ -280,6 +238,9 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
                     screen_params.append(f'y_dpi="{_escape_string(screen.y_dpi)}"')
                 if hasattr(screen, 'screen_size') and screen.screen_size:
                     screen_params.append(f'screen_size="{_escape_string(screen.screen_size)}"')
+
+                if screen.display_order is not None:
+                    screen_params.append(f'display_order={screen.display_order}')
 
                 f.write(f"{screen_var} = Screen({', '.join(screen_params)})\n")
                 if screen.record_class is not None:
@@ -341,7 +302,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
                 f.write("\n")
 
             # Create module with screens
-            module_screens = [screen_vars[id(s)] for s in sorted(module.screens, key=lambda s: s.name)]
+            module_screens = [screen_vars[id(s)] for s in sort_screens(module.screens)]
             f.write(f"{module_var} = Module(\n")
             f.write(f'    name="{_escape_string(module.name)}",\n')
             f.write(f'    screens={{{", ".join(module_screens)}}}\n')
@@ -1146,133 +1107,9 @@ def _write_styling_object(f, styling_var, styling, created_vars):
     size_var = f"{styling_var}_size"
     pos_var = f"{styling_var}_pos"
     color_var = f"{styling_var}_color"
-
-    # Size
-    if hasattr(styling, 'size') and styling.size:
-        size_params = []
-        if hasattr(styling.size, 'width') and styling.size.width:
-            size_params.append(f'width="{_escape_string(styling.size.width)}"')
-        if hasattr(styling.size, 'height') and styling.size.height:
-            size_params.append(f'height="{_escape_string(styling.size.height)}"')
-        if hasattr(styling.size, 'padding') and styling.size.padding:
-            size_params.append(f'padding="{_escape_string(styling.size.padding)}"')
-        if hasattr(styling.size, 'margin') and styling.size.margin:
-            size_params.append(f'margin="{_escape_string(styling.size.margin)}"')
-        if hasattr(styling.size, 'font_size') and styling.size.font_size:
-            size_params.append(f'font_size="{_escape_string(styling.size.font_size)}"')
-        if hasattr(styling.size, 'line_height') and styling.size.line_height:
-            size_params.append(f'line_height="{_escape_string(styling.size.line_height)}"')
-        if hasattr(styling.size, 'unit_size') and styling.size.unit_size:
-            size_params.append(f'unit_size=UnitSize.{styling.size.unit_size.name}')
-        # Typography
-        for attr in ('font_weight', 'font_family', 'font_style', 'text_decoration', 'text_transform',
-                      'letter_spacing', 'word_spacing', 'white_space', 'word_break'):
-            val = getattr(styling.size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-        # Min/max dimensions
-        for attr in ('min_width', 'max_width', 'min_height', 'max_height'):
-            val = getattr(styling.size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-        # Per-side padding/margin
-        for attr in ('padding_top', 'padding_right', 'padding_bottom', 'padding_left',
-                      'margin_top', 'margin_right', 'margin_bottom', 'margin_left'):
-            val = getattr(styling.size, attr, None)
-            if val:
-                size_params.append(f'{attr}="{_escape_string(val)}"')
-
-        if size_params:
-            f.write(f'{size_var} = Size({", ".join(size_params)})\n')
-        else:
-            f.write(f'{size_var} = Size()\n')
-    else:
-        f.write(f'{size_var} = Size()\n')
-
-    # Position
-    if hasattr(styling, 'position') and styling.position:
-        pos_params = []
-        if hasattr(styling.position, 'alignment') and styling.position.alignment:
-            alignment_val = styling.position.alignment
-            if hasattr(alignment_val, 'name'):
-                pos_params.append(f'alignment=Alignment.{alignment_val.name}')
-            elif isinstance(alignment_val, str):
-                if 'Alignment.' in alignment_val:
-                    enum_name = alignment_val.split('.')[-1]
-                    pos_params.append(f'alignment=Alignment.{enum_name}')
-                else:
-                    alignment_map = {
-                        'center': 'CENTER',
-                        'left': 'LEFT',
-                        'right': 'RIGHT',
-                        'top': 'TOP',
-                        'bottom': 'BOTTOM'
-                    }
-                    mapped = alignment_map.get(alignment_val.lower())
-                    if mapped:
-                        pos_params.append(f'alignment=Alignment.{mapped}')
-                    else:
-                        pos_params.append(f'alignment="{_escape_string(alignment_val)}"')
-        if hasattr(styling.position, 'top') and styling.position.top:
-            pos_params.append(f'top="{_escape_string(styling.position.top)}"')
-        if hasattr(styling.position, 'left') and styling.position.left:
-            pos_params.append(f'left="{_escape_string(styling.position.left)}"')
-        if hasattr(styling.position, 'right') and styling.position.right:
-            pos_params.append(f'right="{_escape_string(styling.position.right)}"')
-        if hasattr(styling.position, 'bottom') and styling.position.bottom:
-            pos_params.append(f'bottom="{_escape_string(styling.position.bottom)}"')
-        if hasattr(styling.position, 'z_index') and styling.position.z_index is not None:
-            pos_params.append(f'z_index={styling.position.z_index}')
-        if hasattr(styling.position, 'p_type') and styling.position.p_type:
-            pos_params.append(f'p_type=PositionType.{styling.position.p_type.name}')
-        # Display, overflow, effects
-        for attr in ('display', 'overflow', 'overflow_x', 'overflow_y', 'visibility',
-                      'cursor', 'box_sizing', 'transform', 'transition', 'animation', 'filter'):
-            val = getattr(styling.position, attr, None)
-            if val:
-                pos_params.append(f'{attr}="{_escape_string(val)}"')
-
-        if pos_params:
-            f.write(f'{pos_var} = Position({", ".join(pos_params)})\n')
-        else:
-            f.write(f'{pos_var} = Position()\n')
-    else:
-        f.write(f'{pos_var} = Position()\n')
-
-    # Color
-    if hasattr(styling, 'color') and styling.color:
-        color_params = []
-        if hasattr(styling.color, 'background_color') and styling.color.background_color:
-            color_params.append(f'background_color="{_escape_string(styling.color.background_color)}"')
-        if hasattr(styling.color, 'text_color') and styling.color.text_color:
-            color_params.append(f'text_color="{_escape_string(styling.color.text_color)}"')
-        if hasattr(styling.color, 'border_color') and styling.color.border_color:
-            color_params.append(f'border_color="{_escape_string(styling.color.border_color)}"')
-        if hasattr(styling.color, 'opacity') and styling.color.opacity:
-            color_params.append(f'opacity="{_escape_string(styling.color.opacity)}"')
-        if hasattr(styling.color, 'line_color') and styling.color.line_color:
-            color_params.append(f'line_color="{_escape_string(styling.color.line_color)}"')
-        if hasattr(styling.color, 'bar_color') and styling.color.bar_color:
-            color_params.append(f'bar_color="{_escape_string(styling.color.bar_color)}"')
-        if hasattr(styling.color, 'color_palette') and styling.color.color_palette:
-            color_params.append(f'color_palette="{_escape_string(styling.color.color_palette)}"')
-        if hasattr(styling.color, 'primary_color') and styling.color.primary_color:
-            color_params.append(f'primary_color="{_escape_string(styling.color.primary_color)}"')
-        # Border, shadow, background extras
-        for attr in ('border_radius', 'border_width', 'border_style', 'border',
-                      'border_top', 'border_right', 'border_bottom', 'border_left',
-                      'box_shadow', 'text_shadow',
-                      'background_image', 'background_size', 'background_position', 'background_repeat'):
-            val = getattr(styling.color, attr, None)
-            if val:
-                color_params.append(f'{attr}="{_escape_string(val)}"')
-
-        if color_params:
-            f.write(f'{color_var} = Color({", ".join(color_params)})\n')
-        else:
-            f.write(f'{color_var} = Color()\n')
-    else:
-        f.write(f'{color_var} = Color()\n')
+    f.write(f'{size_var} = {_style_part_expr(styling.size or Size())}\n')
+    f.write(f'{pos_var} = {_style_part_expr(styling.position or Position())}\n')
+    f.write(f'{color_var} = {_style_part_expr(styling.color or Color())}\n')
 
     # Styling
     f.write(f'{styling_var} = Styling(size={size_var}, position={pos_var}, color={color_var})\n')
@@ -1549,34 +1386,6 @@ def _write_layout(f, layout, created_vars, layout_var):
         return layout_var
     created_vars.add(layout_var)
 
-    params = []
-    if hasattr(layout, 'layout_type') and layout.layout_type:
-        params.append(f'layout_type=LayoutType.{layout.layout_type.name}')
-    if hasattr(layout, 'flex_direction') and layout.flex_direction:
-        params.append(f'flex_direction="{_escape_string(layout.flex_direction)}"')
-    if hasattr(layout, 'justify_content') and layout.justify_content:
-        params.append(f'justify_content="{_escape_string(layout.justify_content)}"')
-    if hasattr(layout, 'align_items') and layout.align_items:
-        params.append(f'align_items="{_escape_string(layout.align_items)}"')
-    if hasattr(layout, 'flex_wrap') and layout.flex_wrap:
-        params.append(f'flex_wrap="{_escape_string(layout.flex_wrap)}"')
-    if hasattr(layout, 'grid_template_columns') and layout.grid_template_columns:
-        params.append(f'grid_template_columns="{_escape_string(layout.grid_template_columns)}"')
-    if hasattr(layout, 'grid_template_rows') and layout.grid_template_rows:
-        params.append(f'grid_template_rows="{_escape_string(layout.grid_template_rows)}"')
-    if hasattr(layout, 'grid_gap') and layout.grid_gap:
-        params.append(f'grid_gap="{_escape_string(layout.grid_gap)}"')
-    if hasattr(layout, 'gap') and layout.gap:
-        params.append(f'gap="{_escape_string(layout.gap)}"')
-    # Flex item properties
-    for attr in ('flex', 'flex_grow', 'flex_shrink', 'flex_basis', 'order', 'align_self'):
-        val = getattr(layout, attr, None)
-        if val:
-            params.append(f'{attr}="{_escape_string(val)}"')
-
-    if params:
-        f.write(f'{layout_var} = Layout({", ".join(params)})\n')
-    else:
-        f.write(f'{layout_var} = Layout()\n')
+    f.write(f'{layout_var} = {_style_part_expr(layout)}\n')
 
     return layout_var

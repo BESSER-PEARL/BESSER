@@ -14,6 +14,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.minted_val
 from besser.BUML.metamodel.gui import (
     Alert,
     Button,
+    ButtonActionType,
     DataList,
     EmbeddedContent,
     Form,
@@ -34,6 +35,7 @@ from besser.BUML.metamodel.gui import binding as _binding_module
 from besser.BUML.metamodel.gui import dashboard as _dashboard_module
 from besser.BUML.metamodel.gui import events_actions as _events_module
 from besser.BUML.metamodel import structural as _structural_module
+from besser.utilities.utils import sort_by_timestamp, sort_screens
 from besser.utilities.buml_code_builder.common import (
     bind_association_end,
     bind_class_members,
@@ -64,7 +66,8 @@ from besser.BUML.metamodel.gui.events_actions import (
     Transition,
     Update,
 )
-from besser.BUML.metamodel.gui.style import Layout, LayoutType, PositionType, Styling
+from besser.BUML.metamodel.gui.style import LayoutType, Styling
+from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     SAFE_DATETIME_MODULE,
     safe_load_buml,
@@ -72,23 +75,30 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
     fresh_primitive_types,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.gui_processors.constants import (
+    INPUT_TYPE_MAP,
+)
 
 # Namespace root used to decide which objects a GUI BUML section may name.
 _METAMODEL_PREFIX = "besser.BUML.metamodel"
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-def gui_buml_to_json(buml_content: str, context_code: Optional[str] = None) -> Dict[str, Any]:
+def gui_buml_to_json(buml_content: str, context_code: Optional[str] = None,
+                     class_diagrams: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """
     Convert BUML GUI model Python code to GrapesJS JSON format.
     Args:
         buml_content: GUI model Python code as string
+        context_code: The B-UML code of the class diagrams the GUI refers to
+        class_diagrams: Those class diagrams as the editor has them, in the same order, so that the GUI
+            refers to their elements by id
     Returns:
         Dictionary representing GrapesJS project data with pages structure
     """
     if not buml_content or not buml_content.strip():
         return _empty_gui_project()
-    gui_model = _parse_gui_model(buml_content, context_code)
+    gui_model = _parse_gui_model(buml_content, context_code, class_diagrams)
     if not gui_model:
         return _empty_gui_project()
     try:
@@ -171,7 +181,7 @@ def _namespace_of(*modules) -> Dict[str, Any]:
     return namespace
 
 
-def _bind_domain_aliases(namespace: Dict[str, Any]) -> None:
+def _bind_domain_aliases(domain_model: DomainModel, namespace: Dict[str, Any]) -> None:
     """Bind ``ClassName_attributeName`` for every attribute a class exposes.
 
     A GUI section refers to domain properties by this convention, but the
@@ -183,9 +193,7 @@ def _bind_domain_aliases(namespace: Dict[str, Any]) -> None:
     ``Guest_id`` and ``Person_id`` denote the same Property. Existing exports
     therefore load, and nothing is guessed.
     """
-    domain_model = namespace.get("domain_model")
-    types = getattr(domain_model, "types", None) or []
-    for domain_class in types:
+    for domain_class in domain_model.types:
         get_attrs = getattr(domain_class, "all_attributes", None)
         if not callable(get_attrs):
             continue
@@ -197,17 +205,28 @@ def _bind_domain_aliases(namespace: Dict[str, Any]) -> None:
             namespace.setdefault(attribute_var_name(domain_class.name, attribute.name), attribute)
 
 
-def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Optional[GUIModel]:
+def _assign_editor_ids(domain_model: DomainModel, class_diagram: Dict[str, Any]) -> None:
+    """Give the classes, attributes and methods of ``domain_model`` their ids in the editor's class diagram."""
+    nodes = {node["data"].get("name"): node for node in class_diagram.get("nodes") or [] if node.get("type") == "class"}
+    for cls in domain_model.get_classes():
+        node = nodes.get(cls.name)
+        if node is None:
+            continue
+        cls.id = node["id"]
+        for members, rows in ((cls.attributes, "attributes"), (cls.methods, "methods")):
+            ids = {row["name"]: row["id"] for row in node["data"].get(rows) or []}
+            for member in members:
+                member.id = ids.get(member.name)
+
+
+def _parse_gui_model(content: str, context_code: Optional[str] = None,
+                     class_diagrams: Sequence[Dict[str, Any]] = ()) -> Optional[GUIModel]:
     """Execute BUML GUI python content and return the first GUIModel found."""
     # The GUI vocabulary is derived from the metamodel (see _metamodel_namespace),
     # but execution still goes through the AST-allowlist loader, not exec().
     allowed_names: Dict[str, Any] = {
         **_metamodel_namespace(),
-        "domain_model": None,
         "set": set,
-        "list": list,
-        "tuple": tuple,
-        "dict": dict,
         # Emitted GUI code calls this to resolve a domain-bound DataBinding.
         # It replaces an inline globals()/if/generator-expression block that the
         # safe loader refused, which made such models un-importable.
@@ -218,6 +237,9 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
         "bind_data_source": bind_data_source,
         "bind_association_end": bind_association_end,
     }
+    # The GUI code may use these names for its own variables: a page called "List",
+    # or a component called like an association of the domain model.
+    shadowable_names: Dict[str, Any] = {"domain_model": None, "list": list, "tuple": tuple, "dict": dict}
     # Execute the domain context first so the GUI code can name the domain
     # elements it binds to, then bind the ClassName_attributeName aliases
     # the GUI section uses before running it.
@@ -249,10 +271,14 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
         for context_name, context_value in context_vars.items():
             if context_name.startswith("__") or inspect.isclass(context_value):
                 continue
-            allowed_names[context_name] = context_value
-        _bind_domain_aliases(allowed_names)
+            shadowable_names[context_name] = context_value
+        domain_models = [value for value in context_vars.values() if isinstance(value, DomainModel)]
+        for domain_model in domain_models:
+            _bind_domain_aliases(domain_model, shadowable_names)
+        for domain_model, class_diagram in zip(domain_models, class_diagrams):
+            _assign_editor_ids(domain_model, class_diagram)
     try:
-        local_vars = safe_load_buml(content, allowed_names)
+        local_vars = safe_load_buml(content, allowed_names, shadowable_names)
     except Exception as exc:
         raise ValueError(f"Failed to execute GUI BUML content: {exc}") from exc
     gui_candidates = [
@@ -260,7 +286,7 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
     ]
     if not gui_candidates:
         gui_candidates = [
-            value for value in allowed_names.values() if isinstance(value, GUIModel)
+            value for value in shadowable_names.values() if isinstance(value, GUIModel)
         ]
     return gui_candidates[0] if gui_candidates else None
 # ---------------------------------------------------------------------------
@@ -272,7 +298,7 @@ def _serialize_gui_model(gui_model: GUIModel) -> Dict[str, Any]:
     seen_screen_ids: set[str] = set()
     modules = sorted(gui_model.modules or [], key=lambda m: getattr(m, "name", ""))
     for module in modules:
-        for screen in _sorted_screens(module.screens):
+        for screen in sort_screens(module.screens):
             page = _serialize_screen(screen)
             page_id = page.get("id")
             if page_id and page_id in seen_screen_ids:
@@ -363,6 +389,10 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     }
     if component_type:
         node["type"] = component_type
+    elif isinstance(element, ViewContainer) and not tag_name:
+        tag_name = "div"
+    if isinstance(element, InputField) and not _is_html_input(element):
+        tag_name = None  # the editor draws its form fields as a box around the <input>
     if tag_name:
         node["tagName"] = tag_name
     if classes:
@@ -392,6 +422,8 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         )
         if not children:
             children = [{"type": "textnode", "content": label}]
+    elif isinstance(element, Link) and element.label and not children:
+        children = [{"type": "textnode", "content": element.label}]
     elif isinstance(element, Menu) and not children:
         children = _build_menu_components(element)
     if children:
@@ -544,32 +576,19 @@ def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[s
         # in the editor's attributes must not outlive the binding.
         attrs.pop("data-endpoint", None)
         return
-    domain = getattr(binding, "domain_concept", None)
-    if domain and getattr(domain, "name", None):
-        attrs.setdefault("data-source", _element_ref(domain))
-    label_name = (
-        _element_ref(getattr(binding, "label_field", None))
-        or getattr(binding, "label_field_name", None)
-    )
-    data_name = (
-        _element_ref(getattr(binding, "data_field", None))
-        or getattr(binding, "data_field_name", None)
-    )
-    if label_name:
-        attrs.setdefault("label-field", label_name)
-    if data_name:
-        attrs.setdefault("data-field", data_name)
-    aggregation = getattr(binding, "aggregation", None)
-    if aggregation is not None:
-        attrs.setdefault("aggregation", aggregation.value)
+    # The model wins over what the component stored when it was last saved in the editor.
+    label_name = _element_ref(binding.label_field) or getattr(binding, "label_field_name", None)
+    data_name = _element_ref(binding.data_field) or getattr(binding, "data_field_name", None)
+    if binding.domain_concept is not None:
+        attrs["data-source"] = _element_ref(binding.domain_concept)
+    _set_attribute(attrs, "label-field", label_name)
+    _set_attribute(attrs, "data-field", data_name)
+    _set_attribute(attrs, "aggregation", binding.aggregation.name.lower() if binding.aggregation else None)
     # Nested paths have no class-diagram element to point at, so they travel as
     # their own attributes (read back by chart_parsers).
-    if binding.label_field_path and not label_name:
-        attrs.setdefault("label-field-path", binding.label_field_path)
-    if binding.data_field_path and not data_name:
-        attrs.setdefault("data-field-path", binding.data_field_path)
-    if binding.filter_expression:
-        attrs.setdefault("filter", str(binding.filter_expression))
+    _set_attribute(attrs, "label-field-path", binding.label_field_path if not label_name else None)
+    _set_attribute(attrs, "data-field-path", binding.data_field_path if not data_name else None)
+    _set_attribute(attrs, "filter", str(binding.filter_expression) if binding.filter_expression else None)
     # Assigned, not defaulted: editing or clearing ``endpoint=`` in B-UML must win
     # over the value stored when the component was last saved in the editor.
     if binding.endpoint:
@@ -665,44 +684,44 @@ def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
     attrs["series"] = entries if isinstance(raw, list) else json.dumps(entries)
 
 
+# Older or default-screen spellings of what _apply_button_attributes writes: the reader takes the first it finds.
+_BUTTON_ALIASES = {
+    "data-action-type": ("action-type",),
+    "data-method-class": ("method-class", "method-entity", "data-method-entity"),
+    "data-method-name": ("method", "data-method", "method-name"),
+    "data-entity-class": ("entity-class", "crud-entity", "data-crud-entity"),
+    "data-instance-source": ("instance-source", "method-entity-id", "data-method-entity-id"),
+    "data-confirmation": ("confirmation-required", "data-confirmation-required"),
+    "data-confirmation-message": ("confirmation-message",),
+}
+
+
 def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
-    attrs.setdefault("button-label", button.label or button.name or "Button")
-    action_type = attrs.get("action-type")
-    if not action_type:
-        action_type = _infer_button_action_type(button)
-        if action_type:
-            attrs["action-type"] = action_type
-    if action_type == "navigate":
-        target_screen_attr = attrs.get("target-screen") or attrs.get("data-target-screen")
-        if not target_screen_attr:
-            target_screen_attr = _resolve_target_screen_id(button)
-            if target_screen_attr:
-                attrs["target-screen"] = target_screen_attr
+    """Write the button's settings the way the editor stores them. What did not resolve when the
+    model was read (a missing class, method or page) keeps its stored value."""
+    def put(key: str, value: Any) -> None:
+        if value:
+            attrs[key] = value
+            for alias in _BUTTON_ALIASES.get(key, ()):
+                attrs.pop(alias, None)
 
-    # Handle method execution configuration
-    if hasattr(button, 'method_entity') and button.method_entity:
-        attrs["data-method-entity"] = button.method_entity.name if hasattr(button.method_entity, 'name') else str(button.method_entity)
-    elif hasattr(button, '_method_entity_name') and button._method_entity_name:
-        attrs["data-method-entity"] = button._method_entity_name
-
-    if hasattr(button, 'method_name') and button.method_name:
-        attrs["data-method-name"] = button.method_name
-
-    if hasattr(button, 'method_entity_id') and button.method_entity_id is not None:
-        attrs["data-method-entity-id"] = str(button.method_entity_id)
-
-    if hasattr(button, 'method_parameters') and button.method_parameters:
-        import json
-        attrs["data-method-parameters"] = json.dumps(button.method_parameters)
-
-    if hasattr(button, 'is_instance_method'):
+    put("button-label", button.label or button.name or "Button")
+    has_action = button.targetScreen or button.method_btn or button.entity_class
+    put("data-action-type", _infer_button_action_type(button)
+        or (_enum_value(button.actionType) if has_action or button.actionType == ButtonActionType.RunMethod else None))
+    target_screen = _page_ref(button.targetScreen or _transition_target(button))
+    if target_screen:
+        attrs["target-screen"] = target_screen
+        attrs["data-target-screen"] = target_screen.removeprefix("page:")
+    if button.method_btn is not None:
+        put("data-method-class", _element_ref(button.method_btn.owner))
+        put("data-method-name", _element_ref(button.method_btn))
         attrs["instance-method"] = "true" if button.is_instance_method else "false"
-
-    crud_entity = attrs.get("crud-entity") or attrs.get("data-crud-entity")
-    if not crud_entity:
-        crud_entity = _resolve_crud_target(button)
-        if crud_entity:
-            attrs["crud-entity"] = crud_entity
+    put("data-entity-class", _element_ref(button.entity_class or _crud_target(button)))
+    source = button.instance_source
+    put("data-instance-source", getattr(source, "component_id", None) or getattr(source, "name", None) or source)
+    put("data-confirmation", "true" if button.confirmation_required else "false")
+    put("data-confirmation-message", button.confirmation_message)
 def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> None:
     if _is_card_list(data_list):
         _apply_card_list_attributes(data_list, attrs)
@@ -761,7 +780,8 @@ def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> N
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
-    attrs.setdefault("chart-color", chart.primary_color or "#8884d8")
+    if chart.primary_color:
+        attrs.setdefault("chart-color", chart.primary_color)
     attrs.setdefault("show-grid", chart.show_grid)
     attrs.setdefault("show-tooltip", chart.show_tooltip)
     attrs.setdefault("show-radius-axis", chart.show_radius_axis)
@@ -775,7 +795,8 @@ def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
     """Apply Table-specific attributes to the attributes dict."""
     _apply_chart_data_binding_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
-    attrs.setdefault("chart-color", chart.primary_color or "#2c3e50")
+    if chart.primary_color:
+        attrs.setdefault("chart-color", chart.primary_color)
     attrs.setdefault("show-header", chart.show_header)
     attrs.setdefault("striped-rows", chart.striped_rows)
     attrs.setdefault("show-pagination", chart.show_pagination)
@@ -915,14 +936,16 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
     (the option values), data-option-labels (when they differ), data-min, data-max,
     data-step, data-multiple). Only non-empty values are emitted.
     """
-    attrs.setdefault("placeholder", field.description or "")
-    field_type = getattr(field, "field_type", None)
-    field_type_value = _enum_value(field_type)
-    if field_type_value:
-        attrs.setdefault("type", field_type_value or "text")
+    if _is_html_input(field):
+        html_type = _HTML_INPUT_TYPES.get(field.field_type)
+        if html_type and field.tag_name == "input":
+            attrs.setdefault("type", html_type)
+        if field.placeholder:
+            attrs.setdefault("placeholder", field.placeholder)
+    else:
         # data-gui-type is the primary key parse_input_field reads to resolve the
         # InputFieldType, and it routes the component back to the input parser.
-        attrs.setdefault("data-gui-type", field_type_value)
+        attrs.setdefault("data-gui-type", _enum_value(field.field_type))
     if getattr(field, "label", None):
         attrs.setdefault("data-label", field.label)
     if getattr(field, "placeholder", None):
@@ -942,12 +965,10 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
         attrs.setdefault("data-options", _option_list_attribute([value for value, _ in options]))
         if any(value != label for value, label in options):
             attrs.setdefault("data-option-labels", _option_list_attribute([label for _, label in options]))
-    if getattr(field, "min_value", None) is not None:
-        attrs.setdefault("data-min", field.min_value)
-    if getattr(field, "max_value", None) is not None:
-        attrs.setdefault("data-max", field.max_value)
-    if getattr(field, "step", None) is not None:
-        attrs.setdefault("data-step", field.step)
+    maximum = "data-max-stars" if field.field_type == InputFieldType.Rating else "data-max"
+    for key, value in (("data-min", field.min_value), (maximum, field.max_value), ("data-step", field.step)):
+        if value is not None:
+            attrs.setdefault(key, f"{value:g}")
     if getattr(field, "multiple", False):
         attrs.setdefault("data-multiple", "true")
     bound_attribute = getattr(getattr(field, "data_binding", None), "data_field", None)
@@ -976,14 +997,14 @@ def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
         attrs.setdefault("data-columns", form.columns)
     domain = getattr(getattr(form, "data_binding", None), "domain_concept", None)
     if domain is not None:
-        attrs.setdefault("data-source", _element_ref(domain))
+        attrs["data-source"] = _element_ref(domain)
     _set_attribute(attrs, "data-mode", form.mode if form.mode != "create" else None)
     _set_attribute(attrs, "data-success-screen", _page_ref(form.success_screen))
     _set_attribute(attrs, "data-success-message", form.success_message)
 def _apply_image_attributes(image: Image, attrs: Dict[str, Any]) -> None:
     if getattr(image, "source", None):
         attrs.setdefault("src", image.source)
-    if getattr(image, "description", None):
+    if image.description and image.description != "Image component":  # what parse_image writes without an alt text
         attrs.setdefault("alt", image.description)
 def _apply_link_attributes(link: Link, attrs: Dict[str, Any]) -> None:
     if getattr(link, "url", None):
@@ -995,87 +1016,39 @@ def _apply_link_attributes(link: Link, attrs: Dict[str, Any]) -> None:
 def _apply_embedded_content_attributes(content: EmbeddedContent, attrs: Dict[str, Any]) -> None:
     if getattr(content, "source", None):
         attrs.setdefault("src", content.source)
-    if getattr(content, "content_type", None):
-        attrs.setdefault("content-type", content.content_type)
 # ---------------------------------------------------------------------------
 # Utility helpers
 # ---------------------------------------------------------------------------
-def _style_dict_from_layout(layout: Optional[Layout]) -> Dict[str, Any]:
-    if not layout:
-        return {}
-    css: Dict[str, Any] = {}
-    layout_type = getattr(layout, "layout_type", None)
-    if layout_type == LayoutType.FLEX:
-        css["display"] = "flex"
-    elif layout_type == LayoutType.GRID:
-        css["display"] = "grid"
-    elif layout_type == LayoutType.COLUMN:
-        css["display"] = "flex"
-        css["flex-direction"] = "column"
-    elif layout_type == LayoutType.ROW:
-        css["display"] = "flex"
-        css["flex-direction"] = "row"
-    for attr in (
-        "flex_direction",
-        "justify_content",
-        "align_items",
-        "flex_wrap",
-        "grid_template_columns",
-        "grid_template_rows",
-        "grid_gap",
-        "gap",
-    ):
-        value = getattr(layout, attr, None)
-        if value:
-            css[attr.replace("_", "-")] = value
-    return css
+# The settings of a Size, Position, Color or Layout that are no CSS property (charts read some of them),
+# and those whose CSS property has another name.
+_NOT_CSS = frozenset({
+    "unit_size", "icon_size", "primary_color", "line_color", "bar_color", "grid_color", "axis_color",
+    "label_color", "fill_color", "color_palette", "layout_type", "orientation", "wrap",
+})
+_CSS_NAMES = {"p_type": "position", "text_color": "color", ("Position", "alignment"): "text-align",
+              ("Layout", "alignment"): "justify-content"}
+_LAYOUT_CSS = {
+    LayoutType.FLEX: {"display": "flex"},
+    LayoutType.GRID: {"display": "grid"},
+    LayoutType.COLUMN: {"display": "flex", "flex-direction": "column"},
+    LayoutType.ROW: {"display": "flex", "flex-direction": "row"},
+}
 def _styling_to_css(styling: Optional[Styling]) -> Dict[str, Any]:
+    """The CSS of a Styling: every setting that has a value, a shorthand before its long forms."""
     if not styling:
         return {}
-    css: Dict[str, Any] = {}
-    size = getattr(styling, "size", None)
-    if size:
-        if getattr(size, "width", None) not in (None, "", "auto"):
-            css["width"] = size.width
-        if getattr(size, "height", None) not in (None, "", "auto"):
-            css["height"] = size.height
-        if getattr(size, "padding", None):
-            css["padding"] = size.padding
-        if getattr(size, "margin", None):
-            css["margin"] = size.margin
-        if getattr(size, "font_size", None):
-            css["font-size"] = size.font_size
-        if getattr(size, "line_height", None):
-            css["line-height"] = size.line_height
-    position = getattr(styling, "position", None)
-    if position:
-        p_type = getattr(position, "p_type", None)
-        if p_type and isinstance(p_type, PositionType):
-            css["position"] = p_type.value
-        for attr in ("top", "left", "right", "bottom"):
-            value = getattr(position, attr, None)
-            if value not in (None, "", "auto"):
-                css[attr] = value
-        alignment = getattr(position, "alignment", None)
-        if alignment:
-            css["text-align"] = _enum_value(alignment) or alignment
-        if getattr(position, "z_index", None) not in (None, 0):
-            css["z-index"] = position.z_index
-    color = getattr(styling, "color", None)
-    if color:
-        if getattr(color, "background_color", None):
-            css["background-color"] = str(color.background_color)
-        if getattr(color, "text_color", None):
-            css["color"] = str(color.text_color)
-        if getattr(color, "border_color", None):
-            css["border-color"] = str(color.border_color)
-        if getattr(color, "opacity", None):
-            css["opacity"] = color.opacity
-        if getattr(color, "box_shadow", None):
-            css["box-shadow"] = color.box_shadow
-    layout = getattr(styling, "layout", None)
-    css.update(_style_dict_from_layout(layout))
-    return {k: v for k, v in css.items() if v not in (None, "", "auto")}
+    css: Dict[str, Any] = dict(_LAYOUT_CSS.get(getattr(styling.layout, "layout_type", None), {}))
+    for part in filter(None, (styling.size, styling.position, styling.color, styling.layout)):
+        for name in inspect.signature(type(part)).parameters:
+            value = _enum_value(getattr(part, name))
+            if name in _NOT_CSS or value in (None, ""):
+                continue
+            css_name = _CSS_NAMES.get(name) or _CSS_NAMES.get((type(part).__name__, name)) or name.replace("_", "-")
+            # An image or gradient is no background-color
+            if css_name == "background-color" and re.search(r"gradient\(|url\(|^none$", value):
+                css_name = "background"
+            css[css_name] = value
+    return dict(sorted(css.items(), key=lambda item: item[0].count("-")))
 def _denormalize_styles(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Convert normalized style entries back into GrapesJS selector objects."""
     denormalized: List[Dict[str, Any]] = []
@@ -1198,11 +1171,6 @@ def _sorted_elements(elements: Iterable[ViewComponent]) -> List[ViewComponent]:
         return (order is None, order if order is not None else 0, getattr(elem, "name", "") or "")
 
     return sorted(elements or [], key=_key)
-def _sorted_screens(screens: Iterable[Screen]) -> List[Screen]:
-    return sorted(
-        screens or [],
-        key=lambda scr: getattr(scr, "name", ""),
-    )
 def _serialize_classes(classes: Optional[Iterable[str]]) -> Optional[List[Dict[str, Any]]]:
     if not classes:
         return None
@@ -1257,9 +1225,29 @@ def _to_kebab_case(value: str) -> str:
     if not value:
         return value
     return re.sub(r"(?<!^)(?=[A-Z])", "-", value).replace("_", "-").lower()
+# The editor's form field for each kind of input; the others have none.
+_EDITOR_INPUTS = {
+    InputFieldType[name]: f"gui-input-{suffix}" for name, suffix in {
+        "Text": "text", "Number": "number", "Password": "password", "Email": "email", "Search": "search",
+        "URL": "url", "Tel": "tel", "Date": "date", "Time": "time", "DateTime": "datetime", "Slider": "slider",
+        "Spinner": "spinner", "Dropdown": "dropdown", "Toggle": "toggle", "Checkbox": "checkbox",
+        "RadioGroup": "radio", "CheckboxGroup": "checkbox-group", "MultiSelect": "multi-select",
+        "TextArea": "textarea", "Rating": "rating", "Color": "color", "File": "file",
+    }.items()
+}
+_HTML_INPUT_TYPES = {field_type: name for name, field_type in INPUT_TYPE_MAP.items()
+                     if name.islower() and name not in ("select", "textarea")}
+def _is_html_input(field: InputField) -> bool:
+    """Whether the field is a plain ``<input>``, ``<select>`` or ``<textarea>``, not a form field of the editor."""
+    return field.tag_name in ("input", "select", "textarea") and "data-gui-type" not in field.custom_attributes
 def _infer_component_type(element: ViewComponent) -> Optional[str]:
+    """The editor's type of a component whose B-UML does not say it (hand-written, or an older file)."""
     if isinstance(element, DataList) and _is_card_list(element):
         return "card-list"
+    if isinstance(element, InputField) and not _is_html_input(element):
+        return element.custom_attributes.get("data-gui-component") or _EDITOR_INPUTS.get(element.field_type, "input")
+    if isinstance(element, Form) and element.custom_attributes.get("data-gui-type") == "Form":
+        return "gui-form"
     mapping = {
         Text: "text",
         Image: "image",
@@ -1285,8 +1273,6 @@ def _infer_component_type(element: ViewComponent) -> Optional[str]:
     for cls, comp_type in mapping.items():
         if isinstance(element, cls):
             return comp_type
-    if isinstance(element, ViewContainer):
-        return "div"
     return None
 def _infer_button_action_type(button: Button) -> Optional[str]:
     events = getattr(button, "events", None)
@@ -1305,32 +1291,14 @@ def _infer_button_action_type(button: Button) -> Optional[str]:
             if isinstance(action, Delete):
                 return "delete"
     return None
-def _resolve_target_screen_id(button: Button) -> Optional[str]:
-    events = getattr(button, "events", None)
-    if not events:
-        return None
-    for event in events:
-        for action in getattr(event, "actions", []):
-            if isinstance(action, Transition):
-                target = getattr(action, "target_screen", None)
-                if target:
-                    return (
-                        getattr(target, "page_id", None)
-                        or getattr(target, "component_id", None)
-                        or getattr(target, "name", None)
-                    )
-    return None
-def _resolve_crud_target(button: Button) -> Optional[str]:
-    events = getattr(button, "events", None)
-    if not events:
-        return None
-    for event in events:
-        for action in getattr(event, "actions", []):
-            if isinstance(action, (Create, Read, Update, Delete)):
-                target = getattr(action, "target_class", None)
-                if target and getattr(target, "name", None):
-                    return target.name
-    return None
+def _transition_target(button: Button) -> Optional[Screen]:
+    """The page the button's event opens."""
+    return next((action.target_screen for event in getattr(button, "events", None) or () for action in event.actions
+                 if isinstance(action, Transition) and action.target_screen), None)
+def _crud_target(button: Button) -> Optional[Any]:
+    """The class whose records the button's event creates, reads, updates or deletes."""
+    return next((action.target_class for event in getattr(button, "events", None) or () for action in event.actions
+                 if isinstance(action, (Create, Read, Update, Delete)) and action.target_class), None)
 def _empty_gui_project() -> Dict[str, Any]:
     """Return a minimal valid GrapesJS project payload."""
     return {
@@ -1356,10 +1324,7 @@ def _empty_gui_project() -> Dict[str, Any]:
         "version": "0.21.13",
     }
 def _build_menu_components(menu: Menu) -> List[Dict[str, Any]]:
-    items = sorted(
-        getattr(menu, "menuItems", []) or [],
-        key=lambda item: getattr(item, "label", ""),
-    )
+    items = sort_by_timestamp(menu.menuItems or [])
     components: List[Dict[str, Any]] = []
     for item in items:
         label = getattr(item, "label", None) or "Menu Item"

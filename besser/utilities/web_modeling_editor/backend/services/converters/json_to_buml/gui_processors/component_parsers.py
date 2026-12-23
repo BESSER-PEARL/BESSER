@@ -198,7 +198,8 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
         confirmation_message = confirmation_message or attributes.get("confirmation-message") or attributes.get("data-confirmation-message")
 
         if not confirmation_required_str:
-            confirmation_required_str = attributes.get("confirmation-required") or attributes.get("data-confirmation-required")
+            confirmation_required_str = (attributes.get("confirmation-required") or attributes.get("data-confirmation-required")
+                                         or attributes.get("data-confirmation"))
             if confirmation_required_str:
                 confirmation_required = str(confirmation_required_str).lower() in ('true', '1', 'yes')
 

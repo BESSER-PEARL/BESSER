@@ -49,6 +49,7 @@ from besser.spec_driven_agent.planning.model_change import compare_models, model
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract, lint_file
 from besser.spec_driven_agent.validation.issues import _classify_issue
+from besser.spec_driven_agent.validation.python_imports import _unresolvable_local_imports
 from tests.spec_driven_agent.scripts.benchmark_clinic import clinic_model
 from tests.spec_driven_agent.test_action_probe import account_model
 from tests.spec_driven_agent.test_probes_natural_keys import natural_key_model
@@ -155,6 +156,13 @@ def test_untouched_web_app_with_an_agent_gets_no_blocker(tmp_path):
     for mode, found in _findings(orch).items():
         assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
     assert orch._runtime_probe_verdict == _RUNTIME_OK
+
+    # The backend's image does not install the framework, so there the import is a real blocker.
+    main_api = tmp_path / "web_app/backend/main_api.py"
+    main_api.write_text("import baf.core.agent\n" + main_api.read_text(encoding="utf-8"), encoding="utf-8")
+    assert _unresolvable_local_imports(str(tmp_path)) == [
+        "missing module: web_app/backend/main_api.py imports 'baf', which the app does not provide where "
+        "it is used - this app cannot start"]
 
 
 def test_an_instance_method_that_runs_its_body_is_not_a_fake_success():

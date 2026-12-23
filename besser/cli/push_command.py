@@ -78,7 +78,7 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
     parser.add_argument("repository", metavar="OWNER/REPO", help="the repository")
     parser.add_argument("folder", metavar="DIR", nargs="?",
                         help=f"the folder to send (default: the working directory, when it holds a {CONFIG_FILENAME})")
-    parser.add_argument("--model", metavar="MODEL",
+    parser.add_argument("--model", "-f", "--file", metavar="MODEL",
                         help=f"the model DIR was generated from (default: the one {CONFIG_FILENAME} names for it)")
     parser.add_argument("--create", action="store_true", help="create the repository, private unless --public")
     parser.add_argument("--public", action="store_true", help="with --create: make it public")

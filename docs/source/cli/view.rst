@@ -34,6 +34,8 @@ A ``.mmd`` or ``.svg`` file holds one diagram; name the model with ``--use`` whe
    $ besser view objects.py -o objects.mmd --use library_objects
    Drew library_objects (ObjectModel) in objects.mmd
 
+An ``.html`` page takes several names: repeat ``--use``.
+
 Domain and object models are drawn as class diagrams, state machines and agents as state diagrams, and the
 BPMN, component, deployment, feature, knowledge graph, neural network and quantum models as flowcharts. A
 GUI model has no diagram: use ``besser open``.

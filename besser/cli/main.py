@@ -503,7 +503,7 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
 
 def _add_model_file_options(parser: argparse.ArgumentParser) -> None:
     """``--file`` and ``--use``, accepted before and after the operation."""
-    parser.add_argument("-f", "--file", default=argparse.SUPPRESS, metavar="MODEL",
+    parser.add_argument("-f", "--file", "--model", default=argparse.SUPPRESS, metavar="MODEL",
                         help="the .py model file (default: the model of besser.toml, else model.py)")
     parser.add_argument("--use", action="append", default=argparse.SUPPRESS, metavar="NAME",
                         help="the model to change, or the GUI model add-screen adds to, when the "
@@ -809,6 +809,9 @@ def build_parser() -> argparse.ArgumentParser:
                               "overwritten if it exists")
     convert.add_argument("--from", dest="source_format", choices=[*(fmt.name for fmt in IMPORT_FORMATS), image_import.NAME],
                          help="the notation of the input, when its extension does not say")
+    convert.add_argument("--use", action="append", default=[], metavar="NAME",
+                         help="the model to convert when the file holds several (default: all of them); repeat to "
+                              "name several")
     convert.add_argument("--class-diagram", action="store_true",
                          help="write the class diagram derived from each knowledge graph, instead of the graph")
     add_dry_run(convert)
@@ -938,11 +941,13 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
     if args.command == "model":
         return _model(args, parser)
     if args.command == "convert" and args.source_format == image_import.NAME:
+        if args.use:
+            return failure("convert", "--use names a model of a file that holds several: a picture is read as one")
         return image_import.convert_image(args.input, args.output, dry_run=args.dry_run,
                                           class_diagram=args.class_diagram)
     if args.command == "convert":
         return commands.convert(args.input, args.output, dry_run=args.dry_run, source_format=args.source_format,
-                                class_diagram=args.class_diagram)
+                                class_diagram=args.class_diagram, use=args.use)
     if args.command in _COMMAND_MODULES:
         return _COMMAND_MODULES[args.command].run(args)
     if args.command == "completion":

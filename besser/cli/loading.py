@@ -19,7 +19,7 @@ import traceback
 import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel
@@ -149,6 +149,23 @@ class LoadedModels:
 
     def of_kind(self, kind: str) -> list[LoadedModel]:
         return [loaded for loaded in self.models if loaded.kind == kind]
+
+    def only(self, use: Sequence[str]) -> LoadedModels:
+        """These models, or when ``use`` names some, those alone.
+
+        Raises:
+            ModelLoadError: The file holds no model of a name of ``use``.
+        """
+        if not use:
+            return self
+        unknown = [name for name in use if not any(name in loaded.names for loaded in self.models)]
+        if unknown:
+            raise ModelLoadError(f"{self.path} holds no model named {', '.join(unknown)} "
+                                 f"(it holds: {', '.join(loaded.label for loaded in self.models)})")
+        models = [loaded for loaded in self.models if loaded.names.intersection(use)]
+        project = self.project and Project(name=self.project.name, models=[loaded.model for loaded in models],
+                                           owner=self.project.owner, metadata=self.project.metadata)
+        return replace(self, models=models, project=project)
 
     def as_project(self) -> Project:
         """The file's ``Project``, or its models wrapped in one named after the file."""

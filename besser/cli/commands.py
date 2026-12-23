@@ -1794,6 +1794,9 @@ def _lost_state_parts(loaded: LoadedModels, output_path: Path, text: str) -> lis
             for lost in [lost_in(model.model, written[model.kind, model.model.name])] if lost]
 
 
+_NAME_ONE = ": name it with --use NAME"
+
+
 def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
     """Write the file's knowledge graph as RDF: Turtle, or RDF/XML for ``.owl`` and ``.rdf``."""
     from besser.BUML.notations.kg_rdf import serialize_knowledge_graph
@@ -1803,7 +1806,7 @@ def _write_rdf(loaded: LoadedModels, output_path: Path) -> list[str]:
         held = ", ".join(model.label for model in loaded.models)
         raise _Stopped(failure(
             "convert", f"{output_path.name} is RDF, which is written from one knowledge graph, and {loaded.path} "
-                       f"holds {len(graphs) or 'none'} (it holds: {held})",
+                       f"holds {len(graphs) or 'none'} (it holds: {held}){_NAME_ONE if graphs else ''}",
         ))
     text = serialize_knowledge_graph(graphs[0].model, fmt=_RDF_SERIALIZATIONS[output_path.suffix.lower()])
     output_path.write_text(text, encoding="utf-8")
@@ -1820,7 +1823,7 @@ def _write_plantuml(loaded: LoadedModels, output_path: Path) -> list[str]:
         held = ", ".join(model.label for model in loaded.models)
         raise _Stopped(failure(
             "convert", f"{output_path.name} is a PlantUML class diagram, which is written from one domain model, and "
-                       f"{loaded.path} holds {len(domains) or 'none'} (it holds: {held})",
+                       f"{loaded.path} holds {len(domains) or 'none'} (it holds: {held}){_NAME_ONE if domains else ''}",
         ))
     text, warnings = domain_model_to_plantuml(domains[0].model)
     output_path.write_text(text, encoding="utf-8", newline="\n")
@@ -1926,12 +1929,13 @@ def _derive_class_diagrams(loaded: LoadedModels) -> tuple[LoadedModels, list[str
 
 
 def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False,
-            source_format: str | ImportFormat | None = None, class_diagram: bool = False) -> Result:
+            source_format: str | ImportFormat | None = None, class_diagram: bool = False,
+            use: Sequence[str] = ()) -> Result:
     """Convert a model file to another format, or import a file of another notation as a model.
 
     ``source_format`` is or names the import format of ``inputs`` (see ``besser.cli.importing``) when
     their suffix does not; ``class_diagram`` writes the class diagram derived from each
-    knowledge graph instead of the graph.
+    knowledge graph instead of the graph; ``use`` names the models to convert (default: all).
     """
     inputs = [inputs] if isinstance(inputs, str) else list(inputs)
     data: dict[str, Any] = {"input": inputs[0], "inputs": inputs, "output": output_path, "dry_run": dry_run}
@@ -1961,6 +1965,11 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         else:
             loaded, warnings = import_models(fmt, inputs)
         source = loaded.path
+        classes, loaded = loaded.of_kind("domain"), loaded.only(use)
+        bound = [model.label for kind in ("gui", "object") for model in loaded.of_kind(kind)]
+        if bound and classes and not loaded.of_kind("domain"):
+            return failure("convert", f"{', '.join(bound)} refers to the classes of a domain model: name that one with "
+                                      f"--use too ({', '.join(model.label for model in classes)})", data=data)
         if class_diagram:
             loaded, derived = _derive_class_diagrams(loaded)
             warnings.extend(derived)

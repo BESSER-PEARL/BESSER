@@ -108,7 +108,8 @@ def add_parser(add_command: Callable[..., argparse.ArgumentParser]) -> None:
     view.add_argument("model", help="a B-UML .py file or an editor .json export; - reads either from standard input")
     view.add_argument("-o", "--output", metavar="FILE",
                       help="the .mmd, .html or .svg file to write; overwritten if it exists")
-    view.add_argument("--use", metavar="NAME", help="the model to draw when the file holds several")
+    view.add_argument("--use", action="append", default=[], metavar="NAME",
+                      help="the model to draw when the file holds several; repeat to draw several on an .html page")
 
 
 def run(args: argparse.Namespace) -> Result:
@@ -166,7 +167,7 @@ def run(args: argparse.Namespace) -> Result:
                   text_is_result=args.output is None)
 
 
-def _drawn_models(loaded: LoadedModels, use: str | None, one: bool) -> tuple[list[LoadedModel], list[str]]:
+def _drawn_models(loaded: LoadedModels, use: Sequence[str], one: bool) -> tuple[list[LoadedModel], list[str]]:
     """The models to draw (a single one for a format that holds ``one``), and a warning per model left out.
 
     Raises:
@@ -175,19 +176,18 @@ def _drawn_models(loaded: LoadedModels, use: str | None, one: bool) -> tuple[lis
     from besser.cli.mermaid import DRAWN_KINDS
 
     held = ", ".join(model.label for model in loaded.models)
-    named = [model for model in loaded.models if use is None or use in model.names]
-    if not named:
-        raise ModelLoadError(f"{loaded.path} holds no model named {use} (it holds: {held})")
+    named = loaded.only(use).models
     drawn = [model for model in named if model.kind in DRAWN_KINDS]
     if not drawn:
         raise ModelLoadError(f"{loaded.path} holds no model to draw (it holds: {held}): a gui model is a set of pages, "
                              "which 'besser info' describes and the editor shows ('besser open')")
-    if one and use is not None and len(drawn) > 1:
-        raise ModelLoadError(f"--use {use} names {len(drawn)} models of {loaded.path} "
+    if one and len(use) == 1 and len(drawn) > 1:
+        raise ModelLoadError(f"--use {use[0]} names {len(drawn)} models of {loaded.path} "
                              f"({', '.join(m.diagram or m.label for m in drawn)}) and the file takes one: give them "
                              "names of their own, or write an .html page, which draws them all")
     if one and len(drawn) > 1:
-        raise ModelLoadError(f"{loaded.path} holds {len(drawn)} models to draw ({', '.join(m.label for m in drawn)}) "
+        raise ModelLoadError(f"{'--use names' if use else f'{loaded.path} holds'} {len(drawn)} models to draw "
+                             f"({', '.join(m.label for m in drawn)}) "
                              "and the file takes one: name it with --use NAME, or write an .html page, which draws "
                              "them all")
     return drawn, [f"{model.label} was left out: there is no diagram for a {model.kind} model"

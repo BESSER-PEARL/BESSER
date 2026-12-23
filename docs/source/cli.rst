@@ -772,7 +772,7 @@ Changes the domain model, the screens or the :ref:`conversational agent
 <cli-model-agent>` of a B-UML ``.py`` file (or its :doc:`state machine
 <cli/state_machine>`, or :doc:`a model of another kind <cli/model_elements>`) with one command per change,
 so that a coding agent does not read the file or write a script that patches
-it. The file is the one named by ``-f FILE`` (``--file``), else the ``model`` of
+it. The file is the one named by ``-f FILE`` (``--file``, ``--model``), else the ``model`` of
 ``besser.toml``, else ``model.py``; ``--use NAME`` picks the domain model when
 the file holds several, and the GUI model ``add-screen`` adds to (repeat it to
 name one of each).
@@ -1817,6 +1817,14 @@ under the same file name also writes the same file. An existing output file is o
 input, the direction follows the output's extension and what standard input
 holds. ``-o`` names a file: a directory there, or a file at one of its parents,
 is exit status 2 (``out/library.json cannot be created: out is a file``).
+
+Every model of the file is converted. ``--use NAME`` converts the one of that
+name (repeat it for several), such as the class diagram to write as PlantUML
+from a file that holds two:
+
+.. code-block:: console
+
+   $ besser convert project.json -o shop.puml --use Shop
 
 **Importing another notation.** The same command turns a file that is not
 B-UML into a model, written as ``.py`` or ``.json``. The notation follows the

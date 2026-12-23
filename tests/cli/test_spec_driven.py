@@ -591,6 +591,6 @@ def test_the_options_have_no_shell_and_no_key():
     parser = next(action for action in build_parser()._actions if action.dest == "command").choices["spec-driven"]
     options = {option for action in parser._actions if action.help != argparse.SUPPRESS
                for option in action.option_strings}
-    assert options == {"-h", "--help", "--json", "-q", "--quiet", "-v", "--verbose", "--model", "--spec", "-o",
-                       "--output", "--provider", "--llm", "--base-url", "--max-cost", "--max-minutes", "--modify",
+    assert options == {"-h", "--help", "--json", "-q", "--quiet", "-v", "--verbose", "--model", "-f", "--file",
+                       "--spec", "-o", "--output", "--provider", "--llm", "--base-url", "--max-cost", "--max-minutes", "--modify",
                        "--force"}

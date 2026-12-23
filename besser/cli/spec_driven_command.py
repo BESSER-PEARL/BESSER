@@ -133,7 +133,8 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "A B-UML .py model is Python code and is EXECUTED to load it: only pass files you trust.",
     )
     parser.add_argument("action", choices=["run"], metavar="run", help="run the agent")
-    parser.add_argument("--model", required=True, metavar="FILE", help="a B-UML .py file or an editor .json export")
+    parser.add_argument("--model", "-f", "--file", required=True, metavar="FILE",
+                        help="a B-UML .py file or an editor .json export")
     parser.add_argument("--spec", required=True, metavar="TEXT|@FILE",
                         help="what to build, or with --modify what to change; @FILE reads it from a file")
     parser.add_argument("-o", "--output", required=True, metavar="DIR", help="the folder of the app")

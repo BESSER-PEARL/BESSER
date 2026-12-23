@@ -347,7 +347,7 @@ def _convert(tools: Tools, args: dict[str, Any]) -> Result:
     inputs = [str(tools.model_path(value, "input")) for value in [args["input"], *args.get("more_inputs", [])]]
     return commands.convert(inputs, str(tools.output_path(args["output"], "output")),
                             dry_run=args.get("dry_run", False), source_format=args.get("from"),
-                            class_diagram=args.get("class_diagram", False))
+                            class_diagram=args.get("class_diagram", False), use=args.get("use", []))
 
 
 def _new(tools: Tools, args: dict[str, Any]) -> Result:
@@ -487,15 +487,15 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str], exec_py: bool) -
             "convert",
             "Convert a B-UML .py model to an editor .json project or the reverse, or import another notation "
             f"as a model ({', '.join(fmt.name for fmt in IMPORT_FORMATS)}); a knowledge graph is also written "
-            "as RDF (.ttl, .owl, .rdf). What is read follows the input's extension, or 'from'; what is written, "
-            "the output's. The output is overwritten.",
+            "as RDF (.ttl, .owl, .rdf). The extensions say what is read and written. The output is overwritten.",
             _object({
                 "input": {**model, "description": f"the file to convert ({'.json or .py' if exec_py else '.json'}) "
                                                    "or to import; a directory for from: code"},
                 "more_inputs": {"type": "array", "items": _PATH, "description": "further files, for from: csv"},
-                "output": {**_PATH, "description": "the .py, .json or RDF file to write"},
+                "output": {**_PATH, "description": "the file to write"},
                 "from": {"type": "string", "enum": [fmt.name for fmt in IMPORT_FORMATS],
                          "description": "the notation of the input, when its extension does not say"},
+                "use": {**_USE, "description": "default: all"},
                 "class_diagram": {"type": "boolean", "default": False,
                                   "description": "write the class diagram derived from each knowledge graph"},
                 "dry_run": _DRY_RUN,

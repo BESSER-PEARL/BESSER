@@ -1264,6 +1264,9 @@ class PageBuilderMixin:
                      "default_value", "rows", "accept", "max_length", "min_length", "pattern")}},
                 control_id, control_classes, control_style, attributes, indent_str, context)
 
+        if field.get("fixed"):
+            # What a disabled control shows is sent back as it is stored
+            control = f'{indent_str}<fieldset disabled className="bsr-fixed">\n{control}\n{indent_str}</fieldset>'
         lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
         lines.append(control)
         if has_label and is_block and field.get("type") in ("Checkbox", "Toggle"):

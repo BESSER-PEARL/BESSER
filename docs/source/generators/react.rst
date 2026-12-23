@@ -132,7 +132,10 @@ Dynamic data tables with:
   not navigable is asked for when the class stores it, since the backend refuses a record without it
 - Display-only form fields: a ``formColumns`` entry with ``"readOnly": true``
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
-  required, and is left out of the POST/PUT body (the server owns the value)
+  required, and is left out of the POST/PUT body (the server owns the value). An
+  entry with ``"fixed": true`` is asked for in the Add dialog and only shown in the
+  Edit dialog: the key of a record, a password and the two records an association
+  class joins, which the backend's update never changes. An edit form shows these too
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
   filter joins conditions with ``and``, and a condition may stand in parentheses;

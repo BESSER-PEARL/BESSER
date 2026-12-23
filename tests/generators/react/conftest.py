@@ -1,4 +1,5 @@
 """Build a React app from editor-shaped GUI JSON (class diagram + GrapesJS pages)."""
+import contextlib
 import json
 import os
 import re
@@ -7,11 +8,13 @@ import subprocess
 
 import pytest
 
+from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
     process_gui_diagram,
 )
+from tests.generators.backend.generated_app import booted
 
 
 def class_diagram(classes, associations=()):
@@ -69,8 +72,9 @@ def _read(path):
 
 
 class GeneratedApp:
-    def __init__(self, gui_model, src, class_json=None, gui_json=None):
+    def __init__(self, gui_model, src, class_json=None, gui_json=None, domain=None):
         self.gui_model = gui_model
+        self.domain = domain
         self.src = src
         self.class_json = class_json
         self.gui_json = gui_json
@@ -81,13 +85,25 @@ class GeneratedApp:
     def file(self, *parts):
         return _read(os.path.join(self.src, *parts))
 
+    @contextlib.contextmanager
+    def backend(self):
+        """A test client of the backend generated for the same classes, on an empty database."""
+        folder = os.path.join(self.src, "..", "backend")
+        BackendGenerator(model=self.domain, output_dir=folder, tests=True).generate()
+        with booted(os.path.abspath(folder)) as (client, _samples):
+            yield client
+
 
 @pytest.fixture
 def build_app(tmp_path):
-    def build(classes, pages, associations=(), link_classes=None):
+    def build(classes, pages, associations=(), link_classes=None, one_way=()):
         """``link_classes`` = {association name: class name} makes that class the
-        association class of that association."""
+        association class of that association; those named in ``one_way`` can be
+        followed from their first class to the second only."""
         class_json = class_diagram(classes, associations)
+        for edge in class_json["edges"]:
+            if edge["data"]["name"] in one_way:
+                edge["type"] = "ClassUnidirectional"
         for association, class_name in (link_classes or {}).items():
             class_json["edges"].append({
                 "id": f"link-{class_name}", "type": "ClassLinkRel",
@@ -97,7 +113,7 @@ def build_app(tmp_path):
         domain = process_class_diagram({"title": "Domain", "model": class_json})
         gui_model = process_gui_diagram(project_gui, class_json, domain)
         ReactGenerator(model=domain, gui_model=gui_model, output_dir=str(tmp_path)).generate()
-        return GeneratedApp(gui_model, os.path.join(str(tmp_path), "src"), class_json, project_gui)
+        return GeneratedApp(gui_model, os.path.join(str(tmp_path), "src"), class_json, project_gui, domain)
 
     return build
 

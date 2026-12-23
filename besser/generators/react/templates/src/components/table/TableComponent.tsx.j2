@@ -56,6 +56,8 @@ interface TableColumn {
   defaultValue?: any;
   // Shown in the create/edit form but never edited or sent (e.g. a server-computed total)
   readOnly?: boolean;
+  // A saved record keeps it (its key): the edit dialog shows it only
+  fixed?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
   // The attribute's value range (an int or float attribute); either bound can be missing
@@ -345,6 +347,7 @@ export const TableComponent: React.FC<Props> = ({
           itemType: (col as any).itemType,
           associationClass: col.column_type === "lookup" ? associationClass : undefined,
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
+          fixed: Boolean((col as any).fixed),
           nullable: Boolean((col as any).nullable),
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
@@ -1013,7 +1016,7 @@ export const TableComponent: React.FC<Props> = ({
                   const rangeErrors: string[] = [];
                   const rangeIds: string[] = [];
                   formColumns.forEach(col => {
-                    if (col.readOnly) {
+                    if (col.readOnly || (col.fixed && modalMode === 'edit')) {
                       return;
                     }
                     // A number outside the attribute's value range
@@ -1200,7 +1203,7 @@ export const TableComponent: React.FC<Props> = ({
                     ? (isRelation ? 'Relationships' : 'Details')
                     : (isRelation && !prevIsRelation ? 'Relationships' : null);
                   const fieldNode = (() => {
-                  if (col.readOnly) {
+                  if (col.readOnly || (col.fixed && modalMode === 'edit')) {
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>

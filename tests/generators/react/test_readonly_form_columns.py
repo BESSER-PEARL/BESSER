@@ -57,14 +57,14 @@ def test_a_read_only_column_is_left_out_of_the_request_body(tmp_path):
 
     # ... and is not reported missing when it is required.
     validation = _block(source, "const missingFields", "if (missingFields.length > 0)")
-    assert validation.index("if (col.readOnly)") < validation.index("if (col.required)")
+    assert validation.index("if (col.readOnly ||") < validation.index("if (col.required)")
 
 
 def test_a_read_only_column_renders_display_only(tmp_path):
     source = _table_component(tmp_path)
 
     field_node = _block(source, "const fieldNode = (() => {", "// For lookup columns, render a select dropdown")
-    assert "if (col.readOnly)" in field_node
+    assert "if (col.readOnly ||" in field_node
     readonly_input = _block(field_node, "<input", "/>")
     assert "readOnly" in readonly_input
     assert "onChange" not in readonly_input

@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -54,6 +54,7 @@ from besser.generators.structural_utils import (
     get_foreign_keys,
     heading_attribute,
     is_alternate_key,
+    is_password_field,
     is_server_owned_attribute,
     key_attribute,
     needs_a_value,
@@ -839,6 +840,11 @@ class GuiSerializationMixin:
                         self._lookup_form_column(end, configured_lookup_fields.get(end.name), is_association_row)
                     )
 
+                kept_by_updates = self._kept_by_updates(domain_concept)
+                for column in form_columns:
+                    if column["field"] in kept_by_updates:
+                        column["fixed"] = True  # The edit dialog shows it, the add dialog asks for it
+
             if form_columns:
                 node["chart"]["formColumns"] = form_columns
             if domain_concept is not None and domain_concept.is_abstract:
@@ -1010,6 +1016,16 @@ class GuiSerializationMixin:
                 continue
             settable.append(end)
         return settable
+
+    def _kept_by_updates(self, cls: Class) -> Set[str]:
+        """The fields of a saved record that the backend's update leaves as they are, whatever it is sent: the
+        key, a password and, for a link of an association class, the two records it joins."""
+        kept = {self._identifier_name(owner, sort_by_timestamp(list(owner.all_attributes())))
+                for owner in (cls, *cls.all_parents())}
+        kept |= {attr.name for attr in cls.all_attributes() if is_password_field(attr.name, attr.type.name)}
+        if isinstance(cls, AssociationClass):
+            kept |= {end.name for end in cls.association.ends}
+        return kept
 
     @staticmethod
     def _is_kind_of(cls: Optional[Class], parent: Class) -> bool:
@@ -1208,7 +1224,7 @@ class GuiSerializationMixin:
             "hidden_label": (not input_field.label and not is_block and bool(placeholder)) or None,
             "type": self._enum_value(input_field.field_type),
             "placeholder": placeholder,
-            "required": input_field.required or binding.get("required"),
+            "required": (input_field.required or binding.get("required")) if not binding.get("fixed") else None,
             "default_value": default_value,
             "options": options,
             "min_value": min_value,
@@ -1230,11 +1246,15 @@ class GuiSerializationMixin:
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
         if attribute is None or is_server_owned_attribute(attribute):
             return {}
+        fixed = form.mode == "edit" and attribute.name in self._kept_by_updates(form.data_binding.domain_concept) or None
+        if fixed:
+            logger.warning("Field %r of the form %r shows %s without letting it be changed: a saved record keeps it.",
+                           input_field.name, form.name, attribute.name)
         if isinstance(attribute.owner, Association):
             column = self._lookup_form_column(
                 attribute, is_association_row=isinstance(form.data_binding.domain_concept, AssociationClass)
             )
-            return {**self._form_lookup_binding(column), "required": column["required"] or None}
+            return {**self._form_lookup_binding(column), "required": column["required"] or None, "fixed": fixed}
         attr_type = getattr(attribute, "type", None)
         type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
         is_bool = type_name in ("bool", "boolean")
@@ -1249,6 +1269,7 @@ class GuiSerializationMixin:
                            "only one is saved", input_field.name, form.name, attribute.owner.name, attribute.name)
         return self._clean_dict({
             "field": attribute.name,
+            "fixed": fixed,
             "field_type": type_name,
             "label": readable_name(attribute.name),
             # A box that is not ticked is a value: "no"

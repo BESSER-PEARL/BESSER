@@ -92,7 +92,7 @@ def test_white_space_between_blocks_and_placeholders_stay_out(build_app):
 
 def test_the_text_around_an_input_stays_its_label(build_app):
     app = build_app(CLASSES, {"Home": [_el("label", "Name ", _el("input", element_id="field"), element_id="around")]})
-    assert app.page("Home").count("Name") == 1
+    assert app.page("Home").count('{"Name"}') == 1
 
 
 def test_a_table_keeps_its_tags(build_app):

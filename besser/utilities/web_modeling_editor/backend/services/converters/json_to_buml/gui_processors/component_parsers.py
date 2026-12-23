@@ -43,13 +43,14 @@ from besser.BUML.metamodel.gui.events_actions import (
 )
 from besser.BUML.metamodel.structural import DomainModel, Enumeration
 from besser.utilities import sort_by_timestamp
+from besser.utilities.gui_forms import button_actions, elements_in_order, field_labels, is_radio_button
 
 from .component_helpers import (
     collect_input_fields_recursive,
     extract_menu_items,
     extract_parameters_from_attributes,
 )
-from besser.generators.structural_utils import form_parent_ends, is_server_owned_attribute
+from besser.generators.structural_utils import form_ends, form_parent_ends, needs_a_value
 
 from .constants import ALERT_SEVERITY_MAP, INPUT_COMPONENT_TYPES, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE, TEXT_TAGS
 from .utils import (
@@ -373,6 +374,22 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
     return button
 
 
+def _drawn_label(component: Dict[str, Any]) -> Optional[str]:
+    """The label text typed on the canvas inside an input block; None while it shows the block's own name."""
+    if not str(component.get("type") or "").startswith("gui-input-"):
+        return None
+    stack = list(component.get("components") or [])
+    while stack:
+        child = stack.pop(0)
+        if not isinstance(child, dict):
+            continue
+        if "label" in (child.get("tagName"), child.get("type")):  # GrapesJS leaves out the tag of its own types
+            text = extract_text_content(child).strip()
+            return text if text not in _INPUT_BLOCK_NAMES else None
+        stack = list(child.get("components") or []) + stack
+    return None
+
+
 def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict) -> InputField:
     """
     Parse an input field component with validation rules.
@@ -417,6 +434,7 @@ def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict)
         label = (
             attributes.get("data-label")
             or component.get("input-label")
+            or _drawn_label(component)
         ) or None
 
         # Placeholder
@@ -437,13 +455,17 @@ def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict)
             value = attributes["required"]
             required = value is True or (isinstance(value, str) and value.lower() in ("", "true", "required"))
 
-        # Default value (Toggle's "Default On" / "default-checked")
-        default_raw = (
-            attributes.get("data-default-checked")
-            or component.get("default-checked")
-        )
-        if default_raw is not None:
-            default_value = str(default_raw).lower() in ("true", "1", "yes")
+        # Default value: the "Default value" setting, a toggle's "Default On", or the HTML attribute
+        # (a radio button's value is its choice, not a default)
+        default_value = attributes.get("data-default-value") or component.get("default-value")
+        if default_value is None:
+            default_raw = attributes.get("data-default-checked") or component.get("default-checked")
+            if default_raw is not None:
+                default_value = str(default_raw).lower() in ("true", "1", "yes")
+            elif field_type in (InputFieldType.RadioGroup, InputFieldType.Checkbox):
+                default_value = True if attributes.get("checked") not in (None, False, "false") else None
+            elif attributes.get("value"):
+                default_value = attributes["value"]
 
         # Validation rules
         if required:
@@ -509,6 +531,9 @@ def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict)
             if minlen_v is not None:
                 validation_rules.append(f"minlength:{int(minlen_v)}")
 
+        rows = _try_float(attributes.get("data-rows") or attributes.get("rows") or component.get("textarea-rows"))
+        accept = attributes.get("data-accept") or attributes.get("accept") or component.get("accept-types") or None
+
         # max_value for Rating (data-max-stars / max-stars prop)
         if field_type == InputFieldType.Rating and max_value is None:
             stars_raw = attributes.get("data-max-stars") or component.get("max-stars")
@@ -541,6 +566,7 @@ def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict)
 
     else:
         multiple = False
+        rows = accept = None
 
     description = f"{field_type.value} input"
     input_field = InputField(
@@ -558,6 +584,8 @@ def parse_input_field(component: Dict[str, Any], styling, name: str, meta: Dict)
         max_value=max_value,
         step=step_value,
         multiple=multiple,
+        rows=int(rows) if rows else None,
+        accept=accept,
     )
 
     if meta["tagName"] is None:
@@ -697,31 +725,22 @@ def parse_form(component: Dict[str, Any], styling, name: str, meta: Dict,
         Form instance with input fields and events
     """
     attributes = component.get("attributes") if isinstance(component.get("attributes"), dict) else {}
-    components = component.get("components", []) or []
-    parsed_children = parse_component_list_func(components)
-    ordered = _flatten_in_order(parsed_children)
+    children = parse_component_list_func([
+        child for child in component.get("components") or [] if not _is_canvas_hint(child)
+    ], component)
+    ordered = elements_in_order(children)
     inputs = [element for element in ordered if isinstance(element, InputField)]
-    input_fields = collect_input_fields_recursive(parsed_children)
-    # Inputs keep their order in the form (display_order is otherwise per parent)
-    for position, input_field in enumerate(inputs):
-        input_field.display_order = position
-    captions = _apply_form_labels(ordered, inputs)
+    captions, option_labels = _apply_form_labels(children)
 
-    buttons = [element for element in ordered if isinstance(element, Button)]
-    submit = next(
-        (b for b in buttons if str((b.custom_attributes or {}).get("type", "submit")).lower() == "submit"),
-        buttons[0] if buttons else None,
-    )
-    submit_label = attributes.get("data-submit-label") or (submit.label if submit else None) or "Submit"
-    # The button's own classes, else those kept on the form when it was exported
-    submit_classes = " ".join((submit.css_classes if submit else None) or []) or attributes.get("data-submit-class")
+    if attributes.get("data-form-action") == "update" and not attributes.get("data-mode"):
+        logger.warning("The form %r was set to \"Update\", which never worked: it adds a new record. Set what "
+                       "it does to change the open record instead", name)
 
     form = Form(
         name=name,
         description="Form component",
-        inputFields=input_fields,
+        inputFields=set(inputs),
         title=attributes.get("data-title") or None,
-        submit_label=submit_label,
         styling=styling,
         mode=parse_choice(attributes, "data-mode", FORM_MODES, "create"),
         success_message=str(attributes.get("data-success-message") or "").strip() or None,
@@ -737,29 +756,20 @@ def parse_form(component: Dict[str, Any], styling, name: str, meta: Dict,
         for input_field in collect_input_fields_recursive(element.view_elements)
     }
     _bind_form(form, inputs, attributes.get("data-source"), class_model, domain_model, in_labels)
-    form.inputFields = form.inputFields - _group_radios(inputs, captions)
+    merged = _group_radios(inputs, captions)
+    form.inputFields = form.inputFields - merged
+    form.view_elements = _form_content(children, merged | option_labels)
     for input_field in form.inputFields:
         if input_field.field_type in (InputFieldType.Dropdown, InputFieldType.RadioGroup):
             _fit_to_enumeration(input_field, name)
 
-    # Create OnSubmit event if form has submit button
-    submit_button = None
-    for child in parsed_children:
-        if isinstance(child, Button) and child.actionType == ButtonActionType.SubmitForm:
-            submit_button = child
-            break
-
-    if submit_button and hasattr(submit_button, 'events'):
-        # Add OnSubmit event to form (forms can have events too as they extend ViewComponent)
-        for event in submit_button.events:
-            if event.type == EventType.OnClick:
-                # Create OnSubmit event mirroring the button's actions
-                form.events = form.events or set()
-                form.events.add(Event(
-                    name=f"onSubmit_{name}",
-                    event_type=EventType.OnSubmit,
-                    actions=event.actions
-                ))
+    form_class = form.data_binding.domain_concept if form.data_binding else None
+    submit = _choose_submit([element for element in ordered if isinstance(element, Button)], form_class, class_model)
+    if submit is not None:
+        submit.actionType = ButtonActionType.SubmitForm
+    form.submit_label = (submit.label if submit else None) or attributes.get("data-submit-label") or "Submit"
+    # The button's own classes, else those kept on the form when it was exported
+    submit_classes = " ".join((submit.css_classes if submit else None) or []) or attributes.get("data-submit-class")
 
     _attach_component_metadata(form, component, meta)
     if submit_classes:
@@ -767,59 +777,77 @@ def parse_form(component: Dict[str, Any], styling, name: str, meta: Dict,
     return form
 
 
-def _flatten_in_order(elements) -> List[Any]:
-    """Elements and their descendants in document order."""
-    flat: List[Any] = []
-    for element in sorted(
-        elements or [],
-        key=lambda e: (e.display_order is None, e.display_order or 0),
-    ):
-        flat.append(element)
-        if isinstance(element, ViewContainer):
-            flat.extend(_flatten_in_order(element.view_elements))
-    return flat
+# The label each input block shows until it gets one
+_INPUT_BLOCK_NAMES = {
+    "Text", "Number", "Password", "Email", "Search", "URL", "Phone", "Date", "Time", "Date & Time", "Slider",
+    "Spinner", "Dropdown", "Toggle", "Checkbox", "Radio Group", "Checkbox Group", "Multi-Select", "Text Area",
+    "Rating", "Color Picker", "File Upload",
+}
+# What an empty form shows on the canvas
+_CANVAS_HINT = "Drag input fields here"
 
 
-def _apply_form_labels(ordered, inputs) -> Dict[InputField, str]:
-    """Give unlabelled inputs the text of their ``<label>``: the one whose
-    ``for`` names the input, else the label right before it. A label right
-    before a radio button captions its group instead: these captions are
-    returned by radio button."""
-    by_key: Dict[str, List[InputField]] = {}
-    for input_field in inputs:
-        for key in (input_field.component_id, (input_field.custom_attributes or {}).get("name"), input_field.name):
-            if key and input_field not in by_key.setdefault(str(key), []):
-                by_key[str(key)].append(input_field)
+def _is_canvas_hint(component: Any) -> bool:
+    return isinstance(component, dict) and extract_text_content(component).strip() == _CANVAS_HINT
+
+
+def _choose_submit(buttons: List[Button], form_class, class_model) -> Optional[Button]:
+    """The button that submits a form: the one of type "submit", else the first that does nothing else
+    (it has no action, or adds a record of the form's own class)."""
+    def html_type(button) -> str:
+        return str((button.custom_attributes or {}).get("type") or "").lower()
+
+    def adds_the_record(button) -> bool:
+        reference = getattr(button, "_entity_class_id", None)
+        element = get_element_by_id(class_model, reference) if reference else None
+        return not reference or getattr(form_class, "name", None) == ((element or {}).get("name") or reference)
+
+    def is_free(button) -> bool:
+        if button.actionType == ButtonActionType.Create:
+            return adds_the_record(button)
+        return not button_actions(button) and html_type(button) != "reset" and button.actionType not in (
+            ButtonActionType.RunMethod, ButtonActionType.Update, ButtonActionType.Delete)
+
+    return next((b for b in buttons if html_type(b) == "submit"), None) or next(filter(is_free, buttons), None)
+
+
+def _form_content(elements, consumed) -> set:
+    """The content of a form without the ``consumed`` elements and the containers they leave empty; a label
+    around the first button of a radio group gives way to the group."""
+    content = set()
+    for element in elements:
+        if element in consumed:
+            continue
+        if isinstance(element, ViewContainer) and element.view_elements:
+            element.view_elements = _form_content(element.view_elements, consumed)
+            if not element.view_elements:
+                continue
+            only = next(iter(element.view_elements))
+            is_label = (element.tag_name or "").lower() == "label"
+            if is_label and len(element.view_elements) == 1 and is_radio_button(only):
+                only.display_order = element.display_order
+                element = only
+        content.add(element)
+    return content
+
+
+def _apply_form_labels(elements):
+    """Give the inputs of a form the text of their ``<label>`` elements. A label right before a radio button
+    captions its group instead. Returns the captions by radio button, and the labels of single radio buttons."""
     captions: Dict[InputField, str] = {}
-    pending = None
-    for element in ordered:
-        if isinstance(element, Text) and (element.tag_name or "").lower() == "label":
-            text = (element.content or "").strip()
-            targets = by_key.get(str((element.custom_attributes or {}).get("for") or ""))
-            if targets:
-                # A name shared by radio buttons labels the next unlabelled one
-                target = next((t for t in targets if not t.label), None)
-                if target is not None and text:
-                    target.label = text
-                if not _is_native_radio(targets[0]):
-                    pending = None
-            else:
-                pending = text or None
-        elif isinstance(element, InputField):
-            if pending and _is_native_radio(element):
-                captions[element] = pending
-            elif pending and not element.label:
-                element.label = pending
-            pending = None
-    return captions
-
-
-def _is_native_radio(input_field) -> bool:
-    """An ``<input type="radio">``: one choice of the group its ``name`` forms."""
-    return (
-        input_field.field_type == InputFieldType.RadioGroup
-        and str((input_field.custom_attributes or {}).get("type") or "").lower() == "radio"
-    )
+    option_labels = set()
+    for label, input_field in field_labels(elements):
+        text = (label.content or "").strip()
+        if not text:
+            continue
+        if not is_radio_button(input_field):
+            input_field.label = text
+        elif (label.custom_attributes or {}).get("for"):
+            input_field.label = text
+            option_labels.add(label)
+        else:
+            captions[input_field] = text
+    return captions, option_labels
 
 
 def _fit_to_enumeration(input_field, form_name: str) -> None:
@@ -859,7 +887,7 @@ def _group_radios(inputs, captions: Dict[InputField, str]) -> set:
     other buttons, merged away."""
     groups: Dict[Any, List[InputField]] = {}
     for input_field in inputs:
-        if _is_native_radio(input_field):
+        if is_radio_button(input_field):
             groups.setdefault((input_field.custom_attributes or {}).get("name") or input_field, []).append(input_field)
     merged = set()
     for radios in groups.values():
@@ -876,6 +904,9 @@ def _group_radios(inputs, captions: Dict[InputField, str]) -> set:
         # A button with data-options carries the group's own label
         group.label = captions.get(group) or next((radio.label for radio in radios if radio.options), None)
         group.options = list(options.values())
+        checked = next((radio for radio in radios if radio.default_value == "True" and not radio.options), None)
+        if checked is not None:
+            group.default_value = str((checked.custom_attributes or {}).get("value") or checked.label)
         if not group.required and any(radio.required for radio in radios):
             group.required = True
             group.validationRules = ",".join(filter(None, ["required", group.validationRules]))
@@ -899,11 +930,11 @@ def _attribute_for(input_field, domain_class):
     return next((by_name[key] for key in _input_keys(input_field) if key in by_name), None)
 
 
-def _parent_end_keys(domain_class, domain_model) -> Dict[str, Any]:
-    """The records a new record of the class references (see ``form_parent_ends``),
-    by the names an input selecting one may carry: ``order``, ``order_id``, ``orderId``."""
+def _end_keys(ends) -> Dict[str, Any]:
+    """Association ends by the names an input that selects their records may carry:
+    ``order``, ``order_id``, ``orderId``."""
     keys: Dict[str, Any] = {}
-    for end in form_parent_ends(domain_class, domain_model):
+    for end in ends:
         keys.setdefault(_normalized(end.name), end)
         keys.setdefault(_normalized(end.name) + "id", end)
     return keys
@@ -915,8 +946,7 @@ def _covers_required(domain_class, inputs) -> bool:
     keys = {key for input_field in inputs for key in _input_keys(input_field)}
     return all(
         _normalized(attr.name) in keys
-        for attr in domain_class.all_attributes()
-        if not (is_server_owned_attribute(attr) or attr.is_optional or attr.default_value is not None)
+        for attr in domain_class.all_attributes() if needs_a_value(attr)
     )
 
 
@@ -939,7 +969,8 @@ def _infer_form_class(inputs, domain_model, form_name: str):
 
     def through_parents(domain_class) -> bool:
         names = attribute_names(domain_class.all_attributes())
-        return names_every_input(names | set(_parent_end_keys(domain_class, domain_model))) and any(key in names for k in keys for key in k)
+        names_and_ends = names | set(_end_keys(form_parent_ends(domain_class, domain_model)))
+        return names_every_input(names_and_ends) and any(key in names for k in keys for key in k)
 
     for matches_inputs in (lambda c: names_every_input(attribute_names(c.attributes)),
                            lambda c: names_every_input(attribute_names(c.all_attributes())),
@@ -971,14 +1002,26 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
         if domain_class is None and in_labels:
             domain_class = _infer_form_class([i for i in inputs if i not in in_labels], domain_model, form.name)
     if domain_class is None:
+        if class_ref:
+            logger.warning("The form %r names the unknown class %r: it saves nothing", form.name, class_ref)
+        elif inputs and form.mode == "edit":
+            logger.warning("The form %r changes a record but has no class: it saves nothing", form.name)
         return
     form.data_binding = DataBinding(domain_concept=domain_class, name=f"{form.name}_binding")
-    parent_ends = _parent_end_keys(domain_class, domain_model)
+    ends = _end_keys(form_ends(domain_class, domain_model))
     for input_field in inputs:
-        # An input edits the attribute it names, else selects the related record it names
+        # An input edits the attribute it names, else selects the related records it names
         attribute = _attribute_for(input_field, domain_class) or next(
-            (parent_ends[key] for key in _input_keys(input_field) if key in parent_ends), None
+            (ends[key] for key in _input_keys(input_field) if key in ends), None
         )
+        if attribute is None and class_ref:
+            # The user chose the class: what the input is called on the screen names its attribute
+            shown = _normalized(input_field.label)
+            attribute = next(
+                (a for a in domain_class.all_attributes() if _normalized(a.name) == shown), ends.get(shown))
+            if attribute is None:
+                logger.warning("Field %r of the form %r is not connected to an attribute of %s: its value is not saved",
+                               input_field.label or input_field.name, form.name, domain_class.name)
         if attribute is not None:
             input_field.data_binding = DataBinding(
                 domain_concept=domain_class, data_field=attribute, name=f"{input_field.name}_binding"

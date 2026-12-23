@@ -243,6 +243,30 @@ def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     ]
 
 
+def form_ends(domain_class: Class, model: DomainModel) -> List[Property]:
+    """The ends a form of ``domain_class`` can set with a choice of records, oldest first: those of
+    :func:`form_parent_ends` and each to-many end the ``<Class>Create`` schema has a field for,
+    unless its links have attributes of their own (an association class)."""
+    parents = form_parent_ends(domain_class, model)
+    if isinstance(domain_class, AssociationClass):
+        return parents
+    fkeys = get_foreign_keys(model)
+    linked = {type_.association for type_ in model.types if isinstance(type_, AssociationClass)}
+    return [
+        end for end in sort_by_timestamp(domain_class.all_association_ends())
+        if end in parents or (
+            end.is_navigable and end.multiplicity.max > 1 and end.owner not in linked
+            and create_schema_accepts_end(end, fkeys)
+        )
+    ]
+
+
+def needs_a_value(attribute: Property) -> bool:
+    """Whether a new record is refused without a value for ``attribute``."""
+    return not (is_server_owned_attribute(attribute) or attribute.is_optional
+                or attribute.default_value is not None)
+
+
 def _sorted_association_ends(association) -> list:
     """Return association ends in a deterministic order."""
     return sorted(association.ends, key=lambda end: (end.type.name, end.name or ""))

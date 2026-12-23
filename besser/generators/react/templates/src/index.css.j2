@@ -98,4 +98,36 @@ code {
     border-radius: 4px;
     cursor: pointer;
   }
+
+  /* The default look of the inputs of a form. Any rule of the design wins. */
+  .bsr-field {
+    margin-bottom: 16px;
+  }
+  .bsr-label {
+    display: block;
+    margin-bottom: 5px;
+    font-weight: 500;
+  }
+  .bsr-control {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border: 1px solid var(--ds-border, #cbd5e1);
+    border-radius: var(--ds-radius, 4px);
+    font-family: inherit;
+  }
+  textarea.bsr-control {
+    resize: vertical;
+  }
+  .bsr-submit {
+    padding: 8px 16px;
+    border: none;
+    border-radius: var(--ds-radius, 4px);
+    background: var(--ds-primary, #2563eb);
+    color: #fff;
+    font-weight: 500;
+  }
+  .bsr-submit:disabled {
+    opacity: 0.6;
+  }
 }

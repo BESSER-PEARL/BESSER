@@ -7,6 +7,7 @@ It creates executable Python code that can recreate the GUI model programmatical
 
 import os
 from besser.BUML.metamodel.gui import GUIModel
+from besser.utilities.gui_forms import form_inputs
 from besser.utilities.utils import display_order_key, sort_by_timestamp
 from besser.utilities.buml_code_builder.common import (
     _comment_safe, _escape_python_string, attribute_var_name, buml_header, identifier_part, method_var_name,
@@ -382,7 +383,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
     print(f"GUI model code saved to {file_path}")
 
 
-def _write_component(f, component, created_vars, parent_var="", pending_button_events=None):
+def _write_component(f, component, created_vars, parent_var="", pending_button_events=None, variables=None):
     """
     Write code for a GUI component.
 
@@ -392,6 +393,7 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
         created_vars: Set of created variable names
         parent_var: Parent variable name (optional)
         pending_button_events: List to collect buttons with events for deferred writing
+        variables: Dictionary that receives the variable name of each written component (optional)
 
     Returns:
         Variable name of the created component
@@ -405,6 +407,8 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
         comp_var = f"{base_var}_{counter}"
         counter += 1
     created_vars.add(comp_var)
+    if variables is not None:
+        variables[component] = comp_var
 
     # Determine component type and write creation code
     if isinstance(component, Button):
@@ -448,7 +452,7 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
     elif isinstance(component, AgentComponent):
         _write_agent_component(f, comp_var, component)
     elif isinstance(component, ViewContainer):
-        _write_container(f, comp_var, component, created_vars, pending_button_events)
+        _write_container(f, comp_var, component, created_vars, pending_button_events, variables)
         # Metadata already written by _write_container
         return comp_var
     else:
@@ -739,6 +743,10 @@ def _write_input_field(f, var_name, input_field):
         params.append(f'step={input_field.step}')
     if getattr(input_field, 'multiple', False):
         params.append('multiple=True')
+    if input_field.rows is not None:
+        params.append(f'rows={input_field.rows}')
+    if input_field.accept:
+        params.append(f'accept="{_escape_string(input_field.accept)}"')
     if hasattr(input_field, 'validationRules') and input_field.validationRules:
         params.append(f'validationRules="{_escape_string(input_field.validationRules)}"')
     _write_constructor(f, var_name, 'InputField', params, input_field)
@@ -748,16 +756,21 @@ def _write_input_field(f, var_name, input_field):
 
 def _write_form(f, var_name, form, created_vars, pending_button_events):
     """Write code for a Form component."""
-    # Write input fields first
-    field_vars = []
-    if hasattr(form, 'inputFields') and form.inputFields:
-        for field in form.inputFields:
-            field_var = _write_component(f, field, created_vars, var_name, pending_button_events)
-            if field_var:
-                field_vars.append(field_var)
+    # Write the content first: it holds the input fields, however deep
+    variables = {}
+    child_vars = [
+        _write_component(f, element, created_vars, var_name, pending_button_events, variables)
+        for element in sorted(form.view_elements, key=lambda e: (*display_order_key(e), e.name))
+    ]
+    field_vars = [
+        variables.get(field) or _write_component(f, field, created_vars, var_name, pending_button_events)
+        for field in form_inputs(form)
+    ]
 
     fields_str = f'{{{", ".join(field_vars)}}}' if field_vars else '{}'
     params = [f'name="{_escape_string(form.name)}"', f'description="{_escape_string(form.description or "")}"', f'inputFields={fields_str}']
+    if child_vars:
+        params.append(f'view_elements={{{", ".join(child_vars)}}}')
     if getattr(form, 'title', None):
         params.append(f'title="{_escape_string(form.title)}"')
     if getattr(form, 'submit_label', 'Submit') != 'Submit':
@@ -1117,7 +1130,7 @@ def _write_table(f, var_name, chart, pending_button_events):
         pending_button_events.append((var_name, chart))
 
 
-def _write_container(f, var_name, container, created_vars, pending_button_events):
+def _write_container(f, var_name, container, created_vars, pending_button_events, variables=None):
     """Write code for a ViewContainer component."""
     # Write child elements first - preserve original order
     child_vars = []
@@ -1125,7 +1138,7 @@ def _write_container(f, var_name, container, created_vars, pending_button_events
         # Sort by display_order first (JSON order), then by name
         sorted_children = sorted(container.view_elements, key=lambda e: (*display_order_key(e), e.name))
         for child in sorted_children:
-            child_var = _write_component(f, child, created_vars, var_name, pending_button_events)
+            child_var = _write_component(f, child, created_vars, var_name, pending_button_events, variables)
             if child_var:
                 child_vars.append(child_var)
 

@@ -157,24 +157,39 @@ rendered as a plain button.
 FormBlock
 ^^^^^^^^^
 
-A ``Form`` bound to a class (``Form.data_binding``) is rendered as a
-``FormBlock`` around its fields. Submitting it POSTs ``/<class>/`` with the
-value of every input bound to an attribute (typed from the attribute: int,
-float, bool, text; an empty field is left out so the backend applies its
-default), shows a success or error message (the backend's validation detail),
-and clears the form on success. Fields keep their labels and their ``required``
-flag; the submit button shows the form's ``submit_label`` and carries the classes
-of the design's own submit button (kept on the form as ``data-submit-class``). An
-unbound form is rendered as a plain ``<form>`` that does not submit.
+A ``Form`` is rendered as a ``FormBlock`` around its content: headings, columns and
+buttons stay where they were drawn, each input with its label, and ``<FormSubmit />``
+is the submit button (below the content when the form has none). A form without a class
+says, when it is submitted, that it is not connected to data.
 
-A class with a mandatory to-one association (an order line that must reference
-its order) cannot be created from its attributes alone. For each such
-association end that no input of the form supplies, the form gets a
-``LookupSelect``: a select of the related class's records that posts the chosen
-record's key. An input or select named after a to-one association end (its
-``name`` or ``data-field-name``) is bound to that end and rendered as the same
-select. It reads its options the way the table's Add/Edit dialog does
-(``runtime/lookup.ts``).
+Submitting a form bound to a class (``Form.data_binding``) POSTs ``/<class>/`` with the
+value of every input bound to an attribute (typed from the attribute; an empty field is
+left out so the backend applies its default; a group of checkboxes or a multi-select
+sends every choice). An error names the fields by their labels. After a success the
+form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
+and starts again from its defaults.
+
+An input is required when it says so or when its attribute is mandatory without a
+default (a yes/no field never is), and it shows the attribute's default. Its rows,
+length, range, step and accepted file types come from the model; without a step a
+decimal attribute takes any decimal. A colour stays empty until one is chosen.
+
+A form of mode ``edit`` changes the record its page shows (``useRecord`` of
+``runtime/recordContext.tsx``): it opens with the values of the record and PUTs
+``/<class>/{id}/``. PUT replaces the record, so the form sends the attributes and to-one
+relations it does not show back unchanged, and says so when there is no record to change.
+
+A new record often needs related records (an order line must reference its order, a book
+needs an author). For each such association end that no input of the form supplies, a new
+record's form gets a ``LookupSelect``: a select of the related class's records that sends
+the chosen record's key, or a ``LookupMultiSelect`` for an end to many records. An input
+or select named after an association end (its ``name`` or ``data-field-name``) is rendered
+the same way. They read their options the way the table's Add/Edit dialog does
+(``runtime/lookup.ts``). The links of an association class are left to that dialog.
+
+The default look of labels, controls and the submit button is in the ``base`` layer of
+``src/index.css`` (``.bsr-field``, ``.bsr-label``, ``.bsr-control``, ``.bsr-submit``) and
+follows the colours of the design; any class or style of the design takes precedence.
 
 Navigation
 ^^^^^^^^^^
@@ -353,6 +368,8 @@ Generated Structure
    │   │   │   ├── MetricCardBlock.tsx
    │   │   │   ├── CrudButton.tsx
    │   │   │   ├── FormBlock.tsx
+   │   │   │   ├── formData.ts
+   │   │   │   ├── recordContext.tsx
    │   │   │   ├── LookupSelect.tsx
    │   │   │   ├── lookup.ts
    │   │   │   ├── dataVersion.ts

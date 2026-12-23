@@ -320,7 +320,10 @@ def client_harness(build_app, tmp_path):
         encoding="utf-8")
     form = app.file("components", "runtime", "FormBlock.tsx")
     error_text = form[form.index("const errorText"):form.index("\n};\n", form.index("const errorText")) + 4]
-    (harness / "formErrors.ts").write_text('import { ApiError } from "./api/client.ts";\nexport '
+    (harness / "humanize.ts").write_text(app.file("components", "runtime", "humanize.ts"), encoding="utf-8")
+    (harness / "formErrors.ts").write_text('import { ApiError } from "./api/client.ts";\n'
+                                           'import { humanize } from "./humanize.ts";\n'
+                                           'type FormBlockField = any;\nexport '
                                            + error_text, encoding="utf-8")
     axios = tmp_path / "node_modules" / "axios"
     axios.mkdir(parents=True)
@@ -399,14 +402,14 @@ for (const [name, response] of Object.entries(failures)) {
   try {
     await apiRequest("POST", "/book/", { body: {} });
   } catch (err: any) {
-    out[name] = [err instanceof ApiError, err.status, err.message, err.fields, errorText(err)];
+    out[name] = [err instanceof ApiError, err.status, err.message, err.fields, errorText(err, [])];
   }
 }
-out.network = errorText(new TypeError("Failed to fetch"));
+out.network = errorText(new TypeError("Failed to fetch"), []);
 console.log(JSON.stringify(out));
 """, name="run.mts")
     assert shown == {
-        "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "title: Field required"],
+        "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "Title: please fill this in"],
         "missing": [True, 404, "Book not found", {}, "Book not found"],
         "crashed": [True, 500, "Internal Server Error", {}, "Could not save. Please check your input."],
         "network": "Network error. Please try again.",

@@ -35,6 +35,8 @@ import sys
 import types
 from typing import Any, Dict, Mapping, Optional, Set
 
+from besser.utilities.web_modeling_editor.backend.constants.constants import MAX_BUML_SIZE
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,12 +63,11 @@ class SafeBumlLoaderError(ValueError):
     """Raised when the BUML content contains disallowed constructs."""
 
 
-# Resource limits. Real BUML files from our code builder are ~a few KB with
-# a few hundred AST nodes at most. These caps are defence-in-depth against
-# accidentally-huge or maliciously-crafted uploads (e.g. a 50 MB file of
-# nested list literals that would blow up the recursive validator).
-_MAX_CONTENT_BYTES = 1_000_000         # 1 MB source limit
-_MAX_AST_NODES = 20_000                # total nodes after ``ast.parse``
+# Resource limits against accidentally-huge or maliciously-crafted uploads. The source cap is
+# the upload's own, and the node cap admits a file of that size as the exporters write it (a
+# class diagram takes about 4.6 characters per AST node).
+_MAX_CONTENT_CHARS = MAX_BUML_SIZE
+_MAX_AST_NODES = MAX_BUML_SIZE // 4    # total nodes after ``ast.parse``
 _MAX_AST_DEPTH = 80                    # recursion depth for validator walk
 
 
@@ -782,8 +783,6 @@ def _skip_runner_statements(
 def safe_load_buml(
     content: str,
     allowed_names: Mapping[str, Any],
-    max_ast_nodes: int = _MAX_AST_NODES,
-    max_content_chars: int = _MAX_CONTENT_BYTES,
     shadowable_names: Optional[Mapping[str, Any]] = None,
     warnings: Optional[list] = None,
 ) -> Dict[str, Any]:
@@ -804,12 +803,6 @@ def safe_load_buml(
         reach ``knowledge_graph.copy.dispatch_table.clear()`` and change
         interpreter-wide state). Callers may therefore build the mapping
         from ``dir(package)``, which lists submodules too.
-    max_ast_nodes:
-        Cap on the number of AST nodes. A trace is a long flat list of
-        constructor calls and gets a higher one; the depth cap still applies.
-    max_content_chars:
-        Cap on the source size. A trace section gets the size of a whole
-        project file, which it can fill.
     shadowable_names:
         Names allowed like ``allowed_names`` unless the content assigns a
         variable of that name: then the name is the content's variable only.
@@ -838,9 +831,10 @@ def safe_load_buml(
     # Fail fast on oversized uploads before we spend memory on parsing.
     # ``len(content)`` is char count; bytes would be >= char count for
     # UTF-8 so this is a conservative cap.
-    if len(content) > max_content_chars:
+    if len(content) > _MAX_CONTENT_CHARS:
         raise SafeBumlLoaderError(
-            f"BUML content too large ({len(content)} chars > {max_content_chars})"
+            f"The B-UML file is too large to import: {len(content):,} characters, "
+            f"at most {_MAX_CONTENT_CHARS:,} are accepted"
         )
 
     allowed_names = {
@@ -877,9 +871,10 @@ def safe_load_buml(
             for kw in node.keywords
         ):
             node_count -= 2  # the keyword and its string
-    if node_count > max_ast_nodes:
+    if node_count > _MAX_AST_NODES:
         raise SafeBumlLoaderError(
-            f"BUML AST too complex ({node_count} nodes > {max_ast_nodes})"
+            f"The B-UML model is too large to import: its code has {node_count:,} parts, "
+            f"at most {_MAX_AST_NODES:,} are accepted. Split it into several diagrams"
         )
 
     # Imports are dropped (see _import_aliases). A hand-written script (the

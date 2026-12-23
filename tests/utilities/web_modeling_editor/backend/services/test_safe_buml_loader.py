@@ -17,6 +17,7 @@ import pytest
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, Enumeration, PrimitiveDataType, Property,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json import _safe_buml_loader
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     SAFE_DATETIME_MODULE,
     SafeBumlLoaderError,
@@ -543,22 +544,27 @@ def _classes_source(count: int, with_ids: bool) -> str:
     )
 
 
-def test_element_ids_do_not_count_towards_the_node_cap(allowed_names):
+@pytest.fixture
+def small_node_cap(monkeypatch):
+    monkeypatch.setattr(_safe_buml_loader, "_MAX_AST_NODES", 20_000)
+
+
+def test_element_ids_do_not_count_towards_the_node_cap(allowed_names, small_node_cap):
     """A model that fits without ``id=`` keywords still loads with them (issue #659)."""
     # 8 nodes per line without an id, 10 with: 2,400 lines are 19,200 vs 24,000 nodes.
     loaded = safe_load_buml(_classes_source(2_400, with_ids=True), allowed_names)
     assert loaded["C2399"].id == "cls-2399"
 
 
-def test_only_one_id_keyword_per_call_is_exempt(allowed_names):
+def test_only_one_id_keyword_per_call_is_exempt(allowed_names, small_node_cap):
     """A repeated ``id=`` parses, so without this a short file could carry any number of nodes."""
     source = 'c = Class(name="A"' + ', id=""' * 10_100 + ")"
-    with pytest.raises(SafeBumlLoaderError, match="too complex"):
+    with pytest.raises(SafeBumlLoaderError, match="too large to import"):
         safe_load_buml(source, allowed_names)
 
 
-def test_the_node_cap_still_applies(allowed_names):
-    with pytest.raises(SafeBumlLoaderError, match="too complex"):
+def test_the_node_cap_still_applies(allowed_names, small_node_cap):
+    with pytest.raises(SafeBumlLoaderError, match="too large to import"):
         safe_load_buml(_classes_source(2_600, with_ids=False), allowed_names)
 
 

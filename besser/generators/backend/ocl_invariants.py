@@ -54,7 +54,7 @@ _HOLD_ON_EMPTY = {"isempty", "isunique", "excludes", "and", "or"}
 #: AST nodes a translated check may contain; everything else means a translation bug.
 _ALLOWED_NODES = (
     ast.Expression, ast.BoolOp, ast.UnaryOp, ast.Compare, ast.Call, ast.Name, ast.Constant, ast.Load,
-    ast.And, ast.Or, ast.Not, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
+    ast.And, ast.Or, ast.Not, ast.USub, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn,
 )
 _ALLOWED_NAMES = {"obj", "len", "_nav", "_coll", "_is_unique", "_cmp"}
 

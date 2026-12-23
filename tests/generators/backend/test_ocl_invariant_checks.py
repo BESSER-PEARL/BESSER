@@ -276,3 +276,31 @@ def test_a_unique_invariant_refuses_a_duplicate_value_with_409(run_generated_bac
     schemas = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
     assert "TODO: OCL constraint" not in schemas
     assert "OCL constraint 'uniqueLogin' is enforced by a unique column (sql_alchemy.py)" in schemas
+
+
+NEGATIVE_CLIENT = """
+    def order(code):
+        return client.post("/order/", json={"code": code}).json()["order"]["id"]
+
+    responses = [client.post("/item/", json={"qty": qty, "order": order(code)})
+                 for qty, code in ((-4, "a"), (-5, "b"), (3, "draft"))]
+    print(json.dumps([[r.status_code, "inv Rule" in r.text] for r in responses]))
+"""
+
+
+def test_a_negative_number_in_a_rule_checked_at_commit_is_enforced(run_generated_backend):
+    """The check for unexpected nodes refused the minus sign, so no backend was generated at all."""
+    rule = "context Item inv Rule: self.qty > -5 and self.order.code <> 'draft'"
+
+    outcome = run_generated_backend(_order_model(rule), NEGATIVE_CLIENT)
+    assert outcome == [[200, False], [422, True], [422, True]]
+
+
+@pytest.mark.parametrize("body, python", [
+    ("self.labels->notEmpty() implies self.number > -1.5", "-1.5)"),
+    ("self.labels->size() > -1", "-1)"),
+])
+def test_a_negative_number_is_translated(body, python):
+    """As above, for a real number and for the size of a collection."""
+    translated = _translated(_caselens_model(f"context Request inv Negative: {body}"))
+    assert python in translated["Negative"]

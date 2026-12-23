@@ -720,7 +720,8 @@ def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
     put("data-entity-class", _element_ref(button.entity_class or _crud_target(button)))
     source = button.instance_source
     put("data-instance-source", getattr(source, "component_id", None) or getattr(source, "name", None) or source)
-    put("data-confirmation", "true" if button.confirmation_required else "false")
+    if button.confirmation_required or "data-confirmation" in attrs:
+        put("data-confirmation", "true" if button.confirmation_required else "false")
     put("data-confirmation-message", button.confirmation_message)
 def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> None:
     if _is_card_list(data_list):
@@ -975,25 +976,18 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
     if bound_attribute is not None:
         attrs.setdefault("data-field-name", bound_attribute.name)
 def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
-    """Expose Form traits in the exported JSON.
-
-    ``form-title``/``method`` are kept for backward compatibility. The new PR #563
-    Form attributes are emitted with the ``data-*`` convention used by the other GUI
-    blocks. Note: ``parse_form`` does not currently read these back (parse-side gap
-    beyond this fix's scope), but emitting them keeps the exported JSON complete.
-    """
-    attrs.setdefault("form-title", form.name or "Form")
+    """Write the form's settings as the ``data-*`` attributes of the other blocks, without the defaults."""
     attrs.setdefault("method", getattr(form, "method", "post"))
     attrs.setdefault("data-gui-type", "Form")
     if getattr(form, "title", None):
         attrs.setdefault("data-title", form.title)
-    if getattr(form, "submit_label", None):
+    if form.submit_label and form.submit_label != "Submit":
         attrs.setdefault("data-submit-label", form.submit_label)
     if getattr(form, "show_cancel", False):
         attrs.setdefault("data-show-cancel", "true")
-    if getattr(form, "cancel_label", None):
+    if form.cancel_label and form.cancel_label != "Cancel":
         attrs.setdefault("data-cancel-label", form.cancel_label)
-    if getattr(form, "columns", None) is not None:
+    if form.columns not in (None, 1):
         attrs.setdefault("data-columns", form.columns)
     domain = getattr(getattr(form, "data_binding", None), "domain_concept", None)
     if domain is not None:

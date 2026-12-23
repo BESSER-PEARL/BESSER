@@ -25,8 +25,11 @@ export interface KeptValue {
 
 const isBool = (type?: string): boolean => ["bool", "boolean"].includes((type || "").toLowerCase());
 
-const toValue = (type: string | undefined, raw: unknown): any => {
-  const text = typeof raw === "string" ? raw : "";
+// What a control submits: its text, or the name of a chosen file (the app stores no files)
+const textOf = (value: FormDataEntryValue): string => (typeof value === "string" ? value : value.name);
+
+const toValue = (type: string | undefined, raw: string | undefined): any => {
+  const text = raw ?? "";
   switch ((type || "str").toLowerCase()) {
     case "int":
     case "integer":
@@ -37,20 +40,33 @@ const toValue = (type: string | undefined, raw: unknown): any => {
       return parseFloat(text);
     case "bool":
     case "boolean":
-      return typeof raw === "string" && text !== "false";
+      return raw !== undefined && text !== "false";
     default:
       return text;
   }
 };
 
+export interface FormUpdate {
+  record: any;
+  // What the controls submitted before the user touched them
+  untouched: FormData;
+}
+
 /** The request body of a form. An empty control is left out of a new record, so the backend applies the
-    default or reports it missing; in an update it clears a value that may be missing. */
-export const formPayload = (fields: FormBlockField[], data: FormData, updating = false): Record<string, any> => {
+    default or reports it missing. In an update it clears a value that may be missing, and a control the user
+    did not change sends the stored value back: not every control can show it (a file, a slider without a value). */
+export const formPayload = (fields: FormBlockField[], data: FormData, update?: FormUpdate): Record<string, any> => {
   const payload: Record<string, any> = {};
+  const updating = update !== undefined;
   for (const field of fields) {
-    const raw = data.getAll(field.name).filter((value) => value !== "");
+    const texts = data.getAll(field.name).map(textOf);
+    if (update && JSON.stringify(texts) === JSON.stringify(update.untouched.getAll(field.name).map(textOf))) {
+      Object.assign(payload, keptPayload([{ field: field.field, target: field.target, many: !!field.multiple }], update.record));
+      continue;
+    }
+    const raw = texts.filter((value) => value !== "");
     if (field.multiple === "list") {
-      const items = field.target ? raw : raw.flatMap((value) => String(value).split(",").map((item) => item.trim()));
+      const items = field.target ? raw : raw.flatMap((value) => value.split(",").map((item) => item.trim()));
       const values = items.filter((item) => item !== "").map((item) => toValue(field.type, item));
       if (values.length > 0 || updating) payload[field.field] = values;
       continue;

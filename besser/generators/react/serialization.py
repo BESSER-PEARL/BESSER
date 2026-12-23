@@ -1179,11 +1179,12 @@ class GuiSerializationMixin:
         type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
         is_bool = type_name in ("bool", "boolean")
         many = None
+        several = input_field.field_type in _MULTIPLE_CHOICE or input_field.multiple  # Several files
         if attribute.multiplicity.max > 1:
             many = "list"
-        elif input_field.field_type in _MULTIPLE_CHOICE and type_name == "str":
+        elif several and type_name == "str":
             many = "text"
-        elif input_field.field_type in _MULTIPLE_CHOICE:
+        elif several:
             logger.warning("Field %r of the form %r offers several choices, but %s.%s holds one value: "
                            "only one is saved", input_field.name, form.name, attribute.owner.name, attribute.name)
         return self._clean_dict({

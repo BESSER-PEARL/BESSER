@@ -1,4 +1,4 @@
-import React, { CSSProperties, createContext, useContext, useMemo, useState } from "react";
+import React, { CSSProperties, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, apiRequest } from "../../api/generated/client";
 import { notifyDataChanged } from "./dataVersion";
@@ -101,14 +101,24 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   const stored = JSON.stringify(open.record ? initialValues(fields, open.record) : {});
   const initial: Record<string, any> = useMemo(() => JSON.parse(stored), [stored]);
 
+  const controls = editing ? `${open.id} ${stored}` : String(added);
+  const formRef = useRef<HTMLFormElement>(null);
+  const untouched = useRef(new FormData());
+  useEffect(() => {
+    if (formRef.current) untouched.current = new FormData(formRef.current);
+  }, [controls, open.status]);
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    // The dialog of a table or a method button inside the form has a form of its own
+    if (event.target !== event.currentTarget) return;
     event.preventDefault();
     if (!endpoint) {
       setStatus({ ok: false, text: "This form is not connected to data yet: nothing was saved." });
       return;
     }
     const data = new FormData(event.currentTarget);
-    const payload = { ...(editing ? keptPayload(kept, open.record) : {}), ...formPayload(fields, data, editing) };
+    const update = editing ? { record: open.record, untouched: untouched.current } : undefined;
+    const payload = { ...(editing ? keptPayload(kept, open.record) : {}), ...formPayload(fields, data, update) };
     setSaving(true);
     setStatus(null);
     try {
@@ -132,6 +142,15 @@ export const FormBlock: React.FC<FormBlockProps> = ({
     }
   };
 
+  // Enter in the search of a table or in a chat inside the form does not save the form
+  const handleKeyPress = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    const target = event.target;
+    if (event.key === "Enter" && target instanceof HTMLInputElement && target.form === event.currentTarget
+      && target.closest(".bsr-runtime")) {
+      event.preventDefault();
+    }
+  };
+
   if (editing && open.status !== "ready") {
     return (
       <div id={id} className={className} style={style} role="status">
@@ -142,8 +161,8 @@ export const FormBlock: React.FC<FormBlockProps> = ({
 
   return (
     <SubmitContext.Provider value={{ submitLabel, submitId, submitClassName, saving }}>
-      <form id={id} className={className} style={style} onSubmit={handleSubmit}>
-        <React.Fragment key={editing ? `${open.id} ${stored}` : added}>
+      <form id={id} className={className} style={style} ref={formRef} onSubmit={handleSubmit} onKeyPress={handleKeyPress}>
+        <React.Fragment key={controls}>
           {typeof children === "function" ? children(initial) : children}
         </React.Fragment>
         {appendSubmit && <FormSubmit />}

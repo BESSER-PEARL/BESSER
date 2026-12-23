@@ -208,7 +208,9 @@ says, when it is submitted, that it is not connected to data.
 Submitting a form bound to a class (``Form.data_binding``) POSTs ``/<class>/`` with the
 value of every input bound to an attribute (typed from the attribute; an empty field is
 left out so the backend applies its default; a group of checkboxes or a multi-select
-sends every choice). An error names the fields by their labels. After a success the
+sends every choice; a file input sends the name of the file, because the app stores no files).
+Only the submit button and Enter in an input save the form, not a method button, a table or a chat
+inside it. An error names the fields by their labels. After a success the
 form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
 and starts again from its defaults.
 
@@ -221,6 +223,9 @@ A form of mode ``edit`` changes the record its page shows (``useRecord`` of
 ``runtime/recordContext.tsx``): it opens with the values of the record and PUTs
 ``/<class>/{id}/``. PUT replaces the record, so the form sends the attributes and to-one
 relations it does not show back unchanged, and says so when there is no record to change.
+The same holds for an input the user did not touch: the form compares what each control submits
+with what it submitted at the start, and sends the stored value for an equal one. A control cannot
+always show what is stored (a file, a slider without a value, a choice that is no longer in the list).
 
 A new record often needs related records (an order line must reference its order, a book
 needs an author). For each such association end that no input of the form supplies, a new

@@ -205,7 +205,8 @@ def test_an_edit_form_starts_again_when_the_record_changes(build_app):
     """After the method "Cancel" the form still held the old status, and saving it undid the cancel."""
     form = build_app(CLASSES, {"Books": []}).file("components", "runtime", "FormBlock.tsx")
     assert "JSON.stringify(open.record ? initialValues(fields, open.record) : {})" in form
-    assert "<React.Fragment key={editing ? `${open.id} ${stored}` : added}>" in form
+    assert "const controls = editing ? `${open.id} ${stored}` : String(added);" in form
+    assert "<React.Fragment key={controls}>" in form
 
 
 def test_a_form_set_to_the_old_update_action_says_that_it_adds_records(page, caplog):
@@ -247,8 +248,52 @@ def test_an_update_clears_only_what_the_user_emptied(form_data):
                       { field: "authors", target: "id", many: true }],
         { notes: "keep", library_id: 3, authors: [{ id: 1 }, { id: 2 }] }),
       ...formPayload([{ name: "p", field: "pages", type: "int", nullable: true },
-                      { name: "t", field: "title", type: "str" }], data([["p", ""], ["t", ""]]), true),
+                      { name: "t", field: "title", type: "str" }], data([["p", ""], ["t", ""]]),
+                     { record: {}, untouched: data([["p", "9"], ["t", "Dune"]]) }),
     }""") == {"notes": "keep", "library": 3, "authors": [1, 2], "pages": None}
+
+
+def test_saving_an_edit_form_unchanged_keeps_every_stored_value(form_data):
+    """Not every control can show what is stored: a slider without a value sent its middle, a file nothing, a date
+    lost its microseconds, a choice outside the list and an empty yes/no were overwritten."""
+    record = {"effort": None, "photo": "cat.png", "at": "2026-01-02T10:00:00.123456", "kind": "Odd", "urgent": None,
+              "labels": "Red,Blue", "note": "", "authors": [{"id": 1}], "library_id": 3, "title": "Dune"}
+    fields = [
+        {"field": "effort", "type": "int", "nullable": True}, {"field": "photo", "type": "str", "nullable": True},
+        {"field": "at", "type": "datetime"}, {"field": "kind", "type": "enum", "nullable": True},
+        {"field": "urgent", "type": "bool", "nullable": True},
+        {"field": "labels", "type": "str", "nullable": True, "multiple": "text"},
+        {"field": "note", "type": "str", "nullable": True},
+        {"field": "authors", "type": "int", "multiple": "list", "target": "id"},
+        {"field": "library", "type": "int", "target": "id"}, {"field": "title", "type": "str"}]
+    # What the browser submits for that record: no value for "photo", "kind", "urgent" and "labels"
+    shown = [["effort", "5"], ["photo", ""], ["at", "2026-01-02T10:00:00"], ["kind", ""], ["note", ""],
+             ["authors", "1"], ["library", "3"]]
+    entered = [["title", "Dune 2"]]
+    result = form_data(f"""formPayload({json.dumps([{"name": f["field"], **f} for f in fields])},
+      data({json.dumps(shown + entered)}),
+      {{ record: {json.dumps(record)}, untouched: data({json.dumps(shown + [["title", "Dune"]])}) }})""")
+    del record["library_id"]
+    assert result == {**record, "authors": [1], "library": 3, "title": "Dune 2"}
+
+
+def test_a_chosen_file_is_saved_as_its_name(form_data):
+    assert form_data("""formPayload([{ name: "photo", field: "photo", type: "str" },
+      { name: "papers", field: "papers", type: "str", multiple: "text" }],
+      data([["photo", new File(["x"], "dog.png")], ["papers", new File(["x"], "a.pdf")],
+            ["papers", new File(["x"], "b.pdf")]]))""") == {"photo": "dog.png", "papers": "a.pdf, b.pdf"}
+
+
+def test_several_files_are_all_saved(page):
+    fields = {field["name"]: field for field in _prop(page(
+        _block("file", "File", "notes", data_multiple="true"), _block("text", "text", "title")), "fields")}
+    assert fields["notes"]["multiple"] == "text"
+    assert "multiple" not in fields["title"]
+
+
+def test_a_slider_without_a_stored_value_shows_none(page):
+    source = page(_block("slider", "Slider", "pages"), data_mode="edit")
+    assert '=== "" ? null : Number(' in jsx_tag(source, "SliderInput")
 
 
 def test_the_controls_show_the_record(form_data):

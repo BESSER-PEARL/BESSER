@@ -734,10 +734,11 @@ class ModelEditor:
         self.src.replace(self.src.start(literal), self.src.end(literal), f"{brackets[0]}{item}{brackets[1]}")
 
     def model_parts(self) -> ast.stmt | None:
-        """The first statement that writes the model or its associations, generalizations or constraints:
+        """The first statement that writes the model or its types, associations, generalizations or constraints:
         a new class goes before it, so that they can refer to it."""
         statements = [self.src.top_statement(literal) for literal in (
-            self.collection(self.model, attribute) for attribute in ("associations", "generalizations", "constraints"))
+            self.collection(self.model, attribute)
+            for attribute in ("types", "associations", "generalizations", "constraints"))
             if literal is not None]
         model = self.src.assignment(self.model_var)
         if model is not None:

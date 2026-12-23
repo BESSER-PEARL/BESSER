@@ -292,6 +292,19 @@ def test_an_association_added_to_an_example_can_be_removed(edit, example, cls):
     assert "qzx" not in text and "a1q" not in text
 
 
+def test_a_class_goes_above_a_types_set_that_is_a_variable(edit, besser):
+    run, text = edit("""\
+from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Property, StringType
+a = Class(name="A", attributes={Property("x", StringType)})
+TYPES = {a}
+ab = BinaryAssociation(name="ab", ends={Property("one", a), Property("two", a)})
+shop = DomainModel(name="Shop", types=TYPES, associations={ab})
+""", "add-class", "D", "q:str", "--parent", "A")
+    assert run.returncode == 0, run.stderr
+    assert "TYPES = {a, d}\n" in text and text.index("d = Class(") < text.index("TYPES")
+    assert "class D(A): q:str" in besser("info", "model.py").stdout
+
+
 def test_methods_and_constraints(edit, besser):
     _, text = edit(INLINE, "add-method", "Book", "discount(rate:float) -> float")
     run, text = edit(text, "add-constraint", "Book", "self.pages > 0", "--name", "has_pages")

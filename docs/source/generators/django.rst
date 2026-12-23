@@ -207,7 +207,9 @@ enrollments with it.
 ``ana.enrollments`` lists the links of a student. A many-to-many association keeps its ``ManyToManyField``, now
 ``through="Enrollment"``: ``ana.course.all()`` reads it, and the forms and the admin edit the ``Enrollment`` instead. An
 end that holds one object has no field of its own: read ``person.jobs.first().employer``. The names follow the rules of
-the :ref:`Python classes <python_association_classes>`.
+the :ref:`Python classes <python_association_classes>`. When the association class has an attribute ``student_id``, which
+is also what Django calls the value of a foreign key ``student``, the foreign key is ``linked_student`` and the attribute
+keeps its column.
 
 .. versionchanged:: 9.1.0
    The foreign keys are new. A project with a database needs :ref:`a migration <django_association_class_migration>`.

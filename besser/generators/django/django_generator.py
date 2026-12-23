@@ -102,7 +102,7 @@ class DjangoGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, project_name: str, app_name: str,
                  gui_model: GUIModel = None, containerization: bool = False,
                  module: Module = None, output_dir: str = None):
-        super().__init__(with_association_class_links(model, keep_direct=True), output_dir)
+        super().__init__(model, output_dir)
         self.project_name: str = project_name
         self.app_name: str = app_name
         self.containerization: bool = containerization
@@ -130,6 +130,11 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
         self.env.tests['has_field_default'] = _has_field_default
+
+    def _linked_model(self) -> DomainModel:
+        """The model with the foreign keys of its association classes. The GUI model keeps referring to the classes of
+        ``self.model``: the templates find a class by its name."""
+        return with_association_class_links(self.model, keep_direct=True, key_fields=True)
 
     @property
     def gui_model(self) -> GUIModel:
@@ -282,8 +287,9 @@ class DjangoGenerator(GeneratorInterface):
         Returns:
             None, but stores the generated code as a file named models.py.
         """
-        link_classes = {cls.association: cls for cls in self.model.get_classes() if isinstance(cls, AssociationClass)}
-        for association in self.model.associations:
+        model = self._linked_model()
+        link_classes = {cls.association: cls for cls in model.get_classes() if isinstance(cls, AssociationClass)}
+        for association in model.associations:
             ends = sorted(association.ends, key=lambda e: e.name)  # stable side choice
             many_to_many = self.many_to_many
             if association in link_classes:  # the foreign keys of the association class hold these links
@@ -320,7 +326,7 @@ class DjangoGenerator(GeneratorInterface):
                 else:
                     many_to_many[association.name] = ends[0].type.name
 
-        for cls in self.model.classes_sorted_by_inheritance():
+        for cls in model.classes_sorted_by_inheritance():
             for attribute in sort_by_timestamp(cls.attributes):
                 if has_default(attribute) and not _has_field_default(attribute):
                     logger.warning("%s.%s holds several values and its Django field one: its default is left out.",
@@ -331,16 +337,16 @@ class DjangoGenerator(GeneratorInterface):
 
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
-        constraints_map = build_constraints_map(self.model)
+        constraints_map = build_constraints_map(model)
         # Every class has a table of its own (multi-table inheritance).
         unique_fields = {}
-        for _, attribute in get_unique_invariants(self.model, list(self.model.get_classes())):
+        for _, attribute in get_unique_invariants(model, list(model.get_classes())):
             unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
 
-        external_id_keys = self.get_external_id_keys(self.model, self.fkeys, self.one_to_one)
-        generated_code = template.render(model=self.model,
+        external_id_keys = self.get_external_id_keys(model, self.fkeys, self.one_to_one)
+        generated_code = template.render(model=model,
                                          through=self.through,
-                                         link_keys=self.get_link_keys(self.model, external_id_keys),
+                                         link_keys=self.get_link_keys(model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,
                                          one_to_one = self.one_to_one,
                                          many_to_many = self.many_to_many,
@@ -430,13 +436,14 @@ class DjangoGenerator(GeneratorInterface):
             logger.warning("No main page found.")
             screens = list(screens)  # Convert set to list
 
+        model = self._linked_model()
         generated_code = template.render(
             app=self.gui_model,
             sort_by_timestamp=sort_by_timestamp,
             screens=screens,
             screen=main_page,
-            model=self.model,
-            associations=self.model.associations,
+            model=model,
+            associations=model.associations,
             one_to_one = one_to_one,
             many_to_many = many_to_many,
             fkeys = fkeys
@@ -589,6 +596,7 @@ class DjangoGenerator(GeneratorInterface):
             self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
+        model = self._linked_model()
 
         # Generate HTML files for each screen in screens
         for module in sort_by_timestamp(self.gui_model.modules):
@@ -607,7 +615,7 @@ class DjangoGenerator(GeneratorInterface):
                                 rendered_html = template.render(
                                     app=self.gui_model,
                                     sort_by_timestamp=sort_by_timestamp,
-                                    model=self.model,
+                                    model=model,
                                     screens=screens,
                                     screen=screen,
                                     source_name=source_name,
@@ -638,6 +646,7 @@ class DjangoGenerator(GeneratorInterface):
             self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
+        model = self._linked_model()
 
         # Generate HTML files for each screen in screens
         for module in sort_by_timestamp(self.gui_model.modules):
@@ -656,7 +665,7 @@ class DjangoGenerator(GeneratorInterface):
                                 rendered_html = template.render(
                                     app=self.gui_model,
                                     sort_by_timestamp=sort_by_timestamp,
-                                    model=self.model,
+                                    model=model,
                                     screens=screens,
                                     screen=screen,
                                     source_name=source_name,

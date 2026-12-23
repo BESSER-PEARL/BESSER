@@ -42,7 +42,8 @@ class LinkAssociation(BinaryAssociation):
         super().__init__(name, {self.role, self.rows}, timestamp=association.timestamp, metadata=association.metadata)
 
 
-def with_association_class_links(model: DomainModel, keep_direct: bool = False) -> DomainModel:
+def with_association_class_links(model: DomainModel, keep_direct: bool = False,
+                                 key_fields: bool = False) -> DomainModel:
     """``model`` with each association class linked to the classes it connects by ordinary associations.
 
     The names are those of ``sql_alchemy.py``: the class has the ends of its association, and a linked class lists
@@ -54,6 +55,8 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
         model: The model; never modified.
         keep_direct: Keep the association itself (``Student.courses``) as well. A generator of code that links
             objects leaves it out, or the same link would be stored twice.
+        key_fields: Give an end ``student`` the prefix as well when a member is called ``student_id``, which is the
+            field Django adds to a foreign key ``student``.
 
     Returns:
         ``model`` itself when it has no association class; otherwise a copy.
@@ -73,7 +76,11 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False) 
             rows_name = f"{link_class.name.lower()}s" + (f"_as_{end.name}" if shared else "")
             name = unused_name(f"{link_class.association.name}_{end.name}", association_names)
             association_names.add(name)
-            role_name = unused_name(end.name, _member_names(link_class))
+            taken = _member_names(link_class)
+            if key_fields:
+                taken |= {name.removesuffix("_id") for name in taken | {other.name for other in ends}
+                          if name.endswith("_id")}
+            role_name = unused_name(end.name, taken)
             # The two ends of an association have different names: ``Loan`` on an association with an end ``loans``.
             rows_name = unused_name(rows_name, _member_names(end.type) | {role_name} | _NOT_A_LIST_NAME)
             links.append(LinkAssociation(name, link_class, end, role_name, rows_name))

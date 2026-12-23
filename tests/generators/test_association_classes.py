@@ -7,6 +7,7 @@ The names, the required ends and the uniqueness of the pair are those of ``sql_a
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 
@@ -24,6 +25,7 @@ from besser.generators.python_classes import PythonGenerator
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.spring import SpringBackendGenerator
 from besser.generators.testgen import TestCaseGenerator
+from tests.generators.regenerable_builders import library_gui
 
 MANY, ONE, OPTIONAL = Multiplicity(0, "*"), Multiplicity(1, 1), Multiplicity(0, 1)
 
@@ -119,6 +121,11 @@ def attribute_named_link() -> DomainModel:
     return _model(*_school(Property("link", StringType), Property("grade", IntegerType)))
 
 
+def attribute_named_like_a_key() -> DomainModel:
+    """The attribute has the column that Django and SQLAlchemy give the foreign key ``student``."""
+    return _model(*_school(Property("student_id", IntegerType), Property("grade", IntegerType)))
+
+
 def list_named_like_a_keyword() -> DomainModel:
     """``Throw`` and ``Extend`` give ``throws`` and ``extends`` in Java, ``Object`` the manager ``objects`` in Django."""
     player, dice = Class("Player", {Property("name", StringType)}), Class("Dice", {Property("sides", IntegerType)})
@@ -140,7 +147,7 @@ def link_of_a_link() -> DomainModel:
 SHAPES = [enrollment, self_association, in_a_hierarchy, related_ends, own_identifier, used_by_a_third_class,
           defaults_and_enumerations, to_one, attribute_named_like_an_end,
           end_named_like_the_list_of_links, names_the_generated_code_uses, attribute_named_link,
-          list_named_like_a_keyword, link_of_a_link]
+          attribute_named_like_a_key, list_named_like_a_keyword, link_of_a_link]
 every_shape = pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.__name__)
 
 
@@ -449,6 +456,45 @@ print(json.dumps(sorted(f.related_model.__name__ for f in {_link_class(model).na
     assert fields == sorted(end.type.name for end in _link_class(model).association.ends)
 
 
+def test_django_attribute_named_like_a_key_keeps_its_column(tmp_path):
+    """The model did not load (models.E006). The foreign key gives way: a project that has the column keeps its data."""
+    assert _django(tmp_path, attribute_named_like_a_key(), """
+ana, maths = Student.objects.create(name="Ana"), Course.objects.create(title="Maths")
+link = Enrollment.objects.create(student_id=7, grade=1, linked_student=ana, course=maths)
+print(json.dumps([link.student_id, ana.course.get().title, [f.column for f in Enrollment._meta.fields]]))
+""") == [7, "Maths", ["id", "student_id", "grade", "course_id", "linked_student_id"]]
+
+
+def test_django_generates_the_model_as_it_is_when_it_runs(tmp_path):
+    """The generator took a copy when it was created: a class added after that was not generated."""
+    model = enrollment()
+    generator = DjangoGenerator(model, project_name="site", app_name="shop", output_dir=str(tmp_path))
+    assert generator.model is model
+    model.add_type(Class("Late", {Property("note", StringType)}))
+    (tmp_path / "site" / "shop").mkdir(parents=True)
+    generator.generate_models()
+    code = (tmp_path / "site" / "shop" / "models.py").read_text(encoding="utf-8")
+    assert "class Late(models.Model)" in code and "student = models.ForeignKey(" in code
+
+
+def test_django_gui_shows_the_classes_that_are_generated(tmp_path):
+    """The GUI kept the classes of the user's model beside the copy: hiding an element copied both at once, which
+    ended in a RecursionError from 60 linked classes on."""
+    pytest.importorskip("django")
+    classes = [Class(f"K{number}", {Property("name", StringType)}) for number in range(80)]
+    links = [_linked(Property(f"left{number}", left, multiplicity=MANY), Property(f"right{number}", right, multiplicity=MANY),
+                     f"L{number}") for number, (left, right) in enumerate(zip(classes, classes[1:]))]
+    hidden = Enumeration("Kind", {EnumerationLiteral("A"), EnumerationLiteral("...")})
+    model = _model(*classes, *links, hidden)
+    generator = DjangoGenerator(model, project_name="linked_site", app_name="shop", gui_model=library_gui(model),
+                                output_dir=str(tmp_path))
+    gui = generator.gui_model
+    generator.generate()
+    assert generator.model is model and generator.gui_model is gui
+    forms = (tmp_path / "linked_site" / "shop" / "forms.py").read_text(encoding="utf-8")
+    assert "class L7Form(forms.ModelForm)" in forms and "left7 = forms.ModelChoiceField(" in forms
+
+
 # ---------------------------------------------------------------- Java
 
 _JAVA_MAIN = """
@@ -532,22 +578,57 @@ _JPA = {
 _JPA_ENUMS = {"GenerationType": "IDENTITY", "EnumType": "STRING", "CascadeType": "REMOVE"}
 
 
+#: What the generated controller tests use of Spring, JUnit and Jackson.
+_TEST_LIBRARIES = {
+    "com.fasterxml.jackson.databind": """public class ObjectMapper {
+        public String writeValueAsString(Object value) throws java.io.IOException { return null; }
+        public <T> T readValue(String json, Class<T> type) throws java.io.IOException { return null; } }""",
+    "org.junit.jupiter.api": """public class Assertions {
+        public static void assertNotNull(Object value) { }
+        public static void assertEquals(Object expected, Object actual) { } }""",
+    "org.springframework.http": "public class MediaType { public static final MediaType APPLICATION_JSON = null; }",
+    "org.springframework.test.web.servlet": """public class MockMvc {
+        public Result perform(Object request) throws Exception { return null; }
+        public interface Result { Result andExpect(Object matcher); Result andReturn(); Result getResponse();
+            String getContentAsString() throws java.io.UnsupportedEncodingException; } }""",
+    "org.springframework.test.web.servlet.request": """public class MockMvcRequestBuilders {
+        public static Request get(String url, Object... values) { return null; }
+        public static Request post(String url, Object... values) { return null; }
+        public static Request put(String url, Object... values) { return null; }
+        public static Request delete(String url, Object... values) { return null; }
+        public interface Request { Request contentType(org.springframework.http.MediaType type); Request content(String text); } }""",
+    "org.springframework.test.web.servlet.result": """public class MockMvcResultMatchers {
+        public static MockMvcResultMatchers status() { return null; }
+        public Object isOk() { return null; } public Object isNoContent() { return null; }
+        public Object isNotFound() { return null; } }""",
+}
+_TEST_ANNOTATIONS = {
+    "org.junit.jupiter.api": "Test", "org.springframework.beans.factory.annotation": "Autowired",
+    "org.springframework.boot.test.autoconfigure.web.servlet": "AutoConfigureMockMvc",
+    "org.springframework.boot.test.context": "SpringBootTest",
+}
+
+
 def _entities(tmp_path, model):
     SpringBackendGenerator(model, output_dir=str(tmp_path)).generate()
     return tmp_path / "src" / "main" / "java" / "com" / "example" / "entity"
 
 
 @every_shape
-def test_spring_entities_of_every_shape_compile(tmp_path, javac, shape):
+def test_spring_entities_and_controller_tests_of_every_shape_compile(tmp_path, javac, shape):
     model = shape()
     entities = _entities(tmp_path, model)
     stubs = {name: f"package {package}; public @interface {name} {{ {members} }}"
              for package, annotations in _JPA.items() for name, members in annotations.items()}
+    stubs.update({name: f"package {package}; public @interface {name} {{ }}"
+                  for package, name in _TEST_ANNOTATIONS.items()})
     stubs.update({name: f"package jakarta.persistence; public enum {name} {{ {value} }}"
                   for name, value in _JPA_ENUMS.items()})
+    stubs.update({code.split()[2]: f"package {package}; {code}" for package, code in _TEST_LIBRARIES.items()})
     (entities / "stubs").mkdir()
     for name, code in stubs.items():
         (entities / "stubs" / f"{name}.java").write_text(code, encoding="utf-8")
+    shutil.copytree(next(tmp_path.rglob("*ControllerTests.java")).parent, entities / "tests")
     _compile(javac, entities)
     code = (entities / f"{_link_class(model).name}.java").read_text(encoding="utf-8")
     assert code.count("@ManyToOne(optional = false)") == 2
@@ -584,13 +665,32 @@ def test_spring_controller_test_saves_the_linked_objects_first(tmp_path):
     assert "entity.setStudent(savedStudent());" in code and "private Student savedStudent()" in code
 
 
+def test_spring_controller_test_saves_each_linked_object_under_a_key_of_its_own(tmp_path):
+    """The sample is made twice: with the same text keys, the second enrollment linked the same pair and was refused."""
+    student, course, reviewer = (Class(name, {Property("code", StringType, is_id=True)})
+                                 for name in ("Student", "Course", "Reviewer"))
+    link = _linked(Property("student", student, multiplicity=MANY), Property("course", course, multiplicity=MANY),
+                   "Enrollment", Property("remark", StringType))
+    review = _linked(Property("reviewer", reviewer, multiplicity=MANY), Property("reviewed", link, multiplicity=MANY),
+                     "Review", Property("stars", IntegerType))
+    _entities(tmp_path, _model(student, course, link, reviewer, review))
+    code = next(tmp_path.rglob("ReviewControllerTests.java")).read_text(encoding="utf-8")
+    assert code.count("entity.setCode(java.util.UUID.randomUUID().toString());") == 3
+    assert 'entity.setRemark("sample");' in code
+
+
 # ---------------------------------------------------------------- Traces and the model
 
+#: Where a generator declares the end of a link, and whether it traces the end or only its association.
+_DECLARED = [(PythonGenerator, r"def {}\(self, value\)", True), (JavaGenerator, r"private \w+ {};", True),
+             (JSONSchemaGenerator, r'"{}": \{{', True), (DjangoGenerator, r"{} = models.ForeignKey\(", False),
+             (SpringBackendGenerator, r"private \w+ {};", False)]
+
+
 @pytest.mark.parametrize("shape", [enrollment, attribute_named_like_an_end], ids=lambda shape: shape.__name__)
-@pytest.mark.parametrize("generator", [PythonGenerator, JavaGenerator, JSONSchemaGenerator,
-                                       DjangoGenerator, SpringBackendGenerator])
-def test_links_are_traced_to_the_association_of_the_model(tmp_path, generator, shape):
-    """The associations a generator adds for the links are not in the user's model: a trace may not name them."""
+@pytest.mark.parametrize("generator, declared, traces_ends", _DECLARED, ids=lambda value: getattr(value, "__name__", ""))
+def test_links_are_traced_to_the_association_of_the_model(tmp_path, generator, declared, traces_ends, shape):
+    """The associations a generator adds for the links are not in the user's model: a trace names the user's own."""
     model = shape()
     association = _link_class(model).association
     ends = sorted(association.ends, key=lambda end: end.name)
@@ -606,9 +706,14 @@ def test_links_are_traced_to_the_association_of_the_model(tmp_path, generator, s
         generated.generate()
     traced = {(ref.element_id, ref.element_type, ref.element_name) for file in generated.traced_files.values()
               for region in file.regions for ref in (region, region.owner) if ref}
-    assert (association.id, *expected[association]) in traced
+    for end in ends:
+        role = "linked_student" if shape is attribute_named_like_an_end and end.name == "student" else end.name
+        found = [{region.element_id for region in file.regions if region.start_line <= number <= region.end_line}
+                 for path, file in generated.traced_files.items()
+                 for number, line in enumerate((tmp_path / path).read_text(encoding="utf-8").splitlines(), 1)
+                 if re.search(declared.format(role), line)]
+        assert found and all(ids == {association.id, end.id} if traces_ends else ids == {association.id} for ids in found)
     assert traced <= {(element.id, *expected[element]) for element in expected}
-
 
 
 def test_generating_leaves_the_model_as_it_was(tmp_path):
@@ -617,5 +722,7 @@ def test_generating_leaves_the_model_as_it_was(tmp_path):
     associations = set(model.associations)
     for generator in (PythonGenerator, JavaGenerator, PydanticGenerator, JSONSchemaGenerator, SpringBackendGenerator):
         generator(model, output_dir=str(tmp_path / generator.__name__)).generate()
+    (tmp_path / "site" / "shop").mkdir(parents=True)
+    DjangoGenerator(model, project_name="site", app_name="shop", output_dir=str(tmp_path)).generate_models()
     assert model.associations == associations
     assert {(cls.name, end.name) for cls in model.get_classes() for end in cls.association_ends()} == ends

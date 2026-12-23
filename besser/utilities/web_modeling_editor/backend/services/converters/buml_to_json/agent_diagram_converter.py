@@ -25,14 +25,17 @@ from ...utils.layout_calculator import determine_connection_direction
 logger = logging.getLogger(__name__)
 
 
-def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, Any]]:
+def _extract_agent_guis(
+    tree: ast.Module, content: str, warnings: Optional[List[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Pull the agent GUIs out of the parsed agent module.
 
     ``agent_model_builder`` emits each GUI as a builder function followed by
     ``agent.add_gui_model('<gui_id>', <builder>())``. Each function body is GUI B-UML code
     (the ``gui_model_to_code`` output) and is converted with :func:`gui_buml_to_json`.
     The function definitions and ``add_gui_model`` statements are removed from ``tree``
-    so the agent passes below never walk the GUI code.
+    so the agent passes below never walk the GUI code. A GUI that cannot be read is
+    empty, because the agent's replies refer to it, and is reported in ``warnings``.
 
     Returns:
         dict: gui id -> GrapesJS JSON of the GUI.
@@ -60,7 +63,12 @@ def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, A
         builder = builders[call.args[1].func.id]
         statements = [stmt for stmt in builder.body if not isinstance(stmt, ast.Return)]
         lines = content.splitlines()[statements[0].lineno - 1:statements[-1].end_lineno] if statements else []
-        gui_jsons[call.args[0].value] = gui_buml_to_json(textwrap.dedent("\n".join(lines)))
+        gui_id = call.args[0].value
+        try:
+            gui_jsons[gui_id] = gui_buml_to_json(textwrap.dedent("\n".join(lines)))
+        except ValueError as e:
+            gui_jsons[gui_id] = gui_buml_to_json("")
+            _note_unread(warnings, f"the content of the GUI {gui_id!r}", e)
         consumed.extend((node, builder))
     tree.body = [node for node in tree.body if all(node is not done for done in consumed)]
     return gui_jsons
@@ -372,7 +380,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
 
     # Parse the Python code
     tree = ast.parse(content)
-    gui_jsons = _extract_agent_guis(tree, content)
+    gui_jsons = _extract_agent_guis(tree, content, warnings)
     # gui id -> AgentGUI settings (persist/width/is_form) read from the GUIReplyAction calls
     gui_settings: Dict[str, Dict[str, Any]] = {}
     # Track states and functions

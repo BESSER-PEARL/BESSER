@@ -6,13 +6,23 @@ came back as one, and a text called ``orders`` before a screen ``Orders``, or a 
 screen of a later module, gave a file that did not run.
 """
 import runpy
+import textwrap
 
 import pytest
 
 from besser.BUML.metamodel.gui import Button, ButtonActionType, ButtonType, Form, GUIModel, Module, Screen, Text
 from besser.BUML.metamodel.gui.events_actions import Event, EventType, Transition
+from besser.BUML.metamodel.project import Project
+from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
+from besser.BUML.metamodel.state_machine.state_machine import Body
+from besser.BUML.metamodel.structural import Class, DomainModel
+from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
-from besser.utilities.web_modeling_editor.backend.services.converters import gui_buml_to_json
+from besser.utilities.buml_code_builder.project_builder import project_to_code
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    agent_buml_to_json, gui_buml_to_json, process_agent_diagram, project_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.project_converter import empty_model
 
 
 def _screen(name, *elements):
@@ -112,14 +122,79 @@ def test_the_editor_import_keeps_both_screens(tmp_path):
     assert sorted(page["name"] for page in pages) == ["Home", "home"]
 
 
-def test_a_gui_that_cannot_be_read_is_refused():
-    """Files written before the fix can hold a component where a module belongs; they opened as one blank page."""
-    content = (
+# Files written before the fix can hold a component where a module belongs.
+UNREADABLE = {
+    "component-as-module": ("home", "Failed to read the GUI model"),
+    "unknown-name": ("orders", "unknown name: 'orders'"),
+}
+
+
+def _unreadable_gui(module):
+    return (
         "from besser.BUML.metamodel.gui import GUIModel, Text\n"
         'home = Text(name="home", content="one")\n'
-        'gui_model = GUIModel(name="Shop", package="", versionCode="1", versionName="1", modules={home}, '
+        f'gui_model = GUIModel(name="Shop", package="", versionCode="1", versionName="1", modules={{{module}}}, '
         'description="")\n'
     )
 
-    with pytest.raises(ValueError, match="Failed to read the GUI model"):
-        gui_buml_to_json(content)
+
+@pytest.mark.parametrize("module, reason", UNREADABLE.values(), ids=UNREADABLE)
+def test_a_gui_that_cannot_be_read_is_refused(module, reason):
+    """The first one opened as one blank page."""
+    with pytest.raises(ValueError, match=reason):
+        gui_buml_to_json(_unreadable_gui(module))
+
+
+@pytest.mark.parametrize("module, reason", UNREADABLE.values(), ids=UNREADABLE)
+def test_a_gui_that_cannot_be_read_does_not_lose_the_other_diagrams_of_the_project(module, reason, tmp_path):
+    """The whole project file was refused, its class diagram included."""
+    path = tmp_path / "project.py"
+    domain = DomainModel(name="Orders", types={Class(name="Order")})
+    project_to_code(Project(name="P", models=[domain, _plain()]), str(path))
+    content = path.read_text(encoding="utf-8")
+    start = content.index("from besser.BUML.metamodel.gui import")
+    end = content.index("# PROJECT DEFINITION")
+    end = content.rindex("\n#####", 0, end)
+    warnings = []
+
+    project = project_to_json(content[:start] + _unreadable_gui(module) + content[end:], warnings)
+
+    [classes] = project["diagrams"]["ClassDiagram"]
+    [gui] = project["diagrams"]["GUINoCodeDiagram"]
+    assert [node["data"]["name"] for node in classes["model"]["nodes"]] == ["Order"]
+    assert gui["model"] == empty_model("GUINoCodeDiagram")
+    [warning] = warnings
+    assert warning.startswith("Skipped the GUI diagram 'Shop'") and reason in warning
+
+
+@pytest.mark.parametrize("in_project", [False, True], ids=["file", "project"])
+@pytest.mark.parametrize("module, reason", UNREADABLE.values(), ids=UNREADABLE)
+def test_an_agent_keeps_its_states_when_one_of_its_guis_cannot_be_read(module, reason, in_project, tmp_path):
+    """The whole agent was refused; the GUI stays, empty, because a reply of the agent shows it."""
+    agent = Agent("bot")
+    body = Body("greet")
+    body.actions.append(GUIReplyAction("shop"))
+    agent.new_state("start", initial=True).set_body(body)
+    agent.add_gui_model("shop", _plain())
+    path = tmp_path / "agent.py"
+    if in_project:
+        project_to_code(Project(name="P", models=[agent]), str(path))
+    else:
+        agent_model_to_code(agent, str(path))
+    content = path.read_text(encoding="utf-8")
+    start = content.index("\n", content.index("def _agent_gui_")) + 1
+    end = content.index("    return gui_model", start)
+    content = content[:start] + textwrap.indent(_unreadable_gui(module), "    ") + content[end:]
+    warnings = []
+
+    if in_project:
+        [diagram] = project_to_json(content, warnings)["diagrams"]["AgentDiagram"]
+        model = diagram["model"]
+    else:
+        model = agent_buml_to_json(content, warnings)
+
+    imported = process_agent_diagram({"title": "bot", "model": model})
+    assert [(state.name, len(state.body.actions)) for state in imported.states] == [("start", 1)]
+    assert list(imported.gui_models) == ["shop"]
+    [warning] = warnings
+    assert "the GUI 'shop'" in warning and reason in warning

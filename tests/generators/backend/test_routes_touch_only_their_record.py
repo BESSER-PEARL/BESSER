@@ -7,8 +7,8 @@ record is the badge of the other, so a route that compares the wrong key reaches
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property,
-    StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Method,
+    MethodImplementationType, Multiplicity, Parameter, Property, StringType,
 )
 
 ONE, MANY = Multiplicity(0, 1), Multiplicity(0, "*")
@@ -22,6 +22,9 @@ def _staff(shape: str) -> DomainModel:
     employee = Class("Employee", attributes={Property("badge", IntegerType, is_id=True)})
     manager = Class("Manager", attributes={Property("level", StringType)})
     director = Class("Director", attributes={Property("unit", StringType)})
+    employee.add_method(Method(
+        "meet", parameters=[Parameter("who", manager)], implementation_type=MethodImplementationType.CODE,
+        code="def meet(self, who):\n    return ' '.join([self.name, who.name, *(task.label for task in self.tasks)])"))
     others = {name: Class(name, attributes={Property("label", StringType)})
               for name in ("Task", "Job", "Gear", "Card", "Locker")}
 
@@ -105,11 +108,24 @@ before = links("mine"), links("other")
 for method, path in ROUTES:
     parts = path.strip("/").split("/")
     cls = parts[0]
+    if (cls, parts[1:], method) in [(name, ["bulk"], "delete") for name in KEYS]:
+        seed()
+        answer = client.request("DELETE", path, json=[KEYS[cls]])
+        called += 1
+        if answer.status_code != 200 or links("mine") is not None or links("other") != before[1]:
+            wrong.append([method, path, answer.status_code, answer.text[:200]])
+        continue
     if cls not in KEYS or len(parts) < 2 or not parts[1].startswith("{"):
         continue
     if cls == "person" and len(parts) > 2:
         continue
     seed()
+    if parts[2:3] == ["methods"]:
+        answer = client.post(f"/{cls}/{KEYS[cls]}/methods/{parts[3]}/", json={"params": {"who": KEYS["manager"]}})
+        called += 1
+        if answer.status_code != 200 or answer.json()["result"] != "mine mine mine":
+            wrong.append([method, path, answer.status_code, answer.text[:200]])
+        continue
     adds = method == "post"
     target = {"knows": 53, "known_by": 53 if adds else 63}.get(parts[2] if len(parts) > 2 else "", 3 if adds else 1)
     url = "/".join(["", cls, str(KEYS[cls]), *parts[2:3], *([str(target)] if len(parts) > 3 else [])]) + "/"

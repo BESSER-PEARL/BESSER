@@ -53,11 +53,12 @@ def test_a_subclass_that_is_specialized_itself(tmp_path):
 
 
 def test_a_class_can_be_called_like_the_import_of_the_union(tmp_path):
-    """The name was refused, for every model."""
+    """Defined above the abstract class, it hid SQLAlchemy's Mapper and the module could not be imported."""
+    mapper = Class("_Mapper", attributes={Property("label", StringType)})
     audited = Class("Audited", is_abstract=True, attributes={Property("author", StringType)})
-    person, mapper, other = Class("Person"), Class("_Mapper"), Class("_Mapper_")
-    model = DomainModel("Names", types={audited, person, mapper, other}, generalizations={
-        Generalization(audited, mapper), Generalization(person, mapper)})
+    person, employee = Class("Person"), Class("Employee")
+    model = DomainModel("Names", types={mapper, audited, person, employee}, generalizations={
+        Generalization(audited, employee), Generalization(person, employee)})
 
     SQLAlchemyGenerator(model, output_dir=str(tmp_path)).generate()
     run = subprocess.run([sys.executable, "-c", """
@@ -67,7 +68,7 @@ from sqlalchemy.orm import Session
 engine = create_engine("sqlite://")
 s.Base.metadata.create_all(engine)
 with Session(engine) as session:
-    session.add_all([s._Mapper(author="a"), s._Mapper_()])
+    session.add_all([s.Employee(author="a"), s._Mapper(label="m")])
     session.commit()
     print([record.author for record in session.query(s.Audited)])
 """], cwd=tmp_path, capture_output=True, text=True, timeout=120)

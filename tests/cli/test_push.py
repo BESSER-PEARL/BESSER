@@ -392,6 +392,17 @@ def test_send_anyway_names_a_file_the_push_would_not_send(github, project, push,
     assert result.status == 2 and message in result.error and not github.repos
 
 
+def test_the_import_file_of_open_is_left_out(github, project, push):
+    for name in ("library.editor.json", "alone.editor.json", "drawn.puml", "drawn.editor.json"):
+        (project / name).write_text("{}", encoding="utf-8")
+    result = push("ana/shop", "--dry-run")
+    assert result.status == 0, result.error
+    assert {"alone.editor.json", "drawn.puml"} <= set(result.json["would_send"])
+    reasons = {entry["path"]: entry["reason"] for entry in result.json["skipped"]}
+    assert set(reasons) == {"library.editor.json", "drawn.editor.json"}
+    assert "which 'besser open' wrote" in reasons["library.editor.json"]
+
+
 def test_an_object_with_a_password_in_the_model_is_no_secret(github, project, push):
     source = LIBRARY_MODEL + """
 from besser.BUML.metamodel.object import AttributeLink, DataValue, Object, ObjectModel

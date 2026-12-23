@@ -252,7 +252,7 @@ def _package(args: argparse.Namespace, folder: Path, staged: str) -> _Package:
 
     model_path = args.model or _default_model(folder)
     try:
-        files, skipped = _collect(folder, args.send_anyway)
+        files, skipped = _collect(folder, model_path, args.send_anyway)
         for path in args.send_anyway:
             if path not in files:
                 why = next((entry["reason"] for entry in skipped if f"{path}/".startswith(f"{entry['path']}/")),
@@ -281,7 +281,8 @@ def _package(args: argparse.Namespace, folder: Path, staged: str) -> _Package:
     return package
 
 
-def _collect(folder: Path, send_anyway: Iterable[str] = ()) -> tuple[list[str], list[dict[str, str]]]:
+def _collect(folder: Path, model_path: str | None = None,
+             send_anyway: Iterable[str] = ()) -> tuple[list[str], list[dict[str, str]]]:
     """The files of ``folder`` a push sends, and per file or folder it leaves out its path and the reason."""
     from besser.generators.regeneration import RECORD_FILENAME
     from besser.spec_driven_agent.pipeline.constants import is_excluded_output_file
@@ -290,7 +291,9 @@ def _collect(folder: Path, send_anyway: Iterable[str] = ()) -> tuple[list[str], 
     from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import GITHUB_SOURCE_FILENAME
     from besser.utilities.workspace_fs import is_plain_entry
 
-    def reason(path: str, name: str, is_folder: bool, repo_path: str) -> str | None:
+    model = Path(model_path).resolve() if model_path else None
+
+    def reason(path: str, name: str, is_folder: bool, repo_path: str, beside: list[str]) -> str | None:
         if not is_plain_entry(path):
             return "a link or a special file"
         if (is_excluded_output_file(name) or name in _JUNK_NAMES or name.lower().endswith(_JUNK_SUFFIXES)):
@@ -303,6 +306,8 @@ def _collect(folder: Path, send_anyway: Iterable[str] = ()) -> tuple[list[str], 
             return "an environment file"
         if name.startswith(".besser_") and name != RECORD_FILENAME:
             return "a record of BESSER's own"
+        if _is_import_file(name, beside) and Path(path).resolve() != model:
+            return "a copy of the model beside it, which 'besser open' wrote"
         if os.path.getsize(path) > GITHUB_MAX_FILE_BYTES:
             return f"over {GITHUB_MAX_FILE_BYTES // 1024 ** 2} MB, which GitHub refuses"
         return None
@@ -316,7 +321,7 @@ def _collect(folder: Path, send_anyway: Iterable[str] = ()) -> tuple[list[str], 
                 continue
             path = os.path.join(root, name)
             repo_path = Path(path).relative_to(folder).as_posix()
-            why = reason(path, name, name in dirs, repo_path)
+            why = reason(path, name, name in dirs, repo_path, names)
             if why:
                 skipped.append({"path": repo_path, "reason": why})
             elif name in dirs:
@@ -331,6 +336,16 @@ def _collect(folder: Path, send_anyway: Iterable[str] = ()) -> tuple[list[str], 
             raise error
     skipped += [{"path": path, "reason": "excluded by .gitignore"} for path in sorted(ignored)]
     return sorted(set(files) - ignored), skipped
+
+
+def _is_import_file(name: str, beside: list[str]) -> bool:
+    """Whether ``name`` is what 'besser open' writes for a model among the files ``beside`` it."""
+    from besser.cli.importing import format_of
+    from besser.cli.open_command import IMPORT_FILE_SUFFIX
+
+    model = name.removesuffix(IMPORT_FILE_SUFFIX)
+    return model != name and any(other.stem == model and (other.suffix.lower() == ".py" or format_of(other) is not None)
+                                 for other in map(Path, beside))
 
 
 def _gitignored(folder: Path, files: list[str]) -> set[str]:

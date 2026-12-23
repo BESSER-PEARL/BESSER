@@ -24,6 +24,8 @@ from besser.utilities.provenance import EDITOR_URL
 _IMPORT_MENU = "File > Import > Project file (.json / .py)"
 # A GitHub repository in a remote's URL: https://github.com/o/r.git, git@github.com:o/r.git, ssh://git@github.com/o/r
 _GITHUB_REMOTE = re.compile(r"(?:^|[/@])github\.com[:/]/*(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?$")
+# MODEL.editor.json beside the model: the project to import. 'besser push' leaves it out.
+IMPORT_FILE_SUFFIX = ".editor.json"
 _GIT_TIMEOUT_SECONDS = 30
 _GITHUB_TIMEOUT_SECONDS = 10
 
@@ -90,7 +92,7 @@ def run(args: argparse.Namespace) -> Result:
             data["no_link"] = str(exc)
         else:
             return _opened(Result(command="open"), "", data, args)
-        target = Path(args.output) if args.output else path.with_suffix(".editor.json")
+        target = Path(args.output) if args.output else path.with_suffix(IMPORT_FILE_SUFFIX)
         converted = commands.convert(args.model, str(target))
         result = dataclasses.replace(converted, command="open")
         if result.exit_code:

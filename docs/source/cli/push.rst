@@ -52,7 +52,8 @@ What is never sent
   databases, logs, caches, links, and files over 100 MB;
 - files and folders that tools keep credentials in: ``.netrc``, ``.npmrc``, ``.pypirc``, ``.pgpass``,
   ``.htpasswd``, ``.git-credentials``, ``.aws``, ``.kube``, ``kubeconfig``, ``secrets.toml``, ``*.tfvars`` and
-  ``*.tfstate``.
+  ``*.tfstate``;
+- the ``MODEL.editor.json`` that ``besser open`` writes beside a model.
 
 A secret in a file that would be sent stops the push. The message names the file and the key, not the
 value:

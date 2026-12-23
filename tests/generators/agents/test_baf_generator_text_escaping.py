@@ -150,3 +150,41 @@ def test_custom_code_with_a_syntax_error_is_refused(tmp_path):
     reply.when_condition(broken).go_to(agent.states[0])
     with pytest.raises(ValueError, match="'Helper.py' is not valid Python"):
         _source(agent, tmp_path)
+
+
+LLM_ACTIONS = {
+    "reply": lambda name: LLMReply(prompt="Be nice", llm_name=name),
+    "chat": lambda name: LLMChatReply(prompt="Be nice", llm_name=name),
+    "db": lambda name: DBReply(llm_name=name),
+    "crawl": lambda name: WebCrawlLLMReply(initial_url="https://x.org", llm_name=name),
+}
+
+
+@pytest.mark.parametrize("action", LLM_ACTIONS)
+@pytest.mark.parametrize("name, variable", [
+    ("llama3.2:3b", "llama3_2_3b"), ("openai/gpt-4o", "openai_gpt_4o"), ("Qwen-Max", "qwen_max"),
+    ("gpt.4o.mini", "gpt_4o_mini_2"),
+])
+def test_actions_use_the_variable_their_llm_is_defined_as(tmp_path, action, name, variable):
+    """The action spelled the variable in its own way: ``llama3.2:3b`` gave a SyntaxError,
+    ``openai/gpt-4o`` and ``Qwen-Max`` a NameError on the first message, and ``gpt.4o.mini`` replaced
+    ``gpt-4o-mini``, whose variable has the same name."""
+    agent = _agent(LLM_ACTIONS[action](name))
+    agent.new_llm(name=name, provider="openai", parameters={})
+    tree = ast.parse(_source(agent, tmp_path))
+    models = {node.targets[0].id: ast.literal_eval(node.value.keywords[1].value) for node in tree.body
+              if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+              and getattr(node.value.func, "id", "") == "LLMOpenAI"}
+    assert models == {"gpt_4o_mini": "gpt-4o-mini", variable: name}
+    body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "reply_body")
+    assert variable in {node.id for node in ast.walk(body) if isinstance(node, ast.Name)}
+
+
+def test_unknown_llm_name_is_refused(tmp_path):
+    """A name no LLM has gave a NameError on the first message. The model check already refused it,
+    except in a web-crawl reply."""
+    agent = _agent(WebCrawlLLMReply(initial_url="https://x.org", llm_name="missing"))
+    with pytest.raises(ValueError, match="'missing'"):
+        agent.validate()
+    with pytest.raises(ValueError, match="'missing'"):
+        _source(agent, tmp_path)

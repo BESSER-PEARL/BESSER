@@ -353,6 +353,23 @@ def profile_slug(name: str) -> str:
     return re.sub(r'\W', '_', name)
 
 
+def llm_variables(agent: Agent) -> dict[str, str]:
+    """Map each LLM name of *agent* to its variable in the generated agent.
+
+    The variable is ``safe_var_name(name)``; a later LLM whose name gives a taken one
+    (``gpt-4o`` and ``gpt.4o``) gets a numeric suffix.
+    """
+    variables: dict[str, str] = {}
+    for llm in agent.llms:
+        base = variable = safe_var_name(llm.name)
+        number = 2
+        while variable in variables.values():
+            variable = f"{base}_{number}"
+            number += 1
+        variables[llm.name] = variable
+    return variables
+
+
 def require_agent_identifiers(agent: Agent) -> None:
     """Refuse an agent whose states, intents or entities could not be Python variables.
 
@@ -582,6 +599,15 @@ class BAFGenerator(GeneratorInterface):
                 rag_db_name,
             )
             return ''
+
+        def llm_var(name: str) -> str:
+            """Return the variable of the LLM called *name*."""
+            variable = llm_variables(self.model).get(name)
+            if variable is None:
+                raise ValueError(
+                    f"The agent refers to LLM {name!r}, which is not registered on agent '{self.model.name}'.")
+            return variable
+
         generate_personalized_assets = self.generation_mode in (
             GenerationMode.FULL,
             GenerationMode.PERSONALIZED_ONLY,
@@ -600,6 +626,7 @@ class BAFGenerator(GeneratorInterface):
         # Shared helper so generated identifiers match the code builder and are
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
+        env.globals['llm_var'] = llm_var
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
         env.filters['python_repr'] = repr

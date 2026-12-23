@@ -3037,7 +3037,7 @@ class Agent(StateMachine):
                 if body is None or not getattr(body, "actions", None):
                     continue
                 for action in body.actions:
-                    if isinstance(action, (LLMReply, LLMChatReply)):
+                    if isinstance(action, (LLMReply, LLMChatReply, WebCrawlLLMReply)):
                         _check(
                             f"State '{state.name}' {label} {action.__class__.__name__}",
                             action.llm_name,

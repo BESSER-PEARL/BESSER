@@ -503,7 +503,7 @@ def _config_credentials(path: str, text: str) -> list[str]:
         return []
     try:
         return [key for document in read(text) for key in credential_keys(document)]
-    # A ValueError is also what the JSON and TOML readers raise; RecursionError: an alias that holds itself.
+    # A ValueError is also what the JSON and TOML readers raise; RecursionError: nested too deep.
     except (ValueError, yaml.YAMLError, configparser.Error, RecursionError):
         if name in _CONFIG_NAMES:
             raise _Refused(f"{path} cannot be read as {'an INI file' if name.endswith('.ini') else 'YAML'}, so a key in "

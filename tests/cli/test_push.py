@@ -488,7 +488,7 @@ def test_a_config_yaml_that_python_does_not_build_is_still_checked(github, proje
 
 
 @pytest.mark.parametrize("name, content", [
-    ("config.yaml", "a: &loop [*loop]\n"), ("config.yml", "a: [\n"), ("config.ini", "no section\n"),
+    ("config.yaml", "a: " + "[" * 5000), ("config.yml", "a: [\n"), ("config.ini", "no section\n"),
 ])
 def test_a_config_that_cannot_be_checked_stops_the_push(github, project, push, name, content):
     (project / "app" / name).write_text(content, encoding="utf-8")

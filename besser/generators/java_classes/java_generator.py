@@ -6,6 +6,7 @@ from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import require_valid_identifiers
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
@@ -45,6 +46,7 @@ class JavaGenerator(GeneratorInterface):
         self.package_name = package_name
 
     def generate(self):
+        require_valid_identifiers(self.model)
         env = _template_environment()
         package_name = self.package_name
 

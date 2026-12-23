@@ -67,7 +67,8 @@ Dynamic data tables with:
   shows: numbers and dates by value, text without regard to case and with the
   numbers inside it in order ("Room 9" before "Room 12"), a relation column by the
   related record's shown attribute, empty cells last. An enumeration column is
-  filtered by choosing one of its literals
+  filtered by choosing one of its literals. When no row passes the filters the
+  table says so and offers to clear them
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
 - Values shown by their attribute's type (``formatValue`` in

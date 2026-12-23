@@ -667,6 +667,9 @@ export const TableComponent: React.FC<Props> = ({
     return sortedAndFilteredRows.slice(start, start + pageSize);
   }, [currentPage, sortedAndFilteredRows, pageSize, resolvedOptions.showPagination]);
 
+  const columnCount = columns.length + (extraColumns ?? []).length
+    + (resolvedOptions.rowActions.length > 0 ? 1 : 0) + (resolvedOptions.actionButtons ? 1 : 0);
+
   const containerStyle: CSSProperties = {
     display: "flex",
     flexDirection: "column",
@@ -1679,6 +1682,14 @@ export const TableComponent: React.FC<Props> = ({
               </thead>
             )}
             <tbody>
+              {filteredRows.length === 0 && (
+                <tr>
+                  <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "#64748b" }}>
+                    {`No ${entityLabel.toLowerCase() || "row"} matches the filters. `}
+                    <button type="button" onClick={() => setColumnFilters({})}>Clear filters</button>
+                  </td>
+                </tr>
+              )}
               {visibleRows.map((row, rowIndex) => {
                 const rowKey = getRowKey(row, rowKeyFields);
                 const isSelected = row === selectedRow || (rowKey !== undefined && rowKey === selectedRowKey);
@@ -1820,7 +1831,7 @@ export const TableComponent: React.FC<Props> = ({
         </div>
       )}
 
-      {resolvedOptions.showPagination && filteredRows.length > 0 && (
+      {resolvedOptions.showPagination && normalizedRows.length > 0 && (
         <div
           style={{
             display: "flex",

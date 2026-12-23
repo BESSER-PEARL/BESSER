@@ -31,13 +31,12 @@ _OCL_EXTRA = 'pip install "besser[ocl]"'
 # A message of ``check_ocl_constraint``: an optional marker ("❌", "OCL"), the label, the rest.
 _CHECKER_MESSAGE = re.compile(r"^\S*?\s*(\[[^\]]*\])\s*(.*)$", re.DOTALL)
 # What an operation of the parser's tree gives when it is no truth value ('Size' of a text or a collection).
-# The tree types every operation Boolean. First, Last and the calls of a method it does not know are left out:
+# The tree types every operation Boolean. First, Last, a cast and the calls of a method it does not know are left out:
 # what they give is not known.
 _GIVES = {**dict.fromkeys(("+", "-", "*", "/", "Size", "Sum"), "a number"),
           **dict.fromkeys(("ALLInstances", "UNION", "INTERSECTION", "ASSET", "APPEND", "PREPEND", "SUBSEQUENCE",
                            "SUBORDEREDSET", "SYMMETRICDIFFERENCE", "select", "reject", "collect", "closure"),
-                          "a collection"),
-          "OCLASTYPE": "an object"}
+                          "a collection")}
 _INVARIANT = re.compile(r"\s*context\s+\w+\s+inv\b", re.IGNORECASE)
 _TAKES_CONDITIONS = ("and", "or", "xor", "implies", "not", "forAll", "exists")
 # An error of ``parse_problems``: the constraint's name, its class.

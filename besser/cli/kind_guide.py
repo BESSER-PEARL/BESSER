@@ -91,8 +91,8 @@ def kind_guide(kinds: Sequence[str], folders: Sequence[str] = ()) -> str | None:
     if folders:
         shown = ", ".join(f"`{folder}/`" for folder in folders)
         intro = f"`model.py` holds {what}; `besser` generates {shown} from it."
-        after = (f"Then `besser apply`: it validates the model and brings {shown} up to it. Never edit a generated file:\n"
-                 "your own code goes in another folder.")
+        after = (f"Then `besser apply`: it validates the model and brings {shown} up to it. Never edit a generated "
+                 "file:\nyour own code goes in another folder.")
     else:
         intro, after = f"`model.py` holds {what}.", "Then `besser validate model.py`."
     return f"""\

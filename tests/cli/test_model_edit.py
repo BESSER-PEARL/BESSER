@@ -607,7 +607,7 @@ def test_an_invariant_that_is_no_condition_is_refused(besser, project, expressio
 @pytest.mark.parametrize("expression", [
     "self.available", "available", "not self.available", "true", "self.anything", "self.fits()",
     "self.available implies self.pages > 0", "self.authors->forAll(a | a.name <> '')", "self.authors->notEmpty()",
-    "self.authors->exists(a | a.active)", "self.authors->first().active", "self.oclIsTypeOf(Book)",
+    "self.authors->exists(a | a.active)", "self.authors->first().active", "self.oclIsTypeOf(Book)", "self.anything.oclAsType(Boolean)",
     "if self.available then self.pages > 0 else self.available endif",
 ])
 def test_an_invariant_that_is_a_condition_is_taken(besser, project, expression):

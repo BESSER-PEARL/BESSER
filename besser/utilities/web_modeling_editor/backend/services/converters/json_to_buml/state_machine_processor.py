@@ -240,14 +240,7 @@ def process_state_machine(json_data):
             except ValueError as e:
                 raise ConversionError(str(e)) from e
         else:
-            try:
-                source_state.go_to(target_state)
-            except ValueError as e:
-                raise ConversionError(
-                    f"State '{source_state.name}' has two transitions without an event or a guard: only one of them "
-                    f"could ever fire. Name the event of the transition to '{target_state.name}', or remove it.",
-                    element_ids=(edge.get("id"),),
-                ) from e
+            source_state.go_to(target_state)
 
         if params:
             source_state.transitions[-1]._event_params = params

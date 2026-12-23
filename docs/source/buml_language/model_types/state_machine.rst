@@ -65,6 +65,9 @@ The following rules are enforced:
 
 - **Final states with outgoing transitions** (error): a final state marks the end
   of execution and must not have outgoing transitions.
+- **Several transitions without an event and a condition** (error): only one such
+  transition of a state could ever fire. The model keeps them, so a draft can be exported
+  and imported; ``auto_transition_problems()`` returns these messages alone.
 - **Unreachable states** (warning): a non-initial state with no incoming transitions
   can never be visited during execution.
 

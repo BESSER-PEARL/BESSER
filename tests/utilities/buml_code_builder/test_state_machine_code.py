@@ -6,6 +6,7 @@ expression became a bare statement of the file (``NameError``, or a file no impo
 could parse), names that sanitise alike shared one variable, and transitions without
 a label, transition parameters and the diagram comment were lost.
 """
+import asyncio
 import runpy
 
 import pytest
@@ -16,10 +17,14 @@ from besser.BUML.metamodel.state_machine.state_machine import (
 )
 from besser.utilities.buml_code_builder.project_builder import project_to_code
 from besser.utilities.buml_code_builder.state_machine_builder import state_machine_to_code
+from besser.utilities.web_modeling_editor.backend.models import DiagramInput, ProjectInput
+from besser.utilities.web_modeling_editor.backend.routers.validation_router import validate_diagram
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_state_machine, project_to_json, state_machine_object_to_json, state_machine_to_json,
 )
-from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
+    assemble_models_from_project,
+)
 
 
 def _node(node_id, node_type, **data):
@@ -242,14 +247,51 @@ def test_a_transition_without_event_or_guard_is_kept(tmp_path):
     assert _content(state_machine_object_to_json(machine)) == content
 
 
-def test_a_second_transition_without_event_or_guard_is_refused():
-    """Only one of them could ever fire; the message names the state and the target."""
-    diagram = _diagram([_state("A"), _state("B"), _state("C")], [_edge("A", "B"), _edge("A", "C")])
+def _draft():
+    return _diagram([_state("A"), _state("B"), _state("C")],
+                    [_edge("A", "B"), {**_edge("A", "C"), "id": "a-to-c"}, _edge("A", "A", "tick"), _edge("B", "C", "tick")])
 
-    with pytest.raises(ConversionError, match="State 'A'.*transition to 'C'") as error:
-        process_state_machine(diagram)
 
-    assert error.value.element_ids == (diagram["model"]["edges"][-1]["id"],)
+def test_a_draft_with_two_transitions_without_event_or_guard_is_kept(tmp_path):
+    """The export of the machine was refused, and with it the export of its whole project."""
+    diagram = _draft()
+
+    machine, content = _round_trip(diagram, tmp_path)
+
+    assert content == _content(diagram["model"])
+    assert _content(state_machine_object_to_json(machine)) == content
+
+
+def test_validation_reports_two_transitions_without_event_or_guard():
+    """Only one of them could ever fire: the message names the state and points at the others."""
+    diagram = _draft()
+
+    result = process_state_machine(diagram).validate(raise_exception=False)
+    response = asyncio.run(validate_diagram(DiagramInput(title="M", model=diagram["model"]), None, None))
+
+    [problem] = result["errors"]
+    assert "State 'A' has 2 transitions without an event or a guard (to 'B', 'C')" in problem
+    assert response["isValid"] is False and response["errors"] == [problem]
+    [finding] = response["findings"]
+    assert finding["elementIds"] == ["a-to-c"]
+
+
+def test_a_spec_driven_run_receives_a_draft_machine():
+    """It lost the whole machine, its labelled transitions included."""
+    diagram = _draft()
+    project = ProjectInput.model_validate({
+        "id": "p", "type": "Project", "name": "P", "description": "", "owner": "",
+        "createdAt": "2026-01-01T00:00:00Z", "schemaVersion": 3, "currentDiagramType": "StateMachineDiagram",
+        "diagrams": {"StateMachineDiagram": [{"id": "m", "title": "M", "model": diagram["model"]}]},
+    })
+
+    assembled = assemble_models_from_project(project)
+
+    [machine] = assembled.state_machines
+    assert assembled.assembly_issues == []
+    assert sorted((t.source.name, t.dest.name, t.event.name if t.event else None)
+                  for state in machine.states for t in state.transitions) == [
+        ("A", "A", "tick"), ("A", "B", None), ("A", "C", None), ("B", "C", "tick")]
 
 
 @pytest.mark.parametrize("params", [["{60}", "it's"], "{'seconds': 60}", {"seconds": 60}])

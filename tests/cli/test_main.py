@@ -248,7 +248,7 @@ def test_a_run_does_not_import_the_mcp_server():
 @pytest.mark.parametrize(("command", "unneeded"), [
     ("validate", {"pygit2", "jinja2", "yaml", "requests", "importlib.metadata"}),
     ("info", {"pygit2", "requests", "importlib.metadata"}),
-    ("generators", {"pygit2", "requests", "rdflib", "pydantic", "importlib.metadata"}),
+    ("generators", {"pygit2", "requests", "rdflib", "pydantic"}),
 ])
 def test_a_command_does_not_load_the_packages_it_has_no_use_for(command, unneeded, model, tmp_path):
     """A coding agent runs dozens of commands a session, and each pays for what it imports."""

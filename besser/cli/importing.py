@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from besser.cli.loading import LoadedModel, LoadedModels, ModelLoadError
+from besser.cli.output import ShownPath
 
 
 class _Collect(logging.Handler):
@@ -152,7 +153,7 @@ def import_models(fmt: ImportFormat, inputs: Sequence[str]) -> tuple[LoadedModel
     Raises:
         ModelLoadError: An input is missing or of the wrong kind, does not parse, or holds no model.
     """
-    paths = [Path(value) for value in inputs]
+    paths = [ShownPath(value) for value in inputs]
     if len(paths) > 1 and not fmt.several:
         raise ModelLoadError(f"--from {fmt.name} reads one {'directory' if fmt.directory else 'file'}, "
                              f"got {len(paths)}")

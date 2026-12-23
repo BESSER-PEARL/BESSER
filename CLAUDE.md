@@ -34,8 +34,8 @@ python -m besser --help                                   # the `besser` command
 docker compose up --build                                 # backend :9000 + frontend :8080
 ```
 CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.11
-and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; CI has them all,
-so a local skip is not a pass for those paths.
+and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; the `agent-*` and
+`other` groups of CI have them all, so a local skip is not a pass for those paths.
 
 ## Linting
 `lint-imports` enforces the layers: CLI -> editor backend -> Spec-Driven Agent -> generators -> notations ->

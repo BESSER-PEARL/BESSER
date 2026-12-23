@@ -13,7 +13,6 @@ import dataclasses
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import socket
@@ -28,7 +27,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from besser.cli.config import CONFIG_FILENAME, ConfigError, OutputConfig, load_config
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure
-from besser.cli.processes import ANSI, OWN_GROUP, STOPPED_OUTPUT_SECONDS, stop_process_tree
+from besser.cli.processes import ANSI, OWN_GROUP, STOPPED_OUTPUT_SECONDS, shell_quoted, stop_process_tree
 
 VENV = ".venv"
 # Seconds --check waits for an answer. An agent imports its libraries and trains its classifier before it
@@ -409,7 +408,7 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
     if request.port:
         raise _CannotRun(f"{what} takes no --port: its ports are in {file.as_posix()}")
     instead = ("; without Docker, run each part in a terminal of its own: "
-               + " and ".join(f"'besser run {_quoted(path.as_posix())}'" for path in without_docker)
+               + " and ".join(f"'besser run {shell_quoted(path.as_posix())}'" for path in without_docker)
                if without_docker else "")
     try:
         docker = _tool("docker", f"{what} needs Docker")
@@ -699,12 +698,8 @@ def _broken_list(port: int) -> str | None:
     return None
 
 
-def _quoted(argument: str) -> str:
-    return subprocess.list2cmdline([argument]) if os.name == "nt" else shlex.quote(argument)
-
-
 def _command_line(argv: Sequence[str]) -> str:
-    return " ".join(_quoted(argument) for argument in argv)
+    return " ".join(shell_quoted(argument) for argument in argv)
 
 
 def _besser(command: str, output: str | None, config_path: str) -> str:

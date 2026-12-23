@@ -386,6 +386,7 @@ def test_nothing_follows_the_session_on_standard_output_with_json(serve):
 
 @pytest.mark.parametrize("flags", [[], ["--json"], ["-q"], ["-v"]])
 def test_a_root_that_does_not_exist_is_a_usage_error(tmp_path, flags):
+    pytest.importorskip("mcp")
     run = subprocess.run([sys.executable, "-m", "besser", "mcp", "--root", "missing", *flags], cwd=tmp_path,
                          capture_output=True, text=True, timeout=_TIMEOUT, check=False, stdin=subprocess.DEVNULL)
 

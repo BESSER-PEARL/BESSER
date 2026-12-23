@@ -79,7 +79,7 @@ def is_editor_export(data: Any) -> bool:
 def _sniff_json(path: Path) -> str | None:
     """Why the JSON file at ``path`` is not a model, or ``None`` when it looks like an editor export."""
     try:
-        data = json.loads(path.read_bytes().decode("utf-8"))
+        data = json.loads(path.read_bytes().decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return SKIP_NOT_JSON
     return None if is_editor_export(data) else SKIP_NOT_A_MODEL
@@ -113,7 +113,7 @@ def _search(argument: str, exec_py: bool, named: frozenset[str], found: ModelFil
         here = Path(directory)
         for name in sorted(subdirectories):
             if (here / name).is_symlink():
-                found.skipped.append(SkippedFile(str(here / name), SKIP_LINKED_DIRECTORY))
+                found.skipped.append(SkippedFile((here / name).as_posix(), SKIP_LINKED_DIRECTORY))
         subdirectories[:] = sorted(
             name for name in subdirectories
             if not name.startswith(".") and name not in SKIPPED_DIRECTORIES and not (here / name).is_symlink()
@@ -125,15 +125,15 @@ def _search(argument: str, exec_py: bool, named: frozenset[str], found: ModelFil
                 continue
             inside = _resolves_inside(path, real_root)
             if inside is False:
-                found.skipped.append(SkippedFile(str(path), SKIP_OUTSIDE))
+                found.skipped.append(SkippedFile(path.as_posix(), SKIP_OUTSIDE))
             elif inside is None or not path.is_file():
-                found.skipped.append(SkippedFile(str(path), SKIP_BROKEN_LINK))
+                found.skipped.append(SkippedFile(path.as_posix(), SKIP_BROKEN_LINK))
             elif suffix == ".py" and not exec_py:
-                found.skipped.append(SkippedFile(str(path), SKIP_PY))
+                found.skipped.append(SkippedFile(path.as_posix(), SKIP_PY))
             elif suffix == ".json" and (reason := _sniff_json(path)):
-                found.skipped.append(SkippedFile(str(path), reason))
+                found.skipped.append(SkippedFile(path.as_posix(), reason))
             else:
-                found.files.append(ModelFile(str(path), explicit=False))
+                found.files.append(ModelFile(path.as_posix(), explicit=False))
 
 
 def _unique(entries: list[Any], path: Callable[[Any], str]) -> list[Any]:

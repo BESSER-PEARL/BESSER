@@ -13,7 +13,6 @@ import json
 import linecache
 import re
 import runpy
-import shlex
 import sys
 import traceback
 import types
@@ -35,7 +34,8 @@ from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.structural import DomainModel
 from besser.BUML.metamodel.uml_component import ComponentModel
 from besser.BUML.metamodel.uml_deployment import DeploymentModel as UMLDeploymentModel
-from besser.cli.output import plural, stdout_to_stderr
+from besser.cli.output import ShownPath, plural, stdout_to_stderr
+from besser.cli.processes import shell_quoted
 
 # ``__name__`` inside a model file while it loads: not "__main__", so the part
 # of a script guarded by ``if __name__ == "__main__":`` does not run.
@@ -202,7 +202,7 @@ def load_models(path: str | Path) -> LoadedModels:
         suffix = ".json" if text.lstrip().startswith("{") else ".py"
         loaded = _load_json(path, text) if suffix == ".json" else _load_python(path, _execute(path, text))
     else:
-        path = Path(path)
+        path = ShownPath(path)
         if path.is_dir():
             raise ModelLoadError(f"{path} is a directory: name a model file (a B-UML .py file or an editor .json "
                                  "export); 'besser validate' takes a directory and checks the model files in it")
@@ -216,7 +216,7 @@ def load_models(path: str | Path) -> LoadedModels:
         else:
             from besser.cli.importing import format_of  # it imports this module
 
-            imported = f": import it first (besser convert {shlex.quote(str(path))} -o model.py)" if format_of(path) else ""
+            imported = f": import it first (besser convert {shell_quoted(path.as_posix())} -o model.py)" if format_of(path) else ""
             raise ModelLoadError(f"{path}: expected a B-UML .py file or an editor .json export{imported}")
     if not loaded.models:
         raise NoModelError(f"{path}: no B-UML model found")
@@ -243,7 +243,7 @@ def load_json_text(path: Path, text: str) -> LoadedModels:
 
 def _read_text(path: Path, read: Callable[[], bytes]) -> str:
     try:
-        return read().decode("utf-8")
+        return read().decode("utf-8-sig")  # Windows' editors may start a file with a byte order mark
     except (OSError, UnicodeDecodeError) as exc:
         raise ModelLoadError(f"{path}: cannot be read as UTF-8 text: {exc}") from exc
 

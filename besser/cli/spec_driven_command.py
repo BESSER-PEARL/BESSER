@@ -190,7 +190,7 @@ class _Refused(Exception):
 def _specification(value: str) -> str:
     if value.startswith("@"):
         try:
-            value = Path(value[1:]).read_text(encoding="utf-8")
+            value = Path(value[1:]).read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as exc:
             raise _Refused(f"--spec: cannot read {value[1:] or 'the file (@ is followed by its name)'}: "
                            f"{getattr(exc, 'strerror', None) or exc}") from exc

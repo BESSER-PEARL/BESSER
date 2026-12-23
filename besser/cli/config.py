@@ -92,7 +92,7 @@ def _read_config(path: str) -> dict[str, Any]:
     """
     file = Path(path)
     try:
-        data = tomllib.loads(file.read_text(encoding="utf-8"))
+        data = tomllib.loads(file.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raise ConfigError(f"{path}: no such file; 'besser schema config' prints an example to start from") from None
     except (OSError, UnicodeDecodeError) as exc:

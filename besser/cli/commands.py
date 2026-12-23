@@ -66,6 +66,7 @@ from besser.cli.output import (
     EXIT_OK,
     EXIT_USAGE,
     Result,
+    ShownPath,
     failure,
     format_traceback,
     plural,
@@ -75,7 +76,7 @@ from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
 from besser.cli.element_edit import ELEMENT_KINDS, lost_elements
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
-from besser.cli.processes import ANSI, run_bounded
+from besser.cli.processes import ANSI, run_bounded, shell_quoted
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
@@ -298,7 +299,7 @@ def _ocl_note(constraints: int, evaluations: int, unevaluated: int) -> str:
 
 def _load_error_text(path: str, message: str) -> str:
     """A file that does not load, as the report lists it among the files checked."""
-    return f"{path}: does not load: {message.removeprefix(f'{Path(path)}: ').removeprefix(f'{path}: ')}"
+    return f"{path}: does not load: {message.removeprefix(f'{ShownPath(path)}: ').removeprefix(f'{path}: ')}"
 
 
 def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = False, ocl: bool = False) -> Result:
@@ -346,7 +347,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
             constraints += outcome.constraints
             evaluations += outcome.evaluations
             unevaluated += outcome.unevaluated
-        lines.extend(_validation_text(str(loaded.path), check.models, loaded, check.diagnostics))
+        lines.extend(_validation_text(loaded.path.as_posix(), check.models, loaded, check.diagnostics))
     if not checks:
         return _nothing_to_validate(model_paths, dataclasses.replace(found, skipped=skipped), exec_py)
 
@@ -629,7 +630,7 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
                        data=data)
     if kind not in STARTERS:
         return failure("new", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
-    target = Path(path)
+    target = ShownPath(path)
     suffix = target.suffix.lower()
     if suffix not in (".py", ".json"):
         return failure("new", f"a model file is a B-UML .py file or an editor .json project; got {target.name}",
@@ -651,7 +652,7 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
         return failure("new", f"cannot write {target}: {exc}", EXIT_FAILED, data, cause=exc)
     advice = " ('besser init' sets one up)" if _init_generator(kind) else ""
     guide_files = _write_agent_files(target.parent, warnings, notes, advice) if agent_files else []
-    shown = shlex.quote(str(target))
+    shown = shell_quoted(target.as_posix())
     brief = f"Wrote a starter {kind} model to {target}"
     if beside:
         brief += f", and the settings it reads, to fill in: {', '.join(beside)}"
@@ -1313,8 +1314,8 @@ def _regenerate_command(spec: GeneratorSpec, model_path: str | None, output_dir:
             *(word for name in use for word in ("--use", name))]
     if adopt:
         tail.append("--adopt")
-    model = "<that model>" if model_path is None else shlex.quote(model_path)
-    command = f"{shlex.join(['besser', 'regenerate', spec.id])} {model} {shlex.join(tail)}"
+    model = "<that model>" if model_path is None else shell_quoted(model_path)
+    command = f"besser regenerate {shell_quoted(spec.id)} {model} {' '.join(map(shell_quoted, tail))}"
     # In single quotes as the other commands named in messages, unless shell quoting is in it.
     return f'"{command}"' if "'" in command else f"'{command}'"
 
@@ -2018,7 +2019,7 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
     """
     inputs = [inputs] if isinstance(inputs, str) else list(inputs)
     data: dict[str, Any] = {"input": inputs[0], "inputs": inputs, "output": output_path, "dry_run": dry_run}
-    source, target = Path(inputs[0]), Path(output_path)
+    source, target = ShownPath(inputs[0]), ShownPath(output_path)
     written_format, write = _WRITERS.get(target.suffix.lower(), (None, None))
     if write is None:
         return failure(
@@ -2435,9 +2436,15 @@ def _failing_tests(output: list[str]) -> list[str]:
 def _test_argv(command: str) -> list[str]:
     """The test command as arguments; a leading ``python`` is the interpreter running besser, which has
     BESSER installed and is there when no ``python`` is on the path."""
-    argv = shlex.split(command)
+    words = shlex.shlex(command, posix=True, punctuation_chars=False)
+    words.whitespace_split, words.commenters = True, ""
+    if os.name == "nt":
+        words.escape = ""  # a backslash separates folders: .venv\\Scripts\\python
+    argv = list(words)
     if argv and argv[0] in ("python", "python3"):
         argv[0] = sys.executable
+    elif argv and os.name == "nt":
+        argv[0] = shutil.which(argv[0]) or argv[0]  # 'npm' is npm.cmd, which only a full name starts
     return argv
 
 
@@ -2756,7 +2763,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     The file is written once, after every operation: when the new text loads, holds each change
     and has no validation error the old text did not have. Otherwise nothing is written.
     """
-    path = Path(model_path or default_model_path())
+    path = ShownPath(model_path or default_model_path())
     data: dict[str, Any] = {"model": path.as_posix(), "changes": []}
     if path.suffix.lower() != ".py":
         return failure("model", f"{path}: 'besser model' edits a B-UML .py file: "

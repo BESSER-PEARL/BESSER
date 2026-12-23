@@ -15,7 +15,7 @@ from besser.cli import commands
 from besser.cli.browser import open_for_user
 from besser.cli.loading import LoadedModel, LoadedModels, ModelLoadError, load_models
 from besser.cli.processes import run_bounded
-from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, failure, stdout_to_stderr
+from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, ShownPath, failure, stdout_to_stderr
 
 # The build of Mermaid a page loads. The hash is that of the file: a browser refuses any other content.
 MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js"
@@ -153,7 +153,7 @@ def run(args: argparse.Namespace) -> Result:
             return failure("view", str(exc), exc.exit_code, data)
         warnings += problems
 
-    target = Path(args.output or Path(tempfile.mkdtemp(prefix="besser_view_"), f"{Path(title).stem}.html"))
+    target = ShownPath(args.output or Path(tempfile.mkdtemp(prefix="besser_view_"), f"{Path(title).stem}.html"))
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")

@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from besser.cli import run_command
+from besser.cli import processes, run_command
 from besser.cli.main import main
 from besser.generators.regeneration import RECORD_FILENAME
 
@@ -439,6 +439,7 @@ def test_a_django_project_with_an_old_database_says_what_to_delete(shop, capsys)
 
 
 def test_a_check_of_a_containerized_django_project_uses_a_copy(generated, monkeypatch, tmp_path):
+    pytest.importorskip("django")
     out, scratch = tmp_path / "out", tmp_path / "scratch"
     shutil.copytree(generated("django", "domain", "project_name=shop", "containerization=true"), out)
     write(out / "shop" / "data" / "db" / "PG_VERSION", "18")
@@ -758,7 +759,7 @@ def test_install_replaces_an_environment_whose_python_is_gone(project, capsys, m
         python.symlink_to(project / "removed" / "python")
     result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))
     assert result["exit_code"] == 0, result
-    assert result["run"].startswith(run_command._quoted(str(python)))
+    assert result["run"].startswith(processes.shell_quoted(str(python)))
     # What the installed packages do not contain is not answered with --install again.
     write(project / "api" / "uvicorn.py", "import package_that_is_not_there\n")
     result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))

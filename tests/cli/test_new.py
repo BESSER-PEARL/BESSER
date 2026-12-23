@@ -210,7 +210,7 @@ def test_missing_cluster_settings_are_an_error_that_says_where_they_are_looked_f
     assert run.returncode == dry_run.returncode == 2
     assert run.json["errors"] == dry_run.json["errors"] == [
         "cluster 'production' reads its provider settings from its config_file 'cluster.conf', which does not exist "
-        f"(looked for {tmp_path.resolve() / 'infra' / 'cluster.conf'}); write it, with: project = \"my-gcp-project\""]
+        f"(looked for {(tmp_path.resolve() / 'infra' / 'cluster.conf').as_posix()}); write it, with: project = \"my-gcp-project\""]
     assert not (tmp_path / "out").exists()
 
 

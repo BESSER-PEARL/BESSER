@@ -17,7 +17,7 @@ from besser.cli import commands
 from besser.cli.browser import open_for_user
 from besser.cli.importing import format_of
 from besser.cli.loading import STDIN, ModelLoadError, load_json_text, load_models
-from besser.cli.output import Result, failure, stdout_to_stderr
+from besser.cli.output import Result, ShownPath, failure, stdout_to_stderr
 from besser.utilities.provenance import EDITOR_URL
 
 # Where the editor imports a project from a file.
@@ -56,7 +56,7 @@ def add_parser(add_command: Callable[..., argparse.ArgumentParser]) -> None:
 
 def run(args: argparse.Namespace) -> Result:
     data: dict[str, Any] = {"model": args.model, "url": None, "import_file": None, "no_link": None, "opened": False}
-    path, editor = Path(args.model), args.editor.rstrip("/")
+    path, editor = ShownPath(args.model), args.editor.rstrip("/")
     try:
         address = urlsplit(editor)
     except ValueError:  # http://[

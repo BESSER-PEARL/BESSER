@@ -24,6 +24,7 @@ import re
 import sys
 import traceback
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterator
 
 EXIT_OK = 0
@@ -182,6 +183,14 @@ def announce(message: str) -> None:
     """Say on standard error what the command is about to do, unless ``--quiet``."""
     if _verbosity != QUIET:
         print(message, file=sys.stderr, flush=True)
+
+
+class ShownPath(type(Path())):
+    """A path that a message (an f-string) shows with forward slashes, as it is typed and as JSON output has it:
+    a backslash of Windows is lost when a command quoted in the message is pasted in Git Bash."""
+
+    def __format__(self, spec: str) -> str:
+        return format(self.as_posix(), spec)
 
 
 def plural(count: int, noun: str) -> str:

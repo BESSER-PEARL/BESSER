@@ -47,6 +47,11 @@ library = DomainModel(name="Library", types={book})
 
 
 @pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
+@pytest.fixture
 def starter(besser, tmp_path):
     """A project made with 'besser init --kind gui': model.py holds the Library and its two screens."""
     assert besser("init", "--kind", "gui").returncode == 0

@@ -10,6 +10,11 @@ from besser.cli.schema import editor_diagram_type
 from besser.cli.starters import STARTERS
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def test_it_writes_a_model_that_validates_without_warnings(besser, tmp_path):
     run = besser("new", "model.py")
 
@@ -131,7 +136,7 @@ def test_the_generator_a_starter_suggests_runs_on_it(besser, kind):
 
 
 @pytest.mark.parametrize("kind", [kind for kind in STARTERS if kind == "project" or editor_diagram_type(kind)])
-def test_every_starter_is_also_an_editor_project(besser, kind, tmp_path):
+def test_every_starter_is_also_an_editor_project(besser, besser_process, kind, tmp_path):
     assert besser("new", "model.json", "--kind", kind).returncode == 0
     validated = besser("validate", "model.json", "--strict", "--json")
     info = besser("info", "model.json", "--json").json
@@ -141,7 +146,7 @@ def test_every_starter_is_also_an_editor_project(besser, kind, tmp_path):
     if kind != "project":
         assert kind in [model["kind"] for model in info["models"]]
     # The same starter writes the same file: ids derived from the model, a fixed time.
-    assert besser("new", "model.json", "--kind", kind, "--force").returncode == 0
+    assert besser_process("new", "model.json", "--kind", kind, "--force").returncode == 0
     assert (tmp_path / "model.json").read_bytes() == first
 
 
@@ -205,13 +210,13 @@ def test_missing_cluster_settings_are_an_error_that_says_where_they_are_looked_f
     assert run.returncode == dry_run.returncode == 2
     assert run.json["errors"] == dry_run.json["errors"] == [
         "cluster 'production' reads its provider settings from its config_file 'cluster.conf', which does not exist "
-        f"(looked for {tmp_path.resolve() / 'infra' / 'cluster.conf'}); write it, with: project = \"my-gcp-project\""]
+        f"(looked for {(tmp_path.resolve() / 'infra' / 'cluster.conf').as_posix()}); write it, with: project = \"my-gcp-project\""]
     assert not (tmp_path / "out").exists()
 
 
-def test_only_the_terraform_generator_needs_the_cluster_settings(besser, write, tmp_path):
+def test_only_the_terraform_generator_needs_the_cluster_settings(besser_process, write, tmp_path):
     """A project's own generator of deployment models was refused for a file it does not read."""
-    besser("new", "model.py", "--kind", "deployment")
+    besser_process("new", "model.py", "--kind", "deployment")
     (tmp_path / "cluster.conf").unlink()
     write("own.py", """\
         from pathlib import Path
@@ -235,7 +240,7 @@ def test_only_the_terraform_generator_needs_the_cluster_settings(besser, write, 
         generator = "names"
         dir = "out"
         """)
-    run = besser("build", "--json")
+    run = besser_process("build", "--json")
 
     assert run.returncode == 0, run.stdout
     assert (tmp_path / "out" / "names.txt").read_text() == "production"

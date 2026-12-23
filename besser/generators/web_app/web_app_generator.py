@@ -280,7 +280,7 @@ class WebAppGenerator(GeneratorInterface):
         # Generate docker-compose.yml
         docker_compose_template = env.get_template('docker-compose.yml.j2')
         docker_compose_path = os.path.join(self.output_dir, 'docker-compose.yml')
-        with open(docker_compose_path, 'w') as f:
+        with open(docker_compose_path, 'w', encoding='utf-8') as f:
             f.write(docker_compose_template.render(
                 agent_models=self.agent_models,
                 # Back-compat: keep the scalar variable populated so any out-of-tree

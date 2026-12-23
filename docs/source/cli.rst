@@ -146,6 +146,9 @@ complete.
    $ besser build | cat
    OK: 1 output, 0 failed: [backend] Generated 10 files in backend with the 'backend' generator
 
+What a pipe or a file receives, and what is read from one, is UTF-8 with ``\n`` line
+ends on every system, Windows included.
+
 .. _cli-model-files:
 
 Model files
@@ -1835,7 +1838,8 @@ The one command to run after a model change: ``besser build`` for every output
 (each model is validated first, and nothing is generated from a model with
 errors), then, when the build succeeded, the ``test`` command line of
 ``besser.toml``, run from its folder without a shell and with no standard
-input (a leading ``python`` is the interpreter running ``besser``). It prints
+input (a leading ``python`` is the interpreter running ``besser``; on Windows a
+backslash in it separates folders, as in ``.venv\Scripts\python -m pytest``). It prints
 one line when everything passes, and that line always ends with what the tests
 did: their last output line, ``tests: none collected`` (pytest found no test),
 or ``tests: none (set 'test' in besser.toml)`` when there is no ``test`` key.

@@ -8,6 +8,11 @@ import pytest
 from tests.cli.conftest import class_model, class_node
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _choice_notes(output: dict) -> list[str]:
     """The notes about which model was used; generate also notes the record it writes."""
     return [note for note in output["notes"] if "; using " in note]

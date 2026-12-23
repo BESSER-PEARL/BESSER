@@ -1,6 +1,7 @@
 """``merge_trees``: a merge where each file changed on one side at most needs no pygit2."""
 import importlib.util
 import itertools
+import sys
 
 import pytest
 
@@ -23,7 +24,7 @@ def _one_sided_cases():
 
 @pytest.mark.parametrize("base, ours, theirs", list(_one_sided_cases()))
 def test_without_pygit2_a_one_sided_merge_takes_the_changed_side(monkeypatch, base, ours, theirs):
-    monkeypatch.setattr(three_way_merge, "pygit2", None)
+    monkeypatch.setitem(sys.modules, "pygit2", None)
 
     merged = merge_trees(_tree(base), _tree(ours), _tree(theirs))
 
@@ -43,7 +44,7 @@ def test_a_one_sided_merge_is_the_one_libgit2_makes(monkeypatch, base, ours, the
 
 
 def test_without_pygit2_files_changed_on_both_sides_are_named(monkeypatch):
-    monkeypatch.setattr(three_way_merge, "pygit2", None)
+    monkeypatch.setitem(sys.modules, "pygit2", None)
     base = {"a.txt": b"a\n", "b.txt": b"b\n"}
 
     with pytest.raises(MergeUnavailableError) as raised:

@@ -9,6 +9,11 @@ from tests.cli.conftest import (
 )
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def test_a_valid_model_exits_0_and_names_its_models(besser, model):
     run = besser("validate", model)
 

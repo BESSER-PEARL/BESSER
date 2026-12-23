@@ -34,8 +34,8 @@ python -m besser --help                                   # the `besser` command
 docker compose up --build                                 # backend :9000 + frontend :8080
 ```
 CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.11
-and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; CI has them all,
-so a local skip is not a pass for those paths.
+and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; the `agent-*` and
+`other` groups of CI have them all, so a local skip is not a pass for those paths.
 
 ## Linting
 `lint-imports` enforces the layers: CLI -> editor backend -> Spec-Driven Agent -> generators -> notations ->
@@ -111,7 +111,8 @@ Tests mirror the source tree under `tests/`. Reuse the fixtures of `tests/confte
 (`library_book_author_model`, `simple_library_book_model`, `player_team_domain_model`, ...) and
 `tests/generators/conftest.py` instead of rebuilding models. Generator tests assert both structure (file names,
 endpoints) and content. `--import-mode=importlib` (pyproject) is why test files may share source file names.
-`tests/cli/` runs the command as a subprocess (`sys.executable -m besser`), never a `besser` found on `PATH`.
+`tests/cli/` runs the command as a process (`sys.executable -m besser`), never a `besser` found on `PATH`, or in the
+test's own process where a file overrides the `besser` fixture (`tests/cli/conftest.py`).
 `tests/live/` runs only against a live backend when explicitly enabled; `TEST.md` maps the suite.
 
 ## Documentation Sync

@@ -25,6 +25,11 @@ gui = GUIModel(name="Shelf", package="p", versionCode="1", versionName="1", desc
 '''
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def test_it_prints_the_classes_attributes_and_associations(besser, model):
     run = besser("info", model)
 

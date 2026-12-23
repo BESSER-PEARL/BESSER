@@ -25,6 +25,11 @@ Library "1" -- "0..*" Book : holds
 """
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _classes(besser, model):
     domain = next(entry for entry in besser("info", model, "--json").json["models"] if entry["kind"] == "domain")
     return sorted(cls["name"] for cls in domain["classes"])

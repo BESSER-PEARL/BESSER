@@ -7,6 +7,7 @@ This module is the console-script entry point registered in ``setup.cfg``;
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
 from besser.cli.model_edit import Operation
 from besser.cli.element_edit import ELEMENT_OPERATIONS
 from besser.cli.operations import OPERATIONS
+from besser.cli.processes import shell_quoted
 from besser.cli.starters import DEFAULT_KIND, STARTERS
 from besser.cli.output import (
     EXIT_FAILED,
@@ -892,7 +894,7 @@ def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: L
             text = words[words.index(option) + 1:][:len(unknown) + 1]
             if len(text) == len(unknown) + 1 and not any(word.startswith("-") for word in text):
                 return (f"{message}; a {option[2:]} of several words is quoted: "
-                        f"{option} {shlex.quote(' '.join(text))}")
+                        f"{option} {shell_quoted(' '.join(text))}")
     names = [argument[0] for argument, _ in arguments if not argument[0].startswith("-")]
     text = next((name for name in names if name in _TEXT_ARGUMENTS), None)
     if text is None or any("nargs" in options for argument, options in arguments if argument[0] in names):
@@ -901,7 +903,7 @@ def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: L
     given = [str(getattr(args, name)) for name in names] + unknown
     first, last = names.index(text), len(given) - (len(names) - names.index(text) - 1)
     corrected = [operation, *given[:first], " ".join(given[first:last]), *given[last:]]
-    return f"{message}; a {text} of several words is quoted: {shlex.join(corrected)}"
+    return f"{message}; a {text} of several words is quoted: {' '.join(map(shell_quoted, corrected))}"
 
 
 def _parse(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespace:
@@ -1073,6 +1075,7 @@ def _model(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Result:
     else:
         try:
             text = sys.stdin.read() if args.source == "-" else open(args.source, encoding="utf-8").read()
+            text = text.removeprefix("\ufeff")  # the byte order mark Windows' editors may write
         except (OSError, UnicodeDecodeError) as exc:
             raise _UsageError(f"cannot read {args.source}: {exc}", "model") from None
         operations = parse_operations(text.splitlines(), args.source, parser)
@@ -1095,6 +1098,14 @@ def _verbosity(args: argparse.Namespace) -> int:
         raise _UsageError(str(exc), _command_name(args)) from None
 
 
+def _use_utf8() -> None:
+    """Read and write pipes and files as UTF-8 with "\\n" lines: Windows' default, a code page, has no letter for
+    most names a model may hold, and its "\\r\\n" breaks a script piped to a shell. A terminal takes every letter."""
+    for stream, newline in ((sys.stdin, None), (sys.stdout, "\n"), (sys.stderr, "\n")):
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors=stream.errors, newline=newline)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Run ``besser`` with ``argv`` (default: the process arguments) and return its exit status."""
     argv = sys.argv[1:] if argv is None else list(argv)
@@ -1103,6 +1114,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     first = next((index for index, word in enumerate(argv) if not word.startswith("-")), None)
     if first is not None and argv[first] in OPERATIONS:
         argv.insert(first, "model")
+    _use_utf8()
     parser = build_parser()
     as_json = "--json" in argv
     command = ""

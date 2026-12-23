@@ -81,6 +81,11 @@ library_model = DomainModel(name="Library", types={idle, book})
 
 
 @pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
+@pytest.fixture
 def edit(besser, tmp_path):
     """Write ``source`` to model.py, run the operations on it as a batch, and return the run and the new text."""
     def run(source, *operations, output=None):

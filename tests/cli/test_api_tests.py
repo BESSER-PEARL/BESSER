@@ -29,6 +29,11 @@ def test_a_library_is_listed_after_it_is_created(client):
 '''
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _passed(run) -> int:
     match = _APPLY_OK.match(run.stdout)
     assert match, run.stdout + run.stderr

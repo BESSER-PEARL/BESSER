@@ -20,6 +20,11 @@ PASSING_TEST = f'test = "{sys.executable} -c \\"print(\'3 passed\')\\""\n'
 FAILING_TEST = f'test = "{sys.executable} -c \\"print(\'1 failed\'); raise SystemExit(3)\\""\n'
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _config(write, test: str = "") -> None:
     write("besser.toml", f'model = "library.py"\n{test}\n[output.api]\ngenerator = "backend"\ndir = "api"\n')
 
@@ -172,6 +177,7 @@ def test_the_agent_files_keep_their_line_endings(besser, write, tmp_path):
 
 
 def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
+    pytest.importorskip("fastapi")  # without it 'init' says how to run the tests it writes, and runs none
     run = besser("init", "shop", output=None)
     applied = besser("apply", "-c", "shop/besser.toml", output=None)
 
@@ -639,8 +645,8 @@ def test_apply_whose_test_command_cannot_run_still_reports_what_the_build_wrote(
     text = besser("apply", output=None)
 
     assert run.returncode == 1 and run.json["exit_code"] == 1
-    assert run.json["errors"] == ["cannot run the test command 'no-such-test-runner -q': "
-                                  "[Errno 2] No such file or directory: 'no-such-test-runner'"]
+    [error] = run.json["errors"]  # the system's own words follow
+    assert error.startswith("cannot run the test command 'no-such-test-runner -q': [")
     assert "api/main_api.py" in run.json["files"]  # written by the build: listed, as build lists them
     assert run.json["files"] == run.json["outputs"][0]["files"]
     assert text.stdout.startswith("FAILED: tests not run; build OK: 1 output, 0 failed: [api] ")

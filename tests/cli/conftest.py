@@ -1,5 +1,7 @@
-"""Model files and a runner for the ``besser`` command-line tests."""
+"""Model files and the runners of the ``besser`` command-line tests: ``besser_process`` starts a process per
+command, ``besser_in_process`` does not. ``besser`` is the first, unless a file gives it the second."""
 
+import io
 import json
 import os
 import subprocess
@@ -8,6 +10,8 @@ import textwrap
 from dataclasses import dataclass
 
 import pytest
+
+from besser.cli.main import main
 
 LIBRARY_MODEL = '''
 from besser.BUML.metamodel.structural import (
@@ -97,7 +101,12 @@ class Run:
 
 
 @pytest.fixture
-def besser(tmp_path):
+def besser(besser_process):
+    return besser_process
+
+
+@pytest.fixture
+def besser_process(tmp_path):
     """Run ``python -m besser`` in ``tmp_path`` with the interpreter running the tests.
 
     ``stdin`` is the text the process reads on standard input. ``output`` is ``BESSER_OUTPUT``: the
@@ -110,9 +119,34 @@ def besser(tmp_path):
             env["BESSER_OUTPUT"] = output
         process = subprocess.run(
             [sys.executable, "-m", "besser", *map(str, args)],
-            cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False, input=stdin, env=env,
+            cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
+            input=stdin, env=env,
         )
         return Run(process.returncode, process.stdout, process.stderr)
+    return run
+
+
+@pytest.fixture
+def besser_in_process(tmp_path, monkeypatch, capfd):
+    """Run ``besser`` without a process, whose start takes longer than most commands: for tests of what a command
+    does to files and says. Not for a test of the process (imports, a project's own module, signals), nor of two
+    runs that must write the same (each process has its own hash seed)."""
+    monkeypatch.chdir(tmp_path)
+
+    def run(*args, stdin: str = "", output: str | None = "full") -> Run:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode("utf-8")), encoding="utf-8"))
+            if output is None:
+                patch.delenv("BESSER_OUTPUT", raising=False)
+            else:
+                patch.setenv("BESSER_OUTPUT", output)
+            capfd.readouterr()
+            try:
+                status = main([str(arg) for arg in args])
+            except SystemExit as stopped:  # argparse: --help, --version, a wrong argument
+                status = stopped.code
+            printed = capfd.readouterr()
+        return Run(status, printed.out, printed.err)
     return run
 
 
@@ -123,7 +157,7 @@ def write(tmp_path):
         text = json.dumps(content) if isinstance(content, dict) else textwrap.dedent(content)
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
         return name
     return write_file
 

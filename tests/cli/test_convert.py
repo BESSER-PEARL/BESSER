@@ -8,6 +8,11 @@ from besser.cli.loading import load_models
 from tests.cli.conftest import CLASS_DIAGRAM, LIBRARY_MODEL, PROJECT_EXPORT
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _class_names(path) -> list[str]:
     [loaded] = load_models(path).of_kind("domain")
     return sorted(cls.name for cls in loaded.model.get_classes())
@@ -86,25 +91,25 @@ def test_a_project_of_several_kinds_keeps_its_model_names_both_ways(besser, tmp_
     assert titles("again.json") == titles("project.json") == ["BookLoan", "Library", "LibraryObjects"]
 
 
-def test_the_same_model_converts_to_the_same_json(besser, model, tmp_path):
-    assert besser("convert", model, "-o", "project.json").returncode == 0
+def test_the_same_model_converts_to_the_same_json(besser_process, model, tmp_path):
+    assert besser_process("convert", model, "-o", "project.json").returncode == 0
     first = (tmp_path / "project.json").read_bytes()
 
-    assert besser("convert", model, "-o", "project.json").returncode == 0
+    assert besser_process("convert", model, "-o", "project.json").returncode == 0
     assert (tmp_path / "project.json").read_bytes() == first
-    dry = besser("convert", model, "-o", "project.json", "--dry-run", "--json")
+    dry = besser_process("convert", model, "-o", "project.json", "--dry-run", "--json")
     assert dry.json["would_write"] == {"project.json": "unchanged"}
     assert json.loads(first)["exportedAt"] == json.loads(first)["project"]["createdAt"] == "1970-01-01T00:00:00+00:00"
 
 
 @pytest.mark.parametrize("kind", ["domain", "component", "bpmn"])
-def test_json_to_buml_to_json_gives_the_same_file(besser, kind, tmp_path):
-    besser("new", "model.py", "--kind", kind)
-    assert besser("convert", "model.py", "-o", "model.json").returncode == 0
-    assert besser("convert", "model.json", "-o", "back.py").returncode == 0
+def test_json_to_buml_to_json_gives_the_same_file(besser_process, kind, tmp_path):
+    besser_process("new", "model.py", "--kind", kind)
+    assert besser_process("convert", "model.py", "-o", "model.json").returncode == 0
+    assert besser_process("convert", "model.json", "-o", "back.py").returncode == 0
     (tmp_path / "back.py").rename(tmp_path / "model.py")  # the file name is the project's name
 
-    assert besser("convert", "model.py", "-o", "again.json").returncode == 0
+    assert besser_process("convert", "model.py", "-o", "again.json").returncode == 0
     assert (tmp_path / "again.json").read_bytes() == (tmp_path / "model.json").read_bytes()
 
 

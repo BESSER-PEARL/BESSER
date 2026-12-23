@@ -83,6 +83,11 @@ COLUMNS = [("Title", deal_title)]  # what a GUI model would refer to
 '''
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def _changed_lines(before: str, after: str) -> tuple[list[str], list[str]]:
     """The lines removed from ``before`` and those added in ``after``."""
     diff = list(difflib.ndiff(before.splitlines(), after.splitlines()))
@@ -632,6 +637,7 @@ def test_remove_refuses_a_member_a_constraint_uses(besser, project):
 
 
 def test_rename_rewrites_the_names_a_constraint_navigates_and_no_quoted_text(besser, project, tmp_path):
+    pytest.importorskip("fastapi")
     besser("model", "add-constraint", "Author", "self.name <> 'Book'")
     besser("model", "add-constraint", "Library", "self.name <> ''")
     besser("model", "add-constraint", "Library", "self.books->forAll(b | b.title <> self.name)", "--name", "titles")

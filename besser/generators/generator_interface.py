@@ -6,13 +6,12 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Model
-from besser.utilities.generation_trace import (
-    FileTrace, TraceRegion, TraceSource, extract_trace_regions, prefixed_traces, trace_run,
-)
 
+# The trace module is imported where a run uses it: every ``besser`` command imports this module.
 if TYPE_CHECKING:
     from besser.BUML.metamodel.traceability import LLM
     from besser.generators.regeneration import RegenerationReport
+    from besser.utilities.generation_trace import FileTrace, TraceRegion, TraceSource
 
 class UnsafeOutputPathError(ValueError):
     """A path a generator would write to, built from a model's names, leads out of its output folder."""
@@ -63,6 +62,8 @@ def _one_run(generate: Callable) -> Callable:
     def run(self, *args, **kwargs):
         if self.__dict__.get("_in_run"):
             return generate(self, *args, **kwargs)
+        from besser.utilities.generation_trace import trace_run
+
         self.traced_files.clear()
         self.ai_files = set()
         self.ai_llm = None
@@ -222,13 +223,13 @@ class GeneratorInterface(ABC):
                 self.gui_model = original_gui
 
     @property
-    def traced_files(self) -> Dict[str, FileTrace]:
+    def traced_files(self) -> Dict[str, "FileTrace"]:
         """dict[str, FileTrace]: What each file the last run wrote was rendered from, by path relative to the
         output directory (``/``-separated). Empty until ``generate()`` writes a traced file, and
         emptied when it starts again."""
         # Created on first use: a subclass need not call this __init__ for its traces to be kept.
         if "_traced_files" not in self.__dict__:
-            self._traced_files: Dict[str, FileTrace] = {}
+            self._traced_files: Dict[str, "FileTrace"] = {}
         return self._traced_files
 
     @property
@@ -252,7 +253,7 @@ class GeneratorInterface(ABC):
     def ai_llm(self, llm: Optional["LLM"]):
         self._ai_llm = llm
 
-    def _write_traced(self, relative_path: str, rendered: str, *sources: Optional[TraceSource],
+    def _write_traced(self, relative_path: str, rendered: str, *sources: Optional["TraceSource"],
                       output_dir: Optional[str] = None) -> str:
         """Write a template render without its trace markers, and record what it was rendered from.
 
@@ -271,11 +272,13 @@ class GeneratorInterface(ABC):
         Returns:
             str: The text written (the render without markers).
         """
+        from besser.utilities.generation_trace import extract_trace_regions
+
         code, regions = extract_trace_regions(rendered)
         self._record_file(relative_path, code, regions, sources, output_dir)
         return code
 
-    def _write_file(self, relative_path: str, text: str, *sources: Optional[TraceSource],
+    def _write_file(self, relative_path: str, text: str, *sources: Optional["TraceSource"],
                     output_dir: Optional[str] = None) -> str:
         """Write text that is not a template render (a user's own config or skill) as :meth:`_write_traced` does.
 
@@ -288,8 +291,10 @@ class GeneratorInterface(ABC):
         self._record_file(relative_path, text, (), sources, output_dir)
         return text
 
-    def _record_file(self, relative_path: str, code: str, regions: Sequence[TraceRegion],
-                     sources: Sequence[Optional[TraceSource]], output_dir: Optional[str]) -> None:
+    def _record_file(self, relative_path: str, code: str, regions: Sequence["TraceRegion"],
+                     sources: Sequence[Optional["TraceSource"]], output_dir: Optional[str]) -> None:
+        from besser.utilities.generation_trace import FileTrace
+
         base = os.path.realpath(output_dir if output_dir is not None else self.build_generation_dir())
         file_path = os.path.realpath(path_inside(base, relative_path))
         try:
@@ -316,6 +321,8 @@ class GeneratorInterface(ABC):
             prefix: The folder, relative to this generator's output directory, the child wrote
                 into (``"backend"``); empty when it wrote into the same one.
         """
+        from besser.utilities.generation_trace import prefixed_traces
+
         ai_files = set(prefixed_traces(dict.fromkeys(child.ai_files), prefix))
         self.traced_files.update({path: trace for path, trace in prefixed_traces(child.traced_files, prefix).items()
                                   if path not in ai_files})

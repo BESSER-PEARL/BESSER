@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -43,6 +44,11 @@ def stop_process_tree(process: subprocess.Popen) -> None:
         process.kill()
 
 
+def shell_quoted(argument: str) -> str:
+    """``argument`` as it is typed in a command line: Windows' shells share only double quotes."""
+    return subprocess.list2cmdline([argument]) if os.name == "nt" else shlex.quote(argument)
+
+
 def run_bounded(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None, str]:
     """Run ``argv``; return its exit status, ``None`` when it ran past ``timeout`` seconds and was stopped
     with every process it started, and its output (standard output, then standard error).
@@ -50,7 +56,8 @@ def run_bounded(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None,
     Ctrl-C, which the process's own group does not receive from the terminal, stops it too.
     """
     # Wide lines: pytest cuts each line of its summary, cause included, at the terminal's width (80 in a pipe).
-    env = {**os.environ, "COLUMNS": os.environ.get("COLUMNS", "200")}
+    # A Python child writes a pipe in the code page of Windows unless told what is decoded below.
+    env = {**os.environ, "COLUMNS": os.environ.get("COLUMNS", "200"), "PYTHONIOENCODING": "utf-8"}
     process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env,
                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **OWN_GROUP)
     try:

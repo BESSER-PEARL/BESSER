@@ -21,6 +21,11 @@ MARKING_MODEL = LIBRARY_MODEL + '\nopen("executed.marker", "w").close()\n'
 UNTYPED_DIAGRAM = {"title": "Untyped", "model": {"elements": {}, "relationships": {}}}
 
 
+@pytest.fixture
+def besser(besser_in_process):
+    return besser_in_process
+
+
 def skipped(result) -> dict:
     return {entry["file"]: entry["reason"] for entry in result["skipped"]}
 

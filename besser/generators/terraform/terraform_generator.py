@@ -89,7 +89,7 @@ class TerraformGenerator(GeneratorInterface):
 
             try:
                 # Read the configuration file .conf line by line
-                with open(public_cluster.config_file, 'r') as file:
+                with open(public_cluster.config_file, 'r', encoding='utf-8-sig') as file:
                     config_lines = file.readlines()
             except OSError as e:
                 logger.error("Error reading configuration file %s: %s", public_cluster.config_file, e)

@@ -14,7 +14,7 @@ from typing import Sequence
 from besser.cli import commands
 from besser.cli.importing import PICTURE_SUFFIXES, ImportFormat, import_format
 from besser.cli.language_model import SHARED_VARIABLE, find_key
-from besser.cli.output import EXIT_FAILED, EXIT_OK, EXIT_USAGE, Result, failure
+from besser.cli.output import EXIT_FAILED, EXIT_OK, EXIT_USAGE, Result, ShownPath, failure
 
 NAME = "image"
 SUMMARY = "a picture of a class diagram, sent to OpenAI (needs OPENAI_API_KEY or BESSER_API_KEY)"
@@ -82,7 +82,7 @@ def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False
 
 def _problem(inputs: Sequence[str], output_path: str, dry_run: bool, class_diagram: bool) -> str | None:
     """Why the picture cannot be converted, or ``None``: all that is known without asking the model."""
-    source, target = Path(inputs[0]), Path(output_path)
+    source, target = ShownPath(inputs[0]), ShownPath(output_path)
     if len(inputs) > 1:
         return f"--from image reads one picture, got {len(inputs)}"
     if source.suffix.lower() not in PICTURE_SUFFIXES:

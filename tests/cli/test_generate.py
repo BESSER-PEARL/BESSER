@@ -1,10 +1,13 @@
 """``besser generate``: one generator, run on a model file into a directory."""
 
 import copy
+import importlib.util
 import json
 import logging
 import os
 import shlex
+
+import pytest
 
 from besser.cli import commands
 from besser.cli.main import main
@@ -19,6 +22,8 @@ from tests.cli.conftest import (
 )
 
 RECORD = ".besser_generated.json"
+needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
+                                  reason='regenerate merges with pygit2: pip install "besser[regen]"')
 
 
 def test_it_writes_the_files_and_prints_them(besser, model, tmp_path):
@@ -29,6 +34,7 @@ def test_it_writes_the_files_and_prints_them(besser, model, tmp_path):
     assert "class Book" in (tmp_path / "out" / "classes.py").read_text()
 
 
+@needs_pygit2
 def test_json_lists_the_files_under_the_output_directory_as_given(besser, model, tmp_path):
     run = besser("generate", "pydantic", model, "--output", "generated/models", "--json")
 
@@ -274,6 +280,7 @@ def _tree(folder) -> dict:
     return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
 
 
+@needs_pygit2
 def test_it_records_the_output_of_a_generator_that_supports_regenerate(besser, model, tmp_path):
     run = besser("generate", "python", model, "-o", "out", "--json")
 
@@ -330,6 +337,7 @@ def test_a_generator_without_regenerate_support_writes_no_record(besser, model, 
 # ── --dry-run ───────────────────────────────────────────────────────────────
 
 
+@needs_pygit2
 def test_dry_run_lists_what_it_would_write_and_writes_nothing(besser, model, tmp_path):
     run = besser("generate", "python", model, "-o", "out", "--dry-run", "--json")
 
@@ -402,6 +410,7 @@ def _named_command(message: str) -> list[str]:
     return shlex.split(message[start:message.index(quote, start)])
 
 
+@needs_pygit2
 def test_the_regenerate_command_it_notes_reads_the_same_options_and_model(besser, write, tmp_path):
     two = write("two.py", TWO_DOMAIN_MODELS)
     run = besser("generate", "sqlalchemy", two, "-o", "out", "--option", "dbms=postgresql",

@@ -19,16 +19,16 @@ jobs:
   test:
     # Agent tests took 68–75% of total pytest time across four development
     # runs. Give them three jobs per version alongside the remaining suite.
-    # Quick runs separately, with only the base package and test tools.
+    # Quick runs separately, with only the base package and test tools. The tests
+    # of the `besser` command (cli) do too: only they need zsh, fish and MCP.
     name: test (${{ matrix.python-version }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    # The command-line tests start a process each, which takes `other` past 15 minutes.
-    timeout-minutes: 25
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
-        part: [quick, agent-1, agent-2, agent-3, other]
+        part: [quick, cli, agent-1, agent-2, agent-3, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
@@ -39,6 +39,7 @@ jobs:
             setup.cfg
             requirements.txt
             ${{ matrix.part != 'quick' && 'besser/utilities/web_modeling_editor/backend/requirements.txt' || '' }}
+            ${{ matrix.part == 'cli' && '.github/workflows/ci.yml' || '' }}
       - name: Install quick test dependencies
         if: matrix.part == 'quick'
         run: python -m pip install -e ".[dev]"
@@ -47,16 +48,16 @@ jobs:
       # shell tests fall back to unconfined, so CI would not exercise the
       # path production actually takes.
       - name: Install bubblewrap (shell sandbox)
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       # zsh and fish check the syntax of the 'besser completion' scripts; without them those tests skip.
       - name: Install zsh and fish (completion scripts)
-        if: matrix.part == 'other'
-        run: sudo apt-get install -y zsh fish
+        if: matrix.part == 'cli'
+        run: sudo apt-get update && sudo apt-get install -y zsh fish
       # The React generator tests run generated TypeScript with Node.js
       # (22.6+ strips the types); without it they skip.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         with:
           node-version: '22'
           # The global TypeScript pin lives in this workflow.
@@ -65,17 +66,23 @@ jobs:
       # The generated API client's type checks run tsc, at the version the generated
       # app's package.json resolves to; without it they skip.
       - name: Install the TypeScript compiler
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         run: npm install --global typescript@4.9.5
       # The nn extra (torch, numpy) lets the tests that run generated PyTorch
       # code (the forecaster, the backend's NN methods) run instead of skip.
       # Torch comes first from the CPU-only index: the default wheel pulls in
       # CUDA, several GB that CI never uses.
       - name: Install dependencies
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -e ".[nn,dev,mcp]"
+          pip install -e ".[nn,dev]"
+          pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
+      # Without torch: no test of the command runs PyTorch code.
+      - name: Install dependencies of the command-line tests
+        if: matrix.part == 'cli'
+        run: |
+          pip install -e ".[dev,mcp]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
       - name: Run tests
         run: python .github/scripts/test_groups.py "${{ matrix.part }}"

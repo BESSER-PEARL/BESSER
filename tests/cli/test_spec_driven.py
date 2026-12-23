@@ -8,6 +8,7 @@ import argparse
 import ast
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -165,10 +166,105 @@ def test_a_second_ctrl_c_stops_at_once(capsys, monkeypatch):
         pytest.fail("the second Ctrl-C did not stop the run")
 
     monkeypatch.setattr(LLMOrchestrator, "run", interrupted_twice)
-    status, result, err = run(capsys, "--provider", "local")
+    with FakeModelServer() as server:
+        status, result, err = run(capsys, "--provider", "local", "--base-url", server.url)
 
     assert (status, result["outcome"], result["errors"]) == (1, "stopped", ["stopped with Ctrl-C", "nothing was written"])
     assert "Traceback" not in err and not Path("app").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot send these signals to one process")
+@pytest.mark.parametrize("signals, said", [(["SIGTERM"], "stopped by SIGTERM"), (["SIGINT"], "stopped with Ctrl-C"),
+                                           (["SIGINT", "SIGINT"], "stopped with Ctrl-C")])
+def test_a_stopped_run_leaves_no_process_of_the_app(project, signals, said):
+    """The checks start the app's backend: a caller's time limit (SIGTERM) left it running on its own."""
+    hangs = ("import os, pathlib, time\n"
+             "pathlib.Path(__file__).with_name('pid').write_text(str(os.getpid()))\n"
+             "time.sleep(60)\n")
+    pid_file = project / "app" / "backend" / "pid"
+    with FakeModelServer(Script([write_file("backend/sqlalchemy.py", hangs)])) as server:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "besser", "spec-driven", "run", "--model", "model.py", "--spec", "A REST API",
+             "-o", "app", "--provider", "local", "--base-url", server.url, "--json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 150
+            while not (pid_file.is_file() and pid_file.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            backend = int(pid_file.read_text())
+            for name in signals:
+                process.send_signal(getattr(signal, name))
+                time.sleep(0.01)
+            out, err = process.communicate(timeout=55)
+        finally:
+            process.kill()
+
+    result = json.loads(out)
+    assert (process.returncode, result["outcome"]) == (1, "stopped") and "Traceback" not in err
+    assert result["errors"][0] == said
+    for _ in range(50):
+        try:
+            os.kill(backend, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the app's backend still runs")
+
+
+def test_ctrl_c_before_the_run_says_nothing_was_sent(no_run, project, capsys):
+    (project / "model.py").write_text("raise KeyboardInterrupt\n", encoding="utf-8")
+    status, result, _err = run(capsys, "--provider", "local")
+
+    assert (status, result["errors"]) == (1, ["stopped with Ctrl-C: nothing was sent to a language model"])
+
+
+def test_a_run_the_provider_refused_leaves_the_folder_as_it_was(project, capsys, monkeypatch):
+    """The base code of a run that never got an answer made the next try need --force."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    arguments = ("--provider", "openai", "--llm", "gpt-6-sol")
+    (project / "mine" / "node_modules").mkdir(parents=True)
+    (project / "mine" / "node_modules" / "kept.js").write_text("kept", encoding="utf-8")
+    beside = project / "apps" / "other.txt"
+
+    class Server(FakeModelServer):
+        def _answer(self, handler, body):  # another run writes beside this one's folder
+            beside.parent.mkdir(exist_ok=True)
+            beside.write_text("another run's", encoding="utf-8")
+            super()._answer(handler, body)
+
+    with Server(error=(401, "no such key")) as server:
+        status, result, _err = run(capsys, *arguments, "--base-url", server.url, output="apps/new")
+        assert (status, result["outcome"], result["files"]) == (1, "failed", [])
+        assert "rejected the key" in result["errors"][0] and result["errors"][-1] == "nothing was written"
+        assert [path.name for path in (project / "apps").iterdir()] == ["other.txt"]
+
+        status, result, _err = run(capsys, *arguments, "--base-url", server.url, "--force", output="mine")
+        assert (status, result["outcome"]) == (1, "failed")
+        assert [path.relative_to(project).as_posix() for path in (project / "mine").rglob("*")] == [
+            "mine/node_modules", "mine/node_modules/kept.js"]
+
+
+def test_a_refused_change_says_the_app_is_as_it_was(project, capsys):
+    (project / "app").mkdir()
+    (project / "app" / "main.py").write_text("print('mine')\n", encoding="utf-8")
+    (project / "app" / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    (project / "app" / ".besser_recipe.json").write_text("{}", encoding="utf-8")
+    with FakeModelServer(error=(401, "no")) as server:
+        status, result, _err = run(capsys, "--provider", "local", "--base-url", server.url, "--modify")
+
+    assert (status, result["files"], result["errors"][-1]) == (1, [], "no file of app was changed")
+    assert (project / "app" / "main.py").read_text(encoding="utf-8") == "print('mine')\n"
+
+
+def test_control_characters_of_the_model_do_not_reach_the_terminal(capsys):
+    """A file name with an escape sequence could rewrite what the terminal shows."""
+    with FakeModelServer(Script([write_file("backend/bad\x1b[31m.py", "def broken(:\n")])) as server:
+        status = main(["spec-driven", "run", "--model", "model.py", "--spec", "An API", "-o", "app",
+                       "--provider", "local", "--base-url", server.url])
+    out, err = capsys.readouterr()
+
+    assert status == 1 and "\x1b" not in out + err and r"bad\x1b[31m.py" in err
 
 
 def test_a_vendor_s_key_is_not_sent_to_a_local_server(capsys, monkeypatch):
@@ -208,13 +304,19 @@ def test_ctrl_c_does_not_wait_for_the_model_s_answer(project):
 
 
 def test_a_refused_key_is_a_failure_that_does_not_show_it(capsys, monkeypatch):
+    """Refused in the middle of the run: what it wrote stays, and the provider's message holds the key."""
     monkeypatch.setenv("OPENAI_API_KEY", KEY)
-    with FakeModelServer(error=(401, f"Incorrect API key provided: {KEY}")) as server:
+
+    def revoke():
+        server.error = (401, f"Incorrect API key provided: {KEY}")
+
+    with FakeModelServer(Script([write_file("NOTES.md", "# Notes\n")], on_agent_turn=revoke)) as server:
         status, result, _err = run(capsys, "--provider", "openai", "--llm", "gpt-6-sol", "--base-url", server.url,
                                    "--verbose")
 
     assert (status, result["outcome"]) == (1, "incomplete")
     assert "rejected the key" in result["errors"][0] and "[REDACTED]" in result["errors"][0]
+    assert "app/NOTES.md" in result["files"]
     for path in Path("app").rglob("*"):
         assert not path.is_file() or KEY.encode() not in path.read_bytes(), path
 
@@ -269,6 +371,7 @@ def no_run(monkeypatch):
     (["--modify"], "app holds none"),
     (["--modify", "--force"], "cannot be combined"),
     (["-o", "model.py"], "model.py is a file"),
+    (["-o", ""], "-o is empty"),
     (["--spec", "  "], "--spec is empty"),
     (["--spec", "@gone.md"], "--spec: cannot read gone.md"),
     (["--spec", "x" * 64_001], "--spec: instructions must contain at most"),
@@ -280,6 +383,47 @@ def test_a_run_that_cannot_start_says_why(no_run, project, capsys, arguments, me
 
     assert status == 2 and message in result["errors"][0], result["errors"]
     assert [path.name for path in project.iterdir()] == ["model.py"]
+
+
+def test_a_local_server_that_does_not_answer_is_named(no_run, project, capsys):
+    """It took two minutes of retries, and left a folder that is not empty."""
+    with FakeModelServer() as server:
+        url = server.url
+    status, result, _err = run(capsys, "--provider", "local", "--base-url", url)
+
+    assert status == 2 and f"no server answers at {url}" in result["errors"][0]
+    assert not (project / "app").exists()
+
+
+@pytest.mark.parametrize("key", [f"{KEY}\n{KEY}", f"{KEY} {KEY}", f"é{KEY}"])
+def test_a_key_no_request_can_carry_is_refused(no_run, capsys, monkeypatch, key):
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    status, result, _err = run(capsys, "--provider", "openai")
+
+    assert status == 2 and result["errors"][0].startswith("OPENAI_API_KEY is not an API key")
+
+
+def test_a_folder_it_cannot_use_is_refused(project, capsys, monkeypatch):
+    (project / "app").mkdir()
+    (project / "app" / "locked.txt").write_text("x", encoding="utf-8")
+
+    def locked(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    with FakeModelServer() as server:
+        with monkeypatch.context() as patch:  # a folder no file can be created in: the engine only logs it
+            patch.setattr("tempfile.TemporaryFile", lambda dir: locked(dir))  # noqa: A002 (tempfile's own name)
+            status, result, _err = run(capsys, "--provider", "local", "--base-url", server.url, "--force")
+            assert status == 2 and "cannot use app: Permission denied" in result["errors"][0]
+
+        monkeypatch.setattr(Path, "read_bytes", locked)
+        status, result, err = run(capsys, "--provider", "local", "--base-url", server.url, "--force")
+        assert status == 2 and "cannot use app: Permission denied" in result["errors"][0] and "Traceback" not in err
+
+        monkeypatch.setattr(Path, "mkdir", lambda path, **_options: locked(path))
+        status, result, err = run(capsys, "--provider", "local", "--base-url", server.url, output="new")
+        assert status == 2 and "cannot use new: Permission denied" in result["errors"][0] and "Traceback" not in err
+        assert server.requests == []
 
 
 def test_a_key_given_as_an_option_is_refused_and_not_repeated(no_run, capsys):
@@ -295,7 +439,8 @@ def test_the_spec_is_read_from_a_file(project, capsys, monkeypatch):
     monkeypatch.setattr(command, "_run_agent", lambda _args, spec, *_rest: seen.append(spec) or command.Result("x"))
     (project / "spec.md").write_text("Une bibliothèque\n", encoding="utf-8")
 
-    assert run(capsys, "--provider", "local", spec="@spec.md")[0] == 0
+    with FakeModelServer() as server:
+        assert run(capsys, "--provider", "local", "--base-url", server.url, spec="@spec.md")[0] == 0
     assert seen == ["Une bibliothèque\n"]
 
 

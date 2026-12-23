@@ -89,6 +89,58 @@ def test_a_picture_is_sent_as_what_it_is(openai, picture, tmp_path, capsys, suff
     assert openai.posts[0][2]["messages"][0]["content"][1]["image_url"]["url"].startswith(f"data:image/{media_type};")
 
 
+@pytest.mark.parametrize("name", ["Screenshot 2026-12-23 at 10.00.png", "my-board.png"])
+def test_a_picture_may_have_any_name(openai, tmp_path, capsys, monkeypatch, name):
+    """The project is named after the file, and no model's name holds a space or a hyphen: it failed once paid."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / name).write_bytes(b"x")
+
+    for output in ("model.py", "model.json"):
+        assert convert(capsys, name, "--from", "image", "-o", output)[0] == 0
+        assert main(["validate", output]) == 0
+        capsys.readouterr()
+
+
+def test_a_paid_answer_is_not_lost_when_the_file_cannot_be_written(openai, picture, capsys, monkeypatch):
+    from besser.cli import commands
+
+    def refused(*_args):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setitem(commands._WRITERS, ".py", (".py", refused))
+    status = main(["convert", picture, "--from", "image", "-o", "model.py"])
+    out, err = capsys.readouterr()
+
+    assert status == 1 and "Permission denied" in err and "class Library" in out
+
+
+def test_control_characters_of_the_answer_do_not_reach_the_terminal(openai, picture, capsys):
+    openai.answer = _Response("@startuml\nclass Book\x1b]0;title\x07 {\n}\n@enduml")
+    status = main(["convert", picture, "--from", "image", "-o", "model.py"])
+    out, err = capsys.readouterr()
+
+    assert status == 1 and r"\x1b]0;title\x07" in out and not {"\x1b", "\x07"} & set(out + err)
+
+
+def test_a_key_no_request_can_carry_is_refused_and_not_shown(openai, picture, capsys, monkeypatch, caplog):
+    """requests' message repeats the header, and with a line break in it the key was not recognised there."""
+    monkeypatch.setenv("OPENAI_API_KEY", f"sk-first\n{KEY}")
+    status, result = convert(capsys, picture, "--from", "image", "-o", "model.py")
+
+    assert status == 2 and result["errors"][0].startswith("OPENAI_API_KEY is not an API key")
+    assert openai.posts == [] and KEY not in caplog.text
+
+
+def test_ctrl_c_while_the_model_reads_the_picture(openai, picture, capsys, monkeypatch):
+    def interrupted(*_args, **_options):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("requests.post", interrupted)
+    status, result = convert(capsys, picture, "--from", "image", "-o", "model.py")
+
+    assert (status, result["errors"]) == (1, ["stopped with Ctrl-C"])
+
+
 def test_the_key_of_besser_wins_over_openai_s(openai, picture, monkeypatch, capsys):
     monkeypatch.setenv("BESSER_API_KEY", "sk-of-besser")
 

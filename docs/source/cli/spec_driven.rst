@@ -9,7 +9,8 @@ model says, a language model writes the rest of the specification, and the resul
 .. warning::
 
     This command and :doc:`convert --from image <image_import>` are the only ones that call a language model.
-    It costs money, and it sends the model and the specification to the provider.
+    It costs money, and it sends the model and the specification to the provider, and with ``--modify`` or
+    ``--force`` what the agent reads of the files in the output folder.
 
 .. code-block:: console
 
@@ -42,7 +43,8 @@ A model on your own computer
 ----------------------------
 
 ``--provider local`` talks to an OpenAI-compatible server, by default Ollama at ``http://localhost:11434/v1``.
-A vendor's key such as ``OPENAI_API_KEY`` is not sent to it.
+A vendor's key such as ``OPENAI_API_KEY`` is not sent to it; ``BESSER_API_KEY`` is, when it is set. The command stops
+at once when no server listens at an address of this computer or a private network.
 
 .. code-block:: console
 
@@ -57,7 +59,8 @@ The caps
 
 A run stops at $2 (``--max-cost``) and at 30 minutes (``--max-minutes``) unless you choose otherwise. Neither
 can be switched off. The cost is an estimate, from the tokens and the model's list price: the provider's
-invoice is what counts. The caps are printed before the run starts:
+invoice is what counts. The caps are printed before the run starts, unless
+``--quiet`` is given:
 
 .. code-block:: text
 
@@ -78,10 +81,13 @@ The result
 
 The exit status is 0 only when ``outcome`` is ``delivered``: the work was finished within the caps and no blocker
 is left. It is 1 for ``incomplete``, ``stopped`` (Ctrl-C) and ``failed``, with the reasons as errors, and 2 when the
-run could not start and nothing was sent. A delivered app can still have warnings, and checks that were not
+run could not start and nothing was sent. A model with validation errors is not sent either: that is 1, without an
+``outcome``. A delivered app can still have warnings, and checks that were not
 confirmed: read them.
 
-Ctrl-C stops the run and keeps the files written so far; a second Ctrl-C stops at once.
+Ctrl-C stops the run and keeps the files written so far; a second Ctrl-C stops at once. The signal of a caller's time
+limit (``SIGTERM``) does the same as the first Ctrl-C. When the provider never answered (a wrong key, an unknown
+model), what the generators wrote is removed, so the folder is as it was and the next try needs no ``--force``.
 
 The output folder must be empty, unless ``--force`` is given. ``--modify`` changes, in place, the app that an
 earlier run wrote there. Commit the folder first to be able to go back:

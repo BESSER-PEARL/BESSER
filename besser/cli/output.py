@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 import traceback
 from dataclasses import dataclass, field
@@ -130,6 +131,16 @@ def format_traceback(exc: BaseException) -> str:
     return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
 
 
+# Control characters besides the tab and the line breaks: a terminal obeys them, so a name or an answer that a
+# language model wrote could hide or rewrite what is shown.
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
+
+def _printable(text: str) -> str:
+    """``text`` with its control characters written as ``\\x1b``."""
+    return _CONTROL.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
+
+
 def print_result(result: Result, as_json: bool) -> None:
     """Print ``result``: JSON on standard output, or the report with its diagnostics on standard error.
 
@@ -155,16 +166,16 @@ def print_result(result: Result, as_json: bool) -> None:
     shown_in_text = frozenset() if terse else result.shown_in_text
     text = result.brief if terse else result.text
     if text:
-        print(text)
+        print(_printable(text))
     if _verbosity != TERSE:
         for note in result.notes:
-            print(f"note: {note}", file=sys.stderr)
+            print(f"note: {_printable(note)}", file=sys.stderr)
     for warning in result.warnings:
         if warning not in shown_in_text:
-            print(f"warning: {warning}", file=sys.stderr)
+            print(f"warning: {_printable(warning)}", file=sys.stderr)
     for error in result.errors:
         if error not in shown_in_text:
-            print(f"error: {error}", file=sys.stderr)
+            print(f"error: {_printable(error)}", file=sys.stderr)
 
 
 def plural(count: int, noun: str) -> str:
@@ -176,11 +187,11 @@ def _print_quiet(result: Result) -> None:
     if result.text and result.text_is_result:
         print(result.text)
     for error in result.errors:
-        print(f"error: {error}", file=sys.stderr)
+        print(f"error: {_printable(error)}", file=sys.stderr)
     if result.exit_code == EXIT_FAILED and not result.errors and result.warnings:
         print(f"error: {plural(len(result.warnings), 'warning')} (--strict)", file=sys.stderr)
         for warning in result.warnings:
-            print(f"warning: {warning}", file=sys.stderr)
+            print(f"warning: {_printable(warning)}", file=sys.stderr)
 
 
 @contextlib.contextmanager

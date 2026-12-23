@@ -30,9 +30,16 @@ def refuse_key_option(parser: argparse.ArgumentParser) -> None:
 
 
 def find_key(provider_variables: Sequence[str]) -> tuple[str, str] | None:
-    """The API key and the name of the variable that holds it, or ``None`` when none is set."""
+    """The API key and the name of the variable that holds it, or ``None`` when none is set.
+
+    Raises:
+        ValueError: No request header can carry it. The HTTP libraries say so too, but repeat the key.
+    """
     for name in (API_KEY_ENV, *provider_variables):
         key = os.environ.get(name, "").strip()
         if key:
+            if not (key.isascii() and key.isprintable() and " " not in key):
+                raise ValueError(f"{name} is not an API key: it holds a space, a line break or a character "
+                                 "that is not ASCII")
             return key, name
     return None

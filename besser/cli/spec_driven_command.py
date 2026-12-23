@@ -16,7 +16,9 @@ import math
 import os
 import shutil
 import signal
+import socket
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -114,7 +116,8 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         COMMAND, "build an app from a model and a specification, with a language model (costs money)",
         "Run the Spec-Driven Agent on the models of a file: BESSER's generators write what the model says, a\n"
         "language model writes the rest of the specification, and the result is checked and repaired.\n"
-        "This calls a paid API with your key and sends it the model and the specification.\n\n"
+        "This calls a paid API with your key and sends it the model, the specification and what the agent reads\n"
+        "of the output folder.\n\n"
         "  besser spec-driven run --model model.py --spec \"A REST API with a statistics page\" -o app\n"
         "  besser spec-driven run --model model.py --spec @spec.md -o app --max-cost 1\n"
         "  besser spec-driven run --model model.py --spec \"Add a search page\" -o app --modify\n\n"
@@ -125,8 +128,8 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "The agent has no shell. To check the app, BESSER starts the generated backend on this computer, with\n"
         "your permissions and without your API keys: run it where you would run code you did not write.\n"
         "Ctrl-C stops the run and keeps the files written so far.\n\n"
-        "Exit status: 0 when the app was delivered and no blocker is left, 1 otherwise, 2 when the run could\n"
-        "not start (nothing was sent).\n\n"
+        "Exit status: 0 when the app was delivered and no blocker is left, 1 when it was not or the model has\n"
+        "validation errors, 2 when the run could not start (nothing was sent).\n\n"
         "A B-UML .py model is Python code and is EXECUTED to load it: only pass files you trust.",
     )
     parser.add_argument("action", choices=["run"], metavar="run", help="run the agent")
@@ -155,9 +158,7 @@ def run(args: argparse.Namespace) -> Result:
     try:
         # The whole engine, so that a package it lacks is known before anything is sent or written.
         import besser.spec_driven_agent.pipeline.orchestrator  # noqa: F401
-    except ImportError as exc:
-        return _missing_package(exc, data)
-    try:
+
         spec = _specification(args.spec)
         _check_output_dir(args)
         client, about = _client(args)
@@ -165,8 +166,12 @@ def run(args: argparse.Namespace) -> Result:
                     max_minutes=args.max_minutes)
         with stdout_to_stderr():  # what a .py model prints
             models, name, warnings = _models(args.model)
-    except ImportError as exc:  # the provider's SDK
-        return _missing_package(exc, data)
+        _require_server(args.provider, about["base_url"])
+    except KeyboardInterrupt:
+        return failure(COMMAND, "stopped with Ctrl-C: nothing was sent to a language model", EXIT_FAILED, data)
+    except ImportError as exc:  # of the engine or of the provider's SDK
+        return failure(COMMAND, f'{COMMAND} needs the language model packages: pip install "besser[agents]" ({exc})',
+                       data=data, cause=exc)
     except _Refused as refused:
         return failure(COMMAND, str(refused), data=data, cause=refused.__cause__)
     except commands._Stopped as stopped:
@@ -175,11 +180,6 @@ def run(args: argparse.Namespace) -> Result:
         print(_start_line(client, about, args), file=sys.stderr, flush=True)
     with _engine_log(shown=getattr(args, "verbose", False)):
         return _run_agent(args, spec, client, models, name, warnings, data)
-
-
-def _missing_package(exc: ImportError, data: dict[str, Any]) -> Result:
-    return failure(COMMAND, f'{COMMAND} needs the language model packages: pip install "besser[agents]" ({exc})',
-                   data=data, cause=exc)
 
 
 class _Refused(Exception):
@@ -206,6 +206,8 @@ def _specification(value: str) -> str:
 def _check_output_dir(args: argparse.Namespace) -> None:
     from besser.spec_driven_agent.run_recap import RECIPE_FILENAME, load_recipe
 
+    if not args.output:  # an unset variable of a script, which would mean the current folder
+        raise _Refused("-o is empty: name the folder of the app")
     folder = Path(args.output)
     problem = commands._output_dir_problem(args.output)
     if problem:
@@ -240,7 +242,10 @@ def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
         raise _Refused(f"unknown provider '{provider}'; available providers: {', '.join(known)}")
     base_url = _base_url(args, catalog)
 
-    found = find_key(_KEY_VARIABLES.get(provider, ()))
+    try:
+        found = find_key(_KEY_VARIABLES.get(provider, ()))
+    except ValueError as exc:
+        raise _Refused(str(exc)) from exc
     if found is None and provider != LOCAL_PROVIDER:
         names = [*_KEY_VARIABLES.get(provider, ())[:1], API_KEY_ENV]
         raise _Refused(f"no API key for {provider}: set {' or '.join(names)} in the environment")
@@ -318,6 +323,19 @@ def _is_own_network(url: str) -> bool:
     return address.is_loopback or address.is_private
 
 
+def _require_server(provider: str, url: str | None) -> None:
+    """Raises: _Refused: nothing listens at the address of the user's own server. The engine would write the base
+    code first, then retry for minutes."""
+    if provider != LOCAL_PROVIDER or not _is_own_network(url):
+        return
+    parts = urlsplit(url)
+    try:
+        socket.create_connection((parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)), 5).close()
+    except OSError as exc:
+        raise _Refused(f"no server answers at {url}: start it (Ollama: 'ollama serve') or name another with "
+                       "--base-url") from exc
+
+
 def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace) -> str:
     where = f" at {about['base_url']}" if about["base_url"] else ""
     key = f", key from {about['key_from']}" if about["key_from"] else ""
@@ -392,27 +410,35 @@ def _engine_log(shown: bool) -> Iterator[None]:
 
 
 class _Interrupt:
-    """Ctrl-C while the agent runs: the first one asks it to stop, which keeps its files in order; the second
-    one is Python's own ``KeyboardInterrupt``."""
+    """Ctrl-C while the agent runs, or the signal of a caller's time limit or of a closed terminal: the first one
+    asks it to stop, which keeps its files in order and ends the app it is checking, a process of its own that
+    would outlive this one; the second one is Python's own ``KeyboardInterrupt``."""
 
     def __init__(self) -> None:
-        self.asked = False
+        # What stopped the run: "with Ctrl-C", "by SIGTERM"; empty while nothing did.
+        self.asked = ""
         self.cancel: Callable[[], None] = lambda: None
 
     def _handle(self, signum, frame) -> None:
         if self.asked:
             raise KeyboardInterrupt
-        self.asked = True
-        print("stopping (Ctrl-C again to stop at once)", file=sys.stderr, flush=True)
+        self.asked = "with Ctrl-C" if signum == signal.SIGINT else f"by {signal.Signals(signum).name}"
+        with contextlib.suppress(OSError):  # the terminal is gone
+            print("stopping (Ctrl-C again to stop at once)", file=sys.stderr, flush=True)
         # On a thread: cancelling takes a lock the interrupted code may hold.
         threading.Thread(target=self.cancel, daemon=True).start()
 
     def __enter__(self) -> _Interrupt:
-        self._previous = signal.signal(signal.SIGINT, self._handle)
+        signals = [signal.SIGINT, signal.SIGTERM]
+        # Not on Windows; ignored under nohup, which is asked for so that the run goes on.
+        if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:
+            signals.append(signal.SIGHUP)
+        self._previous = {signum: signal.signal(signum, self._handle) for signum in signals}
         return self
 
     def __exit__(self, *_exc) -> None:
-        signal.signal(signal.SIGINT, self._previous)
+        for signum, handler in self._previous.items():
+            signal.signal(signum, handler)
 
 
 class _Progress:
@@ -453,8 +479,13 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
 
     folder = Path(args.output)
     created = commands._created_by_run(args.output)
-    before = _app_files(folder)
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        before = _app_files(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        tempfile.TemporaryFile(dir=folder).close()  # the engine would pay for answers it cannot write
+    except OSError as exc:
+        return failure(COMMAND, f"cannot use {args.output}: {exc.strerror or exc} ({exc.filename})", data=data,
+                       cause=exc)
     if args.modify:
         _drop_run_state(folder)
     started = time.monotonic()
@@ -484,12 +515,13 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
 
     after = _app_files(folder)
     files = sorted(rel for rel, digest in after.items() if before.get(rel) != digest)
-    if not after and not before:
-        _remove_run_records(folder, created)
-
     findings = _findings(outcome)
     usage = client.usage
     problems = _problems(args, outcome, usage, seconds, interrupt.asked, failed, bool(files))
+    # No app, or only the generator's code because the language model never answered (a wrong key, an unknown model).
+    if not (before or args.modify) and (not after or problems and not usage.total_tokens and not interrupt.asked):
+        _undo(folder, files, created)
+        files, after = [], {}
     if interrupt.asked:
         status = "stopped"
     elif not after:
@@ -508,7 +540,7 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
     headline = f"{_HEADLINES[status]}: {summary}"
     return Result(
         command=COMMAND, exit_code=EXIT_FAILED if problems else EXIT_OK,
-        errors=[*problems, *_kept(args, status, folder)] if problems else [], warnings=warnings,
+        errors=[*problems, _kept(args, status, folder, bool(files))] if problems else [], warnings=warnings,
         files=[(folder / rel).as_posix() for rel in files], data=data,
         text="\n".join([headline, *_report(findings, data["not_checked"])]), brief=headline,
         traceback=commands.format_traceback(failed) if isinstance(failed, Exception) else "")
@@ -540,16 +572,25 @@ def _drop_run_state(folder: Path) -> None:
     shutil.rmtree(folder / _SNAPSHOT_DIR, ignore_errors=True)
 
 
-def _remove_run_records(folder: Path, created: Path | None) -> None:
-    """Undo a run that wrote no app, so that the next one finds the folder as this one did."""
+def _undo(folder: Path, files: list[str], created: Path | None) -> None:
+    """Remove ``files`` and the run's records, so that the next run finds the folder as this one did.
+
+    What else the folder holds stays, and so does what another run wrote beside a folder this one created."""
     if created is not None:
-        shutil.rmtree(created, ignore_errors=True)
-        return
-    for record in folder.glob(".besser_*"):
-        if record.is_dir() and not record.is_symlink():
-            shutil.rmtree(record, ignore_errors=True)
-        else:
-            record.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
+        emptied = {parent for parent in folder.parents if parent == created or created in parent.parents}
+    else:
+        for record in folder.glob(".besser_*"):
+            if record.is_dir() and not record.is_symlink():
+                shutil.rmtree(record, ignore_errors=True)
+            else:
+                record.unlink(missing_ok=True)
+        for rel in files:
+            (folder / rel).unlink(missing_ok=True)
+        emptied = {folder / parent for rel in files for parent in Path(rel).parents if parent.name}
+    for parent in sorted(emptied, key=lambda path: len(path.parts), reverse=True):
+        with contextlib.suppress(OSError):  # not empty
+            parent.rmdir()
 
 
 # ── the report ──────────────────────────────────────────────────────────────
@@ -569,12 +610,12 @@ def _findings(outcome: Any) -> dict[str, list[dict[str, str]]]:
     return findings
 
 
-def _problems(args: argparse.Namespace, outcome: Any, usage: Any, seconds: float, interrupted: bool,
+def _problems(args: argparse.Namespace, outcome: Any, usage: Any, seconds: float, interrupted: str,
               failed: BaseException | None, wrote: bool) -> list[str]:
     """Why the run did not deliver an app without a blocker; empty when it did."""
     problems = []
     if interrupted:
-        problems.append("stopped with Ctrl-C")
+        problems.append(f"stopped {interrupted}")
     elif failed is not None:
         problems.append(f"the run failed: {failed}" if _is_expected(failed)
                         else f"the run failed: {type(failed).__name__}: {failed}")
@@ -609,17 +650,15 @@ def _is_expected(failed: BaseException) -> bool:
     return isinstance(failed, (DeadlineReached, InvalidApiKeyError, UpstreamLLMError))
 
 
-def _kept(args: argparse.Namespace, status: str, folder: Path) -> list[str]:
+def _kept(args: argparse.Namespace, status: str, folder: Path, wrote: bool) -> str:
     """What is left on disk after a run that delivered no complete app, and how to go on."""
     from besser.spec_driven_agent.run_recap import RECIPE_FILENAME
 
-    if status == "failed":
-        return ["nothing was written"]
+    if not wrote:
+        return f"no file of {args.output} was changed" if args.modify else "nothing was written"
     if (folder / RECIPE_FILENAME).is_file():
-        return [f"the files so far are in {args.output}: go on with --modify and what is left to do as --spec"]
-    if status == "stopped" and not _app_files(folder):
-        return ["nothing was written"]
-    return [f"the files so far are in {args.output}; --force starts over"]
+        return f"the files so far are in {args.output}: go on with --modify and what is left to do as --spec"
+    return f"the files so far are in {args.output}; --force starts over"
 
 
 def _report(findings: dict[str, list[dict[str, str]]], not_checked: list[str]) -> list[str]:

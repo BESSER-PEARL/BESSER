@@ -14,7 +14,7 @@ from typing import Sequence
 from besser.cli import commands
 from besser.cli.importing import PICTURE_SUFFIXES, ImportFormat, import_format
 from besser.cli.language_model import API_KEY_ENV, find_key
-from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, failure
+from besser.cli.output import EXIT_FAILED, EXIT_OK, EXIT_USAGE, Result, failure
 
 NAME = "image"
 SUMMARY = "a picture of a class diagram, sent to OpenAI (needs OPENAI_API_KEY or BESSER_API_KEY)"
@@ -35,7 +35,10 @@ def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False
     problem = _problem(inputs, output_path, dry_run, class_diagram)
     if problem:
         return failure("convert", problem, data=data)
-    found = find_key([_KEY_VARIABLE])
+    try:
+        found = find_key([_KEY_VARIABLE])
+    except ValueError as exc:
+        return failure("convert", str(exc), data=data)
     if found is None:
         return failure("convert", f"--from image asks an OpenAI model and needs an API key: set {_KEY_VARIABLE} or "
                                   f"{API_KEY_ENV} in the environment", data=data)
@@ -50,6 +53,8 @@ def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False
         return failure("convert", f"{source}: {exc}", EXIT_FAILED, data)
     except OSError as exc:
         return failure("convert", f"{source}: {exc.strerror or exc}", data=data)
+    except KeyboardInterrupt:
+        return failure("convert", "stopped with Ctrl-C", EXIT_FAILED, data)
 
     plantuml_format = import_format("plantuml")
     with tempfile.TemporaryDirectory() as folder:
@@ -65,11 +70,13 @@ def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False
         result.errors = [error.replace(f"{answer}: ", "").replace(str(answer), "the answer")
                          for error in result.errors]
     result.data["plantuml"] = plantuml
-    if result.exit_code == EXIT_USAGE:
-        # The command did run, and was paid for: what the model answered cannot be used as it is.
-        return dataclasses.replace(result, exit_code=EXIT_FAILED,
-                                   errors=[f"{DEFAULT_OPENAI_MODEL}'s answer is not a class diagram BESSER reads: "
-                                           f"{error}" for error in result.errors],
+    if result.exit_code != EXIT_OK:
+        # The answer was paid for: it is shown, and the command did run even when the answer does not parse (2).
+        errors = result.errors
+        if result.exit_code == EXIT_USAGE:
+            errors = [f"{DEFAULT_OPENAI_MODEL}'s answer is not a class diagram BESSER reads: {error}"
+                      for error in errors]
+        return dataclasses.replace(result, exit_code=EXIT_FAILED, errors=errors,
                                    text=f"The answer, to correct by hand and convert as a .plantuml file:\n{plantuml}")
     result.notes.append(f"{DEFAULT_OPENAI_MODEL} read the picture: compare the model with it")
     return result

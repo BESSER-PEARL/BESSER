@@ -119,7 +119,7 @@ class Checkpoint:
     files_at_start: list[str] | None = None
     # The READMEs BESSER wrote (``scaffold_repair.besser_readmes``): another one is the agent's.
     own_readmes: list[str] = field(default_factory=list)
-    # The paths the model has seen (``ToolExecutor.evidence_snapshot``).
+    # The paths the model has seen, in part or whole (``ToolExecutor.evidence_snapshot``).
     write_evidence: dict = field(default_factory=dict)
     # The requirements ledger (``None``: not extracted). Phase 2 and Phase 3
     # hold the run to one list; a resume must not extract a second one.

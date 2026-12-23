@@ -1634,12 +1634,19 @@ class ToolExecutor:
         self._tasks = restored
 
     def evidence_snapshot(self) -> dict:
-        """The paths the model has seen this run, for a checkpoint."""
-        return {"known_paths": sorted(self._known_paths)}
+        """The paths the model has seen this run, for a checkpoint; those seen whole with their digest."""
+        return {"known_paths": sorted(self._known_paths),
+                "full_views": {path: self._named_file_digest(path) for path in sorted(self._fully_seen)},
+                "evicted_views": sorted(self._evicted_views)}
 
     def restore_evidence(self, snapshot: dict) -> None:
-        """Restore :meth:`evidence_snapshot`."""
+        """Restore :meth:`evidence_snapshot`. A file changed since then is no longer seen whole."""
         self._known_paths.update(p for p in snapshot.get("known_paths") or [] if isinstance(p, str))
+        self._evicted_views.update(p for p in snapshot.get("evicted_views") or [] if isinstance(p, str))
+        full_views = snapshot.get("full_views")
+        for path, digest in (full_views if isinstance(full_views, dict) else {}).items():
+            seen = self._fully_seen if digest and digest == self._named_file_digest(path) else self._evicted_views
+            seen.add(path)
 
     def open_tasks(self) -> list[dict]:
         """Checklist items still to do.

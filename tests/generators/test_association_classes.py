@@ -23,6 +23,7 @@ from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.python_classes import PythonGenerator
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.spring import SpringBackendGenerator
+from besser.generators.testgen import TestCaseGenerator
 
 MANY, ONE, OPTIONAL = Multiplicity(0, "*"), Multiplicity(1, 1), Multiplicity(0, 1)
 
@@ -286,6 +287,16 @@ def test_python_class_with_two_association_class_parents(python):
     exam = code.Exam(title="t", grade=1, hour=2, student=ana, course=physics, room=hall, booked_by=ana)
     exam.unlink()
     assert (len(ana.enrollments), physics.enrollments, hall.bookings, ana.bookings) == (1, set(), set(), set())
+
+
+def test_generated_tests_accept_what_the_linked_classes_return(python, tmp_path):
+    """``Student.course`` is read-only, so a ``frozenset``: the generated test asked for a ``set``."""
+    code = python(enrollment())
+    TestCaseGenerator(enrollment(), output_dir=str(tmp_path)).generate()
+    tests = (tmp_path / "test_hypothesis.py").read_text(encoding="utf-8")
+    [check] = re.findall(r"def test_student_course_multiplicity.*?\n    assert (.*?)\n", tests, re.DOTALL)
+    assert eval(check, {"value": code.Student("Ana").course})
+    assert eval(check, {"value": set()})
 
 
 # ---------------------------------------------------------------- Pydantic and the standalone REST API

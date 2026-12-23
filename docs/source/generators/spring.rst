@@ -79,6 +79,12 @@ What is Generated
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
   A foreign key column is named after the role it stores, ``origin_id`` for the end
   ``origin``, or ``origin_id_fk`` when the table already has that column.
+- **Association classes**: ``Enrollment`` on the association between ``Student`` and ``Course`` has a required
+  ``@ManyToOne`` to each of the two, named after the ends, and a ``@UniqueConstraint`` on the pair (on the one foreign key
+  when the opposite end holds one object). ``Student.enrollments`` is the ``@OneToMany`` side, deleted with the student,
+  and ``getCourse()`` is read from it; both are ``@JsonIgnore``. Link two objects with a ``POST`` of the association
+  class: ``{"grade": 5, "student": {"id": 1}, "course": {"id": 2}}``. The names follow the rules of the
+  :ref:`Python classes <python_association_classes>`.
 - **Repositories**: one ``I<Class>Repository extends JpaRepository`` per concrete
   class, with a derived finder for each simple attribute, plus a ``...Between``
   finder for date and time attributes.
@@ -216,6 +222,11 @@ state enum and field, ``state``, and its state getter, ``state_accessor``); the 
 the repository and the services are regions of the attribute they search. The Maven files, ``application.properties``
 and the copied Maven wrapper are file-level only. Recording traces does not change the generated project; see
 :doc:`traceable_generator`.
+
+.. versionchanged:: 9.1.0
+   The foreign keys of association classes are new; the join table or foreign key that stored such an association
+   without its class is no longer used. ``ddl-auto=update`` moves no data and cannot add a required column to a table
+   that has rows: copy the links of a database you keep into the table of the association class first.
 
 How to Run the Application
 --------------------------

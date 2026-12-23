@@ -1,8 +1,8 @@
 Version 9.1.0
 =============
 
-Minor release: **an optional maximum length on ``str`` attributes**, and fixes
-for the backends of models with inheritance.
+Minor release: **an optional maximum length on ``str`` attributes, and association classes in every class generator**,
+and fixes for the backends of models with inheritance.
 
 Maximum length on str attributes
 --------------------------------
@@ -109,3 +109,40 @@ Backends of models with inheritance
 
 See :doc:`../../generators/backend`, :doc:`../../generators/alchemy` and
 :doc:`../../generators/supabase`.
+
+Association classes
+-------------------
+
+An association class (``Enrollment`` with a ``grade``, on the association between ``Student`` and ``Course``) came out
+of the Python, Java, Pydantic, JSON Schema, Django and Spring generators without the two objects it links. It now has
+them in each, with the rules the SQL, SQLAlchemy and FastAPI generators follow: both objects are required, they are
+named after the ends of the association, two objects are linked once (which Pydantic and JSON Schema cannot check), and
+each linked class lists its links
+(``student.enrollments``). See :ref:`the Python page <python_association_classes>` for the names.
+
+**Generating an existing application again.** Models without association classes give the same code as before. With one:
+
+* **Django** needs a migration written by hand to keep the links, see :ref:`this example <django_association_class_migration>`. The one
+  ``makemigrations`` writes fails for a many-to-many association, and drops the links of an end that holds one object.
+* **Spring**: copy the links from the old join table or foreign key into the table of the association class.
+* **Python and Java**: the constructor of the association class takes the two objects, and ``student.course`` can no
+  longer be set: create an ``Enrollment``.
+* **Pydantic, the standalone REST API and JSON Schema**: data of the association class without its two objects is
+  refused.
+
+This does not change the code of the FastAPI backend, SQLAlchemy and SQL generators.
+
+Object models
+-------------
+
+Setting an association end again replaces its links on both objects. The old link used to stay on the other object:
+after ``x.books = b``, the book ``a`` that ``x`` had before still had the author ``x``. An object whose end holds one
+object now moves when it is linked to another, ``.link()`` can be repeated on the object builder, and ``None`` or an
+empty set removes the links. ``x.add_link(b, "books")`` keeps the others. See
+:doc:`../../buml_language/model_types/object`.
+
+The Python code exported for an object model gives the same links when it is run, also those a multiplicity forbids. A
+file exported by an earlier version, with links of one association drawn from both sides, can lose some when it is run:
+import it in the editor, which keeps them all, and export it again. The links of a file written by hand are imported as
+running the file leaves them, or with those an old export would lose; a warning lists links the file sets that the
+diagram does not have (the first five).

@@ -1,5 +1,6 @@
 {% import "class_parameters.py.j2" as class_parameters -%}
 {% import "method_body.py.j2" as method_body -%}
+{% import "association_class.py.j2" as association_class -%}
 from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
 {%- set ns = namespace(abstract_found=false, multiple_inheritance=false) %}
 {%- for class in domain.classes_sorted_by_inheritance() -%}
@@ -37,7 +38,8 @@ class {{ enum.name }}(Enum):
 ############################################
 {% for class in domain.classes_sorted_by_inheritance() %}{% trace class, "class" %}
 class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|sort(attribute='name') %}{{parent.name}}{{ ", " if not loop.last else "" }}{% endfor %}){% elif class.is_abstract %}(ABC){% endif %}:
-{% if class.all_attributes() or class.methods or navigable_ends(class, inherited=true) %}
+{% if class.all_attributes() or class.methods or navigable_ends(class, inherited=true)
+      or class_links(class, inherited=true) or linked_rows(class) %}
     def __init__({{ class_parameters.init_parameters(class, sort_by_timestamp) }}):
         {{ class_parameters.init_parameters_definition(class, sort_by_timestamp, ns.multiple_inheritance) or "pass" }}
 
@@ -51,7 +53,7 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
         self.__{{ attribute.name }} = {{ attribute.name }}
 {% endtrace %}{% endfor -%}
 
-    {% for end in class.association_ends()|sort(attribute='name') if end.is_navigable %}{% trace end.owner, "association" %}{% trace end, "association_end" %}
+    {% for end in navigable_ends(class)|sort(attribute='name') %}{% trace end.owner, "association" %}{% trace end, "association_end" %}
     @property
     def {{ end.name }}(self):
         return self.__{{ end.name }}
@@ -120,6 +122,9 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
             {%- endif %}
         {%- endif %}
 {% endtrace %}{% endtrace %}{% endfor -%}
+
+    {{- association_class.links(class) }}
+    {{- association_class.linked_class(class) }}
 
     {%- for method in class.methods|sort(attribute='name') %}{% trace method, "method" %}
     {%- if method.code %}

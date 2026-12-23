@@ -27,18 +27,26 @@ def _template_environment() -> Environment:
     return env
 
 
-def _inherited_attributes(cls: Class) -> list[Property]:
-    """The attributes of every ancestor of ``cls``, in the order the constructor of its parent takes them."""
-    attributes, visited = [], {cls}
+def _constructor_members(classes: list[Class]) -> tuple[list[Property], list[Property]]:
+    """The attributes and the ends of association classes that the constructor of a class takes, given ``[cls]``:
+    its own and then those of its parents. Given the parents, what ``super(...)`` passes, so in the order the
+    parent's constructor takes them."""
+    lineage = []
 
-    def collect(child: Class) -> None:
-        for parent in sorted(child.parents() - visited, key=lambda c: c.name):
-            visited.add(parent)
-            attributes.extend(sort_by_timestamp(parent.attributes))
-            collect(parent)
+    def collect(cls: Class) -> None:
+        if cls not in lineage:
+            lineage.append(cls)
+            for parent in _parents(cls):
+                collect(parent)
 
-    collect(cls)
-    return attributes
+    for cls in classes:
+        collect(cls)
+    return ([attribute for cls in lineage for attribute in sort_by_timestamp(cls.attributes)],
+            [link.role for cls in lineage for link in class_links(cls)])
+
+
+def _parents(cls: Class) -> list[Class]:
+    return sorted(cls.parents(), key=lambda parent: parent.name)
 
 
 class JavaGenerator(GeneratorInterface):
@@ -66,7 +74,8 @@ class JavaGenerator(GeneratorInterface):
             file_name = class_obj.name + ".java"
             template = env.get_template('java_template.py.j2')
             generated_code = template.render(class_obj=class_obj,
-                                             inherited=_inherited_attributes(class_obj),
+                                             members=_constructor_members([class_obj]),
+                                             parent_members=_constructor_members(_parents(class_obj)),
                                              processed_associations=processed_associations,
                                              package_name=package_name)
             self._write_traced(file_name, generated_code, trace_source(class_obj, "java_template.py.j2#file"))

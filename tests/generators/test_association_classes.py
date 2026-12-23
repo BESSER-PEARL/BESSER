@@ -144,10 +144,27 @@ def link_of_a_link() -> DomainModel:
     return _model(student, course, link, room, teacher, audit, generalizations=[Generalization(link, audit)])
 
 
+def links_of_links_between_persons() -> DomainModel:
+    """Loan <- Checked <- Final <- Archived: all but Final are association classes, and nothing but the name tells
+    their ends and attributes apart."""
+    person = Class("Person", {Property("name", StringType)})
+
+    def level(name, ends, attribute):
+        return _linked(*(Property(end, person, multiplicity=MANY) for end in ends), name, Property(attribute, IntegerType))
+
+    loan = level("Loan", ("borrower", "lender"), "score")
+    checked = level("Checked", ("reviewer", "witness"), "amount")
+    final = Class("Final", {Property("year", IntegerType)})
+    archived = level("Archived", ("clerk", "owner"), "box")
+    return _model(person, loan, checked, final, archived, generalizations=[
+        Generalization(loan, checked), Generalization(checked, final), Generalization(final, archived)])
+
+
 SHAPES = [enrollment, self_association, in_a_hierarchy, related_ends, own_identifier, used_by_a_third_class,
           defaults_and_enumerations, to_one, attribute_named_like_an_end,
           end_named_like_the_list_of_links, names_the_generated_code_uses, attribute_named_link,
-          attribute_named_like_a_key, list_named_like_a_keyword, link_of_a_link]
+          attribute_named_like_a_key, list_named_like_a_keyword, link_of_a_link,
+          links_of_links_between_persons]
 every_shape = pytest.mark.parametrize("shape", SHAPES, ids=lambda shape: shape.__name__)
 
 
@@ -304,6 +321,15 @@ def test_generated_tests_accept_what_the_linked_classes_return(python, tmp_path)
     [check] = re.findall(r"def test_student_course_multiplicity.*?\n    assert (.*?)\n", tests, re.DOTALL)
     assert eval(check, {"value": code.Student("Ana").course})
     assert eval(check, {"value": set()})
+
+
+@pytest.mark.parametrize("name", ["Checked", "Final", "Archived"])
+def test_python_constructor_passes_each_value_to_its_own_member(python, name):
+    code = python(links_of_links_between_persons())
+    ends = {end for members in (_MEMBERS["Checked"][:4], ("clerk", "owner")) for end in members}
+    values = {member: code.Person(member) if member in ends else number for number, member in enumerate(_MEMBERS[name])}
+    made = getattr(code, name)(**values)
+    assert {member: getattr(made, member) for member in values} == values
 
 
 # ---------------------------------------------------------------- Pydantic and the standalone REST API
@@ -558,6 +584,28 @@ def test_java_refused_link_of_a_link_leaves_nothing_behind(tmp_path, javac):
         System.out.print(ana.getEnrollments().size() + " " + ben.getEnrollments().size() + " "
             + physics.getEnrollments().size() + " " + teacher.getAudits().size());
     """, "These objects are already linked by another Audit: 1 0 0 1")
+
+
+_MEMBERS = {"Checked": ["borrower", "lender", "reviewer", "witness", "score", "amount"]}
+_MEMBERS["Final"] = [*_MEMBERS["Checked"], "year"]
+_MEMBERS["Archived"] = [*_MEMBERS["Final"], "clerk", "owner", "box"]
+every_level = pytest.mark.parametrize("name", _MEMBERS)
+
+
+@every_level
+def test_java_constructor_passes_each_value_to_its_own_member(tmp_path, javac, name):
+    """Two levels up, ``super(...)`` had the ends in another order: ``getBorrower()`` returned the reviewer."""
+    JavaGenerator(links_of_links_between_persons(), output_dir=str(tmp_path)).generate()
+    code = (tmp_path / f"{name}.java").read_text(encoding="utf-8")
+    parameters = [parameter.split() for parameter in re.search(rf"public {name} \((.*?)\)", code)[1].split(", ")]
+    assert sorted(member for _, member in parameters) == sorted(_MEMBERS[name])
+    values = [str(number) if type_ == "int" else f'new Person("{member}")'
+              for number, (type_, member) in enumerate(parameters)]
+    getters = ["made.get{}(){}".format(member[0].upper() + member[1:], "" if type_ == "int" else ".getName()")
+               for type_, member in parameters]
+    _run_java(tmp_path, javac, f'{name} made = new {name}({", ".join(values)});'
+              + "".join(f'System.out.print({getter} + " ");' for getter in getters),
+              "".join(f"{number if type_ == 'int' else member} " for number, (type_, member) in enumerate(parameters)))
 
 
 # ---------------------------------------------------------------- Spring

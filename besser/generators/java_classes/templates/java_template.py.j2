@@ -16,7 +16,7 @@ package {{ package_name }};
     {% set _ = generals.names.append(parent.name) %}
 {% endfor %}
 {% set used_types = attribs[::2] %}
-{% for attr in inherited %}
+{% for attr in parent_members[0] %}
     {% do used_types.append(java_fields.get_field(attr.type.name)) %}
 {% endfor %}
 {% for method in class_obj.methods %}
@@ -131,13 +131,13 @@ public class {{ class_obj.name }} {{ extends }}{
 {% macro constructor(params) %}
     public {{ class_obj.name }} ({{ params | join(', ') }}) {
 {% if inheritance %}
-        super({{ (inherited | map(attribute='name') | list + parent_roles | map(attribute='name') | list) | join(', ') }});
+        super({{ (parent_members[0] + parent_members[1]) | map(attribute='name') | join(', ') }});
 {% endif %}
 {% for attr in attr_objs %}
         this.{{ attr.name }} = {{ attr.name }};
 {% endfor %}
-{% if roles and parent_roles %}
-{% set refused = unused_name("refused", (attr_objs + inherited + roles + parent_roles) | map(attribute='name') | list) %}
+{% if roles and parent_members[1] %}
+{% set refused = unused_name("refused", (members[0] + members[1]) | map(attribute='name') | list) %}
         try {
             this.{{ method_name(class_obj, "link") }}({{ roles | map(attribute='name') | join(', ') }});
         } catch (IllegalArgumentException {{ refused }}) {
@@ -149,9 +149,8 @@ public class {{ class_obj.name }} {{ extends }}{
 {% endif %}
 {% endmacro %}
 {% set roles = class_links(class_obj) | map(attribute='role') | list %}
-{% set parent_roles = class_links(class_obj, inherited=true) | map(attribute='role') | reject('in', roles) | list %}
 {% set params = [] %}
-{% for attr in attr_objs + inherited + roles + parent_roles %}
+{% for attr in members[0] + members[1] %}
     {% do params.append(java_fields.get_field(attr.type.name) + ' ' + attr.name) %}
 {% endfor %}
 {{ constructor(params) }}

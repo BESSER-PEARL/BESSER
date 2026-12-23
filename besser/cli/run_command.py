@@ -45,7 +45,8 @@ _TAIL_LINES = 20
 _LOCALHOSTS = ("127.0.0.1", "::1")
 _COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
 _COMPOSE_PROJECT = "COMPOSE_PROJECT_NAME"
-_NO_MODULE = re.compile(r"No module named '?([\w.]+)'?")
+# The error of an import, or of 'python -m'; not a line of the application that only mentions a module.
+_NO_MODULE = re.compile(r"^(?:ModuleNotFoundError|.*[/\\]python[^/\\]*): No module named '?([\w.]+)'?")
 
 
 class _CannotRun(Exception):
@@ -220,10 +221,10 @@ def _react(request: _Request) -> App | None:
         package = json.loads((request.folder / "package.json").read_text(encoding="utf-8"))
         if "vite" not in package["scripts"]["dev"]:
             return None
-    except FileNotFoundError:
+    except (FileNotFoundError, KeyError, TypeError):  # no package.json, or one without a 'dev' script
         return None
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise _CannotRun(f"{(request.folder / 'package.json').as_posix()} has no 'dev' script to run "
+    except (OSError, ValueError) as exc:
+        raise _CannotRun(f"{(request.folder / 'package.json').as_posix()} cannot be read "
                          f"({type(exc).__name__}: {exc})") from exc
     npm = _tool("npm", "the React app needs Node.js (https://nodejs.org)")
     port = request.port or 3000
@@ -305,9 +306,10 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
             raise _CannotRun(f"{what} needs Docker, which is not running: {_last_line(server.stderr)}")
     except _CannotRun as exc:
         raise _CannotRun(f"{exc}{instead}") from None
-    services = json.loads(config.stdout)["services"]
+    model = json.loads(config.stdout)
     published = {name: [int(entry["published"]) for entry in service.get("ports") or ()
-                        if str(entry.get("published", "")).isdigit()] for name, service in services.items()}
+                        if str(entry.get("published", "")).isdigit() and entry.get("protocol", "tcp") == "tcp"]
+                 for name, service in (model.get("services") or {}).items()}
     ports = [port for of_service in published.values() for port in of_service]
     if request.check and not ports:
         raise _CannotRun(f"{file.as_posix()} publishes no port, so --check cannot tell whether it has started")
@@ -317,6 +319,14 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
         # Not --project-name: with it 'down' does not read the file, and leaves the images of a failed build.
         env[_COMPOSE_PROJECT] = f"besser-check-{os.getpid()}"
         down += ["--volumes", "--rmi", "local"]
+        # A volume with a name of its own is the same one in every project, and 'down --volumes' removes it
+        # whoever made it (Docker Compose 2 and 5.0; 5.7 looks). An external one is never removed.
+        for key, volume in (model.get("volumes") or {}).items():
+            if (not volume.get("external") and volume["name"] != f"{model['name']}_{key}"
+                    and subprocess.run([docker, "volume", "inspect", volume["name"]], check=False,
+                                       capture_output=True).returncode == 0):
+                raise _CannotRun(f"{file.as_posix()} names the volume {volume['name']} itself, and it exists: --check "
+                                 "would run on your data and remove it; run it without --check, or take the name out")
     return App(what, [docker, "compose", "up", "--build"], request.folder, env=env, port=main, page=page, probe=page,
                other_ports=tuple(port for port in ports if port != main), cleanup=down,
                check_timeout=_CHECK_TIMEOUT_WITH_BUILD)
@@ -392,7 +402,8 @@ def _find_output(output: str | None, config_path: str) -> tuple[Path, str | None
     except ConfigError as exc:
         if output is None and not Path(config_path).exists():
             raise _CannotRun(f"no {config_path} here: name the output folder to run") from None
-        if output is None or (not Path(output).is_dir() and Path(config_path).exists()):
+        given = config_path != CONFIG_FILENAME or Path(config_path).exists()
+        if output is None or (given and not Path(output).is_dir()):
             raise _CannotRun(str(exc)) from exc
     if output is None:
         runnable = [entry for entry in outputs if _is_runnable(entry)]
@@ -412,7 +423,8 @@ def _find_output(output: str | None, config_path: str) -> tuple[Path, str | None
         return folder, None
     folder = Path(named.output_dir)
     if not folder.is_dir():
-        raise _CannotRun(f"{named.output_dir} is not generated yet: run 'besser build {_quoted(named.name)}' first")
+        raise _CannotRun(f"{named.output_dir} is not generated yet: run "
+                         f"'{_besser('build', named.name, config_path)}' first")
     return folder, named.generator
 
 
@@ -560,6 +572,12 @@ def _command_line(argv: Sequence[str]) -> str:
     return " ".join(_quoted(argument) for argument in argv)
 
 
+def _besser(command: str, output: str | None, config_path: str) -> str:
+    """The besser command line that runs ``command`` on ``output`` with the configuration in use."""
+    config = ["-c", config_path] if config_path != CONFIG_FILENAME else []
+    return _command_line(["besser", command, *([output] if output else []), *config])
+
+
 class _Run:
     """One run of an application, from its installation to its ``Result``."""
 
@@ -573,12 +591,13 @@ class _Run:
         self.result = Result(command="run", warnings=list(app.warnings) if getattr(args, "json", False) else [], data={
             "output_dir": folder.as_posix(), "app": app.what, "run": _command_line(app.argv),
             "cwd": app.cwd.as_posix(), "address": app.address,
-            "other_addresses": [*app.checked_addresses[1 if app.address else 0:], *app.also], "check": args.check, "answered": False,
-            "output_tail": []})
+            "other_addresses": [*app.checked_addresses[1 if app.address else 0:], *app.also], "check": args.check,
+            "answered": False, "output_tail": []})
 
     def say(self, line: str) -> None:
         if self.said:
-            print(line, file=sys.stderr, flush=True)
+            with contextlib.suppress(OSError, ValueError):  # a closed terminal must not prevent the cleaning up
+                print(line, file=sys.stderr, flush=True)
 
     def _start(self, argv: Sequence[str]) -> _Process:
         self.say(f"$ {_command_line(argv)}   (in {self.app.cwd.as_posix()})")
@@ -601,13 +620,17 @@ class _Run:
         tail = list(process.tail)
         missing = next((match[1] for line in reversed(tail) if (match := _NO_MODULE.search(line))), None)
         if missing and self.app.packages and not installing:
-            output = f" {_quoted(self.args.output)}" if self.args.output else ""
             python = self.app.argv[0]
-            pip = _command_line([python, "-m", "pip", "install", *self.app.packages])
-            return self._failed(f"{self.app.what} needs the Python module '{missing}', which {python} does not have: "
-                                f"'besser run{output} --install' installs its packages in "
-                                f"{(self.folder / VENV).as_posix()}, '{pip}' in the environment in use", tail,
-                                EXIT_USAGE)
+            message = f"{self.app.what} needs the Python module '{missing}', which {python} does not have"
+            pip = [python, "-m", "pip", "install"]
+            if self.args.install:
+                return self._failed(f"{message}, and the packages just installed do not contain it: correct the "
+                                    f"import, or add its package with '{_command_line(pip)} PACKAGE'", tail)
+            message += (f": '{_besser('run', self.args.output, self.args.config)} --install' installs its packages in "
+                        f"{(self.folder / VENV).as_posix()}")
+            if python == sys.executable:
+                message += f", '{_command_line([*pip, *self.app.packages])}' in the environment in use"
+            return self._failed(message, tail, EXIT_USAGE)
         return self._failed(f"{message} (exit status {process.exit_code})", tail)
 
     def step(self, argv: Sequence[str], installing: bool = False) -> Result | None:
@@ -690,8 +713,10 @@ class _Run:
         python = str(_venv_python(self.folder).absolute())
         has_pip = Path(python).is_file() and subprocess.run([python, "-m", "pip", "--version"], check=False,
                                                             capture_output=True).returncode == 0
-        venv = str((self.folder / VENV).absolute())
-        failed = None if has_pip else self.step([sys.executable, "-m", "venv", venv], installing=True)
+        # Cleared when its Python is gone (it was upgraded or removed): the links to it are not replaced.
+        make = [sys.executable, "-m", "venv", *([] if Path(python).is_file() else ["--clear"]),
+                str((self.folder / VENV).absolute())]
+        failed = None if has_pip else self.step(make, installing=True)
         if failed is None:
             # Kept out of version control and of searches; Python writes it itself from 3.13 on.
             (self.folder / VENV / ".gitignore").write_text("*\n", encoding="utf-8")

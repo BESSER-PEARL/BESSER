@@ -169,6 +169,18 @@ def test_a_missing_package_is_answered_with_the_install_command(project, capsys)
     assert f"-m pip install -r {project / 'api' / 'requirements.txt'}" in message or os.name == "nt"
 
 
+def test_only_the_error_of_an_import_is_a_missing_package(project, capsys):
+    write(project / "api" / "requirements.txt", "uvicorn\n")
+    write(project / "api" / "uvicorn.py", """\
+        import sys
+        print("INFO No module named 'orjson', using json")
+        sys.exit("database is locked")
+        """)
+    result = run_json(capsys, "api", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert result["errors"] == ["the FastAPI backend stopped by itself (exit status 1)"]
+
+
 # ── stopping ────────────────────────────────────────────────────────────────
 
 @posix_only
@@ -229,6 +241,10 @@ def test_several_runnable_outputs_have_to_be_named(project, capsys):
     assert error_of(capsys, "site") == "site is not generated yet: run 'besser build site' first"
     assert "no such folder, and besser.toml has no output of that name (it has: db, service, site)" in \
         error_of(capsys, "other")
+    (project / "besser.toml").rename(project / "other.toml")
+    assert error_of(capsys, "site", "-c", "other.toml") == \
+        "site is not generated yet: run 'besser build site -c other.toml' first"
+    assert "missing.toml" in error_of(capsys, "site", "-c", "missing.toml")
 
 
 def test_no_output_and_no_configuration(project, capsys):
@@ -352,6 +368,12 @@ def test_react_installs_its_packages_when_they_are_missing_or_changed(tmp_path, 
     assert plan(tmp_path).before != []
 
 
+def test_a_package_json_without_a_dev_script_is_not_a_react_app(tmp_path):
+    write(tmp_path / "package.json", '{"name": "tools"}')
+    with pytest.raises(run_command._CannotRun, match="holds nothing 'besser run' starts"):
+        plan(tmp_path)
+
+
 def test_missing_tools_are_named(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     monkeypatch.delenv("JAVA_HOME", raising=False)
@@ -396,6 +418,61 @@ def test_the_containers_of_a_check_are_removed_whatever_happens(tmp_path, monkey
     up, down = log.read_text().splitlines()[-2:]
     project = f"besser-check-{os.getpid()} compose"  # not the user's own containers and data
     assert (up, down) == (f"{project} up --build", f"{project} down --volumes --rmi local")
+
+
+def compose_plan(folder: Path, monkeypatch, model: dict, existing_volume: str = "") -> run_command.App:
+    """The --check of a Compose file that 'docker compose config' resolves to ``model``."""
+    def docker(argv, **_):
+        if "volume" in argv:
+            return subprocess.CompletedProcess(argv, 0 if argv[-1] == existing_volume else 1)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(model) if "config" in argv else "29.0", "")
+
+    write(folder / "compose.yaml", "")
+    monkeypatch.setattr(run_command.shutil, "which", lambda name, **_: f"/tools/{name}")
+    monkeypatch.setattr(run_command.subprocess, "run", docker)
+    return plan(folder, check=True)
+
+
+@pytest.mark.parametrize("volume, existing, refused", [
+    ({"name": "customers"}, "customers", True),
+    ({"name": "customers"}, "", False),  # the check makes it, and removes it
+    ({"name": "customers", "external": True}, "customers", False),  # 'down' never removes it
+    ({"name": "shop_data"}, "shop_data", False),  # of the project 'shop': the check has its own
+])
+def test_a_check_is_refused_where_it_would_remove_your_volume(tmp_path, monkeypatch, volume, existing, refused):
+    model = {"name": "shop", "services": {"db": {"ports": [{"published": "5432", "protocol": "tcp"}]}},
+             "volumes": {"data": volume}}
+    if refused:
+        with pytest.raises(run_command._CannotRun, match="names the volume customers itself, and it exists"):
+            compose_plan(tmp_path, monkeypatch, model, existing)
+    else:
+        assert "--volumes" in compose_plan(tmp_path, monkeypatch, model, existing).cleanup
+
+
+def test_a_check_waits_for_no_udp_port(tmp_path, monkeypatch):
+    app = compose_plan(tmp_path, monkeypatch, {"name": "dns", "services": {"dns": {"ports": [
+        {"published": "8053", "protocol": "tcp"}, {"published": "5353", "protocol": "udp"}]}}})
+    assert app.other_ports == (8053,)
+
+
+@posix_only
+def test_the_containers_are_removed_when_the_terminal_is_gone(tmp_path):
+    port, log = free_port(), tmp_path / "docker.log"
+    write(tmp_path / "bin" / "docker", FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port))
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]),
+           "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    process = subprocess.Popen([sys.executable, "-m", "besser", "run", "web"], env=env, cwd=tmp_path, text=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        assert any(line.startswith("Started") for line in process.stderr)
+        process.stderr.close()
+        process.send_signal(signal.SIGHUP)
+        process.wait(60)
+    finally:
+        process.kill()
+    assert log.read_text().splitlines()[-1] == "None compose down"
 
 
 def test_a_port_docker_accepts_and_closes_does_not_serve():
@@ -445,6 +522,24 @@ def test_install_makes_an_environment_that_regenerate_leaves_alone(tmp_path, mon
     assert len(copied) == 1 and "rest_api.py" in copied[0] and run_command.VENV not in copied[0]
     assert run_command._venv_python(tmp_path / "api").is_file()
     assert (tmp_path / "api" / RECORD_FILENAME).read_bytes() == recorded
+
+
+def test_install_replaces_an_environment_whose_python_is_gone(project, capsys, monkeypatch):
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    write(project / "api" / "requirements.txt", "")
+    python = run_command._venv_python(project / "api")
+    python.parent.mkdir(parents=True)
+    if os.name != "nt":
+        python.symlink_to(project / "removed" / "python")
+    result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0, result
+    assert result["run"].startswith(run_command._quoted(str(python)))
+    # What the installed packages do not contain is not answered with --install again.
+    write(project / "api" / "uvicorn.py", "import package_that_is_not_there\n")
+    result = run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert "the packages just installed do not contain it" in result["errors"][0]
+    assert "besser run" not in result["errors"][0]
 
 
 def _write_wheel(path: Path, name: str, source: str) -> None:

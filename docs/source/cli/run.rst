@@ -62,8 +62,9 @@ Options
 
 ``--install``
    Installs the packages a Python application needs in a ``.venv`` inside its output folder, which later runs
-   use. Node, Java and Docker outputs install their own, so it does nothing there. ``besser regenerate`` and version control leave that folder alone. Without a ``.venv``, the application runs
-   with the Python that runs ``besser``, and a missing package is reported with the commands that install it:
+   use. Node, Java and Docker outputs install their own, so it does nothing there. ``besser regenerate`` and
+   version control leave that folder alone. Without a ``.venv``, the application runs with the Python that runs
+   ``besser``, and a missing package is reported with the commands that install it:
 
    .. code-block:: console
 
@@ -74,11 +75,14 @@ Options
    Starts the application, waits until it answers (HTTP below status 500, an agent's websocket, every port of a
    Compose file; a circuit has to run to its end), and stops it. With Docker it runs in a Compose
    project of its own, whose containers, volumes and built images are removed; downloaded base images and
-   folders mounted from the output (the database of a containerized ``django``) stay. A failure prints the end of the application's output.
+   folders mounted from the output (the database of a containerized ``django``) stay, and so do
+   ``external`` volumes. A volume the Compose file gives a ``name`` is the same one in every project: when it
+   exists already, the check is refused, because it would remove your data. A failure prints the end of the
+   application's output.
 
 ``--timeout SECONDS``
-   How long ``--check`` waits: 120 by default, 300 for an agent, 900 with Docker or Maven, which download and build first. What
-   runs before the start (``--install``, ``npm install``, the migrations) is not counted.
+   How long ``--check`` waits: 120 by default, 300 for an agent, 900 with Docker or Maven, which download and
+   build first. What runs before the start (``--install``, ``npm install``, the migrations) is not counted.
 
 ``--port N``
    The port to listen on, where the table above has a default. A port in use is an error that names it.

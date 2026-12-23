@@ -34,7 +34,8 @@ The function ``image_to_buml()`` has as parameters the image path and the OpenAI
     parameter in the ``image_to_buml()`` function; it must allow answers of 8000 tokens. More details of the function in the :doc:`API documentation <../../api/BUML/notations/image2buml/image>`
 
 The function writes no file and raises an error when the answer holds no complete diagram. A line of the answer that
-cannot be read is left out, and the rest of the diagram is kept; it is an error only when no class or enumeration is left.
+cannot be read is left out, and the rest of the diagram is kept; it is an error only when no class or enumeration is left,
+or when the diagram is merged into an ``existing_model``, of which that line may hold a part.
 What was left out, or read as something else, is a ``UserWarning`` with its line. To get these messages instead, pass a
 list as ``messages``:
 

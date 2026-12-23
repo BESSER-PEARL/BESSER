@@ -850,7 +850,8 @@ Conversion
   without layout adoption leaves the import as is, with a ``layout-not-adopted`` warning saying why. Without the
   field the response is unchanged
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
-  what could not be read of the model's answer is in ``warnings`` (``image-import``)
+  what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
+  instead, so that nothing of that diagram is lost
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
 - ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)
 - ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.

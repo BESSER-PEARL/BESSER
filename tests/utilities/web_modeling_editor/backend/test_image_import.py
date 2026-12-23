@@ -1,5 +1,6 @@
 """``/get-json-model-from-image`` reads the answer of the language model, which the user paid for."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -26,9 +27,9 @@ def import_image(client, monkeypatch):
     """``import_image(line)``: the response for an answer whose class Book holds ``line``, and what was asked."""
     asked = {}
 
-    def post(line):
-        def openai(_url, json=None, **_options):
-            asked.update(json)
+    def post(line, **data):
+        def openai(_url, **options):
+            asked.update(options["json"])
             body = {"choices": [{"message": {"content": DIAGRAM.format(line=line)}}]}
             return SimpleNamespace(ok=True, status_code=200, headers={}, text="", json=lambda: body)
 
@@ -36,7 +37,7 @@ def import_image(client, monkeypatch):
         return client.post(
             "/besser_api/get-json-model-from-image",
             files={"image_file": ("diagram.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 16, "image/png")},
-            data={"api_key": "unused"},
+            data={"api_key": "unused", **data},
         ), asked
     return post
 
@@ -90,6 +91,18 @@ def test_a_line_that_cannot_be_read_is_a_warning(import_image, line, said):
     [warning] = body["warnings"]
     assert warning["code"] == "image-import"
     assert warning["message"].startswith(f"left out, line 4: {said}")
+
+
+def test_a_merge_that_would_lose_a_line_is_refused(import_image):
+    """The line may be of the diagram the user already had, and the editor replaces that diagram."""
+    existing = json.dumps(import_image("+ isbn: str")[0].json()["model"])
+
+    merged, _ = import_image("+ isbn: str", existing_model=existing)
+    refused, _ = import_image("+ isbn ~~ str", existing_model=existing)
+
+    assert merged.status_code == 200, merged.text
+    assert refused.status_code == 400
+    assert "nothing of your diagram is lost" in refused.json()["detail"]
 
 
 def test_an_answer_with_nothing_to_read_is_an_error(client, monkeypatch):

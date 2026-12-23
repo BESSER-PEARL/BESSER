@@ -172,7 +172,8 @@ def image_to_buml(image_path: str, openai_token: str, existing_model: DomainMode
                   openai_model: str = DEFAULT_OPENAI_MODEL, messages: list[str] = None):
     """Transforms an image into a B-UML model.
 
-    A line of the model's answer that cannot be read is left out: the rest of the diagram is kept.
+    A line of the model's answer that cannot be read is left out: the rest of the diagram is kept. With an
+    ``existing_model`` it is an error instead: the line may hold a part of that model.
 
     Args:
         image_path (str): the path of the image to transform.
@@ -190,10 +191,13 @@ def image_to_buml(image_path: str, openai_token: str, existing_model: DomainMode
 
     Raises:
         LLMUpstreamError: the request to OpenAI failed.
-        ValueError: the answer holds no complete PlantUML diagram, or no class or enumeration of it can be read.
+        ValueError: the answer holds no complete PlantUML diagram, no class or enumeration of it can be read, or
+            a line of a diagram merged into ``existing_model`` cannot be read.
     """
     plant_uml_chunk = request_plantuml(image_path, openai_token, existing_model, openai_model)
     model, found = read_plantuml_leniently(plant_uml_chunk)
+    if existing_model is not None and (lost := next((m for m in found if m.startswith("left out, ")), None)):
+        raise ValueError(f"the picture was not merged, so that nothing of your diagram is lost: {lost}")
     if messages is None:
         for message in found:
             warnings.warn(message, UserWarning, stacklevel=2)

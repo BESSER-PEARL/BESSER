@@ -107,8 +107,10 @@ then, again and again:
 without a project:
   besser new order.py --kind state_machine     a starter model; besser schema state_machine: how to write it
   besser view order.py -o order.mmd            a drawing (Mermaid, .svg or .html; no -o: in the browser)
+  besser open order.py                         the model in the web editor
   besser generate sqlalchemy model.py -o out --option dbms=postgresql    one generator; 'generators' lists them
   besser regenerate sqlalchemy model.py -o out                           after a model change: keeps your edits
+  besser spec-driven run --model model.py --spec @spec.md -o app         an application from a text too (your API key)
   besser push OWNER/REPO app --model model.py --create                   an application and its model, on GitHub
   eval "$(besser completion bash)"                                       tab completion (also zsh, fish)
 """

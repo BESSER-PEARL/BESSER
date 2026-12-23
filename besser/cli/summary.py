@@ -10,6 +10,7 @@ from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, DomainM
 from besser.cli.agent_text import agent_lines, describe_agent, describe_state_machine, state_lines
 from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import LoadedModel
+from besser.cli.model_edit import unique_key
 from besser.utilities import sort_by_timestamp
 from besser.utilities.utils import display_order_key
 
@@ -276,7 +277,11 @@ def attribute_text(attribute: dict[str, Any]) -> str:
     text += f"({attribute['max_length']})" if attribute.get("max_length") is not None else ""
     text += f"[{several}]" if several else "?" if attribute.get("optional") else ""
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
-    return text + (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
+    text += (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
+    if attribute.get("unique"):
+        others = [name for name in attribute["unique"] if name != attribute["name"]]
+        text += f" (unique with {', '.join(others)})" if others else " (unique)"
+    return text
 
 
 def end_text(end: dict[str, Any]) -> str:
@@ -435,6 +440,9 @@ def _attribute(attribute: Any) -> dict[str, Any]:
             "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
             "read_only": bool(attribute.is_read_only),
             **({"max_length": attribute.max_length} if attribute.max_length is not None else {}),
+            # The attributes unique together, itself included: alone, it is unique by itself.
+            **({"unique": [attribute.name] if attribute.is_id else unique_key(attribute.owner)}
+               if attribute.is_external_id else {}),
             **({"multiplicity": _multiplicity(attribute)} if attribute.multiplicity.max > 1 else {})}
 
 

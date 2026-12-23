@@ -702,3 +702,82 @@ def test_a_rename_into_another_class_names_the_commands_that_move_an_attribute(p
     assert "write the new name alone, besser model rename Author.email mail" in refused(
         "rename", "Author.email", "Author.mail")
     assert "to move it, remove it and add it to Book" in refused("rename", "Author.books", "Book.books")
+
+
+def test_a_unique_attribute_is_marked_shown_and_changed_in_place(project, change, refused, besser):
+    """``Property.is_external_id``: the generators write a unique column for it, and no command set it."""
+    assert change("add-attribute", "Author", "code:str", "--unique") == "model.py: added Author.code:str (unique)"
+    assert "Author.code is unique already" in refused("set-attribute", "Author.code", "--unique")
+    # Two of a class are its key together: marking the second makes the first one repeatable, so the line says it.
+    assert change("set-attribute", "Author.name", "--unique") == (
+        "model.py: changed Author.name from str to str (unique); Author: code, name are unique together, not each "
+        "alone (for one alone: add-constraint Author \"Author.allInstances()->isUnique(code)\")")
+    assert "class Author: name:str (unique with code), email:str, code:str (unique with name)" in besser(
+        "info", "model.py").stdout
+    held = json.loads(besser("info", "model.py", "--json").stdout)["models"][0]["classes"]
+    author = next(cls for cls in held if cls["name"] == "Author")
+    assert {a["name"]: a.get("unique") for a in author["attributes"]} == {
+        "name": ["code", "name"], "email": None, "code": ["code", "name"]}
+    assert change("remove", "Author.code").endswith("removed Author.code; Author.name is unique on its own now")
+    assert change("set-attribute", "Author.name", "--no-unique").endswith("changed Author.name from str (unique) to str")
+    assert "is_external_id" not in project()
+
+
+def test_add_class_takes_the_names_of_its_unique_attributes(project, change, refused):
+    assert change("add-class", "Room", "building:str", "number:int", "floor:int", "--unique", "building", "number") == (
+        "model.py: added class Room with 3 attributes (building, number unique together)")
+    assert project().count("is_external_id=True") == 2
+    assert "--unique names label, which Tag is not given" in refused("add-class", "Tag", "name:str", "--unique", "label")
+
+
+@pytest.mark.parametrize("command", [
+    ("add-class", "Tag", "code:str?", "--unique", "code"),
+    ("add-attribute", "Author", "code:str?", "--unique"),
+    ("set-attribute", "Author.name", ":str?", "--unique"),
+    ("set-attribute", "Author.email", ":str?"),
+])
+def test_an_optional_attribute_is_not_made_unique(project, change, refused, command):
+    """The metamodel refuses it, with a message about 'an external identifier'."""
+    change("set-attribute", "Author.email", "--unique")
+    said = refused(*command)
+    assert "is optional, and part of the class's key is required: leave out '?'" in said
+    assert ".allInstances()->isUnique(" in said
+
+
+def test_a_generated_backend_refuses_a_duplicate_with_a_message(project, change, besser, write):
+    change("set-attribute", "Author.email", "--unique")
+    change("add-class", "Room", "building:str", "number:int", "--unique", "building", "number")
+    change("add-attribute", "Library", "code:str?")
+    # An optional attribute is unique where it is given.
+    assert change("add-constraint", "Library", "Library.allInstances()->isUnique(code)").endswith(
+        "; a generated backend enforces it with a unique column (409 on a duplicate)")
+    write("tests/test_duplicates.py", textwrap.dedent("""\
+        import pytest
+
+        A = {"name": "A", "email": "a@x.org"}
+        B = {"name": "B", "email": "b@x.org"}
+
+
+        @pytest.mark.parametrize("path, first, second, duplicate", [
+            ("/author/", A, B, {"name": "C", "email": "a@x.org"}),
+            ("/room/", {"building": "X", "number": 1}, {"building": "X", "number": 2}, {"building": "X", "number": 1}),
+        ])
+        def test_a_duplicate_is_refused(client, path, first, second, duplicate):
+            assert client.post(path, json=first).status_code == 200
+            assert client.post(path, json=second).status_code == 200
+            created = client.post(path, json=duplicate)
+            assert created.status_code == 409 and "already exists" in created.text, created.text
+            assert client.put(f"{path}2/", json=duplicate).status_code == 409
+            assert client.put(f"{path}1/", json=first).status_code == 200
+            bulk = client.post(f"{path}bulk/", json=[duplicate])
+            assert bulk.status_code == 400 and "already exists" in bulk.text, bulk.text
+            assert len(client.get(path).json()) == 2
+
+
+        def test_an_optional_one_is_unique_where_it_is_given(client):
+            codes = [client.post("/library/", json={"name": "L", "address": "x", **code}).status_code
+                     for code in ({}, {}, {"code": "1"}, {"code": "1"})]
+            assert codes == [200, 200, 200, 409]
+        """))
+    applied = besser("apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr

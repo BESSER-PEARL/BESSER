@@ -798,10 +798,11 @@ name one of each).
 
    * - Operation
      - What it does
-   * - ``add-class NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen]``
+   * - ``add-class NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen] [--unique NAME...]``
      - A class, with its attributes and the generalization to its parent;
-       ``--screen`` adds its screen too, as ``add-screen`` does.
-   * - ``add-attribute CLASS ATTRIBUTE... [--derived] [--read-only]``
+       ``--screen`` adds its screen too, as ``add-screen`` does. ``--unique``
+       names the attributes that are unique, see ``add-attribute``.
+   * - ``add-attribute CLASS ATTRIBUTE... [--derived] [--read-only] [--unique]``
      - Attributes: ``name:type``, ``name:type?`` (optional) or
        ``name:type=default``. ``"name:str(50)"`` is a text of at most 50
        characters (quote it: a shell reads the parentheses). With ``--derived`` the server computes them:
@@ -812,7 +813,16 @@ name one of each).
        them (a booking's status, an owner id): they are left out of request
        bodies, a value a client sends is ignored, the default fills them on
        create and your code changes them afterwards; ``besser info`` marks
-       them ``(read-only)``. Types are written as ``besser info`` prints them
+       them ``(read-only)``. With ``--unique`` no two objects have the same
+       value (``is_external_id`` in the metamodel, a unique column in the
+       database): the backend answers 409 to a duplicate (400 for a bulk
+       create, which then creates none). Several unique attributes of a class
+       are unique together, not each alone; the line and ``besser info`` say
+       so (``(unique with number)``). An optional attribute cannot be one:
+       ``add-constraint X "X.allInstances()->isUnique(code)"`` makes one
+       attribute unique where it is given, or alone beside a key of several.
+       Uniqueness over an association end (one review per user and product) is
+       not covered: check it in ``extensions.py``. Types are written as ``besser info`` prints them
        (``str``, ``int``, ``float``, ``bool``, ``date``, ``datetime``,
        ``time``, ``timedelta``, ``any``) or name an enumeration. A class is
        no attribute type: the refusal gives the ``add-association`` command
@@ -843,7 +853,8 @@ name one of each).
        (see :ref:`OCL constraints <cli-ocl>`). The line says whether a
        generated backend enforces it, by the generators' own rules: in the
        request schemas (422 on create and update), when a change is
-       committed (a rule that reads related objects), or not at all, which
+       committed (a rule that reads related objects), with a unique column
+       (``isUnique``, 409 on a duplicate), or not at all, which
        leaves the rule to ``extensions.py``. A rule that reads an attribute
        the server sets (``--derived``, ``--read-only``) is one of those: the
        request bodies do not carry it.
@@ -1000,7 +1011,7 @@ name one of each).
        and charts computed from what is removed (those that count a removed
        class, or sum, group by or filter on a removed attribute), on any
        screen; the line names them. Their screen stays.
-   * - ``set-attribute CLASS.ATTRIBUTE [CHANGE] [--derived|--no-derived] [--read-only|--no-read-only]``
+   * - ``set-attribute CLASS.ATTRIBUTE [CHANGE] [--derived|--no-derived] [--read-only|--no-read-only] [--unique|--no-unique]``
      - Changes an attribute where it is written, so the constraints, table
        columns, cards, objects and method code that refer to it keep doing so.
        ``CHANGE`` is the ``add-attribute`` notation without the name, the parts
@@ -1012,7 +1023,8 @@ name one of each).
        type, or the kept default does not fit the new type.
        ``--derived`` and ``--read-only`` make the attribute one the server
        sets, as the flags of ``add-attribute`` do for a new one, and
-       ``--no-derived`` and ``--no-read-only`` undo that; they are given with
+       ``--no-derived`` and ``--no-read-only`` undo that, and ``--unique`` and
+       ``--no-unique`` make it unique or no longer; they are given with
        or without ``CHANGE`` (``set-attribute Invoice.total --derived``). A
        flag the attribute already has, or lacks, is refused.
    * - ``set-multiplicity END MULTIPLICITY``

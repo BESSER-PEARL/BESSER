@@ -781,17 +781,20 @@ class ModelEditor:
             raise EditError(f"'{name}' has no variable in {self.path.name} to refer to it by; give it one")
         return var
 
-    def property_code(self, owner: str, spec: str, existing: Iterable[str],
-                      derived: bool = False, read_only: bool = False) -> tuple[str, str, str]:
+    def property_code(self, owner: str, spec: str, existing: Iterable[str], derived: bool = False,
+                      read_only: bool = False, unique: bool = False) -> tuple[str, str, str]:
         """The ``Property(...)`` of an attribute spec of the class ``owner``, its name, and the spec as
         ``besser info`` prints it. ``derived``: the server computes it, so clients never send it.
-        ``read_only``: only the server sets it (its default, then your code), a sent value is ignored."""
+        ``read_only``: only the server sets it (its default, then your code), a sent value is ignored.
+        ``unique``: it is part of the class's key (``Property.is_external_id``)."""
         name, type_name, optional, default, length = parse_attribute(spec)
         if name in existing:
             raise EditError(f"'{name}' exists already; rename or remove it first")
         type_name = _TYPE_ALIASES.get(type_name, type_name)
         self.refuse_class_type(owner, name, type_name, optional)
-        code =f"{self._structural('Property')}(name={_q(name)}, type={self.type_code(type_name, (Enumeration,))}"
+        if unique and optional:
+            raise EditError(_optional_unique(owner, name))
+        code = f"{self._structural('Property')}(name={_q(name)}, type={self.type_code(type_name, (Enumeration,))}"
         if length is not None:
             code += f", max_length={length}"
         if optional:
@@ -802,8 +805,10 @@ class ModelEditor:
             code += ", is_derived=True"
         if read_only:
             code += ", is_read_only=True"
+        if unique:
+            code += ", is_external_id=True"
         shown = f"{name}:{_attribute_text(type_name, length, optional, None if default is None else default.strip())}"
-        return code + ")", name, shown + (" (derived)" if derived else "") + (" (read-only)" if read_only else "")
+        return code + ")", name, shown + _marks({"derived": derived, "read_only": read_only, "unique": unique})
 
     def refuse_class_type(self, owner: str, name: str, type_name: str, optional: bool, first: str = "") -> None:
         """Refuse a class as the type of the attribute ``name`` of ``owner``, with the association to add
@@ -852,13 +857,17 @@ class ModelEditor:
             raise EditError(f"default '{text}' is not true or false")
         return repr(value) if type_name in ("int", "float", "bool") else _q(str(value))
 
-    def class_code(self, name: str, attributes: Sequence[str], abstract: bool) -> str:
+    def class_code(self, name: str, attributes: Sequence[str], abstract: bool, unique: Sequence[str] = ()) -> str:
         properties = []
         names: list[str] = []
         for spec in attributes:
-            code, attribute, _ = self.property_code(name, spec, names)
+            code, attribute, _ = self.property_code(name, spec, names, unique=parse_attribute(spec)[0] in unique)
             names.append(attribute)
             properties.append(code)
+        missing = [attribute for attribute in unique if attribute not in names]
+        if missing:
+            raise EditError(f"--unique names {', '.join(missing)}, which {name} is not given: it takes names of the "
+                            f"attributes before it ({', '.join(names) or 'none'})")
         code = f"{self._structural('Class')}(name={_q(name)}"
         if abstract:
             code += ", is_abstract=True"
@@ -1059,8 +1068,33 @@ def _attribute_var_base(editor: ModelEditor, cls: Class, name: str) -> str:
     return f"{prefix}{name}"
 
 
+def _optional_unique(owner: str, name: str) -> str:
+    """Why an optional attribute is not made unique, and what makes it so."""
+    return (f"{owner}.{name} is optional, and part of the class's key is required: leave out '?', or keep it optional "
+            f"and unique where it is given with besser model add-constraint {owner} "
+            f"\"{owner}.allInstances()->isUnique({name})\"")
+
+
+def unique_key(cls: Class) -> list[str]:
+    """The attributes ``cls`` declares unique: one alone is unique, several are unique together (see
+    ``Property.is_external_id``). The identifier is unique on its own."""
+    return sorted(attribute.name for attribute in cls.attributes if attribute.is_external_id and not attribute.is_id)
+
+
+def _key_note(cls_name: str, before: Sequence[str], after: Sequence[str]) -> str:
+    """What the key of a class is once a change made it ``after``, when that says more than the change does:
+    marking a second attribute makes the first one unique only together with it."""
+    if set(before) == set(after) or not after or (len(after) == 1 and not before):
+        return ""
+    names = sorted(after)
+    if len(names) == 1:
+        return f"; {cls_name}.{names[0]} is unique on its own now"
+    return (f"; {cls_name}: {', '.join(names)} are unique together, not each alone (for one alone: add-constraint "
+            f"{cls_name} \"{cls_name}.allInstances()->isUnique({names[0]})\")")
+
+
 def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str], derived: bool = False,
-                  read_only: bool = False) -> Edited:
+                  read_only: bool = False, unique: bool = False) -> Edited:
     cls = editor.find_type(class_name, Class)
     existing = [attribute.name for attribute in cls.all_attributes()] + [end.name for end in cls.association_ends()]
     shown = []
@@ -1073,7 +1107,7 @@ def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str
     before = min(anchors, key=lambda statement: statement.lineno) if tables and anchors else None
     added = []
     for spec in attributes:
-        code, name, text = editor.property_code(class_name, spec, existing, derived, read_only)
+        code, name, text = editor.property_code(class_name, spec, existing, derived, read_only, unique)
         existing.append(name)
         shown.append(text)
         added.append((name, editor.add(
@@ -1090,19 +1124,22 @@ def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str
     summary = f"added {class_name}.{', '.join(shown)}"
     if columns:
         summary += f"; column{'s' if len(added) > 1 else ''} added to table {', '.join(columns)}"
+    if unique:
+        key = unique_key(cls)
+        summary += _key_note(class_name, key, [*key, *(name for name, _ in added)])
     return Edited(editor.finish(), summary, check, editor.warnings)
 
 
 def add_class(editor: ModelEditor, name: str, attributes: Sequence[str], parent: str | None,
               abstract: bool, screen: bool, title: str | None = None, route: str | None = None,
-              rows: int | None = None) -> Edited:
+              rows: int | None = None, unique: Sequence[str] | None = None) -> Edited:
     # An option of the screen asks for the screen: refusing it cost a session its whole batch.
     screen = screen or title is not None or route is not None or rows is not None
     if editor.model.get_type_by_name(name) is not None:
         raise EditError(f"{editor.model.name} has a type named '{name}' already")
     parent_class = editor.find_type(parent, Class) if parent else None
     var = editor._type_var_style(name)
-    code = editor.class_code(name, attributes, abstract)
+    code = editor.class_code(name, attributes, abstract, unique or ())
     editor.add(editor.model, "types", code, lambda: var, need_var=True, separate=True, before=editor.model_parts())
     if parent_class is not None:
         parent_var = editor.type_code(parent)
@@ -1120,6 +1157,8 @@ def add_class(editor: ModelEditor, name: str, attributes: Sequence[str], parent:
 
     extra = f"({parent})" if parent else ""
     with_attributes = f" with {len(attributes)} attribute{'s' if len(attributes) > 1 else ''}" if attributes else ""
+    if unique:
+        with_attributes += f" ({', '.join(unique)} unique{' together' if len(unique) > 1 else ''})"
     edited = Edited(editor.finish(), f"added class {name}{extra}{with_attributes}", check)
     if not screen:
         return edited
@@ -1353,19 +1392,25 @@ def add_constraint(editor: ModelEditor, class_name: str, expression: str, name: 
     enforced = _backend_enforces(editor.model, cls, name, expression)
     said = {"schema": "; a generated backend enforces it (422 on create and update)",
             "commit": "; a generated backend enforces it when a change is committed",
+            "column": "; a generated backend enforces it with a unique column (409 on a duplicate)",
             "no": "; a generated backend does not enforce this one: write the rule in extensions.py"}.get(enforced, "")
     return Edited(editor.finish(), f"added constraint {name} on {class_name}{said}", check)
 
 
 def _backend_enforces(model: DomainModel, cls: Class, name: str, expression: str) -> str | None:
     """Where the backend generators check the invariant, by their own rules: ``"schema"`` (the request
-    schemas), ``"commit"`` (database.py, when a change is committed) or ``"no"``; None when that cannot be
-    told. Without it a session wrote a test to find out."""
+    schemas), ``"commit"`` (database.py, when a change is committed), ``"column"`` (a unique column) or
+    ``"no"``; None when that cannot be told. Without it a session wrote a test to find out."""
     try:
         from besser.generators.backend.ocl_invariants import translate_invariant
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
         from besser.generators.structural_utils import is_server_owned_attribute
         constraint = Constraint(name=name, context=cls, expression=expression, language="OCL")
+        alone = DomainModel(name=model.name, types=model.types, associations=model.associations,
+                            generalizations=model.generalizations, constraints={constraint})
+        if SQLAlchemyGenerator(alone).get_unique_invariants():
+            return "column"
         parsed = parse_ocl_constraint(constraint, model)
         if not parsed:
             return "no"
@@ -2225,8 +2270,8 @@ _VALUE_CLASSES: dict[str, tuple[type, ...]] = {
 }
 # Property(name, type, owner, multiplicity, visibility, is_composite, is_navigable, is_id, is_read_only,
 # is_optional, is_external_id, default_value): where an argument is when it is given by position.
-_PROPERTY_POSITIONS = {"type": 1, "multiplicity": 3, "is_read_only": 8, "is_optional": 9, "default_value": 11,
-                       "is_derived": 14}
+_PROPERTY_POSITIONS = {"type": 1, "multiplicity": 3, "is_read_only": 8, "is_optional": 9, "is_external_id": 10,
+                       "default_value": 11, "is_derived": 14}
 
 
 def _type_name(type_: Any) -> str:
@@ -2351,17 +2396,18 @@ def _attribute_text(type_name: str, length: int | None, optional: bool, default:
             + (f"={default}" if default is not None else ""))
 
 
-# The flags of an attribute that say the server sets it: the field of Property, and how 'besser info' marks it.
-_SERVER_SET = {"derived": ("is_derived", "derived"), "read_only": ("is_read_only", "read-only")}
+# The flags of an attribute: the field of Property, and how 'besser info' marks it.
+_FLAGS = {"derived": ("is_derived", "derived"), "read_only": ("is_read_only", "read-only"),
+          "unique": ("is_external_id", "unique")}
 
 
 def _marks(flags: dict[str, bool]) -> str:
-    """How ``besser info`` marks an attribute the server sets: `` (derived)``, `` (read-only)``."""
-    return "".join(f" ({mark})" for flag, (_, mark) in _SERVER_SET.items() if flags[flag])
+    """How ``besser info`` marks an attribute's flags: `` (derived)``, `` (read-only)``, `` (unique)``."""
+    return "".join(f" ({mark})" for flag, (_, mark) in _FLAGS.items() if flags[flag])
 
 
 def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, derived: bool | None = None,
-                  read_only: bool | None = None) -> Edited:
+                  read_only: bool | None = None, unique: bool | None = None) -> Edited:
     attribute = editor.resolve(path)
     if isinstance(attribute, Property) and editor.association_of(attribute) is not None:
         raise EditError(f"{path} is an association end: besser model set-multiplicity {path} "
@@ -2369,17 +2415,17 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
     if not isinstance(attribute, Property) or not isinstance(attribute.owner, Class):
         raise EditError(f"'{path}' is not an attribute: name one as Class.attribute")
     cls, name = attribute.owner, attribute.name
-    old_flags = {flag: bool(getattr(attribute, field_name)) for flag, (field_name, _) in _SERVER_SET.items()}
+    old_flags = {flag: bool(getattr(attribute, field_name)) for flag, (field_name, _) in _FLAGS.items()}
     new_flags = dict(old_flags)
-    for flag, value in (("derived", derived), ("read_only", read_only)):
+    for flag, value in (("derived", derived), ("read_only", read_only), ("unique", unique)):
         if value is not None and value == old_flags[flag]:
-            raise EditError(f"{path} is {'' if value else 'not '}{_SERVER_SET[flag][1]} already")
+            raise EditError(f"{path} is {'' if value else 'not '}{_FLAGS[flag][1]} already")
         if value is not None:
             new_flags[flag] = value
     example = f"e.g. besser model set-attribute {path} :int?=0"
     if spec is None and new_flags == old_flags:
         raise EditError("nothing to change: write :type, :type? (optional), =default, = (no default), --derived, "
-                        f"--read-only (or --no-derived, --no-read-only); {example}")
+                        f"--read-only, --unique (or --no-derived, --no-read-only, --no-unique); {example}")
     # Without CHANGE the type, ? and default stay as they are: the empty change.
     match = _ATTRIBUTE_CHANGE.match((spec or "").strip())
     if spec is not None and (not match or not (match["type"] or match["default"] is not None)):
@@ -2395,6 +2441,9 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
     type_name = _TYPE_ALIASES.get(match["type"], match["type"]) if match["type"] else _type_name(old_type)
     optional = bool(match["optional"]) if match["type"] else old_optional
     length = _length(match) if match["type"] else old_length
+    if optional and new_flags["unique"]:
+        raise EditError(_optional_unique(cls.name, name)
+                        + ("" if unique else f", after besser model set-attribute {path} --no-unique"))
     if match["type"]:
         editor.refuse_class_type(cls.name, name, type_name, optional, first=f"besser model remove {path}, then ")
         type_code = editor.type_code(type_name, (Enumeration,))
@@ -2454,7 +2503,7 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
                             f"{multiplicity}(1, 1)"))
     if default_given is not None or (retyped and default is not None):
         changes.append(("default_value", default_code, "None"))
-    for flag, (field_name, _) in _SERVER_SET.items():
+    for flag, (field_name, _) in _FLAGS.items():
         if new_flags[flag] != old_flags[flag]:
             changes.append((field_name, "True" if new_flags[flag] else None, "False"))
     _set_fields(editor, attribute, changes)
@@ -2468,14 +2517,16 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
             return str(exc)
         held = _attribute_text(_type_name(found.type), found.max_length, found.is_optional,
                                None if found.default_value is None else _default_text(found.default_value))
-        held += _marks({flag: bool(getattr(found, field_name)) for flag, (field_name, _) in _SERVER_SET.items()})
+        held += _marks({flag: bool(getattr(found, field_name)) for flag, (field_name, _) in _FLAGS.items()})
         wanted = _attribute_text(type_name, length, optional,
                                  None if wanted_default is None else _default_text(wanted_default))
         wanted += _marks(new_flags)
         return None if held == wanted else f"{cls.name}.{name} is {held}"
 
+    key = unique_key(cls)
+    new_key = [other for other in key if other != name] + ([name] if new_flags["unique"] and not attribute.is_id else [])
     return Edited(editor.finish(), f"changed {cls.name}.{name} from {old_text}{_marks(old_flags)} to "
-                                   f"{new_text}{_marks(new_flags)}", check)
+                                   f"{new_text}{_marks(new_flags)}{_key_note(cls.name, key, new_key)}", check)
 
 
 def set_multiplicity(editor: ModelEditor, path: str, multiplicity: str) -> Edited:
@@ -2735,6 +2786,9 @@ def remove(editor: ModelEditor, path: str) -> Edited:
                  if isinstance(item, (Screen, Table, Button))]
     if named_gui:
         summary += f"; and {', '.join(named_gui)}"
+    if isinstance(element, Property) and isinstance(element.owner, Class):
+        key = unique_key(element.owner)
+        summary += _key_note(element.owner.name, key, [name for name in key if name != element.name])
     if column_tables:
         summary += f"; its column from table {', '.join(column_tables)}"
     for screen in dict.fromkeys(screen for screen, _ in metrics):
@@ -4114,8 +4168,8 @@ def _remove_gui_element(editor: ModelEditor, element: Any, drops: dict[int, tupl
 # Operation name -> what it does, the arguments it takes (for help and batch lines) and its function.
 DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-class": ("add a class: NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen [--title TITLE] "
-                  "[--route /PATH] [--rows N]]", add_class),
-    "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived] [--read-only]", add_attribute),
+                  "[--route /PATH] [--rows N]] [--unique NAME...]", add_class),
+    "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived] [--read-only] [--unique]", add_attribute),
     "add-parent": ("make a class specialize another (a generalization): CLASS PARENT", add_parent),
     "add-association": ("add an association: NAME END END [--composite]", add_association),
     "add-method": ("add a method: CLASS 'name(param:type, ...) -> type' [--code CODE]", add_method),
@@ -4144,8 +4198,8 @@ DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "rename": ("rename a class, enumeration, member, literal, association or constraint: PATH NEW_NAME "
                "[--keep-pages]", rename),
     "remove": ("remove an element (a class with its associations): PATH", remove),
-    "set-attribute": ("change an attribute's type, ?, default, or who sets it, in place: CLASS.ATTRIBUTE "
-                      "[:TYPE[?][=DEFAULT]] [--[no-]derived] [--[no-]read-only]", set_attribute),
+    "set-attribute": ("change an attribute's type, ?, default, or flags, in place: CLASS.ATTRIBUTE "
+                      "[:TYPE[?][=DEFAULT]] [--[no-]derived] [--[no-]read-only] [--[no-]unique]", set_attribute),
     "set-multiplicity": ("change an association end's multiplicity in place: ASSOCIATION.END|CLASS.END MULTIPLICITY",
                          set_multiplicity),
     "set-abstract": ("make a class abstract (true) or concrete (false): CLASS true|false", set_abstract),

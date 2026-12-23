@@ -125,6 +125,7 @@ the model (a link to a class is an association); an association end is role:Clas
 examples:
   besser model add-class Invoice number:str total:float paid:bool=false
   besser model add-attribute Contact source:str? phone:str
+  besser model add-attribute Contact email:str --unique        (also set-attribute; add-class ... --unique email)
   besser model add-association invoice_customer invoices:Invoice[*] customer:Contact[1]
   besser model set-enum Stage LEAD WON LOST
   besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."
@@ -216,6 +217,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--title",), {"help": "the screen's title (asks for the screen)"}),
         (("--route",), {"metavar": "/PATH", "help": "the screen's address (asks for the screen)"}),
         (("--rows",), {"metavar": "N", "type": int, "help": "rows its table shows a page (asks for the screen)"}),
+        (("--unique",), {"nargs": "+", "metavar": "NAME", "help": "the attribute no two objects have the same value "
+                                                                  "of; several: not the same values of all"}),
     ],
     "add-attribute": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
@@ -224,6 +227,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
                                                           "code sets them)"}),
         (("--read-only",), {"action": "store_true", "help": "set by the server only: left out of request bodies, a "
                                                             "sent value is ignored (the default, then your code)"}),
+        (("--unique",), {"action": "store_true", "help": "no two objects have the same value; several unique "
+                                                         "attributes of a class are so together"}),
     ],
     "add-parent": [
         (("class_name",), {"metavar": "CLASS", "help": "the class"}),
@@ -363,6 +368,9 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
                           "help": "computed by the server: clients never send it (--no-derived: no longer)"}),
         (("--read-only",), {"action": argparse.BooleanOptionalAction,
                             "help": "set by the server only: a sent value is ignored (--no-read-only: no longer)"}),
+        (("--unique",), {"action": argparse.BooleanOptionalAction,
+                         "help": "no two objects have the same value; several unique attributes of a class are so "
+                                 "together (--no-unique: no longer)"}),
     ],
     "set-multiplicity": [
         (("path",), {"metavar": "END", "help": "the association end: association.end or Class.end"}),

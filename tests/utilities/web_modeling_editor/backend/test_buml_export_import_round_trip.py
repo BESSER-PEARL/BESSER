@@ -1,5 +1,7 @@
 """A B-UML file the backend exports is read back by both import endpoints as what it was."""
 
+import time
+
 import pytest
 
 from besser.utilities.web_modeling_editor.backend.services.converters import (
@@ -389,6 +391,35 @@ def test_a_file_that_is_nested_too_deeply_is_refused():
 ])
 def test_the_type_comes_from_the_constructor_the_file_calls(source, expected):
     assert detect_diagram_type(source) == expected
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("def a():\n    Agent = 1\n    DomainModel()\na()\nAgent('x')\n", "AgentDiagram"),
+    ("def c():\n    Agent()\ndef a():\n    def c():\n        pass\na()\nc()\nDomainModel()\n", "AgentDiagram"),
+    ("import besser as uml\ndef a():\n    uml = 1\na()\numl.StateMachine('s')\n", "StateMachineDiagram"),
+    ("def a():\n    from besser import Agent as Class\na()\nClass('x')\n", "ClassDiagram"),
+])
+def test_what_a_function_binds_ends_with_the_function(source, expected):
+    assert detect_diagram_type(source) == expected
+
+
+@pytest.mark.parametrize("source", [
+    lambda count: "DomainModel()\n" + _functions(count) + "".join(f"f{i}()\n" for i in range(count)),
+    lambda count: _functions(count),
+], ids=["called", "only defined"])
+def test_the_type_of_a_file_with_many_functions_is_found_in_linear_time(source):
+    """Every function a file calls copied all names: 40,000 small ones took 35 s of CPU, before the time limit of
+    the loader applies. Eight times the functions took about 60 times as long."""
+    def seconds(count):
+        started = time.thread_time()
+        detect_diagram_type(source(count))
+        return time.thread_time() - started
+
+    assert seconds(40_000) < 30 * seconds(5_000)
+
+
+def _functions(count):
+    return "".join(f"def f{i}():0\n" for i in range(count))
 
 
 def _box(node_id, class_name, **values):

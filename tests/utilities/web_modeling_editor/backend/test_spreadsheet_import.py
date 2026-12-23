@@ -128,17 +128,6 @@ def test_cells_beyond_the_header_are_ignored():
     assert list(classes["User"]) == ["id", "title"]
 
 
-def test_blank_xlsx_header_is_ignored():
-    """A blank header cell answered 400 ``Name cannot be empty``."""
-    wb = Workbook()
-    wb.active.append(["id", None, "name"])
-    wb.active.append([1, "x", "Alice"])
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    classes, _ = _import(("User.xlsx", buffer.getvalue()))
-    assert list(classes["User"]) == ["id", "name"]
-
-
 def test_headers_and_file_names_become_identifiers():
     """``first name`` and ``my data 2024.csv`` answered 400 ``Name cannot contain spaces.``;
     names that become equal are numbered, so no column is lost."""

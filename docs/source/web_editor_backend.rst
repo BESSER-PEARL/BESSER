@@ -860,7 +860,7 @@ Conversion
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
 - ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``).
   Of an XLSX file the first worksheet is read: its first row that is not blank is the header, blank rows and columns are
-  left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much
+  left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much.
   A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
   read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
   that is not an identifier is turned into one (``first name`` becomes ``first_name``)

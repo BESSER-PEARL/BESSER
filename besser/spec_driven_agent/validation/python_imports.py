@@ -72,6 +72,8 @@ _EXTERNAL_IMPORT_ROOTS = frozenset({
     "PIL", "openpyxl", "reportlab", "markdown", "bleach", "babel",
     "numpy", "pandas", "openai", "anthropic", "stripe", "sentry_sdk",
     "prometheus_client", "apscheduler",
+    # BESSER Agentic Framework: a generated agent's image installs it by name, in its Dockerfile
+    "baf",
     # Test tooling
     "pytest", "pytest_asyncio", "faker", "factory", "freezegun", "responses",
     "httpretty", "hypothesis",
@@ -92,6 +94,7 @@ _DIST_TO_IMPORT_ROOT = {
     "pillow": "PIL",
     "pyyaml": "yaml",
     "beautifulsoup4": "bs4",
+    "besser-agentic-framework": "baf",
     "opencv-python": "cv2",
     "scikit-learn": "sklearn",
     "python-dateutil": "dateutil",

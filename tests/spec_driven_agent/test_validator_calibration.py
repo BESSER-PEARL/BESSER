@@ -5,7 +5,8 @@ Step-up plan S14 (WS1 M1.3, evidence critique E5). The deterministic checks that
 runs it) measured three ways, offline and without a model call:
 
 1. Untouched ``generate_fastapi_backend`` output of the conftest models, Shelf (with and without a
-   modelled method, and with an invariant) and Clinic gets no blocker, on a tree the runtime probe booted.
+   modelled method, and with an invariant) and Clinic, and of ``generate_web_app`` with an agent, gets no
+   blocker, on a tree the runtime probe booted.
 2. The recorded ``web_app`` trees, backends real runs delivered, get the findings recorded in
    ``fixtures/calibration/corpus.json``; every blocker there names the evidence that it is real.
 3. One seeded defect per blocker kind reachable on that output yields its prefix as a blocker.
@@ -37,6 +38,11 @@ from types import SimpleNamespace
 import pytest
 
 import besser.spec_driven_agent.validation as validation_package
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen
+from besser.BUML.metamodel.gui.dashboard import AgentComponent, Table
+from besser.BUML.metamodel.gui.binding import DataBinding
+from besser.BUML.metamodel.state_machine.agent import Agent, AgentReply, WebSocketPlatform
+from besser.BUML.metamodel.state_machine.state_machine import Body
 from besser.spec_driven_agent.pipeline.constants import _RUNTIME_OK
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.model_change import compare_models, model_summary
@@ -76,12 +82,12 @@ def _orchestrator(workspace: Path, **models) -> LLMOrchestrator:
         **models)
 
 
-def _generated(workspace: Path, model) -> LLMOrchestrator:
-    """Phase 1 of a FastAPI run: the scaffold, and the generator recorded as used."""
-    orch = _orchestrator(workspace, domain_model=model)
-    result = json.loads(orch.executor.execute(GENERATOR, {}))
+def _generated(workspace: Path, model, generator: str = GENERATOR, **models) -> LLMOrchestrator:
+    """Phase 1 of a run: the scaffold, and the generator recorded as used."""
+    orch = _orchestrator(workspace, domain_model=model, **models)
+    result = json.loads(orch.executor.execute(generator, {}))
     assert result["status"] == "ok", result
-    orch._generator_used = GENERATOR
+    orch._generator_used = generator
     return orch
 
 
@@ -125,6 +131,25 @@ def test_untouched_generator_output_gets_no_blocker(name, request, tmp_path):
     for mode, _sweep in MODES:
         assert sorted(found[mode]) == expected[mode], (mode, found[mode])
     # The probe booted the backend and created a record of every class: no blocker is a verdict.
+    assert orch._runtime_probe_verdict == _RUNTIME_OK
+
+
+def test_untouched_web_app_with_an_agent_gets_no_blocker(tmp_path):
+    """The agent's module imports ``baf``, which its own Dockerfile installs: every web app with an
+    agent started Phase 3 with a "missing module ... this app cannot start" blocker on correct code."""
+    agent = Agent("Helper")
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_state(name="initial", initial=True).set_body(Body("greet", actions=[AgentReply("Hi")]))
+    model = shelf_model()
+    books = Table(name="books", data_binding=DataBinding(domain_concept=model.get_class_by_name("Book")))
+    home = Screen(name="Home", description="Home", is_main_page=True,
+                  view_elements={AgentComponent(name="helper", agent_name="Helper"), books})
+    gui = GUIModel(name="Shelf", package="org.shelf", versionCode="1", versionName="1.0", description="Shelf",
+                   modules={Module(name="Main", screens={home})})
+    orch = _generated(tmp_path, model, "generate_web_app", gui_model=gui, agent_model=agent)
+    assert (tmp_path / "web_app/agents/Helper/Helper.py").is_file()
+    for mode, found in _findings(orch).items():
+        assert [finding for finding in found if finding.startswith("blocker")] == [], (mode, found)
     assert orch._runtime_probe_verdict == _RUNTIME_OK
 
 

@@ -629,7 +629,8 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, Table):
-            node["title"] = element.title or self._humanize(element.name)
+            # An empty title is a table without one
+            node["title"] = element.title if element.title is not None else self._humanize(element.name)
             node["chart"] = self._clean_dict(
                 {
                     "showHeader": element.show_header,

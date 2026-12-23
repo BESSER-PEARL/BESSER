@@ -70,6 +70,7 @@ from .constants import (
     TRACED_COMPONENT_TYPES,
     TRACED_INPUT_TYPE_PREFIX,
 )
+from .gui_checks import warn_unconnected_components
 from .record_parsers import find_context_end, parse_card_list, parse_record_details
 from .styling import build_style_map, build_stylesheet, resolve_component_styling
 from .utils import (
@@ -953,6 +954,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             resolve_action_references(screen.view_elements)
             resolve_page_links(screen.view_elements)
             resolve_record_references(screen.view_elements, screen.record_class)
+    warn_unconnected_components(screen_list)
 
     # Create module and finalize
     module_name = register_name(f"{gui_name}_Module", "Module")

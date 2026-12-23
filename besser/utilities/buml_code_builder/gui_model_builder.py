@@ -1021,7 +1021,7 @@ def _write_radial_bar_chart(f, var_name, chart, created_vars=None):
 def _write_table(f, var_name, chart, pending_button_events):
     """Write code for a Table component."""
     params = [f'name="{_escape_string(chart.name)}"']
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')

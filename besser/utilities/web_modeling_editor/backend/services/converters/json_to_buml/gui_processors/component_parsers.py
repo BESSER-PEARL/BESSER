@@ -889,6 +889,15 @@ def _attribute_for(input_field, domain_class):
     return next((by_name[key] for key in _input_keys(input_field) if key in by_name), None)
 
 
+def _follow_renames(inputs, class_model) -> None:
+    """Point each input at its attribute by the name it has now: ``data-field-id`` outlives a rename."""
+    for input_field in inputs:
+        attrs = input_field.custom_attributes or {}
+        attribute = get_element_by_id(class_model, attrs.get("data-field-id"))
+        if attribute and attribute.get("name"):
+            attrs["data-field-name"] = clean_attribute_name(attribute["name"])
+
+
 def _parent_end_keys(domain_class, domain_model) -> Dict[str, Any]:
     """The records a new record of the class references (see ``form_parent_ends``),
     by the names an input selecting one may carry: ``order``, ``order_id``, ``orderId``."""
@@ -953,6 +962,7 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
     a label (a consent checkbox edits no attribute)."""
     if domain_model is None:
         return
+    _follow_renames(inputs, class_model)
     if class_ref:
         class_el = get_element_by_id(class_model, class_ref)
         domain_class = domain_model.get_class_by_name(class_el.get("name") if class_el else class_ref)
@@ -973,6 +983,10 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
             input_field.data_binding = DataBinding(
                 domain_concept=domain_class, data_field=attribute, name=f"{input_field.name}_binding"
             )
+        elif (input_field.custom_attributes or {}).get("data-field-name"):
+            logger.warning("The field %r of form %r saves nothing: %s has no attribute %r any more",
+                           input_field.label or input_field.name, form.name, domain_class.name,
+                           input_field.custom_attributes["data-field-name"])
 
 
 def parse_link(component: Dict[str, Any], styling, name: str, meta: Dict) -> Link:

@@ -13,13 +13,17 @@ from besser.utilities.buml_code_builder.common import safe_var_name
 
 # Variables the template itself defines.
 _TEMPLATE_VARIABLES = frozenset({"agent", "platform", "default_llm", "ic_config", "operator", "json", "logging", "os"})
-# What the module uses of a state or an intent: any other attribute is of something else with its name.
+# The public attributes of BAF's State and Intent, which code may read: any other is of something else with the name.
 _ELEMENT_ATTRIBUTES = frozenset({
-    "set_body", "set_fallback_body", "set_global", "go_to", "parameter", "when_intent_matched", "when_no_intent_matched",
-    "when_variable_matches_operation", "when_file_received", "when_form_submitted", "when_event", "when_condition",
-    "transitions",
+    "agent", "name", "initial", "ic_config", "intents", "transitions", "body", "set_body", "set_fallback_body",
+    "set_global", "go_to", "when_event", "when_condition", "when_intent_matched", "when_no_intent_matched",
+    "when_variable_matches_operation", "when_file_received", "when_form_submitted", "check_transitions", "run",
+    "description", "training_sentences", "processed_training_sentences", "parameters", "parameter",
+    "process_training_sentences", "to_json",
 })
 _ELEMENT_CALLS = frozenset({"new_state", "new_reasoning_state", "new_intent"})
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def resource_variables(agent: Agent) -> Dict[str, Dict[str, str]]:
@@ -185,30 +189,92 @@ def _creates_element(statement: ast.stmt) -> bool:
     return called in _ELEMENT_CALLS
 
 
+def _scope_names(scope: ast.AST) -> Tuple[Set[str], Set[str]]:
+    """The names ``scope`` (a function, lambda, class or comprehension) binds, in any way Python has, and those it
+    declares ``global``. The scopes inside it are left out, and so is a ``nonlocal`` name: it is of the function around.
+    """
+    if isinstance(scope, _COMPREHENSIONS):
+        return {node.id for generator in scope.generators for node in ast.walk(generator.target)
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}, set()
+    bound: Set[str] = set()
+    global_names: Set[str] = set()
+    nonlocal_names: Set[str] = set()
+    pending = [scope.args] if isinstance(scope, (*_FUNCTIONS, ast.Lambda)) else []
+    pending += [scope.body] if isinstance(scope, ast.Lambda) else scope.body
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Global):
+            global_names.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            nonlocal_names.update(node.names)
+        elif isinstance(node, (ast.Import, ast.ImportFrom, *_FUNCTIONS, ast.ClassDef)):
+            bound |= _bound(node)
+        elif isinstance(node, ast.comprehension):  # its target is the comprehension's, a walrus in it is not
+            pending += [node.iter, *node.ifs]
+        elif not isinstance(node, ast.Lambda):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                bound.add(node.id)
+            elif isinstance(node, ast.arg):
+                bound.add(node.arg)
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                bound.add(node.rest)
+            pending += ast.iter_child_nodes(node)
+    return bound - nonlocal_names, global_names
+
+
 class _Uses(ast.NodeVisitor):
     """Finds where a name of ``defined`` is called, annotates or gives an attribute no state or intent has, once it
     is the element's: after its definition, or in a function, which runs later."""
 
     def __init__(self, defined: Dict[str, int], clashes: Dict[str, int]):
         self.defined, self.clashes = defined, clashes
-        self.local_names: List[Set[str]] = []
+        self.scopes: List[ast.AST] = []
+        self.names: Dict[ast.AST, Tuple[Set[str], Set[str]]] = {}
+        self.assigned_globals: Set[str] = set()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        for child in ast.walk(node):
+            if isinstance(child, (*_FUNCTIONS, ast.ClassDef, ast.Lambda, *_COMPREHENSIONS)):
+                self.names[child] = _scope_names(child)
+            if isinstance(child, _FUNCTIONS):
+                # A function that assigns a global gives the name its own value while the agent runs.
+                bound, global_names = self.names[child]
+                self.assigned_globals |= bound & global_names
+        self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
         for argument in arguments:
             self._used(argument.annotation, node.lineno, later=False)
         self._used(node.returns, node.lineno, later=False)
-        stored = {child.id for child in ast.walk(node) if isinstance(child, ast.Name)
-                  and isinstance(child.ctx, (ast.Store, ast.Del))}
-        stored |= {argument.arg for child in ast.walk(node) if isinstance(child, ast.arg) for argument in [child]}
-        stored |= {name for child in ast.walk(node) if isinstance(child, ast.stmt) and child is not node
-                   for name in _bound(child)}
-        self.local_names.append(stored)
-        for statement in node.body:
-            self.visit(statement)
-        self.local_names.pop()
+        self._visit_scope(node, node.body)
 
     visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for outside in (*node.decorator_list, *node.bases, *node.keywords):
+            self.visit(outside)
+        self._visit_scope(node, node.body)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self.visit(node.args)
+        self._visit_scope(node, [node.body])
+
+    def _visit_comprehension(self, node: ast.AST) -> None:
+        self.visit(node.generators[0].iter)  # evaluated outside the comprehension
+        first, *others = node.generators
+        self._visit_scope(node, [first.target, *first.ifs, *others, *(
+            [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt])])
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _visit_comprehension
+
+    def _visit_scope(self, scope: ast.AST, inside: Iterable[ast.AST]) -> None:
+        self.scopes.append(scope)
+        for node in inside:
+            self.visit(node)
+        self.scopes.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
         self._used(node.func, node.lineno)
@@ -219,9 +285,21 @@ class _Uses(ast.NodeVisitor):
             self._used(node.value, node.lineno)
         self.generic_visit(node)
 
+    def _is_local(self, name: str) -> bool:
+        """Whether ``name`` is, where the visit is now, a name of the scopes around it and not the module's."""
+        for scope in reversed(self.scopes):
+            bound, global_names = self.names[scope]
+            if name in global_names:
+                return False
+            if name in bound and (scope is self.scopes[-1] or not isinstance(scope, ast.ClassDef)):
+                return True  # the functions inside a class do not see its names
+        return False
+
     def _used(self, node, line: int, later: bool = True) -> None:
-        if not isinstance(node, ast.Name) or node.id not in self.defined \
-                or any(node.id in names for names in self.local_names):
+        if not isinstance(node, ast.Name) or node.id not in self.defined or self._is_local(node.id):
             return
-        if line > self.defined[node.id] or (later and self.local_names):
+        in_function = any(isinstance(scope, _FUNCTIONS) for scope in self.scopes)
+        if in_function and node.id in self.assigned_globals:
+            return
+        if line > self.defined[node.id] or (later and in_function):
             self.clashes.setdefault(node.id, line)

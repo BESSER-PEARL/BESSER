@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -602,6 +603,97 @@ def test_a_state_named_like_something_the_agent_uses_is_refused(tmp_path, name, 
     assert f"the state '{name}' has the name of something else" in BAFGenerator.check_model(agent)[0]
     with pytest.raises(ValueError, match="rename it"):
         generator.generate()
+
+
+@pytest.mark.parametrize("used", ["error.args[0]", "error.name"])
+def test_a_state_named_like_an_exception_variable_is_generated(tmp_path, used):
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("named")
+    start, error = agent.new_state("start", initial=True), agent.new_state("error")
+    start.set_body(Body("b", actions=[CustomCodeAction(source=(
+        "def check(session):\n    try:\n        int('x')\n    except ValueError as error:\n"
+        "        session.reply(error.args[0])\n") if used != "error.name" else
+        "def check(session):\n    session.reply(error.name)\n")]))
+    start.when_no_intent_matched().go_to(error)
+    error.when_no_intent_matched().go_to(start)
+    assert BAFGenerator.check_model(agent) == []
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    assert f"session.reply({used})" in (tmp_path / "named.py").read_text(encoding="utf-8")
+
+
+# The body of a function of an agent with a state ``error``, and whether it runs: ``shout`` is no attribute of a state.
+_BODIES_WITH_AN_ERROR = [
+    ("error = Loud()\nerror.shout()", True),
+    ("error: Loud = Loud()\nerror.shout()", True),
+    ("[error, *_] = [Loud()]\nerror.shout()", True),
+    ("try:\n    raise Loud()\nexcept Loud as error:\n    error.shout()", True),
+    ("try:\n    raise ExceptionGroup('all', [Loud()])\nexcept* Loud as error:\n    error.exceptions[0].shout()", True),
+    ("with Loud() as error:\n    error.shout()", True),
+    ("for error in [Loud()]:\n    error.shout()", True),
+    ("if error := Loud():\n    error.shout()", True),
+    ("[error := Loud() for _ in 'a']\nerror.shout()", True),
+    ("import math as error\nerror.floor(1.5)", True),
+    ("from math import floor as error\nerror(1.5)", True),
+    ("def error():\n    pass\nerror()", True),
+    ("class error:\n    shout = 1\nerror.shout", True),
+    ("match Loud():\n    case error:\n        error.shout()", True),
+    ("match Loud():\n    case Loud() as error:\n        error.shout()", True),
+    ("match [1, 2]:\n    case [1, *error]:\n        error.append(3)", True),
+    ("match {'a': 1, 'b': 2}:\n    case {'a': 1, **error}:\n        error.items()", True),
+    ("[error.shout() for error in [Loud()]]", True),
+    ("{error.shout(): error.shout() for error in [Loud()] if error.shout() is None}", True),
+    ("(lambda error: error.shout())(Loud())", True),
+    ("def inner(*error, **other):\n    error.count(1)\ninner()", True),
+    ("error = Loud()\ndef inner():\n    error.shout()\ninner()", True),
+    ("error = None\ndef inner():\n    nonlocal error\n    error = Loud()\n    error.shout()\ninner()", True),
+    ("class Inner:\n    error = Loud()\n    error.shout()", True),
+    ("global error\nerror = Loud()\nerror.shout()", True),
+    ("error.name", True),
+    ("error.shout()", False),
+    ("error()", False),
+    ("global error\nerror.shout()", False),
+    ("[error for error in [Loud()]]\nerror.shout()", False),
+    ("[item for error in [Loud()] for item in 'a']\nerror.shout()", False),
+    ("[error for error in error.shout()]", False),
+    ("def inner(error):\n    error.shout()\ninner(Loud())\nerror.shout()", False),
+    ("error = Loud()\ndef inner():\n    global error\n    error.shout()\ninner()", False),
+    ("class Inner:\n    error = Loud()\n    def go(self):\n        error.shout()\nInner().go()", False),
+]
+
+
+@pytest.mark.parametrize("body, runs", _BODIES_WITH_AN_ERROR)
+def test_a_name_that_code_binds_is_told_from_the_state(body, runs):
+    """Each body is run as well, so what is expected of the check is what Python does."""
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state("error", initial=True)
+    code = "error = agent.new_state('error', initial=True)\ndef check(session):\n" + textwrap.indent(body, "    ") + "\n"
+    loud = type("Loud", (Exception,), {
+        "shout": lambda self: None, "__enter__": lambda self: self, "__exit__": lambda self, *_: None})
+    namespace = {"agent": Agent("run"), "Loud": loud}
+    exec(code, namespace)
+    if runs:
+        namespace["check"](None)
+    else:
+        with pytest.raises((AttributeError, TypeError)):
+            namespace["check"](None)
+
+    problems = module_problems(code, agent)
+    assert problems == [] if runs else "the state 'error' has the name of something else" in problems[0]
+
+
+def test_a_global_the_code_assigns_is_not_the_state():
+    """One function gives the name its own value, another uses it."""
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state("error", initial=True)
+    code = ("error = agent.new_state('error', initial=True)\n"
+            "def fill(session):\n    global error\n    error = []\n"
+            "def check(session):\n    error.append(1)\n")
+    assert module_problems(code, agent) == []
 
 
 def test_code_that_is_not_python_is_refused(tmp_path):

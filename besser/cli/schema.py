@@ -279,6 +279,23 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "input": {"type": "string"}, "inputs": _STRINGS, "output": {"type": "string"},
         "dry_run": {"type": "boolean"}, "would_write": _WOULD_WRITE,
         "models": {"type": "array", "description": "per model written: name, kind, type"},
+        "plantuml": {"type": "string", "description": "with --from image: the class diagram the language model "
+                                                      "read in the picture, before it was converted"},
+    },
+    "spec-driven": {
+        "model": {"type": "string"}, "output_dir": {"type": "string"}, "modify": {"type": "boolean"},
+        "provider": {"type": "string"}, "llm": {"type": "string", "description": "the language model"},
+        "base_url": {"type": ["string", "null"], "description": "the endpoint, null for the provider's own"},
+        "max_cost_usd": {"type": "number"}, "max_minutes": {"type": "number"},
+        "outcome": {"enum": ["delivered", "incomplete", "stopped", "failed"],
+                    "description": "delivered: an app without a blocker; incomplete: an app that is not finished "
+                                   "or has blockers; stopped: with Ctrl-C; failed: no app"},
+        "generator": {"type": ["string", "null"], "description": "the BESSER generator that wrote the base"},
+        "findings": {"type": "object", "description": "what the checks found, by severity (blocker, warning, "
+                                                      "style, not_confirmed): per finding its message and detail"},
+        "not_checked": {**_STRINGS, "description": "the checks that could not run, and why"},
+        "cost_usd": {"type": "number", "description": "estimated from the tokens and the model's list price"},
+        "tokens": {"type": "integer"}, "turns": {"type": "integer"}, "seconds": {"type": "number"},
     },
     "view": {
         "model": {"type": "string"},

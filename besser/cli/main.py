@@ -16,10 +16,19 @@ import traceback
 from types import ModuleType
 from typing import Dict, Iterable, List, Optional
 
-from besser.cli import commands, open_command, push_command, run_command, view_command
+from besser.cli import (
+    commands,
+    image_import,
+    open_command,
+    push_command,
+    run_command,
+    spec_driven_command,
+    view_command,
+)
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
 from besser.cli.config import CONFIG_FILENAME
-from besser.cli.importing import IMPORT_FORMATS
+from besser.cli.importing import IMPORT_FORMATS, PICTURE_SUFFIXES
+from besser.cli.language_model import refuse_key_option
 from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
 from besser.cli.model_edit import Operation
 from besser.cli.operations import OPERATIONS
@@ -452,6 +461,7 @@ _COMMAND_MODULES: Dict[str, ModuleType] = {
     "view": view_command,
     "open": open_command,
     "push": push_command,
+    "spec-driven": spec_driven_command,
 }
 
 
@@ -706,6 +716,9 @@ def build_parser() -> argparse.ArgumentParser:
             f"  {fmt.name:<9} {', '.join(fmt.suffixes) or '(--from ' + fmt.name + ')'}\n"
             f"            {fmt.summary}\n" for fmt in IMPORT_FORMATS
         )
+        + f"\nwith a language model, only when asked for with --from {image_import.NAME}:\n"
+        f"  {image_import.NAME:<9} {', '.join(PICTURE_SUFFIXES)}\n"
+        f"            {image_import.SUMMARY}\n"
         + "\nA knowledge graph is also written as RDF: -o graph.ttl (Turtle), .owl or .rdf (RDF/XML).\n\n"
         + _EXECUTES_PYTHON,
     )
@@ -717,11 +730,12 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument("-o", "--output", required=True, metavar="FILE",
                          help="the file to write (.py, .json, or .ttl/.owl/.rdf for a knowledge graph); "
                               "overwritten if it exists")
-    convert.add_argument("--from", dest="source_format", choices=[fmt.name for fmt in IMPORT_FORMATS],
+    convert.add_argument("--from", dest="source_format", choices=[*(fmt.name for fmt in IMPORT_FORMATS), image_import.NAME],
                          help="the notation of the input, when its extension does not say")
     convert.add_argument("--class-diagram", action="store_true",
                          help="write the class diagram derived from each knowledge graph, instead of the graph")
     add_dry_run(convert)
+    refuse_key_option(convert)
 
     for module in _COMMAND_MODULES.values():
         module.add_parser(add_command)
@@ -836,6 +850,9 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
                                    dry_run=args.dry_run)
     if args.command == "model":
         return _model(args, parser)
+    if args.command == "convert" and args.source_format == image_import.NAME:
+        return image_import.convert_image(args.input, args.output, dry_run=args.dry_run,
+                                          class_diagram=args.class_diagram)
     if args.command == "convert":
         return commands.convert(args.input, args.output, dry_run=args.dry_run, source_format=args.source_format,
                                 class_diagram=args.class_diagram)

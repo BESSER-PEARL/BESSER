@@ -19,6 +19,7 @@ from besser.BUML.metamodel.structural import (
     TimeType,
 )
 from besser.utilities.generation_trace import trace_source
+from besser.generators.default_literals import temporal_default
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
 from besser.generators.spring.state_machine_method import prepare_state_machine
 from besser.generators.spring.java_types import (
@@ -275,6 +276,11 @@ class SpringEntityGenerator(SpringSubGenerator):
             return ""
 
         type_name = attr.type.name
+        moment = temporal_default(attr.default_value, type_name)
+        if moment is not None:
+            if type_name != DateType.name:
+                moment = moment.replace(tzinfo=None)  # the Java types have none
+            return f'{java_type_for(attr.type)}.parse("{moment.isoformat()}")'
         if type_name == DateType.name:
             return (f"LocalDate.of({attr.default_value['year']}, {attr.default_value['month']}, "
                     f"{attr.default_value['day']})")

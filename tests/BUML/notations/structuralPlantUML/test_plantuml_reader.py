@@ -99,6 +99,10 @@ def test_what_only_draws_is_left_out_with_its_line(read):
     ]
 
 
+_SEVERAL = ("hold several values, of which most generators store one (a class for the value and an association to it "
+            "hold them all): ")
+
+
 def test_packages_are_flattened_with_a_warning(read):
     model, messages = read('package "Core" {\n  class A\n  together {\n    class B\n  }\n}\nclass C')
 
@@ -127,7 +131,14 @@ def test_attributes(read, line, expected):
 
     assert (attribute.name, attribute.type.name, attribute.visibility,
             (attribute.multiplicity.min, attribute.multiplicity.max), attribute.default_value) == expected
-    assert messages == []
+    assert messages == ([] if attribute.multiplicity.max == 1 else [_SEVERAL + "A.tags (line 3)"])
+
+
+def test_attributes_of_several_values_are_named_in_one_warning(read):
+    """The generated code held one of the values, with no word about it."""
+    _, messages = read("class Post {\n  tags : List<String>\n  title : str\n  scores : int [1..3]\n}")
+
+    assert messages == [_SEVERAL + "Post.tags (line 3), Post.scores (line 5)"]
 
 
 def test_the_properties_of_an_attribute(read):

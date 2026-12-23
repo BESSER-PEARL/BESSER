@@ -684,7 +684,7 @@ it is bound to in a ``.py`` file, the diagram's title in an editor export),
 with its class and, in quotes, its own name when that differs. Then come the
 counts of what it holds (classes, objects, screens, states, ...) and, for a
 domain model, its classes with their attributes (``name:type``, ``?`` marks
-an optional one, ``=value`` its default), methods and parents, its
+an optional one, ``[*]`` one of several values, ``=value`` its default), methods and parents, its
 enumerations, its associations (each end as ``role:Class[multiplicity]``) and
 its constraints (the OCL after ``context X inv name:``), in the order they were
 defined, then the routes the ``backend`` generator writes for a plain class,
@@ -737,7 +737,8 @@ models of a kind with none current (see :ref:`cli-several-diagrams`).
 with ``name``, ``route``, ``main``, ``tables``, each table's ``name``,
 ``class`` and ``columns`` (attribute names), and ``opens``, the screens its
 buttons open) and, for a domain model, ``classes``
-(each attribute with ``name``, ``type``, ``optional`` and ``default``),
+(each attribute with ``name``, ``type``, ``optional`` and ``default``, and with
+``multiplicity`` when it holds several values),
 ``enumerations``, ``associations``, ``constraints`` (``name``, ``context``,
 ``expression``) and ``backend_endpoints`` (class name -> ``"METHOD /path/"``
 for create, read, update, delete, bulk, count, paginated, search and each
@@ -801,10 +802,10 @@ name one of each).
        as does a subclass's table that shows inherited columns (or whose class
        inherited none yet).
        A default is a literal of the type (``0``, ``0.5``, ``true``, text, a
-       literal's name); a ``date``, ``datetime``, ``time`` or ``timedelta``
-       takes none, since the generated backend cannot apply one and has no
-       ``now``: it stamps an attribute named ``created_at`` or ``updated_at``
-       itself.
+       literal's name, ``2024-01-31`` for a ``date``, ``2024-01-31T10:00`` for a
+       ``datetime``, ``10:00`` for a ``time``); a ``timedelta`` takes none. There
+       is no ``now``: the generated backend stamps an attribute named
+       ``created_at`` or ``updated_at`` itself.
    * - ``add-parent CLASS PARENT``
      - Makes an existing class specialize another (a generalization). Its
        tables that would get a new attribute's column get one per attribute it
@@ -1862,7 +1863,10 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
 of a ``.py`` or ``.json`` model file), the class diagram derived from it:
 classes, attributes, associations and OCL constraints. A knowledge graph is
 also written as RDF: ``-o`` with ``.ttl`` (Turtle), ``.owl`` or ``.rdf``
-(RDF/XML). An import is not validated: run ``besser validate`` on the result.
+(RDF/XML). The file declares the classes and properties of the graph and gives
+the labels. What RDF has no place for (a literal no edge reaches, an edge label
+that is not the name of its IRI, two nodes of one IRI) is named in a warning. An
+import is not validated: run ``besser validate`` on the result.
 What an importer could not take (a draw.io edge whose end is missing, the
 Python files past the code import's cap of 2000) is a warning of the result.
 An input that gives no model (an RDF file with no triple, a CSV or code import

@@ -99,9 +99,8 @@ _ATTRIBUTE_CHANGE = re.compile(
     r"^(?:(?P<name>[A-Za-z_]\w*)\s*)?(?::\s*(?P<type>[A-Za-z_]\w*)(?P<optional>\?)?)?\s*(?:=(?P<default>.*))?$")
 _END = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*:\s*(?P<type>[A-Za-z_]\w*)\s*\[(?P<low>\d+|\*)(?:\.\.(?P<high>\d+|\*))?\]$")
 _MULTIPLICITY = re.compile(r"^\[?\s*(?P<low>\d+|\*)\s*(?:\.\.\s*(?P<high>\d+|\*)\s*)?\]?$")
-# The types the generated backend cannot give a default: it writes the default into its code as text, and
-# the column of the type takes only a date or time object (SQLAlchemy refuses text for it on insert).
-_NO_DEFAULT_TYPES = ("date", "datetime", "time", "timedelta")
+# The types whose default is an ISO text, with an example of one.
+_ISO_EXAMPLES = {"date": "2024-01-31", "datetime": "2024-01-31T10:00", "time": "10:00"}
 # A line as ``ast`` counts lines: "\r\n", "\r" or "\n" ends it; a form feed or U+2028 does not (they do for
 # str.splitlines).
 _LINE = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z")
@@ -809,12 +808,19 @@ class ModelEditor:
             if not isinstance(enumeration, Enumeration) or str(value) not in names:
                 raise EditError(f"default '{text}' is not a literal of {type_name} ({', '.join(names)})")
             return _q(str(value))
-        if type_name in _NO_DEFAULT_TYPES:
-            stamped = " or name it created_at or updated_at (no default): the backend stamps those itself" \
-                if type_name in ("date", "datetime") else ""
-            raise EditError(f"default '{text}': a {type_name} attribute takes no default. The generated backend "
-                            f"writes a default as text, which its {type_name} column refuses on insert, and has "
-                            f"no 'now'. Leave it without one, make it optional ({type_name}?){stamped}")
+        if type_name in _ISO_EXAMPLES:
+            from besser.generators.default_literals import temporal_default
+
+            moment = temporal_default(text.strip("'\""), type_name)
+            if moment is None:
+                stamped = ". For 'now', name it created_at or updated_at (no default): the backend stamps those itself" \
+                    if type_name != "time" else ""
+                raise EditError(f"default '{text}' is not a {type_name} (e.g. {_ISO_EXAMPLES[type_name]}){stamped}")
+            return _q(moment.isoformat())
+        if type_name == "timedelta":
+            raise EditError(f"default '{text}': a timedelta attribute takes no default. The generated database code "
+                            f"writes it as text, which the column refuses. Leave it without one or make it optional "
+                            f"(timedelta?)")
         if type_name == "int" and (isinstance(value, bool) or not isinstance(value, int)):
             raise EditError(f"default '{text}' is not an int (a whole number, e.g. 0)")
         if type_name == "float" and (isinstance(value, bool) or not isinstance(value, (int, float))):

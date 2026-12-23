@@ -54,7 +54,7 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
   each line of your own code that still uses the name: change those, no need to search first.
 - `besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."`
   (run on the object and saved; without `--code` its route answers 501), `add-constraint Deal "self.amount >= 0"`
-- In place: `set-attribute Book.pages ":int?=0"` (`=` drops the default; none on a date or time),
+- In place: `set-attribute Book.pages ":int?=0"` (`=` drops the default; a date's is `=2024-01-31`, never `now`),
   `set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it),
   `set-multiplicity Book.authors "[*]"`, `set-abstract Party true`, `remove-parent Customer Party`
 - Several changes in one call: `besser model batch - <<'EOF'` with one change per line; a line can use

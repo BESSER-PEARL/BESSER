@@ -4,6 +4,8 @@ import gzip
 import json
 from pathlib import Path
 
+import pytest
+
 _TESTS = Path(__file__).resolve().parents[1]
 _DRAWIO = _TESTS / "BUML" / "notations" / "structuralDrawIO" / "test.drawio"
 _TURTLE = _TESTS / "BUML" / "notations" / "kg_to_buml" / "kg_example.ttl"
@@ -77,6 +79,46 @@ def test_an_rdf_file_becomes_a_knowledge_graph_and_goes_back_to_rdf(besser, tmp_
     assert imported.json["models"][0]["kind"] == "kg"
     assert exported.returncode == 0
     assert "foaf:Person" in (tmp_path / "graph.ttl").read_text()
+
+
+def test_a_knowledge_graph_drawn_by_hand_keeps_its_labels_and_kinds_in_rdf(besser, tmp_path):
+    besser("new", "--kind", "kg", "graph.py", "--no-agent-files")
+    written = besser("convert", "graph.py", "-o", "graph.ttl", "--json")
+    turtle = (tmp_path / "graph.ttl").read_text()
+
+    assert written.json["warnings"] == []
+    assert 'rdfs:label "Jane Austen"' in turtle and "a owl:ObjectProperty" in turtle
+    assert turtle.count("a owl:Class") == 3
+
+
+def test_what_rdf_has_no_place_for_is_a_warning(besser):
+    besser("new", "--kind", "kg", "graph.py", "--no-agent-files")
+    besser("model", "-f", "graph.py", "add-element", "KGLiteral", "note", "value=unlinked")
+    run = besser("convert", "graph.py", "-o", "graph.ttl")
+
+    assert run.returncode == 0, run.stderr
+    assert "graph.ttl does not hold all of" in run.stderr
+    assert "KGLiteral 'unlinked', which no edge reaches" in run.stderr
+
+
+@pytest.mark.parametrize("constraint", [
+    "ex:Pet rdfs:subClassOf [ a owl:Class ; owl:unionOf ( ex:Cat ex:Dog ) ] .",
+    "ex:PetShape a sh:NodeShape ; sh:targetClass ex:Pet ; sh:property ex:named . "
+    "ex:named a sh:PropertyShape ; sh:path ex:name ; sh:pattern '^A' .",
+], ids=["owl", "shacl"])
+def test_constraints_go_back_to_the_vocabulary_they_came_from(besser, write, tmp_path, constraint):
+    """Written in both, a union read back as an empty shape and a restriction as two constraints."""
+    from rdflib import Graph
+    from rdflib.compare import isomorphic
+
+    write("in.ttl", "@prefix ex: <http://ex.org/> . @prefix owl: <http://www.w3.org/2002/07/owl#> . "
+                    "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> . @prefix sh: <http://www.w3.org/ns/shacl#> . "
+                    "ex:Cat a owl:Class . ex:Dog a owl:Class . ex:Pet a owl:Class . " + constraint)
+    besser("convert", "in.ttl", "-o", "graph.py")
+    run = besser("convert", "graph.py", "-o", "out.ttl", "--json")
+
+    assert run.json["warnings"] == []
+    assert isomorphic(Graph().parse(tmp_path / "in.ttl"), Graph().parse(tmp_path / "out.ttl"))
 
 
 def test_class_diagram_derives_a_domain_model_from_a_knowledge_graph(besser):

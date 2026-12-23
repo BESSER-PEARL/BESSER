@@ -64,12 +64,12 @@ def refused(besser, tmp_path):
 
 @pytest.mark.parametrize("attribute, message", [
     # Accepted before, and the backend then wrote default='now' on a Date column.
-    ("created:date=now", "default 'now': a date attribute takes no default. The generated backend writes a "
-                         "default as text, which its date column refuses on insert, and has no 'now'. Leave it "
-                         "without one, make it optional (date?) or name it created_at or updated_at (no default)"),
-    ("created:date=2024-01-31", "a date attribute takes no default"),
-    ("opened:datetime=2024-01-31T10:00", "a datetime attribute takes no default"),
-    ("at:time=10:00", "a time attribute takes no default. "),
+    ("created:date=now", "default 'now' is not a date (e.g. 2024-01-31). For 'now', name it created_at or updated_at "
+                         "(no default): the backend stamps those itself"),
+    ("created:date=2024-02-31", "default '2024-02-31' is not a date (e.g. 2024-01-31)"),
+    ("opened:datetime=10:00", "default '10:00' is not a datetime (e.g. 2024-01-31T10:00)"),
+    ("at:time=noon", "default 'noon' is not a time (e.g. 10:00)"),
+    ("loan:timedelta=P1D", "a timedelta attribute takes no default"),
     ("copies:int=1.5", "default '1.5' is not an int (a whole number, e.g. 0)"),  # accepted before
     ("copies:int=true", "default 'true' is not an int"),
     ("price:float=cheap", "default 'cheap' is not a number (e.g. 0.5)"),
@@ -160,6 +160,21 @@ def test_set_attribute_changes_the_line_of_the_attribute_only(project, change):
     # The add-attribute notation with the attribute's own name is taken too.
     assert change("set-attribute", "Book.pages", "pages:int") == "model.py: changed Book.pages from int? to int"
     assert project() == before
+
+
+def test_the_backend_applies_a_date_a_datetime_and_a_time_default(project, change, post_book):
+    """They were refused: the backend once failed on such a default."""
+    line = change("add-attribute", "Book", "joined:date=2024-01-31", "opened:datetime=2024-01-31", "at:time=10:00")
+    assert line == "model.py: added Book.joined:date=2024-01-31, opened:datetime=2024-01-31, at:time=10:00"
+    # In the form every generator reads, whatever ISO form was typed
+    assert 'default_value="2024-01-31T00:00:00"' in project() and 'default_value="10:00:00"' in project()
+    change("set-attribute", "Book.release", "=1965-08-01")
+
+    status, book = post_book({"title": "Dune", "pages": 412})
+
+    assert status == 200, book
+    assert (book["joined"], book["opened"], book["at"]) == ("2024-01-31", "2024-01-31T00:00:00", "10:00:00")
+    assert book["release"] == "1965-08-01"
 
 
 def test_the_backend_applies_a_default_and_an_optional_attribute(project, change, post_book):

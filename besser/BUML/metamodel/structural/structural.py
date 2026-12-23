@@ -2726,6 +2726,7 @@ class DomainModel(Model):
         self._validate_id_attributes(warnings)
         self._validate_empty_enumerations(warnings)
         self._validate_class_typed_attributes(warnings)
+        self._validate_multi_valued_attributes(warnings)
         self._validate_range_defaults(warnings)
         self._validate_isolated_classes(warnings)
         self._validate_abstract_classes_without_concrete_subclass(warnings)
@@ -3249,6 +3250,24 @@ class DomainModel(Model):
                         f"'{attr.type.name}' as its type. A database column cannot hold an object, so the "
                         f"SQLAlchemy and FastAPI backend generators stop with an unsupported type. Replace the "
                         f"attribute with an association from '{cls.name}' to '{attr.type.name}'.",
+                        attr, cls,
+                    ))
+
+    def _validate_multi_valued_attributes(self, warnings: list[str]):
+        """Warn about an attribute that holds several values (``tags: str [0..*]``).
+
+        Legal UML, but the generators map an attribute to one column or field:
+        only the JSON Schema and Spring generators write a list.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                # A class as type has its own warning, with the same advice
+                if attr.multiplicity.max > 1 and not isinstance(attr.type, Class):
+                    warnings.append(ValidationIssue(
+                        f"Multi-valued attribute: attribute '{attr.name}' of class '{cls.name}' holds several "
+                        f"values, and most generators store one (the backend, SQLAlchemy, Pydantic, Python and "
+                        f"Java ones do). Replace it with a class for the value and an association from "
+                        f"'{cls.name}' to it.",
                         attr, cls,
                     ))
 

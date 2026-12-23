@@ -220,11 +220,11 @@ def test_a_column_that_is_left_out_is_reported(build_app, caplog):
         page = build_app(CLASSES, {"Products": [_table(columns=columns)]}, ASSOCIATIONS).page("Products")
     messages = "\n".join(record.getMessage() for record in caplog.records)
 
-    for text in ("'Gone' of a table of Product is left out: no attribute 'weight'",
-                 "'Owner' of a table of Product is left out: no association to 'owner'",
-                 "'Nothing' of a table of Product is left out: it has no formula",
+    for text in ("'Gone' of table 'products' is left out: no attribute 'weight' (class Product)",
+                 "'Owner' of table 'products' is left out: no association to 'owner' (class Product)",
+                 "'Nothing' of table 'products' is left out: it has no formula (class Product)",
                  "formula of the column 'Typo' uses 'prise'"):
-        assert text in messages
+        assert messages.count(text) == 1
     assert '"label": "Typo"' in page and '"label": "Gone"' not in page and "'Total'" not in messages
 
 

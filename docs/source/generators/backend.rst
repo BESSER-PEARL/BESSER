@@ -436,7 +436,10 @@ How the model shapes these endpoints:
 * An **abstract class** has no endpoint that creates a record (no ``POST
   /{entity}/`` and no bulk create): records are created through the concrete
   subclasses. Its other endpoints read, change, link and delete the records of
-  its subclasses.
+  its subclasses. An abstract class without a parent or an association has no
+  table: each subclass numbers its own records, so one id can name several of
+  them. Unless the class declares an id attribute, it has only the endpoints
+  that list, count, page and search.
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.

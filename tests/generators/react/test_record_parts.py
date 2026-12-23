@@ -52,8 +52,8 @@ def test_the_templates_get_the_new_values(build_app):
     assert table["columns"][0]["format"] == "link"
     assert [(field["column_type"], field["field"], field["type"]) for field in nodes["details"]["fields"]] == [
         ("field", "name", "str"), ("lookup", "books", "list")]
-    # No field chosen: every attribute of the class
-    assert [field["field"] for field in nodes["all-details"]["fields"]] == ["title", "price"]
+    # No field chosen: every attribute that is not already the heading, and each single related record
+    assert [field["field"] for field in nodes["all-details"]["fields"]] == ["price", "author"]
     # The page a click would open shows no record, so there is nothing to open
     assert nodes["books"]["list"] == {
         "layout": "list", "titleField": "title", "badgeField": "price", "sortField": "price", "sortDirection": "asc",
@@ -67,9 +67,9 @@ def test_the_templates_get_the_new_values(build_app):
 def test_the_new_components_do_not_carry_their_editor_settings(build_app, jsx):
     page = _library(build_app).page("Author")
 
-    for tag, component_id in (("div", "details"), ("CardListBlock", "books")):
+    for tag, component_id in (("RecordDetails", "details"), ("CardListBlock", "books")):
         element = jsx(page, tag, f'id="{component_id}"')
-        for setting in ("fields=", "layout=", "data-source", "title-field"):
+        for setting in ("layout=", "data-source", "title-field"):
             assert setting not in element
 
 

@@ -66,7 +66,8 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
         *(f"const {setter} = (_?: any) => {{}};" for setter in setters if setter != "setError"),
         "const setError = (text: any) => { if (text) errors.push(text); };",
         'const confirmMessage = ""; const isInstanceMethod = true; const hasDialog = true;',
-        'let instanceSourceTableId = "products"; let shownRecordPath: any; let chosenPath = "";',
+        'let onOpenRecord = false; let chosenPath = "";',
+        'let tableOrOpenRecord: any = null; const instanceSourceTableId = "products"; const run = (record: any) => { tableOrOpenRecord = selectedRow = record; return handleExecute(); };',
         'const entityLabel = "product"; let needsRecord = true;',
         "const isClassMethod = false; const paramValues = {}; const parameters: any[] = [{}];",
         'const entityType = "product"; const entityId = "A#1"; const methodName = "attach"; const label = "";',
@@ -75,12 +76,13 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
         'let instanceKeyFields: string[] | undefined = ["sku"];',
         "console.log = () => {}; console.error = () => {};",
         function_source(component, "  const handleExecute = async () => {"),
-        'for (selectedRow of [{ sku: "P1" }, { sku: "P#$&" }]) await handleExecute();',
+        'for (const row of [{ sku: "P1" }, { sku: "P#$&" }]) await run(row);',
         "instanceKeyFields = undefined;",
-        "for (selectedRow of [{ id: 0 }, { title: 'x' }]) await handleExecute();",
+        "for (const row of [{ id: 0 }, { title: 'x' }]) await run(row);",
         # Without a table: the record the page shows, else the one chosen in the dialog, else nothing is sent.
-        'instanceSourceTableId = ""; selectedRow = undefined; shownRecordPath = "7"; await handleExecute();',
-        'shownRecordPath = undefined; chosenPath = "8"; await handleExecute(); chosenPath = ""; await handleExecute();',
+        'selectedRow = undefined; onOpenRecord = true; tableOrOpenRecord = { id: 7 }; await handleExecute();',
+        'tableOrOpenRecord = null; await handleExecute(); onOpenRecord = false;',
+        'chosenPath = "8"; await handleExecute(); chosenPath = ""; await handleExecute();',
         # A button configured by class and id, without an endpoint.
         'needsRecord = false; endpointProp = ""; await handleExecute();',
         "process.stdout.write(JSON.stringify({ sent, errors }));",
@@ -91,7 +93,7 @@ def test_the_selected_row_is_addressed_by_its_key(tmp_path, run_ts):
                  "http://api/product/0/methods/attach/", "http://api/product/7/methods/attach/",
                  "http://api/product/8/methods/attach/", "http://api/product/A%231/methods/attach/"],
         # The path placeholder {product_id} was sent as it is, and the backend answered with a technical message
-        "errors": ["Selected row does not have an ID", "Select a product first"],
+        "errors": ["Selected row does not have an ID", "The record of this page is not loaded", "Select a product first"],
     }
 
 

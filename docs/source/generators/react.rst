@@ -127,6 +127,28 @@ Dynamic data tables with:
   (column filter values to start with), ``emptyText`` (the empty state's text)
   and ``rowActions`` (``[{label, onClick(row)}]``, extra buttons per row). A
   table that sets none renders as before.
+- A click on a row opens the page of its record when the table has a
+  ``row_screen`` whose ``record_class`` is set
+- What the backend cannot store is not offered. The table of an abstract class
+  has no Add button (its records are made as one of its subclasses), and no Edit
+  or Remove when the ids of its subclasses can repeat. A related record that
+  already belongs to exactly one other record (the lines of an order) is not in
+  the form of the other side, where choosing it would take it away from its owner
+- An optional field left empty, also one of an association class, is sent as
+  ``null``
+
+Record pages
+^^^^^^^^^^^^
+
+A ``Screen`` with a ``record_class`` shows one record. Its route takes the key of
+the record (``/order/:id``, one part per key of an association class), and
+``RecordProvider`` (``runtime/recordContext.tsx``) loads that record for every
+component of the page, again after each write. ``useRecord()`` returns
+``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
+``loading``, ``ready``, ``missing`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
+
+``RecordDetails`` shows the fields of the open record under a heading that names
+it. A related record is a link when a record page shows its class.
 
 Card list
 ^^^^^^^^^

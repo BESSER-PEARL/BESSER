@@ -30,6 +30,7 @@ from besser.generators.structural_utils import (
     get_foreign_keys,
     get_pk_py_types,
     get_table_keys,
+    ids_repeat_between_subclasses,
     is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
@@ -318,15 +319,17 @@ class _ContractBuilder:
             "association_class": is_link,
             "read": self.read_fields(cls),
             "write": self.write_fields(cls),
-            "detailed": self._detailed_fields(relations),
+            "detailed": self._detailed_fields(cls, relations),
             "record_ids": [] if is_link else self._record_ids(relations),
         }
 
-    def _detailed_fields(self, relations: _Relations) -> List[dict]:
+    def _detailed_fields(self, cls: Class, relations: _Relations) -> List[dict]:
         """Keys ``GET /<class>/?detailed=true`` adds to each record (none when it adds nothing)."""
-        if not (relations.one or relations.many or relations.one_to_many or relations.links):
+        linked = _sorted_ends(cls.association) if cls.name in self.assoc_classes else []
+        if not (linked or relations.one or relations.many or relations.one_to_many or relations.links):
             return []
-        fields = [_field(x[2], x[0], nullable=True) for x in relations.one]
+        fields = [_field(end.name, end.type.name, nullable=True) for end in linked]
+        fields += [_field(x[2], x[0], nullable=True) for x in relations.one]
         fields += [_field(x[1], x[0], nullable=True) for x in relations.one_to_many if x[4]]
         fields += [_field(x[1], x[2], nullable=True) for x in relations.reverse_one]
         fields += [_field(x[3], x[1], many=True) for x in relations.many]
@@ -350,6 +353,8 @@ class _ContractBuilder:
         name, lower = cls.name, cls.name.lower()
         base = f"/{lower}/"
         is_link = name in self.assoc_classes
+        # router.py.j2 addresses no record by an id that several subclasses use
+        by_id = not ids_repeat_between_subclasses(cls)
         if is_link:
             key_params = self._path_params(*((f"{end.name}_id", end.type.name) for end in _sorted_ends(cls.association)))
             record_path = base + "".join("{" + p["name"] + "}/" for p in key_params)
@@ -370,7 +375,7 @@ class _ContractBuilder:
             routes.append(route)
 
         if "GET" in self.http_methods:
-            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(relations) else []
+            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
             add("list", "GET", base, {"kind": "records", "entity": name,
                                       "detailed": "records_detailed" if list_query else None},
                 query=list_query)
@@ -385,24 +390,26 @@ class _ContractBuilder:
                     query=[{"name": attribute.name, "type": _SEARCH_TYPES[attribute.type.name], "default": None,
                             "match": "contains" if _SEARCH_TYPES[attribute.type.name] == "str" else "equals"}
                            for attribute in search])
-            add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params)
+            if by_id:
+                add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
         if "POST" in self.http_methods and not is_link:
             if not cls.is_abstract:
                 add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
                     request={"kind": "create_list", "entity": name})
-            add("bulkDelete", "DELETE", f"{base}bulk/", {"kind": "bulk_delete", "id_type": self.pk_type(name)},
-                request={"kind": "id_list", "type": self.pk_type(name)})
+            if by_id:
+                add("bulkDelete", "DELETE", f"{base}bulk/", {"kind": "bulk_delete", "id_type": self.pk_type(name)},
+                    request={"kind": "id_list", "type": self.pk_type(name)})
         if cls.is_read_only:
             return routes
-        if "PUT" in self.http_methods:
+        if "PUT" in self.http_methods and by_id:
             # With a password, PUT takes <Class>Update: the Create keys, the password ignored (see router.py.j2).
             unchanged = [field["name"] for field in self.write_fields(cls)
                          if is_password_field(field["name"], field["type"])]
             update_body = {"kind": "update", "entity": name, "unchanged": unchanged} if unchanged else body
             add("update", "PUT", record_path, write_response, path_params=key_params, request=update_body)
-        if "DELETE" in self.http_methods:
+        if "DELETE" in self.http_methods and by_id:
             add("delete", "DELETE", record_path, flat, path_params=key_params)
         routes.extend(self.relationship_routes(cls, relations))
         return routes
@@ -469,6 +476,8 @@ class _ContractBuilder:
             method_name = clean_method_name(method.name)
             code = self._method_code(cls, method)
             class_level = bool(code) and is_class_level(code)
+            if not class_level and ids_repeat_between_subclasses(cls):
+                continue
             implemented = code is None or bool(code)
             params = [self._method_param(parameter) for parameter in sort_by_timestamp(sent_parameters(method))]
             route = {"entity": name, "group": "method", "op": method_name, "method": "POST",

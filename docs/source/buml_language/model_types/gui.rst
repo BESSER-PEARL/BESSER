@@ -182,7 +182,7 @@ page, the first other page is used.
 - ``DataBinding.context_end`` is the association end that leads from the ``record_class`` of
   the page to the class of the binding: only the records related to the open record are shown.
 - ``RecordDetails.fields`` lists attributes and association ends in the order they are shown;
-  an empty list means every attribute of the class.
+  an empty list means every attribute of the class and each single related record.
 - ``DataList`` with a ``data_binding`` shows records: ``layout`` is ``"cards"`` (default) or
   ``"list"``, and ``title_field``, ``subtitle_field``, ``badge_field`` and ``image_field`` name
   the attributes shown.

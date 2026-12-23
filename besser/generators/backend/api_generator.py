@@ -55,6 +55,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
+    ids_repeat_between_subclasses,
     key_attribute,
     NAME_WORDS_PATTERN,
     PASSWORD_TRAILING_WORDS,
@@ -412,6 +413,7 @@ def generate_modular_api(
         router_code = names.resolve(router_template.render(
             **{
                 "class": cls,
+                "ids_repeat": ids_repeat_between_subclasses(cls),
                 "classes": classes,
                 "http_methods": http_methods,
                 "nested_creations": nested_creations,
@@ -434,6 +436,7 @@ def generate_modular_api(
             methods_code = names.resolve(methods_template.render(
                 {
                     "class": cls,
+                    "ids_repeat": ids_repeat_between_subclasses(cls),
                     "classes": classes,
                     "http_methods": http_methods,
                     "nested_creations": nested_creations,

@@ -129,7 +129,8 @@ join table:
 - ``PUT`` reconciles links: removed targets delete the association row, new targets
   create one, and kept targets have their association attributes updated.
 - ``GET ...?detailed=true`` additionally returns ``<end>_links`` with the full
-  association rows.
+  association rows. On the association class itself it returns the two linked
+  records under the names of the ends.
 - The association class gets its own endpoints; its Create model carries one id field
   per association end plus the association attributes, and single-item routes are
   keyed by both foreign keys.

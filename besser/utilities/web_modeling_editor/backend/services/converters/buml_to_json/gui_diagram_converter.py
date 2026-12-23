@@ -827,7 +827,7 @@ def _apply_radial_bar_chart_attributes(chart: RadialBarChart, attrs: Dict[str, A
 def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
     """Apply Table-specific attributes to the attributes dict."""
     _apply_chart_data_binding_attributes(chart, attrs)
-    attrs.setdefault("chart-title", chart.title or chart.name)
+    attrs.setdefault("chart-title", chart.name if chart.title is None else chart.title)
     attrs.setdefault("chart-color", chart.primary_color or "#2c3e50")
     attrs.setdefault("show-header", chart.show_header)
     attrs.setdefault("striped-rows", chart.striped_rows)

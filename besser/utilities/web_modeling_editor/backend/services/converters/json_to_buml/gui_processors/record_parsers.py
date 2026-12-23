@@ -9,7 +9,7 @@ from besser.BUML.metamodel.gui.graphical_ui import LIST_LAYOUTS
 from besser.BUML.metamodel.structural import Class, Property
 
 from .chart_parsers import _attach_chart_metadata, _build_data_binding, parse_sort
-from .utils import find_attribute, get_element_by_id, parse_choice
+from .utils import find_attribute, get_element_by_id, parse_choice, record_ends
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def _parse_fields(raw: Any, domain_class: Class, class_model) -> List[Property]:
         except ValueError:
             logger.warning("Could not parse the fields JSON of the details of %s", domain_class.name)
             raw = None
-    ends = {end.name: end for end in domain_class.all_association_ends()}
+    ends = {end.name: end for end in record_ends(domain_class)}
     fields = []
     for entry in raw if isinstance(raw, list) else []:
         name = entry.get("field") if isinstance(entry, dict) else entry

@@ -96,11 +96,10 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Counts the records added: a new one starts from fresh controls
   const [added, setAdded] = useState(0);
-  // The values as the record was opened: reading it again must not undo what the user typed
-  const initial = useMemo(
-    () => (open.record ? initialValues(fields, open.record) : {}),
-    [open.id, open.record !== null],
-  );
+  // The controls start again when the values of the record change (a method changed its status): saving the
+  // old ones would undo that. Reading the same values again keeps what the user typed.
+  const stored = JSON.stringify(open.record ? initialValues(fields, open.record) : {});
+  const initial: Record<string, any> = useMemo(() => JSON.parse(stored), [stored]);
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -144,7 +143,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   return (
     <SubmitContext.Provider value={{ submitLabel, submitId, submitClassName, saving }}>
       <form id={id} className={className} style={style} onSubmit={handleSubmit}>
-        <React.Fragment key={editing ? open.id : added}>
+        <React.Fragment key={editing ? `${open.id} ${stored}` : added}>
           {typeof children === "function" ? children(initial) : children}
         </React.Fragment>
         {appendSubmit && <FormSubmit />}

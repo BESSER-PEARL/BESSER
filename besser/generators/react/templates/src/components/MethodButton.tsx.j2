@@ -5,8 +5,8 @@ import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
 import { humanize } from "./runtime/humanize";
 import { coerceLookupTarget, fetchLookupOptions } from "./runtime/lookup";
+import { useRecord } from "./runtime/recordContext";
 import { recordPath } from "./runtime/recordPath";
-import { useOpenRecordKey } from "./runtime/useRecords";
 import "./MethodButton.css";
 
 export interface MethodParameter {
@@ -28,13 +28,13 @@ export interface MethodButtonProps {
   endpoint?: string;
   isInstanceMethod?: boolean;
   instanceSourceTableId?: string;
+  // Runs on the record of the record page it is on
+  onOpenRecord?: boolean;
   // Identifying attribute of the class when it is not `id`
   instanceKeyFields?: string[];
   // The class of an instance method and the attribute that names one of its records
   instanceEntity?: string;
   instanceDisplayField?: string;
-  // The button stands on a page that shows one record of that class: it runs on that record
-  usesOpenRecord?: boolean;
   // Asked before the method runs (the button's "Confirmation required")
   confirmMessage?: string;
   
@@ -94,10 +94,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   endpoint: endpointProp,
   isInstanceMethod = false,
   instanceSourceTableId,
+  onOpenRecord = false,
   instanceKeyFields,
   instanceEntity = "",
   instanceDisplayField,
-  usesOpenRecord = false,
   confirmMessage,
   entityType,
   entityId,
@@ -140,18 +140,18 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
   // Access table context to get selected row
   const tableContext = useTableContext();
+  const openRecord = useRecord();
 
   // The record an instance method runs on: the row selected in its table, the record the page shows, or one the
   // user chooses in the dialog
   const needsRecord = /\{[^}]+\}/.test(endpointProp ?? "");
   const selectedRow = instanceSourceTableId ? tableContext.getSelectedRow(instanceSourceTableId) : undefined;
-  const openRecordKey = useOpenRecordKey();
-  const shownRecordPath = usesOpenRecord && openRecordKey ? encodeURIComponent(openRecordKey) : undefined;
+  const tableOrOpenRecord = onOpenRecord ? openRecord.record : selectedRow;
   const waitsForSelection = needsRecord && Boolean(instanceSourceTableId) && !selectedRow;
-  const choosesRecord = needsRecord && !instanceSourceTableId && !shownRecordPath;
+  const choosesRecord = needsRecord && !instanceSourceTableId && !onOpenRecord;
   const [records, setRecords] = useState<any[]>([]);
   const [chosenPath, setChosenPath] = useState("");
-  const chosenRecord = selectedRow ?? records.find((record) => recordPath(record, instanceKeyFields) === chosenPath);
+  const chosenRecord = tableOrOpenRecord ?? records.find((record) => recordPath(record, instanceKeyFields) === chosenPath);
   const recordName = instanceDisplayField ? chosenRecord?.[instanceDisplayField] : undefined;
   const entityLabel = humanize(instanceEntity).toLowerCase() || "record";
   const hasDialog = parameters.length > 0 || choosesRecord;
@@ -279,7 +279,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         
         // An instance method runs on one record: its key replaces {book_id} or a similar placeholder
         if (needsRecord) {
-          const rowId = instanceSourceTableId ? recordPath(selectedRow, instanceKeyFields) : shownRecordPath ?? chosenPath;
+          if (onOpenRecord && !tableOrOpenRecord) {
+            throw new Error("The record of this page is not loaded");
+          }
+          const rowId = tableOrOpenRecord ? recordPath(tableOrOpenRecord, instanceKeyFields) : chosenPath;
           if (!rowId) {
             throw new Error(selectedRow ? "Selected row does not have an ID" : `Select a ${entityLabel} first`);
           }

@@ -7,6 +7,8 @@ from html.parser import HTMLParser
 import re
 from typing import Any, Dict, List, Optional
 
+from besser.BUML.metamodel.structural import AssociationClass
+
 logger = logging.getLogger(__name__)
 
 
@@ -182,6 +184,14 @@ def find_attribute(domain_class, class_model, *references):
         if name in attributes:
             return attributes[name]
     return None
+
+def record_ends(domain_class):
+    """
+    The association ends a record of a class can show, own or inherited; for an association class also
+    the two records each of its links joins.
+    """
+    linked = domain_class.association.ends if isinstance(domain_class, AssociationClass) else ()
+    return {*domain_class.all_association_ends(), *linked}
 
 def parse_choice(attributes: Dict[str, Any], key: str, allowed, default: str) -> str:
     """

@@ -20,6 +20,7 @@ interface AssociationClassField {
   name: string;
   type?: string;
   required?: boolean;
+  nullable?: boolean;
   options?: string[];
 }
 
@@ -76,9 +77,11 @@ interface TableOptions {
   headerColor?: string;
   // Route a row click opens; each {field} is replaced by the row's value (e.g. "/orders/{id}").
   rowLink?: string;
+  // False for an abstract class: its records are made as one of its subclasses.
+  canCreate?: boolean;
   // Column filter values the table opens with, keyed by field, as its column filters write them.
   initialFilters?: Record<string, string>;
-  // Shown when there are no rows, instead of "No data available for <entity>."
+  // Shown when there are no rows, instead of "No <entity> records yet."
   emptyText?: string;
   // Extra buttons on every row.
   rowActions?: Array<{ label: string; onClick: (row: any) => void }>;
@@ -142,7 +145,7 @@ const getNestedValue = (obj: any, path: string): any => {
 
 // A row link with each {field} replaced by the row's URL-encoded value.
 const resolveRowLink = (template: string, row: any): string =>
-  template.replace(/\{([\w.]+)\}/g, (_, field: string) => encodeURIComponent(String(getNestedValue(row, field) ?? "")));
+  template.replace(/\{([^{}]+)\}/g, (_, field: string) => encodeURIComponent(String(getNestedValue(row, field) ?? "")));
 
 // The text colour that can be read on a header of the given #rrggbb colour.
 const textColorOn = (background: string): string => {
@@ -274,6 +277,7 @@ export const TableComponent: React.FC<Props> = ({
     form_columns: (options as any)?.formColumns ?? (options as any)?.form_columns ?? EMPTY_COLUMNS,
     actionButtons: (options as any)?.actionButtons ?? (options as any)?.["action-buttons"] ?? false,
     searchable: options?.searchable ?? true,
+    canCreate: options?.canCreate ?? true,
     rowScreenPath: options?.rowScreenPath ?? "",
     headerColor: options?.headerColor ?? "",
     rowLink: options?.rowLink ?? "",
@@ -281,6 +285,8 @@ export const TableComponent: React.FC<Props> = ({
     emptyText: options?.emptyText ?? "",
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
+
+  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate;
 
   const normalizeOptionColumns = (rawColumns: any[]): TableColumn[] => {
     if (!Array.isArray(rawColumns) || rawColumns.length === 0) {
@@ -487,7 +493,12 @@ export const TableComponent: React.FC<Props> = ({
   };
 
   // Convert an association class attribute to the type expected by the API
-  const coerceLinkAttrValue = (type: string | undefined, value: any): any => {
+  const coerceLinkAttrValue = (field: { type?: string; nullable?: boolean }, value: any): any => {
+    const { type } = field;
+    if (value === "" || value === undefined || value === null) {
+      if (type === 'bool' || type === 'boolean') return false;
+      return field.nullable ? null : undefined; // undefined is not sent: the backend applies its default
+    }
     if (type === 'int') {
       const intValue = parseInt(value, 10);
       return isNaN(intValue) ? 0 : intValue;
@@ -889,7 +900,7 @@ export const TableComponent: React.FC<Props> = ({
               Download CSV
             </button>
           )}
-          {resolvedOptions.actionButtons && <button
+          {canAdd && <button
             style={{
               padding: '6px 14px',
               background: 'var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))',
@@ -1080,7 +1091,7 @@ export const TableComponent: React.FC<Props> = ({
                             const link: Record<string, any> = { target: v };
                             col.associationClass!.fields.forEach(linkField => {
                               link[linkField.name] = coerceLinkAttrValue(
-                                linkField.type,
+                                linkField,
                                 getLinkAttrValue(col.field, String(v), linkField.name)
                               );
                             });
@@ -1710,7 +1721,7 @@ export const TableComponent: React.FC<Props> = ({
             backgroundColor: "var(--ds-background, #f8fafc)",
           }}
         >
-          {resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`}
+          {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${canAdd ? " Add the first one." : ""}`}
         </div>
       ) : (
         <div className="table-scroll">

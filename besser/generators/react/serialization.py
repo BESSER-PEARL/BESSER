@@ -52,6 +52,7 @@ from besser.generators.structural_utils import (
     display_attribute,
     form_ends,
     get_foreign_keys,
+    ids_repeat_between_subclasses,
     is_alternate_key,
     is_server_owned_attribute,
     key_attribute,
@@ -217,8 +218,10 @@ class GuiSerializationMixin:
                     main_page_name = screen_node.get("name")
 
         if main_page_id is None and pages:
-            main_page_id = pages[0]["id"]
-            main_page_name = pages[0].get("name")
+            # A record page needs a record, so the app cannot start on one
+            start = next((page for page in pages if "record_class" not in page), pages[0])
+            main_page_id = start["id"]
+            main_page_name = start.get("name")
 
         styles_payload = {"styles": list(self._style_map.values())}
         components_payload = {"pages": pages}
@@ -251,6 +254,10 @@ class GuiSerializationMixin:
         if screen.record_class is not None:
             node["record_class"] = screen.record_class.name
             node["record_key_fields"] = self._row_key_fields(screen.record_class)
+            if ids_repeat_between_subclasses(screen.record_class):
+                logger.warning("Page %r shows one %s, but its subclasses number their records separately: "
+                               "its address can name several records. Use a page per subclass.",
+                               node["name"], screen.record_class.name)
 
         self._register_component_style(screen_id, screen.styling, getattr(screen, "layout", None))
 
@@ -357,7 +364,12 @@ class GuiSerializationMixin:
                     # /book/{book_id}/methods/decrease_stock/, or /book/methods/count_books/
                     # for a class-level method, which runs on no row
                     attributes['endpoint'], class_level = self._method_route(class_name, clean_method_name)
-                    is_instance = getattr(element, "is_instance_method", False) and not class_level
+                    # Without a table to take the record from, a method of the page's class runs on the open record
+                    on_open_record = not class_level and not getattr(element, "instance_source", None) \
+                        and self._is_kind_of(self._current_screen.record_class, method_class)
+                    if on_open_record:
+                        attributes['on-open-record'] = True
+                    is_instance = (on_open_record or getattr(element, "is_instance_method", False)) and not class_level
                     attributes['is-instance-method'] = str(is_instance).lower()
 
                     # An association class has two key fields but one id in its method routes
@@ -534,7 +546,11 @@ class GuiSerializationMixin:
                 )
 
         if isinstance(element, RecordDetails):
-            node["fields"] = self._record_detail_fields(element)
+            if element.data_binding is not None:
+                attributes_by_age = sort_by_timestamp(list(element.data_binding.domain_concept.all_attributes()))
+                node["title_field"] = "name" if any(attr.name == "name" for attr in attributes_by_age) \
+                    else self._select_display_field(attributes_by_age)
+            node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
             node["title"] = element.title or self._humanize(element.name)
@@ -645,7 +661,8 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, Table):
-            node["title"] = element.title or self._humanize(element.name)
+            # An empty title is a table without one
+            node["title"] = element.title if element.title is not None else self._humanize(element.name)
             node["chart"] = self._clean_dict(
                 {
                     "showHeader": element.show_header,
@@ -696,7 +713,8 @@ class GuiSerializationMixin:
                         column_dict["type"] = "enum"
                         column_dict["options"] = _enum_options(field_type)
                     # Several related records: the values of one cell, each of the attribute's type
-                    if getattr(getattr(col.path, "multiplicity", None), "max", 1) > 1:
+                    if getattr(getattr(col.path, "multiplicity", None), "max", 1) > 1 \
+                            and not self._is_linked_end(element, col.path):
                         column_dict["itemType"] = column_dict["type"]
                         column_dict["type"] = "list"
 
@@ -773,6 +791,10 @@ class GuiSerializationMixin:
 
             if form_columns:
                 node["chart"]["formColumns"] = form_columns
+            if domain_concept is not None and domain_concept.is_abstract:
+                node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
+                if ids_repeat_between_subclasses(domain_concept):
+                    node["chart"]["actionButtons"] = False  # no route changes a record of it either
 
             # Remove raw GrapesJS columns from attributes - we use the processed columns in chart
             if "attributes" in node and isinstance(node["attributes"], dict) and "columns" in node["attributes"]:
@@ -872,15 +894,27 @@ class GuiSerializationMixin:
             options["rowScreenPath"] = element.row_screen.route_path
         return options
 
-    def _record_detail_fields(self, details: RecordDetails) -> List[Dict[str, Any]]:
-        """The fields of a record as table-like columns; every attribute of the class when none is chosen."""
+    def _record_detail_fields(self, details: RecordDetails, title_field: Optional[str]) -> List[Dict[str, Any]]:
+        """The fields of a record as table-like columns. When none is chosen: every attribute that is not the
+        heading, and each single related record (the customer of an order)."""
         fields = details.fields
         if not fields and details.data_binding is not None:
-            fields = sort_by_timestamp(list(details.data_binding.domain_concept.all_attributes()))
+            cls = details.data_binding.domain_concept
+            linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
+            single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
+            fields = [*(attr for attr in sort_by_timestamp(list(cls.all_attributes())) if attr.name != title_field),
+                      *sort_by_timestamp([*linked, *single])]
         columns = []
         for field in fields:
             if isinstance(field.type, Class):
-                columns.append(self._lookup_form_column(field))
+                column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
+                column = {key: column[key] for key in ("column_type", "field", "type", "lookup_field", "target_field")}
+                record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
+                                      for screen in self._sorted_by_name(module.screens)
+                                      if screen.record_class is field.type), None)
+                if record_screen is not None:
+                    column["screen_path"] = record_screen.route_path
+                columns.append(column)
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
                 columns.append({"column_type": "field", "field": field.name, "type": type_name})
@@ -918,8 +952,29 @@ class GuiSerializationMixin:
             # non-owning side of a 1:1) would be sent and silently dropped.
             if not is_association_row and not create_schema_accepts_end(end, fkeys, link_associations):
                 continue
+            if not is_association_row and self._takes_records_from_others(end):
+                continue
             settable.append(end)
         return settable
+
+    @staticmethod
+    def _is_kind_of(cls: Optional[Class], parent: Class) -> bool:
+        """Whether the records of ``cls`` are records of ``parent`` too."""
+        return cls is not None and (cls is parent or parent in cls.all_parents())
+
+    @staticmethod
+    def _is_linked_end(element: Any, end: Property) -> bool:
+        """Whether ``element`` shows the links of an association class and ``end`` one of the two records of
+        each link: always a single record, whatever the multiplicity of the end."""
+        concept = getattr(element.data_binding, "domain_concept", None)
+        return isinstance(concept, AssociationClass) and end in concept.association.ends
+
+    @staticmethod
+    def _takes_records_from_others(end: Property) -> bool:
+        """Whether every record at a to-many ``end`` already belongs to another one (the lines of an order,
+        each of exactly one order): choosing it here would take it away from there."""
+        near = next((other for other in end.owner.ends if other is not end), None)
+        return end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
 
     def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
         """The path the backend serves a method on, and whether that route is class-level."""
@@ -1912,6 +1967,8 @@ class GuiSerializationMixin:
                 if multiplicity and getattr(multiplicity, "min", 0) > 0:
                     required = True
             field_dict["required"] = required
+            if attr.is_optional and not attr.is_id:
+                field_dict["nullable"] = True
 
             fields.append(field_dict)
         return fields
@@ -2085,6 +2142,8 @@ class GuiSerializationMixin:
                 used_types.add('Map')
             elif isinstance(element, AgentComponent):
                 used_types.add('AgentComponent')
+            elif isinstance(element, RecordDetails):
+                used_types.add('RecordDetails')
 
             # Recursively scan children if this is a ViewContainer
             if isinstance(element, ViewContainer):

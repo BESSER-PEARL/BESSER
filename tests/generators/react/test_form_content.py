@@ -177,7 +177,7 @@ def test_a_field_named_by_its_label_is_connected(page, caplog):
         source = page(_block("text", "text", "", data_label="Title"), _block("text", "text", "", data_label="Mood"))
 
     assert "title" in [field["field"] for field in _prop(source, "fields")]
-    assert "'Mood' of the form" in caplog.text and "not connected" in caplog.text
+    assert "'Mood' of form" in caplog.text and "not connected" in caplog.text
 
 
 def test_after_saving_the_form_shows_the_message_or_opens_the_page(page):
@@ -199,6 +199,13 @@ def test_an_edit_form_loads_the_record_and_keeps_what_it_does_not_show(page):
     assert 'defaultValue={initial["title"]}' in jsx_tag(source, "input", 'id="title"')
     # Nothing is added to the form: it changes what it shows
     assert "LookupMultiSelect" not in source
+
+
+def test_an_edit_form_starts_again_when_the_record_changes(build_app):
+    """After the method "Cancel" the form still held the old status, and saving it undid the cancel."""
+    form = build_app(CLASSES, {"Books": []}).file("components", "runtime", "FormBlock.tsx")
+    assert "JSON.stringify(open.record ? initialValues(fields, open.record) : {})" in form
+    assert "<React.Fragment key={editing ? `${open.id} ${stored}` : added}>" in form
 
 
 def test_a_form_set_to_the_old_update_action_says_that_it_adds_records(page, caplog):

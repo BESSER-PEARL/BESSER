@@ -134,7 +134,8 @@ def test_records_are_addressed_by_the_identifier_and_listed_by_the_parent(where,
     assert result["duplicate"] == 409
     assert result["by_code"] == ["B0", "B1"]
     assert result["publications"] == ["B0", "B1", "M"]
-    assert result["through_parent"] == 200
+    # Without a key of the parent a book and a map can both be number 1: no route takes that id
+    assert result["through_parent"] == (200 if on_parent else 404)
     key = "code" if on_parent else "id"
     assert result["keys"] == {"book": [key], "map": [key]}
 

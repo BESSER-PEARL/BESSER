@@ -930,6 +930,15 @@ def _attribute_for(input_field, domain_class):
     return next((by_name[key] for key in _input_keys(input_field) if key in by_name), None)
 
 
+def _follow_renames(inputs, class_model) -> None:
+    """Point each input at its attribute by the name it has now: ``data-field-id`` outlives a rename."""
+    for input_field in inputs:
+        attrs = input_field.custom_attributes or {}
+        attribute = get_element_by_id(class_model, attrs.get("data-field-id"))
+        if attribute and attribute.get("name"):
+            attrs["data-field-name"] = clean_attribute_name(attribute["name"])
+
+
 def _end_keys(ends) -> Dict[str, Any]:
     """Association ends by the names an input that selects their records may carry:
     ``order``, ``order_id``, ``orderId``."""
@@ -994,6 +1003,7 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
     a label (a consent checkbox edits no attribute)."""
     if domain_model is None:
         return
+    _follow_renames(inputs, class_model)
     if class_ref:
         class_el = get_element_by_id(class_model, class_ref)
         domain_class = domain_model.get_class_by_name(class_el.get("name") if class_el else class_ref)
@@ -1019,13 +1029,16 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
             shown = _normalized(input_field.label)
             attribute = next(
                 (a for a in domain_class.all_attributes() if _normalized(a.name) == shown), ends.get(shown))
-            if attribute is None:
-                logger.warning("Field %r of the form %r is not connected to an attribute of %s: its value is not saved",
-                               input_field.label or input_field.name, form.name, domain_class.name)
         if attribute is not None:
             input_field.data_binding = DataBinding(
                 domain_concept=domain_class, data_field=attribute, name=f"{input_field.name}_binding"
             )
+            continue
+        named = (input_field.custom_attributes or {}).get("data-field-name")
+        if named or class_ref:
+            logger.warning("The field %r of form %r saves nothing: %s", input_field.label or input_field.name, form.name,
+                           f"{domain_class.name} has no attribute {named!r} any more" if named
+                           else f"it is not connected to an attribute of {domain_class.name}")
 
 
 def parse_link(component: Dict[str, Any], styling, name: str, meta: Dict) -> Link:

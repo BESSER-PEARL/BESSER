@@ -4,7 +4,8 @@
 They follow the conditions of ``templates/router.py.j2`` and ``templates/router_methods.py.j2``,
 with every HTTP method enabled (the generator's default): an association class is addressed by the
 ids of its two ends and has no bulk routes, a read-only class has no update or delete routes, and
-``/search/`` exists only when the class or a parent has an attribute of a primitive type. The
+``/search/`` exists only when the class or a parent has an attribute of a primitive type. A class whose
+subclasses number their records separately has no route that takes an id. The
 relationship routes under ``/x/{x_id}/<end>/`` are those of the API contract (``api_contract.py``).
 ``tests/generators/backend/test_endpoints.py`` checks each one against the generated routers.
 """
@@ -14,7 +15,7 @@ from __future__ import annotations
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel
 from besser.generators.backend.api_contract import relationship_routes
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
-from besser.generators.structural_utils import get_pk_py_types, path_parameters
+from besser.generators.structural_utils import get_pk_py_types, ids_repeat_between_subclasses, path_parameters
 
 # The attribute types ``/search/`` filters on, as ``router.py.j2`` names them.
 SEARCHABLE_TYPES = ("str", "string", "int", "integer", "float", "bool", "boolean")
@@ -44,17 +45,23 @@ def class_endpoints(cls: Class, model: DomainModel) -> list[str]:
     relationship and method route the backend generator writes for ``cls`` of ``model``."""
     path = f"/{cls.name.lower()}/"
     item = _item_path(cls, get_pk_py_types(model))
-    routes = [f"POST {path}", f"GET {path}", f"GET {item}"]
-    if not cls.is_read_only:
+    by_id = not ids_repeat_between_subclasses(cls)
+    routes = [f"POST {path}", f"GET {path}"]
+    if by_id:
+        routes.append(f"GET {item}")
+    if by_id and not cls.is_read_only:
         routes += [f"PUT {item}", f"DELETE {item}"]
     if not isinstance(cls, AssociationClass):
-        routes += [f"POST {path}bulk/", f"DELETE {path}bulk/"]
+        routes.append(f"POST {path}bulk/")
+        if by_id:
+            routes.append(f"DELETE {path}bulk/")
     routes += [f"GET {path}count/", f"GET {path}paginated/"]
     if _is_searchable(cls):
         routes.append(f"GET {path}search/")
     routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model)]
     for method in sorted(cls.methods, key=lambda method: method.name):
-        target = path if is_class_level(getattr(method, "code", "") or "") else item
-        routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")
+        class_level = is_class_level(getattr(method, "code", "") or "")
+        if class_level or by_id:
+            routes.append(f"POST {path if class_level else item}methods/{clean_method_name(method.name)}/")
     return routes
 

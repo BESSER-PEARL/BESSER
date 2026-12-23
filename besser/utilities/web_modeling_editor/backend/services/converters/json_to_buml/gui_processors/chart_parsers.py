@@ -27,7 +27,7 @@ from besser.utilities import sort_by_timestamp
 from .styling import ensure_styling_parts
 from .utils import (
     clean_attribute_name, css_class_names, find_attribute, get_element_by_id, html_attributes, parse_bool,
-    parse_choice, sanitize_name,
+    parse_choice, record_ends, sanitize_name,
 )
 
 def _parse_aggregation(*sources: Dict[str, Any]):
@@ -554,7 +554,7 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     return radial_bar_chart
 
 
-def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column]:
+def _parse_table_columns(columns_json, domain_class, class_model, owner: str = "table") -> List[Column]:
     """
     Parse the columns data from table traits into Column objects.
     Handles both array (new format) and JSON string (legacy format).
@@ -563,6 +563,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
         columns_json: Array or JSON string containing column definitions
         domain_class: Domain class for resolving field references
         class_model: Class model for object resolution
+        owner: What a warning calls the table
 
     Returns:
         List of Column objects (FieldColumn, LookupColumn, or ExpressionColumn)
@@ -604,7 +605,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
             if field_attr:
                 columns_list.append(FieldColumn(label=label, field=field_attr, format=value_format))
             else:
-                _warn_left_out(label or field_name, domain_class, f"no attribute {field_name!r}")
+                _warn_left_out(label or field_name, owner, domain_class, f"no attribute {field_name!r}")
 
         elif column_type == 'lookup':
             # Parse LookupColumn
@@ -615,7 +616,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
             column = None
             if domain_class and lookup_path:
                 # Find the relationship end (path) - including inherited associations
-                ends = domain_class.all_association_ends()
+                ends = record_ends(domain_class)
                 path_end = next((end for end in ends if end.name == lookup_path), None)
                 if path_end is None:
                     # For an end without a role the editor writes the target class
@@ -658,13 +659,13 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
                         )
                         columns_list.append(column)
             if column is None:
-                _warn_left_out(label or lookup_path, domain_class, f"no association to {lookup_path!r}")
+                _warn_left_out(label or lookup_path, owner, domain_class, f"no association to {lookup_path!r}")
 
         elif column_type == 'expression':
             # Parse ExpressionColumn
             expression = col_data.get('expression', '')
             if not expression:
-                _warn_left_out(label, domain_class, "it has no formula")
+                _warn_left_out(label, owner, domain_class, "it has no formula")
             else:
                 attributes = {attr.name for attr in domain_class.all_attributes()} if domain_class else set()
                 unknown = sorted(set(re.findall(r"[^\W\d]\w*", expression)) - attributes)
@@ -677,8 +678,10 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
     return columns_list
 
 
-def _warn_left_out(label: str, domain_class, reason: str) -> None:
-    logger.warning("The column %r of a table of %s is left out: %s.", label, getattr(domain_class, "name", None), reason)
+def _warn_left_out(label: str, owner: str, domain_class, reason: str) -> None:
+    """Log a column of the table ``owner`` that names nothing; a table without a class is reported itself."""
+    if domain_class is not None:
+        logger.warning("The column %r of %s is left out: %s (class %s)", label, owner, reason, domain_class.name)
 
 
 def _names_end(label: str, end_name: str) -> bool:
@@ -703,8 +706,8 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     """
     attrs = view_comp.get('attributes', {})
 
-    data_binding = _build_data_binding(attrs, class_model, domain_model,
-                                       owner=f"table {attrs.get('chart-title')!r}", reads_endpoint=False)
+    owner = f"table {attrs.get('chart-title') or attrs.get('id')!r}"
+    data_binding = _build_data_binding(attrs, class_model, domain_model, owner=owner, reads_endpoint=False)
     domain_class = data_binding.domain_concept if data_binding else None
 
     raw_title = attrs.get('chart-title')
@@ -714,7 +717,8 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     if not chart_title:
         chart_title = 'Table'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        # An emptied title is no title; without the setting the table is called by its name
+        title_value = '' if raw_title is not None else chart_title.replace('_', ' ').title()
 
     primary_color = attrs.get('chart-color')
     if not isinstance(primary_color, str) or not primary_color.strip():
@@ -725,7 +729,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
 
     # Parse columns from the JSON trait
     columns_json = attrs.get('columns', '')
-    columns_list = _parse_table_columns(columns_json, domain_class, class_model)
+    columns_list = _parse_table_columns(columns_json, domain_class, class_model, owner)
 
     table = Table(
         name=chart_title,

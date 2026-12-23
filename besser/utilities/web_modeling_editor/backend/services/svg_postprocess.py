@@ -16,6 +16,7 @@ the content already fits, the SVG is returned unchanged.
 import logging
 import re
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ _FONT_SIZE = 16.0
 _PADDING = 8.0
 # Ignore sub-pixel overflow so SVGs that already fit are returned untouched.
 _TOLERANCE = 1.0
+# An opening tag; a quoted attribute value may contain ">".
+_OPENING_TAG = re.compile(r"""<(?:[^>"']|"[^"]*"|'[^']*')*>""")
 
 
 def _to_float(value, default=None):
@@ -112,6 +115,17 @@ def _collect_bounds(element, ox, oy, boxes):
         _collect_bounds(child, child_ox, child_oy, boxes)
 
 
+def _root_tag_span(svg):
+    """Start and end of the root opening tag, after any XML declaration, comment or doctype."""
+    offsets = []
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = lambda *_: offsets.append(parser.CurrentByteIndex)
+    parser.Parse(svg, True)
+    # expat counts UTF-8 bytes, not characters.
+    start = len(svg.encode("utf-8")[:offsets[0]].decode("utf-8"))
+    return _OPENING_TAG.match(svg, start).span()
+
+
 def fit_svg_viewbox_to_content(svg: str) -> str:
     """Expand the root ``<svg>`` viewport so overflowing labels are not clipped.
 
@@ -160,13 +174,13 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     new_h = round(max_y - min_y, 2)
     view_box = f"{round(min_x, 2)} {round(min_y, 2)} {new_w} {new_h}"
 
-    # Rewrite only the root opening tag (an XML declaration may stand before it); leave the body byte-for-byte intact.
-    end = svg.index(">", svg.index("<svg")) + 1
-    head, body = svg[:end], svg[end:]
+    # Rewrite only the root opening tag; leave the body byte-for-byte intact.
+    start, end = _root_tag_span(svg)
+    prolog, head, body = svg[:start], svg[start:end], svg[end:]
     head = re.sub(r'\swidth="[^"]*"', f' width="{new_w}"', head, count=1)
     head = re.sub(r'\sheight="[^"]*"', f' height="{new_h}"', head, count=1)
     if "viewBox" in head:
         head = re.sub(r'\sviewBox="[^"]*"', f' viewBox="{view_box}"', head, count=1)
     else:
         head = head[:-1] + f' viewBox="{view_box}">'
-    return head + body
+    return prolog + head + body

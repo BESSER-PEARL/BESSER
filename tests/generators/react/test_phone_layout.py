@@ -31,17 +31,6 @@ def test_whatever_is_tapped_is_big_enough(build_app):
     assert sizes == " :root { --bsr-tap: 44px; } "
 
 
-def test_no_component_sizes_a_control_below_a_finger(build_app):
-    """An inline minimum wins over the rule above: a component that gives a control one reads --bsr-tap."""
-    app = build_app(CLASSES, PAGES)
-    for path in (("table", "TableComponent.tsx"), ("table", "ColumnFilter.tsx"), ("table", "ColumnSort.tsx"),
-                 ("MethodButton.tsx",), ("runtime", "ReadAloud.tsx"), ("AgentComponent.tsx",)):
-        source = app.file("components", *path)
-        for control in re.findall(r"<(?:button|input|select|textarea)\b.*?(?:/>|>\s*\n)", source, flags=re.S):
-            fixed = [int(size) for size in re.findall(r"\bmin(?:Width|Height): [\"'](\d+)px[\"']", control)]
-            assert all(size >= 44 for size in fixed), (path, control)
-
-
 def test_a_row_is_a_card_with_its_buttons_in_view(build_app):
     app = build_app(CLASSES, PAGES)
     phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")

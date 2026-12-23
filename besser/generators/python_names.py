@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
-from besser.generators.structural_utils import get_foreign_keys, get_pk_py_types, holds_required_key
+from besser.generators.structural_utils import get_deferred_fk_associations, get_foreign_keys, get_pk_py_types
 
 logger = logging.getLogger(__name__)
 
@@ -167,11 +167,13 @@ def with_required_ends_navigable(model: DomainModel) -> DomainModel:
     """``model`` with the ends a new record must name made navigable. Returns ``model`` itself when there is none.
 
     A class that holds the foreign key of a mandatory end cannot be created without it, whatever the direction
-    the model gives the association, so the backend reads and writes that end like a navigable one.
+    the model gives the association, so the backend reads and writes that end like a navigable one. The key left
+    nullable to break a cycle is not demanded: neither class could then be stored first.
     """
-    fkeys = get_foreign_keys(model)
-    required = {(end.owner.name, end.name) for association in model.associations for end in association.ends
-                if not end.is_navigable and holds_required_key(end, fkeys)}
+    fkeys, deferred = get_foreign_keys(model), get_deferred_fk_associations(model)
+    required = {(association.name, end.name) for association in model.associations for end in association.ends
+                if not end.is_navigable and end.multiplicity.min > 0 and association.name not in deferred
+                and fkeys.get(association.name, ["", ""])[1] == end.name}
     if not required:
         return model
     served = copy.deepcopy(model)

@@ -161,12 +161,6 @@ def end_hidden_by_attribute(end: Property, cls: Class) -> bool:
     return not end.is_navigable and end.name in {attribute.name for attribute in cls.all_attributes()}
 
 
-def holds_required_key(end: Property, fkeys: Dict[str, List[str]]) -> bool:
-    """Whether the class opposite ``end`` holds the foreign key of its association and cannot be stored
-    without it. ``fkeys`` is ``get_foreign_keys(model)``."""
-    return end.multiplicity.min > 0 and fkeys.get(end.owner.name, ["", ""])[1] == end.name
-
-
 def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
                               link_associations: frozenset = frozenset()) -> bool:
     """Whether the backend ``<Class>Create`` schema has a field for ``end``.
@@ -177,8 +171,8 @@ def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
     association class. Mirrors the pydantic template: a to-many end is a
     list field; a to-one end (N:1 or 1:1) only on the side that holds the
     foreign key, so the non-owning side of a 1:1 has no field and a value
-    sent for it is dropped. An end that is not navigable has a field only
-    when the class cannot be stored without it (``holds_required_key``).
+    sent for it is dropped. The backend is generated from the model of
+    ``python_names.with_required_ends_navigable``.
     """
     association = end.owner
     ends = list(association.ends)
@@ -187,7 +181,7 @@ def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
     near = ends[0] if ends[1] is end else ends[1]
     if association.name in link_associations or near.type == end.type:
         return True  # links via the association class; self associations get every end
-    if not end.is_navigable and not holds_required_key(end, fkeys):
+    if not end.is_navigable:
         return False
     if end.multiplicity.max > 1:
         return True

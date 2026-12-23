@@ -12,7 +12,6 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.backend.api_contract import build_api_contract
-from besser.generators.structural_utils import create_schema_accepts_end, get_foreign_keys
 from tests.generators.backend.generated_app import route_failures
 
 _FAMILY = """
@@ -84,12 +83,30 @@ def test_an_update_through_a_subclass_changes_an_inherited_reference_to_its_own_
 @pytest.mark.parametrize("minimum", [0, 1])
 def test_the_contract_and_the_generated_tests_agree(minimum, tmp_path):
     model = _model(minimum)
-    stage = next(end for association in model.associations for end in association.ends if end.name == "stage")
     BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
 
     fields = {entity["name"]: [field["name"] for field in entity["write"]]
               for entity in build_api_contract(model)["entities"]}
     assert ("stage" in fields["Repair"]) == ("stage" in fields["WarrantyRepair"]) == (minimum == 1)
-    assert create_schema_accepts_end(stage, get_foreign_keys(model)) == (minimum == 1)
     assert route_failures(tmp_path) == []
-    assert not stage.is_navigable
+    assert not any(end.is_navigable for association in model.associations for end in association.ends
+                   if end.name == "stage")
+
+
+def test_the_reference_that_breaks_a_cycle_is_not_demanded(run_generated_backend):
+    """Booking --> 1 Guest, and Guest --> 1 Booking navigable from Booking only. The key of the second is nullable
+    so that a Guest can be stored first: demanding it as well left both tables empty for good."""
+    booking, guest = Class("Booking", attributes={Property("code", StringType)}), Class("Guest")
+    contact = BinaryAssociation("contact", ends={
+        Property("contact", guest, multiplicity=Multiplicity(1, 1)),
+        Property("bookings", booking, multiplicity=Multiplicity(0, "*"))})
+    stay = BinaryAssociation("stay", ends={
+        Property("stay", booking, multiplicity=Multiplicity(1, 1), is_navigable=False),
+        Property("guests", guest, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel("Hotel", types={booking, guest}, associations={contact, stay})
+
+    assert run_generated_backend(model, """
+        guest = client.post("/guest/", json={})
+        booking = client.post("/booking/", json={"code": "b", "contact": 1, "guests": [1]})
+        print(json.dumps([guest.status_code, booking.status_code, client.get("/guest/1/").json()["guest"]["stay_id"]]))
+    """) == [200, 200, 1]

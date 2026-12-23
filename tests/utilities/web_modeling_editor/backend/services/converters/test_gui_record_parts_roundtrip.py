@@ -232,6 +232,20 @@ def test_a_changed_model_wins_over_the_stored_editor_settings():
     assert facts["form"] == ("create", None, None)
 
 
+def test_columns_keep_the_attribute_id_beside_the_name():
+    gui_model = _read(PROJECT)
+    _forget_editor_settings(gui_model)
+
+    pages = {page["route_path"]: page for page in _serialize_gui_model(gui_model)["pages"]}
+    column = pages["/authors"]["frames"][0]["component"]["components"][0]["attributes"]["columns"][0]
+    tables = {component["attributes"]["id"]: component["attributes"]
+              for component in pages["/book"]["frames"][0]["component"]["components"]}
+    lookup = tables["book-authors"]["columns"][0]
+
+    assert (column["field"], column["fieldId"]) == ("name", "attr-Person-name")
+    assert (lookup["lookupField"], lookup["lookupFieldId"]) == ("price", "attr-Book-price")
+
+
 def test_a_model_written_in_python_reaches_the_editor():
     domain = _domain()
     book = domain.get_class_by_name("Book")

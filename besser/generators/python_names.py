@@ -27,7 +27,10 @@ from collections.abc import Iterable
 from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
-from besser.generators.structural_utils import get_deferred_fk_associations, get_foreign_keys, get_pk_py_types
+from besser.generators.structural_utils import (
+    get_deferred_fk_associations, get_foreign_keys, get_pk_py_types, get_table_keys,
+)
+from besser.utilities import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -430,13 +433,16 @@ def require_usable_model(model: DomainModel) -> None:
         raise UnusableModelError("Cannot generate a backend that starts from this model:\n" + "\n".join(problems))
 
 
-def require_mappable_inheritance(model: DomainModel) -> None:
+def require_mappable_inheritance(model: DomainModel, tables_only: bool = False) -> None:
     """Refuse to generate tables for a class whose table cannot extend that of its parents.
+
+    With ``tables_only`` the classes are not mapped to the tables, and one with several abstract parents is accepted:
+    its table has the columns of them all.
 
     Raises:
         UnusableModelError: With every such class and what to change, one per line.
     """
-    problems = _unusable_inheritance(model)
+    problems = _unusable_inheritance(model, tables_only)
     if problems:
         raise UnusableModelError("Cannot generate tables for this model:\n" + "\n".join(problems))
 
@@ -525,21 +531,26 @@ def _unusable_members(model: DomainModel) -> list[str]:
     return problems
 
 
-def _unusable_inheritance(model: DomainModel) -> list[str]:
+def _unusable_inheritance(model: DomainModel, tables_only: bool = False) -> list[str]:
     """Classes whose table cannot extend that of their parents."""
     model = without_repetitions(model)
     tableless = _tableless_classes(model)
+    table_keys, key_types = get_table_keys(model), get_pk_py_types(model)
     problems = []
     for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
         parents = sorted(parent.name for parent in cls.parents())
         with_table = [name for name in parents if name not in tableless]
-        if len(with_table) > 1 or len(parents) - len(with_table) > 1:
+        if len(with_table) > 1 or len(parents) - len(with_table) > 1 and not tables_only:
             problems.append(f"Class '{cls.name}' specializes {' and '.join(repr(name) for name in parents)}, and its "
                             "table can only extend one of them. Keep one generalization and make the others "
                             "associations.")
+        column, key_type = table_keys[with_table[0]] if with_table else ("", "")
+        # An ``id`` of the same type is not a second key: it is the one the parent with a table gives.
         keyed = [(parent.name, attribute.name) for parent in sorted(cls.parents(), key=lambda parent: parent.name)
-                 for attribute in parent.attributes
-                 if parent.name in tableless and (attribute.is_id or attribute.name == "id")]
+                 for attribute in sort_by_timestamp(parent.attributes)
+                 if parent.name in tableless and (attribute.is_id or attribute.name == "id")
+                 and (attribute.name, key_types.get(parent.name, "int") if attribute.is_id else key_type)
+                 != (column, key_type)]
         if with_table and keyed:
             problems.append(f"Class '{cls.name}' specializes '{keyed[0][0]}', which declares the identifier "
                             f"'{keyed[0][1]}', and '{with_table[0]}', whose table already gives it a key. Keep one "

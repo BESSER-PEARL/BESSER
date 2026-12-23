@@ -38,8 +38,9 @@ identifier too.
 
 The table of a class below one with a table is keyed by ``id``, the foreign key to the parent's table. An
 ``is_id`` attribute of that class is a ``unique=True`` column beside it, which the routes and the foreign keys
-to the class use. A class can extend one class with a table only: the generator refuses a second one, and an
-abstract class with an identifier beside one with a table. When a class extends a class with a table and an
+to the class use. A class can extend one class with a table only: the generator refuses a second one, two
+abstract classes without a table, and an abstract class with an identifier beside one with a table, unless that is
+an ``id`` of the type of its key. When a class extends a class with a table and an
 abstract one without, a query for the abstract class gives its record as a plain object of the abstract class.
 
 The external ids (``is_external_id``) a class declares together form its key; an external id that is

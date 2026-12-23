@@ -389,6 +389,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             table arguments. Untranslatable constraints are skipped. Defaults to the generator's option.
             methods (bool, optional): Write the code of the model's methods into the classes. ``SQLGenerator``
             turns it off: it runs the module to print the tables, and must not run code taken from the model.
+            Off also accepts a class with several abstract parents, which has a table but cannot be mapped.
             An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` makes a unique column either way.
 
         Returns:
@@ -396,7 +397,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         Raises:
             UnusableModelError: If the table of a class cannot extend that of its parents, as with two parents
-                that both have a table.
+                that both have a table, or both have none.
         """
         require_valid_identifiers(self.model)
         dbms = self.dbms if dbms is None else dbms
@@ -410,7 +411,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         # Validate that every attribute type can be mapped to a SQLAlchemy type
         self.validate_attribute_types()
-        require_mappable_inheritance(self.model)
+        require_mappable_inheritance(self.model, tables_only=not methods)
 
         # Read from the model itself: a constraint names columns, which keep the model's names.
         check_constraints = {}

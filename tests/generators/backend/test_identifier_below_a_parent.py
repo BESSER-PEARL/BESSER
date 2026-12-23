@@ -8,7 +8,7 @@ answered 500 on SQLite and PostgreSQL refused to create the table. No record of 
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
+    BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.python_names import UnusableModelError
@@ -56,13 +56,38 @@ def test_every_route_answers_with_an_identifier_below_a_parent(manager, tmp_path
     assert route_failures(tmp_path) == []
 
 
-def test_an_identifier_of_an_abstract_class_beside_the_key_of_a_table_is_refused(tmp_path):
-    """Two columns would be the key again: the identifier of the one parent and the ``id`` of the other."""
-    audited = Class("Audited", is_abstract=True, attributes={Property("code", StringType, is_id=True)})
-    person, employee = Class("Person", attributes={Property("name", StringType)}), Class("Employee")
-    model = DomainModel("Audit", types={audited, person, employee}, generalizations={
+def _audited_employee(identifier: Property, *person_attributes) -> DomainModel:
+    """Employee specializes the abstract Audited, which declares ``identifier``, and Person, which has a table."""
+    audited = Class("Audited", is_abstract=True, attributes={identifier})
+    person = Class("Person", attributes={Property("name", StringType), *person_attributes})
+    employee = Class("Employee")
+    return DomainModel("Audit", types={audited, person, employee}, generalizations={
         Generalization(audited, employee), Generalization(person, employee)})
 
-    with pytest.raises(UnusableModelError, match="'Employee' specializes 'Audited', which declares the identifier 'code'"
-                                                 ", and 'Person'.*remove that identifier"):
+
+@pytest.mark.parametrize("name", ["code", "id"])
+def test_an_identifier_of_an_abstract_class_beside_the_key_of_a_table_is_refused(name, tmp_path):
+    """Two columns would be the key again, or one of two types: the identifier of the one parent and the integer
+    ``id`` of the other."""
+    model = _audited_employee(Property(name, StringType, is_id=True))
+
+    with pytest.raises(UnusableModelError, match=f"'Employee' specializes 'Audited', which declares the identifier "
+                                                 f"'{name}', and 'Person'.*remove that identifier"):
         BackendGenerator(model, output_dir=str(tmp_path / "out")).generate()
+
+
+@pytest.mark.parametrize("person_attributes", [(), (Property("id", IntegerType),)], ids=["surrogate", "declared"])
+@pytest.mark.parametrize("is_id", [False, True])
+def test_an_id_of_an_abstract_class_is_the_key_of_the_table_beside_it(is_id, person_attributes, run_generated_backend):
+    """Refused like the above, though it is the same column. With an ``id`` in both parents the search route had the
+    parameter twice, a SyntaxError."""
+    model = _audited_employee(Property("id", IntegerType, is_id=is_id), *person_attributes)
+
+    assert run_generated_backend(model, """
+        body = {"id": 7, "name": "Ann"}
+        key = client.post("/employee/", json=body).json()["id"]
+        records = [client.get(f"/{name}/{key}/").json()[name]["id"] == key for name in ("audited", "person", "employee")]
+        client.put(f"/employee/{key}/", json={**body, "name": "Eve"})
+        print(json.dumps([records, client.get("/person/").json()[0]["name"],
+                          client.delete(f"/audited/{key}/").status_code, client.get("/person/").json()]))
+    """) == [[True] * 3, "Eve", 200, []]

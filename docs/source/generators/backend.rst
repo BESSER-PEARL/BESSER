@@ -138,8 +138,9 @@ The generator refuses:
 - a class named like the request schema of another one (``BookCreate`` beside ``Book``);
 - a literal that Python enumerations reserve, such as ``mro`` or ``__init__``;
 - a class that specializes two classes with a table, since a table extends only one other;
+- a class that specializes two abstract classes that have no table;
 - a class that specializes a class with a table and an abstract one that declares an identifier, since its table
-  would have two keys;
+  would have two keys (an ``id`` of the type of the other key is that key, and is accepted);
 - an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
 
 .. _backend-api-tests:

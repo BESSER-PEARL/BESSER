@@ -422,13 +422,13 @@ def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detai
 {%- set ns_search = namespace(attrs=[]) %}
 {%- for parent in all_parents %}
 {%- for attribute in parent.attributes | sort(attribute='name') %}
-{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) %}
+{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in ns_search.attrs | map(attribute='name') %}
 {%- do ns_search.attrs.append(attribute) %}
 {%- endif %}
 {%- endfor %}
 {%- endfor %}
 {%- for attribute in class.attributes | sort(attribute='name') %}
-{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) %}
+{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in ns_search.attrs | map(attribute='name') %}
 {%- do ns_search.attrs.append(attribute) %}
 {%- endif %}
 {%- endfor %}
@@ -748,7 +748,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     {% endfor %}
     db_{{ class.name | lower}} = {{ class.name }}(
-        {% for arg in ns_args.args %}
+        {% for arg in ns_args.args | unique(case_sensitive=true) %}
         {{ arg }}{% if not loop.last %},{% endif %}
         {% endfor %}
         )
@@ -1027,7 +1027,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
             {% endfor %}
             {% endfor %}
             db_{{ class.name | lower}} = {{ class.name }}(
-                {% for arg in ns_bulk_args.args %}
+                {% for arg in ns_bulk_args.args | unique(case_sensitive=true) %}
                 {{ arg }}{% if not loop.last %},{% endif %}
                 {% endfor %}
             )

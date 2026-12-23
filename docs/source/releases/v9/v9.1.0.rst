@@ -70,9 +70,11 @@ Backends of models with inheritance
 * **A class with its own identifier below a class with a table** was keyed by two
   columns: PostgreSQL refused the foreign keys to it, and SQLite answered HTTP 500.
   The identifier is a unique column now.
-* **A class with two parents that have a table**, or with one beside an abstract
-  parent that declares an identifier, is refused with a message. The SQLAlchemy
-  generator wrote a module that could not be imported.
+* **A class with two parents that have a table**, two abstract parents that have
+  none, or one of each where the abstract one declares an identifier of its own,
+  is refused with a message. The SQLAlchemy generator wrote a module that failed
+  when it was imported or first used. The SQL generator still writes the table of
+  a class with two abstract parents.
 
 .. admonition:: Upgrading a generated app
    :collapsible:

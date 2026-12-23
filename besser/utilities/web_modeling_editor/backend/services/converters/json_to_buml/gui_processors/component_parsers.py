@@ -692,8 +692,7 @@ def parse_alert(component: Dict[str, Any], styling, name: str, meta: Dict) -> Al
             attributes.get("data-content")
             or attributes.get("alert-content")
             or component.get("alert-content")
-            or extract_text_content(component)
-            or ""
+            or extract_text_content(component).lstrip("ℹ✅⚠❌\ufe0f ")  # without the icon on the canvas
         )
         dismissible_raw = (
             attributes.get("data-dismissible")

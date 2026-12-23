@@ -344,6 +344,13 @@ def test_a_text_or_address_changed_in_the_file_is_imported(component, old, new, 
     assert after == {**before, attribute: before[attribute].replace("Old", "New").replace("50", "70")}
 
 
+def test_an_alert_with_only_a_text_on_the_canvas_has_no_icon_in_its_message():
+    alert = {"type": "gui-alert", "attributes": {"id": "a", "data-gui-type": "Alert"}, "components": [{"components": [
+        {"tagName": "span", "type": "text", "components": [{"type": "textnode", "content": "\u2139\ufe0f"}]},
+        {"type": "text", "components": [{"type": "textnode", "content": "Closed on Monday"}]}]}]}
+    assert _components(_trip(_project(("p", "P", [alert]))))[0]["attributes"]["data-content"] == "Closed on Monday"
+
+
 @pytest.mark.parametrize("value, written", [(1234567.0, "1234567"), (0.1234567, "0.1234567"), (-3.0, "-3")])
 def test_a_number_of_a_hand_written_file_is_not_rounded(value, written):
     slider = {"type": "gui-input-slider", "attributes": {"id": "s", "data-gui-type": "Slider", "data-max": "50"}}

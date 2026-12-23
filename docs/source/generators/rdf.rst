@@ -22,6 +22,10 @@ folder and it will look as follows.
    :language: console
    :linenos:
 
+An element is written as ``ex:<name>``, or with the URI of its metadata when it has one. A character that Turtle does not
+allow there is percent-encoded (``Reader's`` becomes ``ex:Reader%27s``); ``rdfs:label`` keeps the name as it is in the
+model.
+
 Trace Links
 -----------
 

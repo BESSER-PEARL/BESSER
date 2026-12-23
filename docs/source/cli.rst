@@ -185,8 +185,10 @@ defines. Without a ``Project``, it takes every model bound to a top-level name
 knowledge-graph and feature models).
 
 A plain install reads both formats. Only ``validate --ocl`` needs a package more
-(``besser[ocl]``), and an agent whose configuration asks for a translation
-(``besser[agents]``); see :doc:`cli/install`.
+(``besser[ocl]``); see :doc:`cli/install`. Reading a file sends nothing anywhere:
+the texts of an agent whose configuration names a language stay as they were
+written, with a warning. The web editor translates them when it generates the
+agent.
 
 .. _cli-several-diagrams:
 

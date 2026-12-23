@@ -77,6 +77,18 @@ Dynamic data tables with:
   a boolean as Yes/No (empty when not set), an enumeration literal as words
   (``inProgress`` reads "In progress"). The cells, column filters and dialog
   selects show the same label; sorting, filtering and the API keep the raw value
+- ``Column.format`` shows a column as a number, an amount in the currency of the GUI
+  model, a percentage (25 is 25 %), a coloured badge, a link (``http``, ``https`` and
+  ``mailto`` addresses only) or a picture
+- The result of a formula column (``ExpressionColumn``, such as ``price * quantity``),
+  empty when a value is missing. The formula is read, never run as code
+- A search box when there is more than one page of rows (``Table.searchable``), a start
+  order (``sort_field``, ``sort_direction``) and a click on a row that opens its record
+  page (``row_screen``)
+- On a record page, ``DataBinding.context_end`` keeps only the records related to the
+  open one. A record added there starts related to it, and a row of a many-to-many
+  relation is taken off the list, not deleted
+- When the records cannot be loaded, the title stays and a button tries again
 - Pagination
 - A "Download CSV" button: the rows the filters keep, on all pages and in the order
   shown, with the model's columns. Dates, times and numbers are written as the API
@@ -116,6 +128,13 @@ Dynamic data tables with:
   and ``rowActions`` (``[{label, onClick(row)}]``, extra buttons per row). A
   table that sets none renders as before.
 
+Card list
+^^^^^^^^^
+
+A ``DataList`` with a ``data_binding`` becomes a ``CardListBlock``: each record as a card
+or as a row, with its title, the text below it, a badge and a picture. Filter, start
+order, related records and the click that opens a record work as in a table.
+
 MethodButton
 ^^^^^^^^^^^^
 
@@ -125,7 +144,9 @@ Executes class and instance methods with:
   name made readable (``min_pages`` shows as "Min pages"), as in the table dialog
 - Automatic type handling (int, float, bool, string, date, time)
 - An instance method runs on the row selected in its table, addressed by the
-  class's key (its ``is_id`` attribute, else ``id``); a parameter typed by a
+  class's key (its ``is_id`` attribute, else ``id``). Until a row is selected the
+  button is dimmed and says so. Without a table it runs on the record its page
+  shows, or asks for the record in the dialog; a parameter typed by a
   class is chosen from that class's records and sent as their key. A method
   without ``self`` needs no row
 - Detailed error display for 500 errors; a method modeled without an
@@ -343,7 +364,9 @@ Generated Structure
    │   │   ├── runtime/
    │   │   │   ├── TableBlock.tsx
    │   │   │   ├── ChartBlock.tsx
+   │   │   │   ├── CardListBlock.tsx
    │   │   │   ├── DataListBlock.tsx
+   │   │   │   ├── FieldValue.tsx
    │   │   │   ├── MetricCardBlock.tsx
    │   │   │   ├── CrudButton.tsx
    │   │   │   ├── FormBlock.tsx
@@ -351,6 +374,8 @@ Generated Structure
    │   │   │   ├── lookup.ts
    │   │   │   ├── dataVersion.ts
    │   │   │   ├── humanize.ts
+   │   │   │   ├── formula.ts
+   │   │   │   ├── useRecords.ts
    │   │   │   └── MapBlock.tsx
    │   │   ├── InputComponents.tsx
    │   │   └── MethodButton.tsx

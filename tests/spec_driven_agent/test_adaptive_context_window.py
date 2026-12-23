@@ -342,8 +342,16 @@ class TestKnownWindows:
             assert threshold >= COMPACT_TOKEN_THRESHOLD - ONE_FILE_READ, namespaced
 
     def test_measured_small_mistral_rows_still_win_over_the_family_table(self):
-        assert effective_threshold("mistral-small-latest") == 16_000
+        assert effective_threshold("mistral-small:latest") == 16_000
         assert effective_threshold("mistral-7b-instruct") == 16_000
+
+    @pytest.mark.parametrize("model", ["devstral-latest", "mistral-small-latest", "devstral-small-latest"])
+    def test_mistrals_own_ids_do_not_get_the_self_hosted_window(self, monkeypatch, model):
+        """Mistral's API ids matched the rows measured on a self-hosted Ollama (32,000 tokens): a run on
+        a Mistral key compacted 3 times in 13 turns and lost the files it had just read."""
+        _install_catalog(monkeypatch, COMMAND_CODE)
+        assert c.served_window(model) is None
+        assert effective_threshold(model) == effective_threshold("mistral-medium-latest") == COMPACT_TOKEN_THRESHOLD
 
     def test_unknown_model_id_keeps_exactly_todays_default(self, monkeypatch):
         """The BYOK path for anything we cannot place: byte-identical to today."""

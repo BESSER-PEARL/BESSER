@@ -362,7 +362,7 @@ class TestHarnessUpgrades:
         from besser.spec_driven_agent.agent.compaction import effective_threshold
         # Self-hosted on Ollama at a server-configured 32k.
         assert effective_threshold("devstral:24b") == 16_000
-        assert effective_threshold("mistral-small-latest") == 16_000
+        assert effective_threshold("mistral-small:latest") == 16_000
 
     def test_effective_threshold_does_not_clamp_on_a_misattribution(self):
         """Regression for a read/compact/re-read spiral.

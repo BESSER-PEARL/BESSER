@@ -95,6 +95,15 @@ def has_free_marker(model_lower: str) -> bool:
     return model_lower.endswith(":free") or model_lower.endswith("-free")
 
 
+def is_hosted_model_id(model_lower: str) -> bool:
+    """True for an id only a vendor or gateway API uses: ``vendor/model``, or a tagless ``-latest`` alias.
+
+    Mistral's paid ids are un-namespaced (``mistral-small-latest``, ``codestral-latest``); self-hosted
+    Ollama writes ``mistral-small:latest``, with a colon.
+    """
+    return "/" in model_lower or (":" not in model_lower and model_lower.endswith("-latest"))
+
+
 def is_free_local_model(model_lower: str) -> bool:
     """True for models that cost the platform $0 — self-hosted, or free tiers.
 
@@ -109,26 +118,17 @@ def is_free_local_model(model_lower: str) -> bool:
 
     1. an explicit free marker (``:free`` / ``-free``) -- always free;
     2. an Ollama ``name:tag`` id with no vendor namespace -- self-hosted;
-    3. a vendor-namespaced id (``vendor/model``) -- a gateway model, billed;
+    3. a vendor or gateway id (:func:`is_hosted_model_id`) -- billed;
     4. otherwise fall back to the family list, which still covers tagless
        self-hosted ids.
     """
     if has_free_marker(model_lower):
         return True
-    has_namespace = "/" in model_lower
-    if ":" in model_lower and not has_namespace:
+    if ":" in model_lower and "/" not in model_lower:
         return True
-    if has_namespace:
-        # Served by the gateway, so somebody is being billed for it. Fall
-        # through to the paid pricing path rather than assuming $0.
-        return False
-    if model_lower.endswith("-latest"):
-        # A vendor API alias, not a checkout. Mistral's paid ids are tagless
-        # and un-namespaced (``mistral-small-latest``, ``codestral-latest``,
-        # ...) and would otherwise match the family list below and price at
-        # $0, silently disabling the cost cap. Self-hosted Ollama says
-        # ``mistral-small:latest`` with a colon, which rule 2 already caught
-        # above, so nothing free is lost by treating the hyphen as billed.
+    if is_hosted_model_id(model_lower):
+        # Somebody is billed for it. Fall through to the paid pricing path: a vendor alias matching
+        # the family list below at $0 would silently disable the cost cap.
         return False
     return any(marker in model_lower for marker in _FREE_LOCAL_MODEL_MARKERS)
 

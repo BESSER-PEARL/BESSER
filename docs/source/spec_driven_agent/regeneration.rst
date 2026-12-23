@@ -173,7 +173,9 @@ endpoint, editing ``pydantic_classes.py``, ``sql_alchemy.py`` and
    lines and none it dropped or rewrote. The agent may also have written it in
    its own way: then the file names every element the change added and none it
    removed, and each field the change touched is declared as the generator
-   declares it (type, optional or required, default). A file that lacks part
+   declares it (type, optional or required, default). In a JSON file such as
+   ``api_contract.json``, each value the change touched is the generator's.
+   A file that lacks part
    of the change stays pending. Without this step such a file conflicted with
    every later model change and went to the agent each time. This relies on the generator writing the same bytes for
    the same model in every process, BAL method bodies included, and on the

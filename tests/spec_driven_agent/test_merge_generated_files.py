@@ -10,6 +10,7 @@ old model finished 78% again.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -416,6 +417,38 @@ def test_a_change_applied_in_part_stays_pending(app):
     """``isbn`` was added by the agent, ``pages`` was not made optional."""
     second = _second_change(app, {"optional": True, "isbn": True}, _EDITED_PAGES + _HAND_WRITTEN_ISBN)
     assert second.caught_up == [] and any(u.path == ORM for u in second.to_update)
+
+
+CONTRACT = "backend/api_contract.json"
+
+
+def _describe_pages(text: str) -> str:
+    """A custom key beside ``nullable`` in each entry of ``pages`` of the contract."""
+    return re.sub(r'("name": "pages",[^}]*?)"nullable"', r'\1"description": "number of pages", "nullable"', text)
+
+
+@pytest.mark.parametrize("applied", ["whole", "in part", "not"])
+def test_a_contract_with_the_whole_change_is_merged_again(app, tmp_path, applied):
+    """Making ``pages`` optional changes only lines that also stand elsewhere in the contract
+    (``"nullable": true``). Compared as sets of lines nothing had changed, so a contract with the whole
+    change stayed pending and went to the agent once more."""
+    optional = _shelf(optional=True)
+    generated = _fresh(tmp_path, optional)[CONTRACT].decode("utf-8")
+    contract = app / CONTRACT
+    edited = _describe_pages(contract.read_text(encoding="utf-8"))
+    contract.write_text(edited, encoding="utf-8")
+    first = _regenerate(app, optional, previous_model=shelf_model())
+    assert any(u.path == CONTRACT for u in first.to_update)
+
+    agents = json.loads(edited if applied == "not" else _describe_pages(generated))
+    if applied == "in part":
+        book = next(entity for entity in agents["entities"] if entity["name"] == "Book")
+        next(entry for entry in book["write"] if entry["name"] == "pages")["nullable"] = False
+    contract.write_text(json.dumps(agents, indent=2) + "\n", encoding="utf-8")
+    second = _regenerate(app, _shelf(optional=True, author=True), previous_model=optional)
+
+    assert (CONTRACT in second.caught_up) == (applied == "whole")
+    assert (CONTRACT in load_generator_output(str(app), "backend").pending) == (applied != "whole")
 
 
 def test_a_class_the_agent_did_not_remove_stays_pending(app):

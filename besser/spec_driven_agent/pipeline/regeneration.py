@@ -516,8 +516,8 @@ def _caught_up(workspace: str, stored, expected: dict[str, bytes], previous_mode
 def _has_change(old: str, new: str, current: str, names: set[str]) -> bool:
     """Whether ``current`` has the change from ``old`` to ``new`` (generator outputs of its file), in
     the generator's lines or in the agent's own: every one of ``names`` the change added is there, what
-    it removed or rewrote is not (an import left behind aside), and the fields it changed are declared
-    as in ``new``. False when nothing in the file shows it."""
+    it removed or rewrote is not (an import left behind aside), and the fields (or JSON values) it
+    changed are declared as in ``new``. False when nothing in the file shows it."""
     added = names & _words(new)
     if not added <= _words(current):
         return False
@@ -526,10 +526,37 @@ def _has_change(old: str, new: str, current: str, names: set[str]) -> bool:
     if removed & _words(without_imports) or dropped_lines & _line_set(without_imports):
         return False
     follows = follows_change(old, new, current)
+    if follows is None:
+        follows = _json_follows_change(old, new, current)
     if follows is not None:
         return follows
     new_lines = _line_set(new) - _line_set(old)
     return bool(added or removed) or bool(new_lines) and new_lines <= _line_set(current)
+
+
+def _json_follows_change(old: str, new: str, current: str) -> bool | None:
+    """Whether each value the change from ``old`` to ``new`` touched is in ``current`` as in ``new``.
+    None when one of the three is not JSON or no value changed."""
+    try:
+        before, after, now = (_json_values(json.loads(text)) for text in (old, new, current))
+    except (ValueError, RecursionError):
+        return None
+    changed = [path for path in before.keys() | after.keys() if before.get(path) != after.get(path)]
+    return all(now.get(path) == after.get(path) for path in changed) if changed else None
+
+
+def _json_values(value, path: tuple = ()) -> dict[tuple, str]:
+    """The scalars of a parsed JSON document by path. A list item goes by its ``name`` or, a scalar, by
+    its value, so an item added beside it does not move it."""
+    if isinstance(value, dict):
+        items = value.items()
+    elif isinstance(value, list):
+        items = [(item.get("name", index) if isinstance(item, dict) else index if isinstance(item, list) else item,
+                  item) for index, item in enumerate(value)]
+    else:
+        return {path: json.dumps(value)}
+    return {inner: scalar for key, item in items
+            for inner, scalar in _json_values(item, (*path, str(key))).items()}
 
 
 def _words(text: str) -> set[str]:

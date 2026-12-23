@@ -1241,6 +1241,9 @@ class PageBuilderMixin:
 
         lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
         lines.append(control)
+        if has_label and is_block and field.get("type") in ("Checkbox", "Toggle"):
+            # Its label stands beside it, as on the canvas
+            lines = [f'{indent_str}<div className="bsr-check">', *reversed(lines), f"{indent_str}</div>"]
         if not boxed:
             return control
         box = self._build_element_props(

@@ -313,6 +313,20 @@ def test_a_slider_without_a_stored_value_shows_none(page):
     assert '=== "" ? null : Number(' in jsx_tag(source, "SliderInput")
 
 
+def test_the_label_of_a_yes_or_no_stands_beside_it(page):
+    source = page(_block("checkbox", "Checkbox", "lent"), _block("text", "text", "title"))
+    row = source.split('<div className="bsr-check">')
+    assert len(row) == 2
+    assert row[1].index('type="checkbox"') < row[1].index('className="bsr-label"')
+
+
+def test_a_long_list_of_choices_scrolls_and_fields_follow_the_theme(build_app):
+    app = build_app(CLASSES, {"Books": []})
+    assert 'maxHeight: "170px", overflowY: "auto"' in app.file("components", "InputComponents.tsx")
+    rule = app.file("index.css").split(".bsr-control {")[1].split("}")[0]
+    assert "background-color: var(--ds-surface" in rule and "color: var(--ds-text" in rule
+
+
 def test_the_controls_show_the_record(form_data):
     assert form_data("""initialValues([
       { name: "a", field: "authors", target: "id", multiple: "list" }, { name: "l", field: "library", target: "id" },

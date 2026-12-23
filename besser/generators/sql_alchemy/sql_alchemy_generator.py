@@ -218,6 +218,24 @@ class SQLAlchemyGenerator(GeneratorInterface):
         """
         return [class_.name for class_ in self.model.get_classes() if is_tableless(class_)]
 
+    def get_deep_unions(self) -> dict[str, dict[str, list[str]]]:
+        """The abstract classes without a table whose records are not one table per descendant.
+
+        ``specialized``: the direct subclasses that have subclasses. ``elsewhere``: those that also extend a class
+        with a table, and their subclasses. Each by the name its rows carry (``polymorphic_identity``).
+        """
+        unions = {}
+        for cls in self.model.get_classes():
+            if not is_tableless(cls):
+                continue
+            children = sorted(cls.specializations(), key=lambda child: child.name)
+            specialized = [child.name.lower() for child in children if child.specializations()]
+            elsewhere = {name.lower() for child in children if len(child.parents()) > 1
+                         for name in (child.name, *(below.name for below in child.all_specializations()))}
+            if specialized or elsewhere:
+                unions[cls.name] = {"specialized": specialized, "elsewhere": sorted(elsewhere)}
+        return unions
+
     def get_columns_beside_the_key(self, dbms: str) -> dict[str, str]:
         """The column of each attribute that differs only in case from the generated key ``id`` of its table
         (``ID``: ``ID_``), for a database that does not tell the two columns apart."""
@@ -469,6 +487,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             deferred_fks=get_deferred_fk_associations(self.model),
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
+            deep_unions=self.get_deep_unions(),
             linked_to_ancestor=self.get_classes_linked_to_an_ancestor(),
             check_constraints=check_constraints,
             methods=methods,

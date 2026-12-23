@@ -49,7 +49,7 @@ _MATCHED_BY_NAME = _SEARCHABLE_TYPES | {"any"}
 _USED_NAMES = frozenset({
     "super",
     "relationship", "mapped_column", "create_engine", "getattr", "AbstractConcreteBase", "DATABASE_URL",
-    "dt_date", "dt_datetime", "dt_time", "dt_timedelta", "_CheckConstraint", "_UniqueConstraint",
+    "dt_date", "dt_datetime", "dt_time", "dt_timedelta", "_CheckConstraint", "_Mapper", "_UniqueConstraint",
     "_configure_sqlite_engine", "_new_str_id", "_sa_and", "_sa_column", "_sa_event", "_uuid4",
 })
 #: Attributes the generated modules read from each other: ``book_router.router``, ``main_api:app``.

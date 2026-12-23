@@ -279,8 +279,9 @@ const TEXT = "rgb(236, 236, 236)";
 const Node = { TEXT_NODE: 3 };
 class Box {
   dataset: Record<string, string> = {}; childNodes: any[] = []; parentElement: Box | null = null; runtime = false;
-  styles: Styles; tag = "div"; text = ""; offsetWidth = 390; clientWidth = 390;
-  style = { setProperty: (_: string, value: string) => { this.text = value; }, removeProperty: () => { this.text = ""; } };
+  styles: Styles; tag = "div"; text = ""; paper = ""; offsetWidth = 390; clientWidth = 390;
+  style = { setProperty: (name: string, value: string) => { if (name === "--design-paper") this.paper = value; else this.text = value; },
+            removeProperty: (name: string) => this.style.setProperty(name, "") };
   constructor(styles: Styles = {}, text = "", children: Box[] = []) {
     this.styles = styles;
     if (text) this.childNodes.push({ nodeType: 3, textContent: text });
@@ -317,7 +318,8 @@ const colourOf = (element: Box) =>
 const getComputedStyle = (element: any) => {
   let node: Box | null = element;
   while (node && !colourOf(node)) node = node.parentElement;
-  return { color: (node && colourOf(node)) ?? TEXT, backgroundColor: element.styles.backgroundColor ?? "rgba(0, 0, 0, 0)",
+  return { color: (node && colourOf(node)) ?? TEXT,
+           backgroundColor: ("paper" in element.dataset && element.paper) || (element.styles.backgroundColor ?? "rgba(0, 0, 0, 0)"),
            backgroundImage: element.styles.backgroundImage ?? "none",
            getPropertyValue: (role: string) => ({ "--bsr-page": PAGE, "--bsr-surface": CARD, "--bsr-raised": RAISED,
                                                 "--bsr-selected": SELECTED_ROW })[role] ?? "" };
@@ -375,7 +377,69 @@ console.log(JSON.stringify([hero, grey, night, coloured, icon, navy].map((e) => 
     # text. Over a colour of the design, that colour stays.
     assert marks == [[["surface", "paper"], black], [[], "rgb(55, 65, 81)"], [["surface", "paper"], white],
                      [["surface"], black], [["surface"], white], [[], white]]
-    assert re.search(r"\[data-paper\] \{\s*background-color: #fff !important;", _dark(app))
+    assert re.search(r"\[data-paper\] \{\s*background-color: var\(--design-paper\) !important;", _dark(app))
+
+
+# What a reader sees: the contrast of the text of an element with all that is painted under it, a gradient over the
+# background colour of the same element.
+SEEN = """
+const seen = (element: Box | null): Rgba => {
+  if (!element) return [255, 255, 255, 1];
+  const { backgroundColor, backgroundImage } = getComputedStyle(element);
+  const filled = over(toRgba(backgroundColor), seen(element.parentElement));
+  return over(backgroundOf({ backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage } as any), filled);
+};
+const reads = (element: Box) => {
+  const color = getComputedStyle(element).color.replace("#000", "rgb(0, 0, 0)");
+  return contrast(luminance(over(toRgba(color), seen(element))), luminance(seen(element)));
+};
+"""
+
+
+@pytest.mark.parametrize("panel", [
+    '{ backgroundColor: "rgba(180, 180, 180, 0.5)" }',
+    '{ backgroundColor: "rgba(255, 255, 255, 0.6)" }',
+    '{ backgroundColor: "rgba(255, 255, 255, 0.45)" }',  # light only as it is seen
+    '{ backgroundImage: "linear-gradient(rgba(255, 255, 255, 0.7), rgba(240, 240, 240, 0.5))" }',
+])
+def test_the_text_on_a_half_transparent_light_panel_reads_in_the_dark(surfaces, panel):
+    """The dark page showed through the panel, under the text colours of the light: 3.63:1 on a grey one."""
+    marks, contrasts = surfaces(SEEN + f"const panel = new Box({panel}, 'Text', [" + """
+  new Box({}, "Heading"), new Box({ color: "rgb(90, 90, 90)" }, "Grey"), new Box({}, "", [new Box({}, "Label")])]);
+open(panel);
+console.log(JSON.stringify([Object.keys(panel.dataset), [panel, ...panel.all()].filter(showsText as any).map(reads)]));
+""")
+    assert len(contrasts) == 4 and min(contrasts) >= READABLE
+    assert marks == ["surface", "paper"]
+
+
+def test_a_veil_on_a_veil_reads_in_the_dark(surfaces):
+    """Each is thin enough for the dark page, both together are not."""
+    outer, inner = surfaces(SEEN + """
+const VEIL = { backgroundColor: "rgba(255, 255, 255, 0.3)" };
+const inner = new Box(VEIL, "Inner"), outer = new Box(VEIL, "Outer", [inner]);
+open(outer);
+console.log(JSON.stringify([outer, inner].map((e) => [Object.keys(e.dataset), reads(e)])));
+""")
+    assert outer[1] >= READABLE and "surface" not in outer[0]
+    assert inner[1] >= READABLE and inner[0] == ["surface", "paper"]
+
+
+def test_only_a_half_transparent_panel_on_the_dark_page_is_laid_on_white(surfaces):
+    shown = surfaces("""
+const GLASS = { backgroundColor: "rgba(180, 180, 180, 0.5)" };
+const solid = new Box({ backgroundColor: "rgb(180, 180, 180)" }, "Solid"), clear = new Box({}, "Clear");
+const onNavy = new Box(GLASS, "On my navy"), navy = new Box({ backgroundColor: "rgb(15, 23, 42)" }, "", [onNavy]);
+const glass = new Box(GLASS, "Glass");
+const look = () => [solid, clear, onNavy, glass].map((e) => [Object.keys(e.dataset), getComputedStyle(e).backgroundColor]);
+open(solid, clear, navy, glass); const looks = [look()];
+isDark = false; onChange(); looks.push(look());
+console.log(JSON.stringify(looks));
+""")
+    half, none = "rgba(180, 180, 180, 0.5)", "rgba(0, 0, 0, 0)"
+    assert shown[0] == [[["surface"], "rgb(180, 180, 180)"], [[], none], [["surface"], half],
+                        [["surface", "paper"], "rgb(217.5, 217.5, 217.5)"]]
+    assert shown[1] == [[[], "rgb(180, 180, 180)"], [[], none], [[], half], [[], half]]
 
 
 def test_a_page_on_a_picture_is_light_as_a_whole(surfaces):

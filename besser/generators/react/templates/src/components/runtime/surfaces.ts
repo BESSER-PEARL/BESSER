@@ -2,7 +2,8 @@
 // its colours. A design is made in the light, so its text has to stay readable where the two meet:
 //  - an element with a light background or a picture of its own keeps the light look, with all that lies on it
 //    (data-surface); when the whole page lies on it, so does what is around the page: the footer, and what a wide part
-//    uncovers. A picture lies on white, as it did in the light, where the dark page would show through it (data-paper);
+//    uncovers. A picture or a see-through background lies on white, as it did in the light, where the dark page would
+//    show through it (data-paper);
 //  - a text too dark for the dark page or card it lies on is lightened, no more than it needs (data-lightened).
 // index.css reads the marks. The runtime components choose their colours themselves, but what a hand-written column of
 // src/extensions.tsx shows in a table (.bsr-extension) is part of the design.
@@ -26,6 +27,7 @@ const LIGHT_BACKGROUND = 0.179;
 // WCAG AA for text.
 const READABLE = 4.5;
 const LIGHTER_STEP = 0.05;
+const WHITE: Rgba = [255, 255, 255, 1];
 // Dark colours of index.css a text of the design can lie on.
 const SELECTED = "--bsr-selected";
 const DARK_BACKGROUNDS = ["--bsr-page", "--bsr-surface", "--bsr-raised", SELECTED];
@@ -60,6 +62,8 @@ const over = (top: Rgba, bottom: Rgba): Rgba => {
   const [r, g, b] = [0, 1, 2].map((i) => top[i] * top[3] + bottom[i] * (1 - top[3]));
   return [r, g, b, 1];
 };
+
+const toCss = (color: Rgba): string => `rgb(${color.slice(0, 3).join(", ")})`;
 
 /** The backgrounds a text of `element` lies on, from its own to the first opaque one. The row of a table changes its
  *  colour when it is touched or selected: `selected`, the lightest, stands for all of them. */
@@ -104,7 +108,7 @@ const holdsThePage = (element: HTMLElement): boolean => {
 const markDesign = (): void => {
   document.querySelectorAll<HTMLElement>("[data-surface], [data-lightened]").forEach((element) => {
     ["data-surface", "data-paper", "data-lightened"].forEach((mark) => element.removeAttribute(mark));
-    element.style.removeProperty("--design-text");
+    ["--design-text", "--design-paper"].forEach((colour) => element.style.removeProperty(colour));
   });
   if (!dark.matches) return;
   finishFades();
@@ -122,7 +126,12 @@ const markDesign = (): void => {
     const style = getComputedStyle(element);
     const own = backgroundOf(style);
     const picture = style.backgroundImage.includes("url(");
-    if (picture || (own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND)) {
+    if (!picture && own[3] === 0 && !showsText(element)) continue; // nothing of it is seen
+    const layers = layersUnder(element, selected);
+    const background = layers.reduceRight((below, layer) => over(layer, below));
+    // Light by its own colour, or as it is seen: a thin white veil, or several, over the dark page.
+    const light = (own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND) || luminance(background) > LIGHT_BACKGROUND;
+    if (picture || light) {
       if (holdsThePage(element)) {
         marks = [[document.body, "surface", "#000"]];
         break;
@@ -132,13 +141,11 @@ const markDesign = (): void => {
       marks.push([element, "surface", text]);
       if (element === document.body) break;
       surface = element;
-      const seeThrough = picture && toRgba(style.backgroundColor)[3] === 0;
-      if (seeThrough && onDark(layersUnder(element, selected))) marks.push([element, "paper", text]);
+      const colour = toRgba(style.backgroundColor);
+      if (colour[3] < 1 && onDark(layers)) marks.push([element, "paper", toCss(over(colour, WHITE))]);
     } else if (showsText(element)) {
-      const layers = layersUnder(element, selected);
       // On a background of the design's own, the text stays as the design has it.
       if (!onDark(layers)) continue;
-      const background = layers.reduceRight((below, layer) => over(layer, below));
       const text = over(toRgba(style.color), background);
       if (contrast(luminance(text), luminance(background)) < READABLE) {
         marks.push([element, "lightened", lighten(text, background)]);
@@ -146,9 +153,9 @@ const markDesign = (): void => {
     }
   }
   // Only now that everything is read: a mark changes the colours of what lies in the element.
-  marks.forEach(([element, mark, text]) => {
+  marks.forEach(([element, mark, colour]) => {
     element.dataset[mark] = "";
-    element.style.setProperty("--design-text", text);
+    element.style.setProperty(mark === "paper" ? "--design-paper" : "--design-text", colour);
   });
   finishFades(); // what was unmarked for a moment does not fade back
 };

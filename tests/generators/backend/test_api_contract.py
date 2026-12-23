@@ -229,3 +229,16 @@ def test_method_parameters_are_described_as_the_route_reads_them():
     assert params["to"] == {"name": "to", "type": "Level", "required": False, "enum": True}
     assert params["after"] == {"name": "after", "type": "timedelta", "required": False}
     assert params["by"] == {"name": "by", "type": "int", "required": False, "record": "Owner"}
+
+
+def test_a_link_in_detail_carries_the_records_it_links(run_generated_backend):
+    """GET /enrollment/?detailed=true answered only students_id and courses_id: nobody could tell whose grade it was."""
+    model = _enrollment_model()
+    [link] = run_generated_backend(model, """
+client.post("/course/", json={"code": "ART", "title": "Art"})
+client.post("/student/", json={"name": "Ann", "courses": [{"target": "ART", "term": "S1"}]})
+print(json.dumps(client.get("/enrollment/?detailed=true").json()))
+""")
+    assert (link["students"]["name"], link["courses"]["code"], link["term"]) == ("Ann", "ART", "S1")
+    entity = next(entity for entity in build_api_contract(model)["entities"] if entity["name"] == "Enrollment")
+    assert sorted(link) == sorted(field["name"] for field in entity["read"] + entity["detailed"])

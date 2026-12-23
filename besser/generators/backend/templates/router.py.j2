@@ -216,20 +216,28 @@ router = APIRouter()
     {% do mn_var.update({x[3]: 'related_' ~ mn_name[x[3]]}) %}
 {% endfor %}
 
+{# The related records to-one of a detailed answer; a link also has the two records it links #}
+{% set detailed_one = ns.end_name_one | list %}
+{% for end in (assoc_classes[class.name].ends if is_assoc_class else []) %}
+    {% do detailed_one.append((end.type_name, 1, end.name)) %}
+{% endfor %}
+
 {% if "GET" in http_methods %}
 @router.get("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
 def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = Depends(get_db)) -> list:
-    {% if ns.end_name_one or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
+    {% if detailed_one or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # Use detailed=true to get entities with eagerly loaded relationships (for tables with lookup columns)
     if detailed:
         # Each relationship is read once for all the records, not once per record
         query = database.query({{ class.name }})
-        {% for x in ns.end_name_one %}
+        {% for x in detailed_one %}
         query = query.options(joinedload({{ class.name }}.{{ x[2] }}))
         {% endfor %}
         {{ class.name | lower}}_list = query.all()
 
+        {% if ns.reverse_one or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
         keys = [record.{{ pk }} for record in {{ class.name | lower}}_list]
+        {% endif %}
         {# The to-one ends of a self-association, own or inherited, and the lists are queried so that no
            relationship is loaded onto the records serialized below #}
         {% for x in ns.one_to_many if x[4] %}
@@ -257,7 +265,7 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = 
             item_dict.pop('_sa_instance_state', None)
 
             # Add many-to-one relationships (foreign keys for lookup columns)
-            {% for x in ns.end_name_one %}
+            {% for x in detailed_one %}
             if db_{{ class.name | lower}}.{{ x[2] }}:
                 related_obj = db_{{ class.name | lower}}.{{ x[2] }}
                 {% if x[0] == class.name or x[0] in all_parents | map(attribute='name') %}

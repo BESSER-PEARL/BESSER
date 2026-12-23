@@ -661,7 +661,8 @@ class GuiSerializationMixin:
                     column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
                     # Determine type based on path multiplicity
                     if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "max"):
-                        is_list = col.path.multiplicity.max > 1 or col.path.multiplicity.max == "*"
+                        is_list = (col.path.multiplicity.max > 1 or col.path.multiplicity.max == "*") \
+                            and not self._is_linked_end(element, col.path)
                         if is_list:
                             column_dict["type"] = "list"
                         else:
@@ -852,7 +853,7 @@ class GuiSerializationMixin:
         columns = []
         for field in fields:
             if isinstance(field.type, Class):
-                columns.append(self._lookup_form_column(field))
+                columns.append(self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field)))
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
                 columns.append({"column_type": "field", "field": field.name, "type": type_name})
@@ -894,6 +895,13 @@ class GuiSerializationMixin:
                 continue
             settable.append(end)
         return settable
+
+    @staticmethod
+    def _is_linked_end(element: Any, end: Property) -> bool:
+        """Whether ``element`` shows the links of an association class and ``end`` one of the two records of
+        each link: always a single record, whatever the multiplicity of the end."""
+        concept = getattr(element.data_binding, "domain_concept", None)
+        return isinstance(concept, AssociationClass) and end in concept.association.ends
 
     @staticmethod
     def _takes_records_from_others(end: Property) -> bool:

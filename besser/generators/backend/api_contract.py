@@ -319,15 +319,17 @@ class _ContractBuilder:
             "association_class": is_link,
             "read": self.read_fields(cls),
             "write": self.write_fields(cls),
-            "detailed": self._detailed_fields(relations),
+            "detailed": self._detailed_fields(cls, relations),
             "record_ids": [] if is_link else self._record_ids(relations),
         }
 
-    def _detailed_fields(self, relations: _Relations) -> List[dict]:
+    def _detailed_fields(self, cls: Class, relations: _Relations) -> List[dict]:
         """Keys ``GET /<class>/?detailed=true`` adds to each record (none when it adds nothing)."""
-        if not (relations.one or relations.many or relations.one_to_many or relations.links):
+        linked = _sorted_ends(cls.association) if cls.name in self.assoc_classes else []
+        if not (linked or relations.one or relations.many or relations.one_to_many or relations.links):
             return []
-        fields = [_field(x[2], x[0], nullable=True) for x in relations.one]
+        fields = [_field(end.name, end.type.name, nullable=True) for end in linked]
+        fields += [_field(x[2], x[0], nullable=True) for x in relations.one]
         fields += [_field(x[1], x[0], nullable=True) for x in relations.one_to_many if x[4]]
         fields += [_field(x[1], x[2], nullable=True) for x in relations.reverse_one]
         fields += [_field(x[3], x[1], many=True) for x in relations.many]
@@ -373,7 +375,7 @@ class _ContractBuilder:
             routes.append(route)
 
         if "GET" in self.http_methods:
-            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(relations) else []
+            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
             add("list", "GET", base, {"kind": "records", "entity": name,
                                       "detailed": "records_detailed" if list_query else None},
                 query=list_query)

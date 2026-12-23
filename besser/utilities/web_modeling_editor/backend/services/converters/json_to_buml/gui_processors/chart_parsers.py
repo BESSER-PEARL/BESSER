@@ -26,7 +26,7 @@ from besser.utilities import sort_by_timestamp
 from .styling import ensure_styling_parts
 from .utils import (
     clean_attribute_name, css_class_names, find_attribute, get_element_by_id, html_attributes, parse_bool,
-    parse_choice, sanitize_name,
+    parse_choice, record_ends, sanitize_name,
 )
 
 def _parse_aggregation(*sources: Dict[str, Any]):
@@ -603,7 +603,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
 
             if domain_class and lookup_path:
                 # Find the relationship end (path) - including inherited associations
-                ends = domain_class.all_association_ends()
+                ends = record_ends(domain_class)
                 path_end = next((end for end in ends if end.name == lookup_path), None)
                 if path_end is None:
                     # For an end without a role the editor writes the target class

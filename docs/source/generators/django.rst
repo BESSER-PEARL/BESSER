@@ -97,6 +97,25 @@ Go to the project folder and run the following command.
     # Run docker-compose
     docker-compose up
 
+The container creates and applies the migrations when it starts, and stops with Django's message when that fails.
+
+.. _django_required_columns:
+
+Generating an existing project again
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A project that keeps its migrations and its database needs a new migration for every column that is new in
+``models.py``. Projects generated with version 9.0.3 or earlier have no columns for ``time``, ``timedelta`` and ``any``
+attributes, so these are new too. Django cannot add a column that is required and has no default without a value for the
+rows that exist: ``makemigrations`` asks for one, and fails in the container, where nobody can answer. Either
+
+- give the attribute a default value in the model and generate again, or
+- run ``makemigrations`` once in a terminal and enter a one-off value. With containers, go around the start script:
+
+.. code-block:: bash
+
+    docker-compose run --rm --entrypoint python web manage.py makemigrations
+
 Access the Web Application
 --------------------------
 

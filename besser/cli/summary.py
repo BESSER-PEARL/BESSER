@@ -297,6 +297,11 @@ _PLAIN_ROUTES = ("POST|GET /x/, GET|PUT|DELETE /x/{x_id}/, POST|DELETE /x/bulk/,
                  "GET /x/search/")
 
 
+def _password_line(names: list[str]) -> str:
+    """What the generated backend does with the password attributes ``names``."""
+    return f"backend passwords: {', '.join(names)}: set by POST, in no answer, not changed by PUT"
+
+
 def compact_routes(routes: list[str]) -> list[str]:
     """``routes`` with the methods of one path joined, in first-seen order: ``POST|GET /book/``."""
     verbs: dict[str, list[str]] = {}
@@ -385,6 +390,12 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
             methods = [route for route in routes if "/methods/" in route]
             if methods:
                 lines.append(f"    {cls} methods: {', '.join(methods)}")
+        from besser.generators.structural_utils import is_password_field  # as _endpoints imports it
+
+        passwords = [f"{cls['name']}.{attribute['name']}" for cls in entry["classes"] for attribute in cls["attributes"]
+                     if is_password_field(attribute["name"], attribute["type"])]
+        if passwords:
+            lines.append(f"    {_password_line(passwords)}")
     return lines
 
 
@@ -402,10 +413,13 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
     project's own generators say they write (``described``: generator id -> label -> texts, from
     ``GeneratorInterface.describe_class``)."""
     from besser.generators.backend.endpoints import class_endpoints
+    from besser.generators.structural_utils import is_password_field
 
     association_of = {id(end): association.name for association in model.associations for end in association.ends}
     parents = sort_by_timestamp(cls.all_parents())
     inherited = [attribute for parent in parents for attribute in sort_by_timestamp(parent.attributes)]
+    passwords = [attribute.name for attribute in [*sort_by_timestamp(cls.attributes), *inherited]
+                 if is_password_field(attribute.name, _name(attribute.type))]
     return {
         "name": cls.name,
         "is_abstract": cls.is_abstract,
@@ -424,6 +438,7 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
         "backend_endpoints": class_endpoints(cls, model) if backend else [],
         "backend_code": [f"sql_alchemy.{cls.name} (table {cls.name.lower()})", f"pydantic_classes.{cls.name}Create",
                          "database.get_db"] if backend else [],
+        **({"backend_passwords": passwords} if backend and passwords else {}),
         # Only in a project with such a generator: the entry of any other project is as it was.
         **({"generators": {generator: {label: list(texts) for label, texts in labels.items()}
                            for generator, labels in described.items()}} if described else {}),
@@ -450,6 +465,8 @@ def class_lines(entry: dict[str, Any]) -> list[str]:
         values = compact_routes(entry[key]) if key == "backend_endpoints" else entry[key]
         if values:
             lines.append(f"  {label}: {', '.join(values)}")
+    if entry.get("backend_passwords"):
+        lines.append(f"  {_password_line(entry['backend_passwords'])}")
     for generator, labels in entry.get("generators", {}).items():
         for label, texts in labels.items():
             if texts:

@@ -162,7 +162,8 @@ the tests of the API it generates, regenerated with the model like every other f
      also sends a value: on the update, and on a second create with the first payload once the object is
      deleted. The value is chosen when the test runs, other than the one the server holds, and the test
      expects that it is not the value stored. It expects nothing of what is stored instead, so a status your
-     code sets or a total it computes passes.
+     code sets or a total it computes passes. A password is posted, but neither expected
+     back nor updated: no answer carries one, and ``PUT`` ignores it.
    + ``tests/samples.py``: valid sample objects for your own tests, and a script that fills a running backend
      (see :ref:`backend-sample-objects`).
 

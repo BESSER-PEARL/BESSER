@@ -709,7 +709,9 @@ class has no update or delete routes, a class without an own or inherited
 attribute of a primitive type has no ``/search/``, a class with a to-many
 end, unless it is read-only, has the relationship routes under
 ``/x/{x_id}/<end>/``: the records at that end and, for a many-to-many end,
-adding and removing a link), and the routes of each method.
+adding and removing a link), the routes of each method, and a ``backend
+passwords:`` line when the model has a password attribute: ``POST`` sets it, no
+answer carries it and ``PUT`` leaves it as it is (see :doc:`generators/backend`).
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
 file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in

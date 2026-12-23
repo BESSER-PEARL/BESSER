@@ -409,6 +409,24 @@ def test_a_class_below_a_table_and_an_abstract_base_is_tested(tmp_path):
 # ── read-only attributes ────────────────────────────────────────────────────
 
 
+def test_a_password_is_posted_and_not_expected_back(tmp_path):
+    # No answer carries a password and PUT ignores it. In Vault it is the only attribute, in Account the
+    # first text one: the test would pick either as the value to update.
+    account = Class(name="Account", attributes={Property(name="adminPassword", type=StringType),
+                                                Property(name="login", type=StringType)})
+    vault = Class(name="Vault", attributes={Property(name="password", type=StringType)})
+    member = Class(name="Member", attributes={Property(name="nick", type=StringType)})
+    model = DomainModel(name="Accounts", types={account, vault, member},
+                        generalizations={Generalization(general=account, specific=member)})
+
+    counts, output = _run_generated_tests(model, tmp_path)
+
+    assert counts == {"passed": 3}, output
+    test = (tmp_path / "tests" / "test_generated_api.py").read_text(encoding="utf-8")
+    assert "payload = {'password': 'Vault password 1'}" in test
+    assert "payload['login'] = 'Account login 1 updated'" in test
+
+
 def _booking_model(read_only: bool) -> DomainModel:
     """A booking whose status, total, code and paid flag are the server's to set (``read_only``), or are
     plain attributes with the same defaults, which the API stores as sent."""

@@ -156,3 +156,27 @@ def test_new_takes_the_inherited_attributes_first():
     code = "def f() -> Novel { return new Novel('Emma', 'romance', 160000); }"
     assert "NovelCreate(title = 'Emma', genre = 'romance', words = 160000)" in bal_to_rest(
         parse_bal(model, child, code), "Novel")
+
+
+@pytest.mark.parametrize("condition", [
+    "!this.pages == 3", '!this.title != "x"', "3 == !this.pages", "(!this.pages == 3) == true",
+])
+def test_a_negated_value_that_is_no_boolean_is_refused_in_a_comparison(condition):
+    """``!`` applies to the next operand only: ``!this.pages == 3`` generated ``(not pages) == 3``, never true."""
+    model = get_model()
+    book = model.get_class_by_name("Book")
+    with pytest.raises(ValueError, match="Sub-expression of a not operator is not a boolean"):
+        bal_to_rest(parse_bal(model, book, "def f() -> bool { return " + condition + "; }"), "Book")
+
+
+@pytest.mark.parametrize("condition, expected", [
+    ("!(this.pages == 3)", "(not (_book_object.pages == 3))"),
+    ("!(this.pages > 3) == true", "((not (_book_object.pages > 3)) == True)"),
+    ("this.title == 3", "(_book_object.title == 3)"),
+    ("this.title != null", "(_book_object.title != None)"),
+])
+def test_a_comparison_of_any_two_values_is_accepted(condition, expected):
+    model = get_model()
+    book = model.get_class_by_name("Book")
+    code = bal_to_rest(parse_bal(model, book, "def f() -> bool { return " + condition + "; }"), "Book")
+    assert expected in str(code)

@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -47,6 +48,10 @@ _COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-c
 _COMPOSE_PROJECT = "COMPOSE_PROJECT_NAME"
 # The error of an import, or of 'python -m'; not a line of the application that only mentions a module.
 _NO_MODULE = re.compile(r"^(?:ModuleNotFoundError|.*[/\\]python[^/\\]*): No module named '?([\w.]+)'?")
+# What a generated backend logs when it starts on the SQLite file of an earlier model (its database.py).
+_OLD_DATABASE = re.compile(r"database (.+) was created from an earlier version of the model")
+# What manage.py makemigrations says when the tables may have rows and a new column has no value for them.
+_NO_VALUE_FOR_ROWS = re.compile(r"Field '\w+' on model '\w+' not migrated")
 
 
 class _CannotRun(Exception):
@@ -60,6 +65,8 @@ class _Request:
     folder: Path
     port: int | None
     check: bool
+    # An empty folder for what a check stores, removed after it; None without --check.
+    scratch: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +88,8 @@ class App:
     other_ports: tuple[int, ...] = ()
     # Other addresses to open, in words; --check does not wait for them.
     also: tuple[str, ...] = ()
+    # Whether --check also requests the list of each class, which reads its table.
+    lists_classes: bool = False
     # What pip installs for it; empty when --install has nothing to do.
     packages: tuple[str, ...] = ()
     # Removes what outlives the process (containers), once it has stopped.
@@ -137,12 +146,57 @@ def _fastapi(module: str, what: str) -> Callable[[_Request], App | None]:
             return None
         port = request.port or 8000
         python = _python(request.folder)
+        env = _python_env(python)
+        if request.scratch:
+            env["DATABASE_URL"] = f"sqlite:///{(request.scratch / 'check.db').as_posix()}"
         # Through uvicorn: the file's own main block takes no port (rest_api.py) or listens on every
         # network interface (main_api.py).
         return App(what, [python, "-m", "uvicorn", f"{module}:app", "--host", _LOCALHOSTS[0], "--port", str(port)],
-                   request.folder, env=_python_env(python), port=port, page="/docs", probe="/openapi.json",
+                   request.folder, env=env, port=port, page="/docs", probe="/openapi.json", lists_classes=True,
                    packages=_requirements(request.folder))
     return plan
+
+
+# The settings of a check: those of the project, with a database of its own whose tables are made from the
+# models. The project's migrations are for its database, and are neither read nor written.
+_DJANGO_CHECK_SETTINGS = '''\
+from {settings} import *
+
+DATABASES = {{"default": {{"ENGINE": "django.db.backends.sqlite3", "NAME": {database!r}}}}}
+
+
+class _NoMigrations:
+    def __contains__(self, app):
+        return True
+
+    def __getitem__(self, app):
+        return None
+
+
+MIGRATION_MODULES = _NoMigrations()
+'''
+# Opens the admin's list of each model, which reads its table.
+_DJANGO_CHECK_LISTS = '''\
+import sys
+import traceback
+
+from django.contrib import admin
+from django.contrib.auth import get_user_model
+from django.test import Client
+from django.urls import reverse
+
+user = get_user_model()(is_active=True, is_staff=True, is_superuser=True)
+user.save()
+client = Client(SERVER_NAME="localhost")
+client.force_login(user)
+for model in admin.site._registry:
+    page = reverse(f"admin:{model._meta.app_label}_{model._meta.model_name}_changelist")
+    try:
+        client.get(page)
+    except Exception:
+        traceback.print_exc()
+        sys.exit(f"GET {page} fails")
+'''
 
 
 def _django(request: _Request) -> App | None:
@@ -152,15 +206,49 @@ def _django(request: _Request) -> App | None:
     if project is None:
         return None
     if _compose_file(project):  # generated with containerization: its settings name the database container
+        if request.scratch:
+            project = _copy_without_data(project, request.scratch)
         return _compose(_Request(project, request.port, request.check), "the Django project", page="/admin/",
                         main_service="web")
     port = request.port or 8000
     python = _python(request.folder)
     manage = [python, "manage.py"]
+    env = _python_env(python)
+    before = [[*manage, "makemigrations", "--noinput"], [*manage, "migrate", "--noinput"]]
+    if request.scratch:
+        settings = re.search(r"""DJANGO_SETTINGS_MODULE['"], *['"]([\w.]+)""",
+                             (project / "manage.py").read_text(encoding="utf-8"))
+        if settings is None:
+            raise _CannotRun(f"{(project / 'manage.py').as_posix()} does not name its settings "
+                             "(DJANGO_SETTINGS_MODULE), so --check cannot give it a database of its own")
+        (request.scratch / "besser_check_settings.py").write_text(_DJANGO_CHECK_SETTINGS.format(
+            settings=settings[1], database=str(request.scratch / "check.db")), encoding="utf-8")
+        (request.scratch / "besser_check_lists.py").write_text(_DJANGO_CHECK_LISTS, encoding="utf-8")
+        env.update(DJANGO_SETTINGS_MODULE="besser_check_settings",
+                   PYTHONPATH=os.pathsep.join(filter(None, [str(request.scratch), os.environ.get("PYTHONPATH")])))
+        before = [[*manage, "migrate", "--run-syncdb", "--noinput"],
+                  [*manage, "shell", "-c", "import besser_check_lists"]]
     return App("the Django project", [*manage, "runserver", "--noreload", f"{_LOCALHOSTS[0]}:{port}"], project,
-               before=[[*manage, "makemigrations", "--noinput"], [*manage, "migrate", "--noinput"]],
-               env=_python_env(python), port=port, page="/admin/", probe="/admin/login/",
+               before=before, env=env, port=port, page="/admin/", probe="/admin/login/",
                packages=_requirements(project))
+
+
+def _copy_without_data(project: Path, scratch: Path) -> Path:
+    """A copy in ``scratch`` of a containerized Django project, whose containers write in its folder: without
+    its database and migrations. Its database container keeps its data in a volume, removed with it."""
+    def left_out(folder: str, names: list[str]) -> list[str]:
+        where = Path(folder).relative_to(project)
+        if where.name == "migrations" and len(where.parts) == 2:
+            return [name for name in names if name[0].isdigit()]
+        return {".": [VENV], "data": ["db"]}.get(where.as_posix(), [])
+
+    copy = scratch / project.name
+    shutil.copytree(project, copy, ignore=left_out)
+    file = _compose_file(copy)
+    # Without the name of the folder it is a volume of Docker's. The folder would belong to the container's user,
+    # and could not be removed.
+    file.write_text(file.read_text(encoding="utf-8").replace("./data/db:", ""), encoding="utf-8")
+    return copy
 
 
 def _agent(request: _Request) -> App | None:
@@ -477,6 +565,7 @@ class _Process:
 
     def __init__(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], echo: bool):
         self.tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
+        self.old_database: str | None = None  # the file it says an earlier model made
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", **_OWN_GROUP)
@@ -486,6 +575,8 @@ class _Process:
     def _read(self, echo: bool) -> None:
         for line in self._popen.stdout:
             self.tail.append(_ANSI.sub("", line).rstrip())
+            if match := _OLD_DATABASE.search(line):
+                self.old_database = match[1]
             if echo:
                 with contextlib.suppress(OSError, ValueError):  # the reader of besser's own output is gone
                     sys.stderr.write(line)
@@ -535,33 +626,48 @@ def _serves(port: int) -> bool:
     return False
 
 
-def _http_status(port: int, path: str) -> int | None:
-    """The status a GET of ``path`` gets; None without an HTTP answer."""
+def _http_get(port: int, path: str) -> tuple[int | None, bytes]:
+    """The status and the body a GET of ``path`` gets; no status without an HTTP answer."""
     import http.client  # only a run needs it: every command imports this module
 
     for host in _LOCALHOSTS:
         connection = http.client.HTTPConnection(host, port, timeout=5)
         try:
             connection.request("GET", path)
-            return connection.getresponse().status
+            response = connection.getresponse()
+            return response.status, response.read()
         except (OSError, http.client.HTTPException):
             continue
         finally:
             connection.close()
-    return None
+    return None, b""
 
 
 def _not_started(app: App) -> str | None:
     """What ``app`` does not answer yet; None once it has started. An agent answers a plain GET with 426
     (Upgrade Required), which opens no conversation."""
     if app.port:
-        status = _http_status(app.port, app.probe)
+        status, _ = _http_get(app.port, app.probe)
         if status is None:
             return f"no answer on port {app.port}"
         if status >= 500:
             return f"GET http://localhost:{app.port}{app.probe} answers {status}"
     silent = [str(port) for port in app.other_ports if not _serves(port)]
     return f"nothing listens on port {', '.join(silent)}" if silent else None
+
+
+def _broken_list(port: int) -> str | None:
+    """The first class whose list a generated API does not answer, in words. Its route is /<class>/, tagged with
+    the class."""
+    status, schema = _http_get(port, "/openapi.json")
+    paths = json.loads(schema)["paths"] if status == 200 else {}  # your code can turn it off
+    for path, operations in paths.items():
+        if path in [f"/{tag.lower()}/" for tag in operations.get("get", {}).get("tags", ())]:
+            status, body = _http_get(port, path)
+            if status is None or status >= 500:
+                said = f": {_last_line(body.decode(errors='replace'))}" if body else ""
+                return f"GET http://localhost:{port}{path} " + (f"answers {status}{said}" if status else "has no answer")
+    return None
 
 
 def _quoted(argument: str) -> str:
@@ -631,7 +737,16 @@ class _Run:
             if python == sys.executable:
                 message += f", '{_command_line([*pip, *self.app.packages])}' in the environment in use"
             return self._failed(message, tail, EXIT_USAGE)
-        return self._failed(f"{message} (exit status {process.exit_code})", tail)
+        message += f" (exit status {process.exit_code})"
+        if any(_NO_VALUE_FOR_ROWS.search(line) for line in tail):
+            made = [path.as_posix() for path in (self.app.cwd / "db.sqlite3",
+                                                 *sorted(self.app.cwd.glob("*/migrations/[0-9]*.py"))) if path.is_file()]
+            message += (": the tables were made from an earlier version of the model, and Django needs a value for "
+                        "the new column in the rows they may have. To start with an empty database (its data is "
+                        f"lost), delete {', '.join(made)}; to keep the data, run "
+                        f"'{_command_line([*self.app.argv[:2], 'makemigrations'])}' in {self.app.cwd.as_posix()}, "
+                        "which asks for the value")
+        return self._failed(message, tail)
 
     def step(self, argv: Sequence[str], installing: bool = False) -> Result | None:
         """Run a command to its end; the result to return when it fails or the run is stopped."""
@@ -654,11 +769,17 @@ class _Run:
         """Start the application and stay with it until it ends, is stopped or, with ``--check``, answers."""
         app = self.app
         started = time.monotonic()
+        data = app.cwd / "data"
+        # The generated database.py makes this folder for any SQLite database, also for the check's own.
+        made_data = self.args.check and app.lists_classes and not data.exists()
         process = self._start(app.argv)
         try:
             result = self._watch(process, started)
         finally:
             process.stop()
+            if made_data:
+                with contextlib.suppress(OSError):  # it was not made, or holds something
+                    data.rmdir()
             if app.cleanup:
                 self._clean_up(app.cleanup)
         return result
@@ -677,8 +798,13 @@ class _Run:
                 if waiting_for is None and process.exit_code is None:
                     self.result.data["answered"] = True
                     if check:
+                        broken = _broken_list(app.port) if app.lists_classes else None
+                        if broken:
+                            process.stop()
+                            return self._failed(f"{app.what} started, and {broken}", process.tail)
                         return self._succeeded(started)
                     self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} (Ctrl-C stops it)")
+                    self._warn_of_old_database(process)
             if deadline and time.monotonic() > deadline:
                 process.stop()
                 return self._failed(f"{app.what} did not {'start' if serves else 'end'} within "
@@ -690,6 +816,15 @@ class _Run:
             return self._succeeded(started)
         self.result.text = f"{app.what[0].upper()}{app.what[1:]} ended."
         return self.result
+
+    def _warn_of_old_database(self, process: _Process) -> None:
+        file = self.app.cwd / process.old_database if process.old_database else None
+        if file and file.is_file():  # not the path in a container, nor the name of a server's database
+            warning = (f"{file.as_posix()} was made from an earlier version of the model, so requests can fail (500): "
+                       "stop the application and delete that file to start with an empty database (its data is lost)")
+            self.say(f"warning: {warning}")
+            if getattr(self.args, "json", False):
+                self.result.warnings.append(warning)
 
     def _succeeded(self, started: float) -> Result:
         did = f"answers at {', '.join(self.app.checked_addresses)}" if self.result.data["answered"] else "ran to its end"
@@ -704,9 +839,11 @@ class _Run:
             process.stop()
         if code != 0:
             project = self.app.env.get(_COMPOSE_PROJECT)
-            self.result.warnings.append(f"containers may be left: run '{_command_line(argv)}' in "
-                                        f"{self.app.cwd.as_posix()}"
-                                        + (f", with {_COMPOSE_PROJECT}={project}" if project else ""))
+            if project:  # of a check, whose folder can be gone: Docker finds its containers by the name
+                left = f"{_command_line([*argv[:2], '--project-name', project, *argv[2:]])}'"
+            else:
+                left = f"{_command_line(argv)}' in {self.app.cwd.as_posix()}"
+            self.result.warnings.append(f"containers may be left: run '{left}")
 
     def install(self) -> Result | None:
         """Install the application's packages in the output's own environment; the result when that fails."""
@@ -725,16 +862,26 @@ class _Run:
         return failed
 
 
+@contextlib.contextmanager
+def _scratch(check: bool) -> Iterator[Path | None]:
+    """The folder for what a check stores, removed after it; None without a check."""
+    if not check:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="besser_check_", ignore_cleanup_errors=True) as folder:
+        yield Path(folder)
+
+
 def run(args: argparse.Namespace) -> Result:
     """Start the output ``args`` names and stop it with everything it started; see the module."""
     if args.timeout and not args.check:
         return failure("run", "--timeout is how long --check waits: give it with --check")
     try:
         folder, generator_id = _find_output(args.output, args.config)
-        request = _Request(folder, args.port, args.check)
         generator_id = _generator_of(folder) or generator_id
-        app = _plan(request, generator_id)
-        with _interruptible() as interrupt:
+        with _interruptible() as interrupt, _scratch(args.check) as scratch:
+            request = _Request(folder, args.port, args.check, scratch)
+            app = _plan(request, generator_id)
             if args.install and app.packages:
                 failed = _Run(args, folder, app, interrupt).install()
                 if failed:
@@ -809,8 +956,9 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
                         help="first install the Python packages the application needs, in a .venv inside its output "
                              "folder; later runs use it")
     parser.add_argument("--check", action="store_true",
-                        help="start it, wait until it answers, stop it: exit 0 when it did (Docker: in a project of "
-                             "its own, removed with its images and data)")
+                        help="start it, wait until it answers, stop it: exit 0 when it did. A backend and a Django "
+                             "project get an empty database of their own, and the list of each class has to answer; "
+                             "Docker runs in a project of its own, removed with its images and data")
     parser.add_argument("--timeout", type=_seconds, metavar="SECONDS",
                         help=f"how long --check waits for the answer (default: {_CHECK_TIMEOUT}, "
                              f"{_CHECK_TIMEOUT_OF_AGENT} for an agent, {_CHECK_TIMEOUT_WITH_BUILD} with Docker or "

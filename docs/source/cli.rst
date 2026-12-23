@@ -114,7 +114,8 @@ Every command takes these options, before or after the command name:
        ``convert``, ``new``). Errors are still printed, and so is the output of
        a command whose output is the result: ``completion`` (so
        ``eval "$(besser completion bash -q)"`` works), ``generators``,
-       ``guide``, ``info``, ``schema``, ``new --list`` and ``--version``. A ``validate --strict`` run that fails on
+       ``guide``, ``info``, ``schema``, ``open``, ``view`` without ``-o``,
+       ``new --list`` and ``--version``. A ``validate --strict`` run that fails on
        warnings alone prints ``error: N warnings (--strict)`` and the warnings.
        With ``--json`` the JSON object is still printed, whole.
    * - ``-v``, ``--verbose``

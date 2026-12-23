@@ -100,7 +100,7 @@ from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
 )
 from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import (
     _github_status_error,
-    _sanitize_repo_name,
+    _target_repo_name,
 )
 from besser.spec_driven_agent.providers.llm_client import DEFAULT_MODELS as _LLM_DEFAULT_MODELS
 from besser.spec_driven_agent.providers.llm_client import default_model as _llm_default_model
@@ -1362,7 +1362,7 @@ async def push_spec_driven_to_github(
         raise HTTPException(status_code=404, detail="run_expired")
 
     deploy_config = req.deploy_config
-    repo_name = _sanitize_repo_name(deploy_config.repo_name)
+    repo_name = _target_repo_name(deploy_config.repo_name, deploy_config.use_existing)
 
     try:
         pushed = await push_run_to_github(entry, req, access_token, repo_name, runtime.registry)

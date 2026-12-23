@@ -1857,3 +1857,15 @@ def test_a_folder_name_with_a_hash_is_listed(github):
 
     assert [item["path"] for item in listed] == ["C#/app.cs"]
     assert content["content"] == "class App {}"
+
+
+def test_a_run_is_pushed_to_an_existing_repo_under_its_exact_name(github):
+    """``shop.app`` was sanitized to ``shopapp``: 404 "repo_missing" for a repository that is there."""
+    repo = github.create_repo("shop.app", files={"src/app.py": "print('v1')\n"})
+    imported = _import("ana", "shop.app")
+    run_id = _modify_run(imported["run_id"], lambda workdir: _write(workdir, "src/app.py", "print('v2')\n"))
+
+    r = _push(run_id, "shop.app", base_commit_sha=imported["commit_sha"])
+
+    assert r.status_code == 200, r.text
+    assert github.files(repo)["src/app.py"][1] == b"print('v2')\n"

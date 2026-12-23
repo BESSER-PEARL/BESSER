@@ -8,7 +8,10 @@ The URL must be the service named in the render.yaml pushed by that same deploy.
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
+from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly import CLASS_DIAGRAM_MODEL
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import SESSION, _call, _write
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import github  # noqa: F401 (fixture)
@@ -66,7 +69,7 @@ def _deploy(fake, monkeypatch, repo, target, use_existing=False):
         "deploy_config": {"target": target, "repo_name": repo, "use_existing": use_existing},
     })
     assert r.status_code == 200, r.text
-    render_yaml = fake.files(fake.repos[f"ana/{repo}"])["render.yaml"][1].decode()
+    render_yaml = fake.files(fake.repos[f"ana/{repo}".lower()])["render.yaml"][1].decode()
     return r.json(), re.findall(r"^  - type: web\n    name: (\S+)", render_yaml, flags=re.M)
 
 
@@ -105,3 +108,33 @@ def test_a_long_named_web_app_redeploy_points_at_its_real_frontend(github, monke
     assert again["deployment_urls"]["live_frontend"] == f"https://{frontend}.onrender.com"
     assert again["deployment_urls"]["live_backend"] == f"https://{backend}.onrender.com"
     assert again["deployment_urls"]["live_frontend"] == first["deployment_urls"]["live_frontend"]
+
+
+@pytest.mark.parametrize("repo", ["shop.app", "My_Shop"])
+@pytest.mark.parametrize("target", ["webapp", "agent"])
+def test_an_existing_repo_is_updated_under_its_exact_name(github, monkeypatch, repo, target):  # noqa: F811
+    """The name was sanitized first, so a deploy to ``shop.app`` created a second repository,
+    ``shopapp``, and reported success; ``shop.app`` never changed."""
+    linked = github.create_repo(repo, files={"README.md": "# x\n"})
+    before = github.ref(linked, "main")
+
+    data, names = _deploy(github, monkeypatch, repo, target, use_existing=True)
+
+    assert list(github.repos) == [f"ana/{repo}".lower()]
+    assert github.ref(linked, "main") != before
+    assert data["repo_name"] == repo and data["repo_url"] == f"https://github.com/ana/{repo}"
+    assert all(re.fullmatch(r"[a-z0-9-]+", name) for name in names), names
+
+
+def test_a_new_repo_still_gets_a_sanitized_name(github, monkeypatch):  # noqa: F811
+    assert github_deploy_api._target_repo_name("My Shop.app", False) == "my-shopapp"
+    # Not a name GitHub allows, so no existing repository either.
+    assert github_deploy_api._target_repo_name("My Shop", True) == "my-shop"
+    assert github_deploy_api._target_repo_name("..", True).startswith("besser-app-")
+
+
+def test_a_dot_in_the_repo_name_does_not_split_the_render_hostname():
+    """"Go live" names the services after the repository; https://shop.app-backend-x.onrender.com
+    is two levels below onrender.com and is not where Render serves the app."""
+    names = render_blueprint.ServiceNames.for_app("shop.app", "ab12cd")
+    assert (names.backend, names.frontend) == ("shop-app-backend-ab12cd", "shop-app-frontend-ab12cd")

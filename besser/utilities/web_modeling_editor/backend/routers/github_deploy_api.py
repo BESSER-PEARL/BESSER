@@ -174,8 +174,9 @@ async def deploy_webapp_to_github(
         use_existing = deploy_config.get("use_existing", False)
         custom_commit_message = deploy_config.get("commit_message", "")
 
-        # Sanitize repo name
-        repo_name = _sanitize_repo_name(repo_name)
+        repo_name = _target_repo_name(repo_name, use_existing)
+        # Render's service names become hostnames, which take no dot or capital.
+        app_name = _sanitize_repo_name(repo_name)
 
         # Extract diagrams — supports both multi-diagram (list) and legacy (dict) format
         diagrams = body.get("diagrams", {})
@@ -264,7 +265,7 @@ async def deploy_webapp_to_github(
                 _write_personalization_user_profiles(temp_dir, agent_config)
                 _add_chatbot_deployment_configs(
                     temp_dir,
-                    repo_name,
+                    app_name,
                     agent_model=agent_model,
                     agent_config=agent_config,
                     service_suffix=service_suffix,
@@ -362,7 +363,7 @@ async def deploy_webapp_to_github(
 
                 deployment_urls = github.get_deployment_urls(username, repo_name)
                 is_first_deploy = existing_suffix is None
-                chatbot_service_name = _fit_chatbot_service_name(repo_name, service_suffix)
+                chatbot_service_name = _fit_chatbot_service_name(app_name, service_suffix)
                 deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                 if existing_suffix:
                     deployment_urls["render_dashboard"] = "https://dashboard.render.com/blueprints"
@@ -451,7 +452,7 @@ async def deploy_webapp_to_github(
             # Add deployment configuration files
             _add_deployment_configs(
                 temp_dir,
-                repo_name,
+                app_name,
                 agent_models=agent_models,
                 agent_configs=agent_configs,
                 service_suffix=service_suffix,
@@ -562,7 +563,7 @@ async def deploy_webapp_to_github(
             deployment_urls = github.get_deployment_urls(username, repo_name)
             is_first_deploy = existing_suffix is None
             # The names render.yaml gives the services, so also right on a first deploy.
-            names = render_blueprint.ServiceNames.for_app(repo_name, service_suffix)
+            names = render_blueprint.ServiceNames.for_app(app_name, service_suffix)
             deployment_urls["live_frontend"] = f"https://{names.frontend}.onrender.com"
             deployment_urls["live_backend"] = f"https://{names.backend}.onrender.com"
             if existing_suffix:
@@ -684,6 +685,14 @@ def _github_status_error(
     if 400 <= upstream_status < 500:
         return HTTPException(status_code=upstream_status, detail=detail)
     return HTTPException(status_code=502, detail=f"GitHub upstream error: {detail}")
+
+
+def _target_repo_name(name: str, use_existing: bool) -> str:
+    """The repository a deploy or push writes to: an existing one keeps its exact name
+    (``shop.app``), or the sanitized name would address another repository."""
+    if use_existing and _GITHUB_NAME.fullmatch(name) and name not in (".", ".."):
+        return name
+    return _sanitize_repo_name(name)
 
 
 def _sanitize_repo_name(name: str) -> str:

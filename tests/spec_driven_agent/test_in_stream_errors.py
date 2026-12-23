@@ -8,6 +8,8 @@ with no status, so it ended as ``RequestRejectedError`` after one request: no
 retry, no fallback, and a context-length error was not a
 ``ContextWindowExceeded`` that the run's history recovery shrinks for (night
 review of 9 December 2026, S1). The same error sent as HTTP 502 is retried.
+An error named by a word (``server_error``, Anthropic's ``overloaded_error``) stayed
+final after one request, which ended the customization of a run (review of December 2026).
 """
 
 import json
@@ -16,9 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from besser.spec_driven_agent.errors import ContextWindowExceeded
+from besser.spec_driven_agent.errors import ContextWindowExceeded, InvalidApiKeyError
 from besser.spec_driven_agent.providers import llm_client
-from besser.spec_driven_agent.providers.llm_client import OpenAIProvider
+from besser.spec_driven_agent.providers.llm_client import ClaudeLLMClient, OpenAIProvider
 
 PRIMARY = "qwen4:35b-a3b"
 FALLBACK = "qwen4:8b"
@@ -39,6 +41,14 @@ def _failing(error):
 
 
 OK = [_chunk({"role": "assistant", "content": "ok"}), _chunk({}, "stop")]
+
+# Errors after the 200 that name a word instead of a status.
+WORDED = [
+    {"code": None, "type": "server_error", "message": "The server had an error"},
+    {"code": "server_error", "message": "The server had an error"},
+    {"code": "internal_error", "message": "Something went wrong"},
+    {"type": "overloaded_error", "message": "Overloaded"},
+]
 
 
 @pytest.fixture
@@ -108,6 +118,19 @@ def test_an_upstream_error_that_lasts_moves_to_the_fallback(gateway, how):
     assert seen == [PRIMARY, PRIMARY, FALLBACK] and client.model == FALLBACK
 
 
+@pytest.mark.parametrize("error", WORDED, ids=lambda e: str(e.get("code") or e.get("type")))
+@pytest.mark.parametrize("how", ["chat", "chat_stream"])
+def test_an_error_named_by_a_word_is_retried_then_moves_to_the_fallback(gateway, how, error):
+    url, answers, seen = gateway
+    answers[PRIMARY] = [_failing(error)]
+    answers[FALLBACK] = [OK]
+    client = OpenAIProvider(api_key="local", model=PRIMARY, base_url=url, max_retries=1,
+                            fallback=[(url, "local", FALLBACK)])
+
+    assert _ask(client, how) == "ok"
+    assert seen == [PRIMARY, PRIMARY, FALLBACK]
+
+
 @pytest.mark.parametrize("how", ["chat", "chat_stream"])
 def test_a_context_length_error_in_the_stream_is_a_context_overflow(gateway, how):
     """``_infer_with_recovery`` shrinks the history on ``ContextWindowExceeded`` only."""
@@ -120,3 +143,69 @@ def test_a_context_length_error_in_the_stream_is_a_context_overflow(gateway, how
     with pytest.raises(ContextWindowExceeded):
         _ask(client, how)
     assert seen == [PRIMARY]  # as for an HTTP 400 with this body: neither retried nor moved on
+
+
+def _claude_events(text):
+    """A Claude reply as SSE events."""
+    return [
+        {"type": "message_start", "message": {
+            "id": "m1", "type": "message", "role": "assistant", "model": "claude-sonnet-5", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 3, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """A loopback Messages API that streams ``answers`` in turn (the last one repeats)."""
+    monkeypatch.setattr(llm_client.time, "sleep", lambda s: None)
+    answers: list = []
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            seen.append(self.path)
+            events = answers.pop(0) if len(answers) > 1 else answers[0]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for event in events:
+                self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", answers, seen
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("word", ["overloaded_error", "api_error", "rate_limit_error"])
+def test_a_claude_error_event_is_retried(claude, word):
+    """The SDK gives it the stream's own status 200, which read as not worth a retry."""
+    url, answers, seen = claude
+    error = {"type": "error", "error": {"type": word, "message": "Overloaded"}}
+    answers += [[*_claude_events("Hel")[:3], error], _claude_events("ok")]
+    client = ClaudeLLMClient(api_key="local", base_url=url, max_retries=2)
+
+    assert _ask(client, "chat_stream") == "ok"
+    assert len(seen) == 2
+
+
+def test_a_claude_error_event_about_the_key_is_not_retried(claude):
+    url, answers, seen = claude
+    answers.append([{"type": "error", "error": {"type": "authentication_error", "message": "invalid key"}}])
+    client = ClaudeLLMClient(api_key="local", base_url=url, max_retries=2)
+
+    with pytest.raises(InvalidApiKeyError):
+        _ask(client, "chat_stream")
+    assert len(seen) == 1

@@ -13,6 +13,7 @@ from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, Constraint, DomainModel, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.BUML.notations.ocl import parse_ocl
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint
 from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checker import check_ocl_constraint
@@ -44,6 +45,34 @@ def test_a_double_minus_in_a_string_is_no_comment():
     [constraint] = model.constraints
 
     assert parse_ocl(constraint.expression, model).expression == "self.code <> 'a--b'"
+
+
+@pytest.mark.parametrize("code, comment", [
+    (r"self.code <> 'a--b' ", "-- it's a code"),
+    (r"self.code <> 'it\'s--b' ", "-- it's a code"),
+    (r"self.code <> 'a--b\\' ", "-- 'quoted'"),
+    ("self.code <> 'open ", "-- a comment"),
+    (r"self.code <> 'it\'s open ", "-- a comment"),
+    (r"self.code <> 'open\\", "-- a comment"),
+    ("self.code <> 'open ", "-- ends in a backslash \\"),
+])
+@pytest.mark.parametrize("after", ["", "\nand self.pages > 0", "\r\nand self.code <> 'c--d'"])
+def test_only_the_comment_is_blanked_and_nothing_moves(code, comment, after):
+    """A quote that is never closed starts no string: what follows it is read as code."""
+    assert blank_comments(code + comment + after) == code + " " * len(comment) + after
+
+
+def test_an_apostrophe_in_a_block_comment_does_not_hide_the_comment_after_the_rule():
+    model = _library("/* it's */ self.pages > 10 -- positive")
+    [constraint] = model.constraints
+
+    assert parse_ocl(constraint.expression, model).expression == "self.pages > 10"
+
+
+@pytest.mark.parametrize("unit", [r"\'", "\\\r\\' --"])
+def test_a_string_that_is_never_closed_is_read_in_linear_time(assert_scales_linearly, unit):
+    """Each escaped quote started another search for the closing one (CodeQL: py/polynomial-redos)."""
+    assert_scales_linearly(lambda size: lambda text="'" + unit * size: blank_comments(text), 1000)
 
 
 @pytest.mark.parametrize("comment", COMMENTS)

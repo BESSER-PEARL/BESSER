@@ -28,8 +28,11 @@ from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
 
 _CONTEXT_RE = re.compile(r"\bcontext\s+(\w+)\s+(?:inv|pre|post|init)\b")
 _INV_RE = re.compile(r"\binv\b")
+_COMMENT_RE = re.compile(r"--[^\r\n]*")
 #: A string literal (as in ``BOCL.g4``) or a ``--`` comment, so that a ``--`` in a string is no comment.
-_STRING_OR_COMMENT_RE = re.compile(r"'(?:[^'\\\r\n]|\\.)*'|--[^\r\n]*")
+#: The closing quote (group 1) is optional: a quote that is never closed then matches up to where its
+#: string breaks off, instead of failing there and again from each ``\'`` on the way (quadratic).
+_STRING_OR_COMMENT_RE = re.compile(r"'(?:[^'\\\r\n]|\\.)*(?:(')|\\?)|--[^\r\n]*")
 
 
 def parse_ocl(text: str, model: DomainModel,
@@ -95,10 +98,15 @@ def parse_ocl(text: str, model: DomainModel,
 def blank_comments(text: str) -> str:
     """``text`` with spaces in place of each OCL ``--`` comment; every other character keeps its position.
 
-    The lexer has no rule for these comments: it reads ``--`` as two minus signs.
+    The lexer has no rule for these comments: it reads ``--`` as two minus signs. A quote that is never
+    closed starts no string, so a ``--`` after it is a comment: ``/* it's */ self.n > 0 -- positive`` is valid.
     """
     return _STRING_OR_COMMENT_RE.sub(
-        lambda match: " " * len(match.group()) if match.group().startswith("--") else match.group(), text)
+        lambda match: match.group() if match.group(1) else _COMMENT_RE.sub(_spaces, match.group()), text)
+
+
+def _spaces(match: re.Match) -> str:
+    return " " * len(match.group())
 
 
 def with_comment_lines_above(text: str, start: int) -> int:

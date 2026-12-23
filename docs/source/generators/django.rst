@@ -159,6 +159,9 @@ class cannot be matched to a link, so this one deletes them and gives each link 
             migrations.AlterField("orderline", "products", link("shop.product")),
         ]
 
+For an end that holds one object the loop is ``for person in Person.objects.exclude(employer=None)``, with
+``employer=person.employer``, and ``RemoveField`` takes ``person.employer`` away.
+
 Access the Web Application
 --------------------------
 

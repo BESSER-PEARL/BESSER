@@ -79,3 +79,55 @@ def test_a_string_ends_at_its_own_quote(body, value):
     """Two single-quoted strings on one line were read as one, up to the last apostrophe of the line, and an
     apostrophe in a double-quoted string ended the generated Python string."""
     assert run(body) == value
+
+
+@pytest.mark.parametrize("body, value", [
+    ("return this.n > 5 ? 'big' : 'small';", "big"),
+    ("return this.n > 50 ? 'big' : 'small';", "small"),
+    ("return this.n > 50 ? 1 : this.n > 5 ? 2 : 3;", 2),
+    ("x = (this.n > 50 ? 1 : 2) + 1; return x;", 3),
+    ("if (this.active ? this.n > 50 : true) { return 1; } return 0;", 0),
+    ("return this.n ?? 3;", 10),
+    ("return (this.n ?? 3) + 1;", 11),
+    ("x = this instanceof Account; return x;", True),
+    ("return int[]{1..4};", [1, 2, 3, 4]),
+    ("x = int[]{this.n..this.n + 2}; return x[2];", 12),
+])
+def test_a_documented_expression_has_its_value(body, value):
+    """Ternary, ``??``, ``instanceof`` and ranges were generated with a Python list around each operand:
+    ``c ? 1 : 2`` was ``['1'] if ['c'] else ['2']``, always the list of the first branch's source text."""
+    assert run(body) == value
+
+
+def test_null_takes_the_right_side_of_the_null_coalescing_operator():
+    assert run("return this.n ?? 3;", n=None) == 3
+    assert run("return this.n ?? 3;", n=0) == 0
+    assert run("return (this.n ?? null) ?? 7;", n=None) == 7
+
+
+def test_the_left_side_of_the_null_coalescing_operator_runs_once():
+    """It was written twice, so a call with an effect had it twice."""
+    model, account = _account()
+    code = "def f() -> int { def g() -> int { return 1; } return g() ?? 2; }"
+    assert bal_to_rest(parse_bal(model, account, code), "Account").count("await g()") == 1
+
+
+@pytest.mark.parametrize("body, value", [
+    ("s = 0; for (x in int[]{1, 2, 3}) { s = s + x; } return s;", 6),
+    ("s = 0; for (x in int[]{1..4}) { s = s + x; } return s;", 10),
+    ("s = 0; for (i in int[]{1..3}) { for (j in int[]{1..2}) { t = 0; } s = s + i; } return s;", 6),
+    ("i = 0; for (x in int[]{5..7}) { i = i + 1; } return i;", 3),
+    ("s = 0; for (x in int[]{1..2}) { s = s + x; } for (x in int[]{1..3}) { s = s + x; } return s;", 9),
+    ("s = 0; for (x in int[]{1..3}, y in int[]{10, 20}) { s = s + x * y; } return s;", 50),
+    ("s = 0; xs: any = int[]{1..3}; for (x in xs) { s = s + 1; } return s;", 3),
+])
+def test_a_loop_visits_its_sequences(body, value):
+    """The type checker refused a loop over a sequence literal or a range and accepted one over a number.
+    Every iterator read the first sequence, the loops shared an index ``i`` with the method's own variables,
+    and a second loop with the same variable name crashed the generator."""
+    assert run(body) == value
+
+
+def test_a_loop_over_a_number_is_refused():
+    with pytest.raises(ValueError, match="Iterator over a non-sequence type"):
+        run("for (x in this.n) { y = 1; } return 0;")

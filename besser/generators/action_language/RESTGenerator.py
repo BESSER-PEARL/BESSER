@@ -128,7 +128,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
             if isinstance(a_access.receiver, FieldAccess):
                 a_receiver = a_access.receiver.accept(self, context)[0]
                 index = a_access.index.accept(self, context)[0]
-                list_update = [f"list_update = [x.id for x in {a_receiver}]", f"list_update[{index}] = {assignee_by_id}"]
+                list_update = [f"list_update = {a_receiver}", "list_update = [x.id for x in list_update]",
+                               f"list_update[{index}] = {assignee_by_id}"]
                 target = a_access.receiver
                 assignee = assignee_by_id = "list_update"
 
@@ -160,7 +161,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
                     many = end.multiplicity.max > 1
                     if end.name == f_access.field.name:
                         if many and list_update is None:
-                            mapping.append(f"{end.name} = [x.id for x in {assignee}]")
+                            out.append(f"list_update = {assignee}")
+                            mapping.append(f"{end.name} = [x.id for x in list_update]")
                         else:
                             mapping.append(f"{end.name} = {assignee_by_id}")
                     elif many:
@@ -196,13 +198,17 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         body = []
         context.loops += 1
         loop = context.loops
-        first = f"_{node.iterators[0].var_name.name}_seq{loop}"
+        lengths = []
         for iterator in node.iterators:
             expr = iterator.sequence.accept(self, context)[0]
-            lines.append(f"_{iterator.var_name.name}_seq{loop} = {expr}")
-            body.append(f"{iterator.var_name.name} = {first}[i]")
+            sequence = f"_{iterator.var_name.name}_seq{loop}"
+            lines.append(f"{sequence} = {expr}")
+            lengths.append(f"len({sequence})")
+            body.append(f"{iterator.var_name.name} = {sequence}[_i{loop}]")
 
-        lines.append(f"for i in range(0, len({first})):")
+        # the shortest sequence ends the loop
+        count = lengths[0] if len(lengths) == 1 else f"min({', '.join(lengths)})"
+        lines.append(f"for _i{loop} in range(0, {count}):")
         body.extend(node.body.accept(self, context))
         lines.extend(indent(body))
 
@@ -327,14 +333,15 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return node.instance.accept(self, context)
 
     def visit_NullCoalessing(self, node: NullCoalessing, context: RESTGenerationContext) -> list[str]:
-        nullable = node.nullable.accept(self, context)
-        elze = node.elze.accept(self, context)
-        return [f"({nullable} if {nullable} is not None else {elze})"]
+        nullable = node.nullable.accept(self, context)[0]
+        elze = node.elze.accept(self, context)[0]
+        # bound to a name, so a call on the left runs once
+        return [f"(_nullable if (_nullable := {nullable}) is not None else {elze})"]
 
     def visit_Ternary(self, node: Ternary, context: RESTGenerationContext) -> list[str]:
-        expr = node.expr.accept(self, context)
-        then = node.then.accept(self, context)
-        elze = node.elze.accept(self, context)
+        expr = node.expr.accept(self, context)[0]
+        then = node.then.accept(self, context)[0]
+        elze = node.elze.accept(self, context)[0]
         return [f"({then} if {expr} else {elze})"]
 
     def visit_Arithmetic(self, node: Arithmetic, context: RESTGenerationContext) -> list[str]:
@@ -378,8 +385,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"(str({left}) + str({right}))"]
 
     def visit_InstanceOf(self, node: InstanceOf, context: RESTGenerationContext) -> list[str]:
-        instance = node.instance.accept(self, context)
-        the_type = node.type.accept(self, context)
+        instance = node.instance.accept(self, context)[0]
+        the_type = node.type.accept(self, context)[0]
         return [f"isinstance({instance}, {the_type})"]
 
     def visit_Reference(self, node: Reference, context: RESTGenerationContext) -> list[str]:
@@ -413,8 +420,8 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"[{', '.join(elems)}]"]
 
     def visit_RangeLiteral(self, node: RangeLiteral, context: RESTGenerationContext) -> list[str]:
-        first = node.first.accept(self, context)
-        last = node.last.accept(self, context)
+        first = node.first.accept(self, context)[0]
+        last = node.last.accept(self, context)[0]
         return [f"list(range({first}, 1+{last}))"]
 
     def visit_Iterator(self, node: Iterator, context: RESTGenerationContext) -> list[str]:

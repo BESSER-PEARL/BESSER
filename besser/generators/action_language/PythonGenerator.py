@@ -116,13 +116,17 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
         body = []
         context.loops += 1
         loop = context.loops
-        first = f"_{node.iterators[0].var_name.name}_seq{loop}"
+        lengths = []
         for iterator in node.iterators:
             expr = iterator.sequence.accept(self, context)[0]
-            lines.append(f"_{iterator.var_name.name}_seq{loop} = {expr}")
-            body.append(f"{iterator.var_name.name} = {first}[i]")
+            sequence = f"_{iterator.var_name.name}_seq{loop}"
+            lines.append(f"{sequence} = {expr}")
+            lengths.append(f"len({sequence})")
+            body.append(f"{iterator.var_name.name} = {sequence}[_i{loop}]")
 
-        lines.append(f"for i in range(0, len({first})):")
+        # the shortest sequence ends the loop
+        count = lengths[0] if len(lengths) == 1 else f"min({', '.join(lengths)})"
+        lines.append(f"for _i{loop} in range(0, {count}):")
         body.extend(node.body.accept(self, context))
         lines.extend(indent(body))
 
@@ -230,14 +234,15 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
         return node.instance.accept(self, context)
 
     def visit_NullCoalessing(self, node: NullCoalessing, context: PythonGenerationContext) -> list[str]:
-        nullable = node.nullable.accept(self, context)
-        elze = node.elze.accept(self, context)
-        return [f"({nullable} if {nullable} is not None else {elze})"]
+        nullable = node.nullable.accept(self, context)[0]
+        elze = node.elze.accept(self, context)[0]
+        # bound to a name, so a call on the left runs once
+        return [f"(_nullable if (_nullable := {nullable}) is not None else {elze})"]
 
     def visit_Ternary(self, node: Ternary, context: PythonGenerationContext) -> list[str]:
-        expr = node.expr.accept(self, context)
-        then = node.then.accept(self, context)
-        elze = node.elze.accept(self, context)
+        expr = node.expr.accept(self, context)[0]
+        then = node.then.accept(self, context)[0]
+        elze = node.elze.accept(self, context)[0]
         return [f"({then} if {expr} else {elze})"]
 
     def visit_Arithmetic(self, node: Arithmetic, context: PythonGenerationContext) -> list[str]:
@@ -281,8 +286,8 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
         return [f"(str({left}) + str({right}))"]
 
     def visit_InstanceOf(self, node: InstanceOf, context: PythonGenerationContext) -> list[str]:
-        instance = node.instance.accept(self, context)
-        the_type = node.type.accept(self, context)
+        instance = node.instance.accept(self, context)[0]
+        the_type = node.type.accept(self, context)[0]
         return [f"isinstance({instance}, {the_type})"]
 
     def visit_Reference(self, node: Reference, context: PythonGenerationContext) -> list[str]:
@@ -317,12 +322,12 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
         return [f"[{', '.join(elems)}]"]
 
     def visit_RangeLiteral(self, node: RangeLiteral, context: PythonGenerationContext) -> list[str]:
-        first = node.first.accept(self, context)
-        last = node.last.accept(self, context)
+        first = node.first.accept(self, context)[0]
+        last = node.last.accept(self, context)[0]
         return [f"list(range({first}, 1+{last}))"]
 
     def visit_Iterator(self, node: Iterator, context: PythonGenerationContext) -> list[str]:
-        pass
+        return [f"{node.var_name.name} in {node.sequence.accept(self, context)[0]}"]
 
     def visit_CondLoop(self, node: CondLoop, context: PythonGenerationContext) -> list[str]:
         pass

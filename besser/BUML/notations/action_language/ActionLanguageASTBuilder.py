@@ -131,10 +131,10 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#iterator.
     def visitIterator(self, ctx:BESSERActionLanguageParser.IteratorContext):
-        self.__do_assign = True
-        var_name = self.visit(ctx.var_name)
-        self.__do_assign = False
         sequence = self.visit(ctx.sequence)
+        # a new variable, also when an earlier loop used the name
+        var_name = ImplicitDecl(ctx.var_name.name.text, None, None)
+        self.__symbols[var_name.name] = var_name
         if isinstance(self.__current_type, SequenceType):
             var_name.declared_type = self.__current_type.elementsType
             var_name.multiplicity = Multiplicity(True, False)
@@ -343,8 +343,9 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
     def visitInstanceof(self, ctx:BESSERActionLanguageParser.InstanceofContext):
         if ctx.instance is None or ctx.the_type is None:
             return self.visitChildren(ctx)
+        instance = self.visit(ctx.instance)
         self.__current_type = BoolType()
-        return InstanceOf(self.visit(ctx.instance), self.visit(ctx.the_type))
+        return InstanceOf(instance, self.visit(ctx.the_type))
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#arithmetic.
@@ -695,8 +696,10 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#range_literal.
     def visitRange_literal(self, ctx:BESSERActionLanguageParser.Range_literalContext):
+        first = self.visit(ctx.first)
+        last = self.visit(ctx.last)
         self.__current_type = SequenceType(IntType())
-        return RangeLiteral(self.visit(ctx.first), self.visit(ctx.last))
+        return RangeLiteral(first, last)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#symbol.

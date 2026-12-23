@@ -48,6 +48,17 @@ class TypeCheckingContext:
         return self.__warnings
 
 
+def _action_type(model_type) -> Type:
+    """The BAL type of a type of the structural model."""
+    if model_type.name in base_classes:
+        return base_classes[model_type.name]
+    if isinstance(model_type, Class):
+        return ObjectType(model_type)
+    if isinstance(model_type, Enumeration):
+        return EnumType(model_type)
+    return NoType()
+
+
 def check_bal(method: FunctionDefinition) -> (list[Warning], list[Error]):
     generator = BALTypeChecker()
     logs = generator.check(method)
@@ -399,16 +410,8 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
             context.add_error(Error(f"Invalid field access on object of type \"{receiver.clazz.name}\"", "\n".join(repr)))
             return NoType()
 
-        if node.field.type.name in base_classes:
-            return base_classes[node.field.type.name]
-
-        if isinstance(node.field.type, Class):
-            return ObjectType(node.field.type)
-
-        if isinstance(node.field.type, Enumeration):
-            return EnumType(node.field.type)
-
-        return NoType()
+        field_type = _action_type(node.field.type)
+        return SequenceType(field_type) if node.field.multiplicity.max > 1 else field_type
 
     def visit_ArrayAccess(self, node: ArrayAccess, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)
@@ -437,7 +440,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         if nullable == Nothing():
             return elze
 
-        return nullable | elze
+        return (nullable | elze).supertype()
 
     def visit_Ternary(self, node: Ternary, context: TypeCheckingContext) -> Type:
         expr = node.expr.accept(self, context)
@@ -446,7 +449,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
             context.add_error(Error("Condition of a ternary expression is not a boolean", "\n".join(repr)))
         then = node.then.accept(self, context)
         elze = node.elze.accept(self, context)
-        return then | elze
+        return (then | elze).supertype()
 
     def visit_Arithmetic(self, node: Arithmetic, context: TypeCheckingContext) -> Type:
         pass
@@ -588,8 +591,13 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         return SequenceType(IntType())
 
     def visit_Iterator(self, node: Iterator, context: TypeCheckingContext) -> Type:
-        sequence_type = node.sequence.accept(self, context)
-        if isinstance(sequence_type, SequenceType):
+        sequence_type = node.sequence.accept(self, context).supertype()
+        if isinstance(sequence_type, TypeUnion):  # T or nothing
+            sequence_type = sequence_type.b
+        if isinstance(sequence_type, OptionalType):
+            sequence_type = sequence_type.type
+        # NoType: the sequence itself is wrong and already reported
+        if not isinstance(sequence_type, (SequenceType, AnyType, NoType)):
             repr = node.accept(self.__to_text_visitor, self.__to_text_context)
             context.add_error(Error("Iterator over a non-sequence type", "\n".join(repr)))
         return NoType()

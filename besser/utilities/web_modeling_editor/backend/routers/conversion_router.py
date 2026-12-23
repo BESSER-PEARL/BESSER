@@ -9,6 +9,7 @@ import logging
 import os
 import tempfile
 import uuid
+import zipfile
 import json
 
 import requests
@@ -155,8 +156,18 @@ from besser.utilities.web_modeling_editor.backend.services.validators.legacy_for
 logger = logging.getLogger(__name__)
 
 
+# What a workbook within MAX_CSV_SIZE may unpack to: its XML, the cells read (the gaps in a row and
+# the rows before a far cell count too), and the CSV written.
+_MAX_XLSX_XML_SIZE = 20 * MAX_CSV_SIZE
+_MAX_XLSX_CELLS = 2_000_000
+_MAX_XLSX_CSV_SIZE = 10 * MAX_CSV_SIZE
+
+
 def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
     """Convert the first worksheet of an XLSX workbook to a UTF-8 CSV file.
+
+    The first row that is not blank is the header. Blank rows and columns are left out; a value in a
+    column without a header is an error that names the cell.
 
     Lazy-imports openpyxl so the rest of the backend stays importable if the
     optional dependency is missing.
@@ -166,14 +177,26 @@ def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
 
     try:
         from openpyxl import load_workbook
+        from openpyxl.utils import get_column_letter
     except ImportError as exc:
         raise HTTPException(
             status_code=500,
             detail="XLSX support requires the 'openpyxl' package. Install it with `pip install openpyxl`.",
         ) from exc
 
+    name = f"{Path(csv_path).stem}.xlsx"
+    too_large = HTTPException(
+        status_code=400,
+        detail=f"The worksheet in {name} is too large to import. If it looks small, delete the content far "
+               "to the right of or below the table.",
+    )
     try:
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as archive:
+            if sum(info.file_size for info in archive.infolist()) > _MAX_XLSX_XML_SIZE:
+                raise too_large
         workbook = load_workbook(io.BytesIO(xlsx_bytes), read_only=True, data_only=True)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=400,
@@ -185,16 +208,38 @@ def _xlsx_bytes_to_csv_file(xlsx_bytes: bytes, csv_path: str) -> None:
         if worksheet is None:
             raise HTTPException(status_code=400, detail="XLSX file contains no worksheets.")
 
+        # Rows end at their last cell, not at the width the file declares.
+        worksheet.reset_dimensions()
+        columns: list[int] = []
+        cells_read = csv_size = 0
         with open(csv_path, "w", encoding="utf-8", newline="") as fh:
             writer = _csv.writer(fh)
-            rows_written = 0
-            for row in worksheet.iter_rows(values_only=True):
-                writer.writerow(["" if cell is None else cell for cell in row])
-                rows_written += 1
+            for row_number, row in enumerate(worksheet.iter_rows(values_only=True), start=1):
+                cells_read += max(len(row), 1)
+                if cells_read > _MAX_XLSX_CELLS:
+                    raise too_large
+                filled = [index for index, cell in enumerate(row) if cell is not None and str(cell).strip()]
+                if not filled:
+                    continue
+                if not columns:
+                    columns, with_header, header_row = filled, set(filled), row_number
+                stray = next((index for index in filled if index not in with_header), None)
+                if stray is not None:
+                    letter = get_column_letter(stray + 1)
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cell {letter}{row_number} of {name} has a value, but column {letter} has no header "
+                               f"in row {header_row}. Add a header or delete the cell.",
+                    )
+                values = ["" if index >= len(row) or row[index] is None else row[index] for index in columns]
+                csv_size += sum(len(str(value)) + 1 for value in values)
+                if csv_size > _MAX_XLSX_CSV_SIZE:
+                    raise too_large
+                writer.writerow(values)
     finally:
         workbook.close()
 
-    if rows_written == 0:
+    if not columns:
         raise HTTPException(status_code=400, detail="XLSX worksheet is empty.")
 
 

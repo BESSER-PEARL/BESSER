@@ -208,11 +208,15 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
 
     Preference order: an attribute marked ``is_external_id`` (not the key the
     server generates), then one named ``email``, then one named ``name``, then
-    the first string attribute that is not the id, then the first non-id
-    attribute, then the first attribute.
+    the first string attribute that is not the id (one a record must have before
+    an optional one), then the first non-id attribute, then the first attribute.
+    What a class inherits comes before what it adds (an engineer is known by the
+    worker's name, not by the office). The web editor's ``getDisplayAttribute``
+    follows the same order; both are tested on ``display_attribute_cases.json``.
     """
     if not attributes:
         return None
+    attributes = sorted(attributes, key=lambda attr: len(attr.owner.all_parents()) if attr.owner else 0)
 
     def is_key(attr: Property) -> bool:
         return attr.is_id or attr.name == "id"
@@ -228,8 +232,10 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
         named = next((attr for attr in attributes if attr.name == preferred), None)
         if named is not None:
             return named
+    texts = [attr for attr in attributes if not is_key(attr) and attr.type.name == "str"]
     return (
-        next((attr for attr in attributes if not is_key(attr) and attr.type.name == "str"), None)
+        next((attr for attr in texts if not attr.is_optional), None)
+        or next(iter(texts), None)
         or next((attr for attr in attributes if not is_key(attr)), None)
         or attributes[0]
     )

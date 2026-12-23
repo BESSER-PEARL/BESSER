@@ -6,6 +6,7 @@ and convert them into B-UML model representations. It handles classes, enumerati
 associations, generalizations, attributes, methods and their relationships.
 """
 
+import html
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -53,7 +54,7 @@ def structural_drawio_to_buml(drawio_file_path: str, buml_file_path: str = None)
 
 def clean_html_tags(text: str) -> str:
     """
-    Remove HTML tags from text.
+    Remove HTML tags from text and decode its character references, such as ``&nbsp;``.
 
     Args:
         text: Input text containing HTML tags
@@ -62,7 +63,7 @@ def clean_html_tags(text: str) -> str:
         Text with HTML tags removed
     """
     clean = re.compile('<.*?>')
-    return re.sub(clean, '', text).strip()
+    return html.unescape(re.sub(clean, '', text)).replace('\xa0', ' ').strip()
 
 def parse_multiplicity(text: str) -> Multiplicity | None:
     """
@@ -74,7 +75,7 @@ def parse_multiplicity(text: str) -> Multiplicity | None:
     Returns:
         The multiplicity, or None when the text is not one
     """
-    match = re.fullmatch(r'\s*(?:(\d+)\s*\.\.\s*(\d+|\*|n)|(\d+)|\*)\s*', text)
+    match = re.fullmatch(r'\s*(?:(\d+)\s*\.\.\s*(\d+|[*nN])|(\d+)|\*)\s*', text)
     if not match:
         return None
     lower, upper, exact = match.groups()
@@ -82,7 +83,7 @@ def parse_multiplicity(text: str) -> Multiplicity | None:
         return Multiplicity(int(exact), int(exact))
     if upper is None:
         return Multiplicity(0, '*')
-    return Multiplicity(int(lower), '*' if upper in ('*', 'n') else int(upper))
+    return Multiplicity(int(lower), int(upper) if upper.isdigit() else '*')
 
 def split_role_label(text: str) -> tuple:
     """
@@ -93,7 +94,13 @@ def split_role_label(text: str) -> tuple:
 
     Returns:
         Tuple of (name, Multiplicity), the multiplicity being 1 when the label has none
+
+    Raises:
+        ValueError: If the label starts like a multiplicity but is not one
     """
+    if re.match(r'[\d*]', text):
+        raise ValueError(f"The label '{text}' of an association end is neither a multiplicity, "
+                         "such as '0..*', nor a name.")
     name, _, rest = text.partition('[')
     multiplicity = parse_multiplicity(rest.partition(']')[0])
     if multiplicity is None:
@@ -458,13 +465,12 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             # Find edge labels
             for label_cell in root.findall(f".//mxCell[@parent='{cell.get('id')}']"):
                 if "edgeLabel" in label_cell.get('style', ''):
-                    label_value = label_cell.get('value', '')
-                    if label_value:
+                    clean_value = clean_html_tags(label_cell.get('value', ''))
+                    if clean_value:
                         geometry = label_cell.find(".//mxGeometry")
                         if geometry is not None:
                             x = float(geometry.get('x', 0))
 
-                            clean_value = clean_html_tags(label_value)
                             multiplicity = parse_multiplicity(clean_value.strip('[]'))
 
                             # Handle multiplicity labels
@@ -562,13 +568,12 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             # Find edge labels
             for label_cell in root.findall(f".//mxCell[@parent='{cell.get('id')}']"):
                 if "edgeLabel" in label_cell.get('style', ''):
-                    label_value = label_cell.get('value', '')
-                    if label_value:
+                    clean_value = clean_html_tags(label_cell.get('value', ''))
+                    if clean_value:
                         geometry = label_cell.find(".//mxGeometry")
                         if geometry is not None:
                             x = float(geometry.get('x', 0))
 
-                            clean_value = clean_html_tags(label_value)
                             multiplicity = parse_multiplicity(clean_value.strip('[]'))
 
                             # Handle multiplicity labels
@@ -656,13 +661,12 @@ def extract_classes_from_drawio(drawio_file: str) -> tuple:
             # Find edge labels
             for label_cell in root.findall(f".//mxCell[@parent='{cell.get('id')}']"):
                 if "edgeLabel" in label_cell.get('style', ''):
-                    label_value = label_cell.get('value', '')
-                    if label_value:
+                    clean_value = clean_html_tags(label_cell.get('value', ''))
+                    if clean_value:
                         geometry = label_cell.find(".//mxGeometry")
                         if geometry is not None:
                             x = float(geometry.get('x', 0))
 
-                            clean_value = clean_html_tags(label_value)
                             multiplicity = parse_multiplicity(clean_value.strip('[]'))
 
                             # Handle multiplicity labels

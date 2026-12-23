@@ -102,3 +102,45 @@ def test_labels_read_the_same_on_every_kind_of_edge(tmp_path, style, label, name
     _, line = _association(tmp_path, style, label)
     assert line.name == name
     assert (line.multiplicity.min, line.multiplicity.max) == multiplicity
+
+
+EVERY_KIND_OF_EDGE = pytest.mark.parametrize("style", [
+    "endArrow=none;html=1;", "endArrow=block;endFill=1;html=1;" + ORTHOGONAL,
+    "endArrow=open;html=1;startArrow=diamondThin;startFill=0;", WHOLE_AT_SOURCE,
+])
+
+
+@EVERY_KIND_OF_EDGE
+@pytest.mark.parametrize("label, name, multiplicity", [
+    ("0..N", "Line_end", (0, 9999)),
+    ("lines [1..N]", "lines", (1, 9999)),
+    ("0..*&nbsp;", "Line_end", (0, 9999)),
+    ("&nbsp;1..*", "Line_end", (1, 9999)),
+    ("lines&nbsp;[0..*]", "lines", (0, 9999)),
+    ("&nbsp;", "Line_end", (1, 1)),
+])
+def test_capital_n_and_non_breaking_spaces_in_labels(tmp_path, style, label, name, multiplicity):
+    """``0..N`` and ``0..*&nbsp;`` became the name of the end, with multiplicity 1."""
+    _, line = _association(tmp_path, style, label)
+    assert line.name == name
+    assert (line.multiplicity.min, line.multiplicity.max) == multiplicity
+
+
+@EVERY_KIND_OF_EDGE
+@pytest.mark.parametrize("label", ["0..x", "0..", "1,*", "**", "2nd", "1 item"])
+def test_label_that_starts_like_a_multiplicity_but_is_not_one_is_refused(tmp_path, style, label):
+    """Without a space in it, such a label became the name of the end, with multiplicity 1."""
+    with pytest.raises(ValueError, match="neither a multiplicity"):
+        _association(tmp_path, style, label)
+
+
+def test_character_references_in_a_class(tmp_path):
+    """A type written ``int&nbsp;`` was read as text, and the class was called ``Order&nbsp;``."""
+    path = tmp_path / "model.drawio"
+    path.write_text(
+        '<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+        + _swimlane("o", "Order&amp;nbsp;").replace("id: int", "id: int&amp;nbsp;")
+        + "</root></mxGraphModel></diagram></mxfile>", encoding="utf-8")
+    (order,) = structural_drawio_to_buml(str(path)).get_classes()
+    assert order.name == "Order"
+    assert [(a.name, a.type.name) for a in order.attributes] == [("id", "int")]

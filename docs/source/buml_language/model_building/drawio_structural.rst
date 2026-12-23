@@ -81,8 +81,9 @@ The Draw.io parser supports several UML class notations:
     - All associations must have unique names
     - Class names must be unique
     - Attributes and methods should follow UML notation (e.g., "+ name: String")
-    - Supported multiplicity formats: "1", "*", "0..1", "1..*", etc., as a label of their own or in brackets
-      after the end name (e.g., "books [0..*]")
+    - Supported multiplicity formats: "1", "*", "0..1", "1..*", "0..n", etc., as a label of their own or in brackets
+      after the end name (e.g., "books [0..*]"). Any other label that starts with a digit or "*" stops the import
+      with an error
     - An edge with a filled diamond is a composition, whichever side the diamond is on and however the edge is routed
     - To add multiplicities and association/end names, click on the association end and create labels
     - Association names should start with an uppercase letter (e.g., "HasBooks")

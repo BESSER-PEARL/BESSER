@@ -303,7 +303,7 @@ IMAGE_SIZE = {{ IMAGE_SIZE }}
 {%- set _ = transformations.append("transforms.ToTensor()") %}
 
         {%- if train_data.image.normalize %}
-scale, mean, std = compute_mean_std("{{ train_data.path_data }}", 
+scale, mean, std = compute_mean_std({{ train_data.path_data | str_literal }}, 
                                     num_samples=100, target_size=IMAGE_SIZE)
 {%- set _ = transformations.append("transforms.Normalize(mean, std)")%}
         {%- endif %}
@@ -316,11 +316,11 @@ transform = transforms.Compose([
 # Directory structure: root/class1/img1.jpg, root/class1/img2.jpg,
 # root/class2/img1.jpg, ...
 train_dataset = datasets.ImageFolder(
-    root="{{ train_data.path_data }}", transform=transform)
+    root={{ train_data.path_data | str_literal }}, transform=transform)
 
 # Load the testing dataset that is in a similar directory structure
 test_dataset = datasets.ImageFolder(
-    root="{{ test_data.path_data }}", transform=transform)
+    root={{ test_data.path_data | str_literal }}, transform=transform)
 
     {%- else -%}
     def load_dataset(csv_file):
@@ -337,8 +337,8 @@ test_dataset = datasets.ImageFolder(
     return dataset
 
 # Loading data
-train_dataset = load_dataset("{{ train_data.path_data }}")
-test_dataset = load_dataset("{{ test_data.path_data }}")
+train_dataset = load_dataset({{ train_data.path_data | str_literal }})
+test_dataset = load_dataset({{ test_data.path_data | str_literal }})
     {%- endif %}
 
 # Create data loaders

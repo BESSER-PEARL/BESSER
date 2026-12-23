@@ -1,5 +1,6 @@
 """The training half of the generated PyTorch and TensorFlow scripts: labels, loss, metrics, saving."""
 
+import ast
 import os
 import random
 import subprocess
@@ -8,6 +9,7 @@ import sys
 import pytest
 
 from besser.BUML.metamodel.nn import NN, Configuration, Dataset, FlattenLayer, LinearLayer, TensorOp
+from besser.generators.generator_interface import InvalidIdentifierError
 from besser.generators.nn.pytorch.pytorch_code_generator import PytorchGenerator
 from besser.generators.nn.tf.tf_code_generator import TFGenerator
 
@@ -114,3 +116,26 @@ def test_tensorflow_loss_matches_the_output_layer(tmp_path, style, task, activat
 def test_loss_looks_through_operations_that_only_change_the_shape(tmp_path, last):
     """A network that ends in a tensor operation has no layer to read the activation from."""
     assert "nn.BCELoss()" in _code("torch", _model("binary", "sigmoid", last=last), tmp_path)
+
+
+@pytest.mark.parametrize("framework", GENERATORS)
+@pytest.mark.parametrize("path", [
+    r"C:\Users\me\train.csv", r"C:\data\new\train.csv", 'x"+CANARY+"', "it's/données.csv", "data/train.csv",
+])
+def test_dataset_path_stays_the_path(tmp_path, framework, path):
+    """The path was written as is between quotes: ``C:\\Users`` did not parse, ``C:\\data\\new`` got a line
+    break, and a quote in the path let the rest of it run as code."""
+    code = _code(framework, _model("regression", path=path), tmp_path)
+    calls = [node for node in ast.walk(ast.parse(code))
+             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "load_dataset"]
+    assert [ast.literal_eval(call.args[0]) for call in calls] == [path, path]
+
+
+@pytest.mark.parametrize("framework", GENERATORS)
+def test_activation_function_cannot_be_code(tmp_path, framework):
+    """An activation outside the known list is written as it is, so an imported model could carry code
+    into the script: ``get_activation_function(1);CANARY(1)``."""
+    model = NN("net")
+    model.add_layer(LinearLayer("l1", in_features=4, out_features=8, actv_func="1);CANARY(1"))
+    with pytest.raises(InvalidIdentifierError, match="of layer 'l1' is not an activation function"):
+        _generate(framework, model, tmp_path)

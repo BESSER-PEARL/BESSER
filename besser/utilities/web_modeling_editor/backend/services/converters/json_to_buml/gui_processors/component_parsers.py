@@ -1179,14 +1179,15 @@ def parse_menu(component: Dict[str, Any], styling, name: str, meta: Dict) -> Men
 
     # Extract menu items from links or list items
     for menu_item_data in extract_menu_items(component):
-        menu_items.add(
-            MenuItem(
-                label=menu_item_data.get('label', "Menu"),
-                url=menu_item_data.get('url'),
-                target=menu_item_data.get('target'),
-                rel=menu_item_data.get('rel'),
-            )
+        menu_item = MenuItem(
+            label=menu_item_data.get('label', "Menu"),
+            url=menu_item_data.get('url'),
+            target=menu_item_data.get('target'),
+            rel=menu_item_data.get('rel'),
         )
+        # The page it names, until resolve_page_links knows the routes
+        menu_item._navigate_to = menu_item_data.get('navigate_to')
+        menu_items.add(menu_item)
 
     menu = Menu(
         name=name,

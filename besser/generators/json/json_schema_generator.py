@@ -4,11 +4,7 @@ import os
 import json
 import re
 from datetime import timedelta
-from besser.BUML.metamodel.structural import (
-    DomainModel, IntegerType, Class,
-    BooleanType, FloatType, DateType,
-    DateTimeType, TimeType, Enumeration,
-)
+from besser.BUML.metamodel.structural import DomainModel, Class, Enumeration
 from besser.generators import GeneratorInterface
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, has_default, temporal_default
 from besser.generators.default_literals import InvalidDefaultValueError, enum_default, python_default
@@ -36,6 +32,9 @@ class JSONSchemaGenerator(GeneratorInterface):
              "date": "string", "datetime": "string", "time": "string", "timedelta": "string", "any": None}
     # B-UML primitive name -> format of the string that holds the value
     FORMATS = {"date": "date", "datetime": "date-time", "time": "time", "timedelta": "duration"}
+    # B-UML primitive name -> value in the smart_data example files; any other type gets a text
+    EXAMPLES = {"int": 10, "float": 3.14, "bool": True, "date": "2025-06-25", "datetime": "2025-06-25T08:00:00Z",
+                "time": "08:00:00Z", "timedelta": "PT8H"}
 
     regenerable = True
 
@@ -573,24 +572,9 @@ class JSONSchemaGenerator(GeneratorInterface):
 
     def _get_example_value_for_attribute(self, attr):
         """Get example value for a specific attribute."""
-        if hasattr(attr.type, '__class__') and attr.type.__class__.__name__ == 'Enumeration':
+        if isinstance(attr.type, Enumeration):
             return sort_by_timestamp(attr.type.literals)[0].name if attr.type.literals else "enum-value"
-        elif attr.type == IntegerType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'IntegerType'):
-            return 10
-        elif attr.type == FloatType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'FloatType'):
-            return 3.14
-        elif attr.type == BooleanType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'BooleanType'):
-            return True
-        elif attr.type == DateTimeType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'DateTimeType'):
-            return "2025-06-25T08:00:00Z"
-        elif attr.type == DateType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'DateType'):
-            return "2025-06-25"
-        elif attr.type == TimeType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'TimeType'):
-            return "08:00:00Z"
-        elif attr.type.name == "timedelta":
-            return "PT8H"
-        else:  # StringType or default
-            return f"example-{attr.name}"
+        return self.EXAMPLES.get(attr.type.name, f"example-{attr.name}")
 
     @staticmethod
     def tojson_ordered(value, indent=4, base_indent=0):

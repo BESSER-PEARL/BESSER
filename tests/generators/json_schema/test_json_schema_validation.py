@@ -7,8 +7,8 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     AnyType, BinaryAssociation, BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration,
-    EnumerationLiteral, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType, TimeDeltaType,
-    TimeType,
+    EnumerationLiteral, FloatType, Generalization, IntegerType, Multiplicity, PrimitiveDataType, Property, StringType,
+    TimeDeltaType, TimeType,
 )
 from besser.generators.default_literals import InvalidDefaultValueError
 from besser.generators.json import JSONSchemaGenerator
@@ -65,6 +65,21 @@ def test_smart_data_uses_the_same_types(tmp_path, attribute_type, expected, good
     field = schema["allOf"][2]["properties"]["field"]
     del field["description"]
     assert field == expected
+
+
+def test_smart_data_examples_match_their_schema(tmp_path):
+    """The editor makes its own type objects, which the examples did not recognise: ``pages`` was the text
+    "example-pages" beside a schema that asks for an integer."""
+    names = ["str", "int", "float", "bool", "date", "datetime", "time", "timedelta", "any"]
+    item = Class("Item", attributes={Property(f"a_{name}", PrimitiveDataType(name)) for name in names}
+                 | {Property("status", STATUS)})
+    _generate(tmp_path, [item], mode="smart_data")
+    schema = json.loads((tmp_path / "Item" / "schema.json").read_text(encoding="utf-8"))["allOf"][2]
+    example = json.loads((tmp_path / "Item" / "examples" / "example.json").read_text(encoding="utf-8"))
+    assert [error.message for error in jsonschema.Draft202012Validator(schema).iter_errors(example)] == []
+    assert {name: example[f"a_{name}"] for name in names} == {
+        "str": "example-a_str", "int": 10, "float": 3.14, "bool": True, "date": "2025-06-25",
+        "datetime": "2025-06-25T08:00:00Z", "time": "08:00:00Z", "timedelta": "PT8H", "any": "example-a_any"}
 
 
 def test_a_valid_object_passes_and_incomplete_ones_do_not(tmp_path):

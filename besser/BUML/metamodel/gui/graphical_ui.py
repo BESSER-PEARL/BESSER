@@ -1012,6 +1012,8 @@ class Button(ViewComponent):
         targetScreen (Screen | None): Target screen for navigation actions.
         target_url (str | None): Address the button opens instead of a screen of the app
             (``https:``, ``http:`` or ``mailto:``).
+        content (list[ViewComponent]): What the button shows instead of its label when it holds more than
+            text, such as an icon, in the order it is shown.
         method_btn (Method | None): The actual Method object to execute (Run Method action).
         entity_class (Class | None): Target class for CRUD operations (Create/Update/Delete actions).
         instance_source (ViewComponent | str | None): Table/component providing instance data, or component ID.
@@ -1031,9 +1033,10 @@ class Button(ViewComponent):
                  # Legacy parameters (kept for backward compatibility)
                  method_entity: Class = None, method_entity_id = None, method_parameters: dict = None,
                  method_class: Class = None, method_name: str = None, method = None,
-                 target_url: str = None, **kwargs):
+                 target_url: str = None, content: list["ViewComponent"] = None, **kwargs):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
         self.label = label
+        self.content = content
         self.buttonType = buttonType
         self.actionType = actionType
         self.targetScreen = targetScreen
@@ -1060,6 +1063,15 @@ class Button(ViewComponent):
     @label.setter
     def label(self, label: str):
         self.__label = label
+
+    @property
+    def content(self) -> list["ViewComponent"]:
+        """list[ViewComponent]: What the button shows instead of its label, such as an icon and words."""
+        return self.__content
+
+    @content.setter
+    def content(self, content: Optional[list["ViewComponent"]]):
+        self.__content = list(content or [])
 
     @property
     def buttonType(self) -> ButtonType:

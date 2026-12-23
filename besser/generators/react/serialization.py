@@ -327,6 +327,8 @@ class GuiSerializationMixin:
 
         if isinstance(element, Button):
             node["label"] = element.label
+            if element.content:
+                node["children"] = [self._serialize_component(part) for part in element.content]
             node["button_type"] = self._enum_value(getattr(element, "buttonType", None))
             node["action_type"] = self._enum_value(getattr(element, "actionType", None))
             target_screen = getattr(element, "targetScreen", None)

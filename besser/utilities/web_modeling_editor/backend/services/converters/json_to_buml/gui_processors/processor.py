@@ -542,7 +542,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         # === BUTTON PARSER ===
         if comp_type in {"button", "action-button"} or tag == "button":
             name = get_unique_name(component, "Button")
-            button = parse_button(component, styling, name, meta)
+            button = parse_button(component, styling, name, meta, parse_component_list)
             attach_meta(button, meta)
             return button
 

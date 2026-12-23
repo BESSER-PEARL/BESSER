@@ -55,7 +55,7 @@ from besser.generators.structural_utils import form_ends, form_parent_ends, need
 from .constants import ALERT_SEVERITY_MAP, INPUT_COMPONENT_TYPES, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE, TEXT_TAGS
 from .utils import (
     css_class_names, extract_text_content, html_attributes, clean_attribute_name, find_attribute, get_element_by_id,
-    parse_choice, visible_text,
+    mixed_content, parse_choice, visible_text,
 )
 
 
@@ -99,7 +99,22 @@ def _attach_component_metadata(element, component: Dict[str, Any], meta: Dict[st
     element.custom_attributes = html_attributes(attributes)
 
 
-def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> Button:
+def _web_address(typed: str) -> str:
+    """An address as it was typed, with the scheme people leave out (``webAddress`` in the editor)."""
+    if re.match(r"[a-z][a-z0-9+.-]*:(?!\d)|[/#]", typed, re.IGNORECASE):  # not the port of "example.org:8080"
+        return typed
+    return f"mailto:{typed}" if re.fullmatch(r"[^\s/@]+@[^\s/@]+", typed) else f"https://{typed}"
+
+
+def _picture_text(component: Dict[str, Any]) -> str:
+    """The words that stand for an element without text: its own, or those of a picture in it."""
+    attributes = component.get("attributes") if isinstance(component.get("attributes"), dict) else {}
+    own = next((attributes[key] for key in ("aria-label", "title", "alt") if attributes.get(key)), "")
+    parts = (_picture_text(child) for child in component.get("components") or [] if isinstance(child, dict))
+    return str(own) or next(filter(None, parts), "")
+
+
+def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict, parse_component_list=None) -> Button:
     """
     Parse a button component with events and actions.
 
@@ -108,6 +123,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
         styling: Resolved Styling object
         name: Component name
         meta: Frontend metadata
+        parse_component_list: Function to parse the icons and styled words in the button
 
     Returns:
         Button instance with configured events and actions
@@ -122,6 +138,11 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
         label = extract_text_content(component)
     if not label:
         label = component.get("content", "")
+
+    # The canvas draws only the label of an ``action-button``, and all of any other button
+    parts = mixed_content(component) if component.get("type") != "action-button" else None
+    if parts and not extract_text_content(component):
+        label = _picture_text({**component, "components": parts}) or label
 
     # Extract action configuration
     target_screen_id = None
@@ -346,9 +367,12 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
     )
     if target_url:
         try:
-            button.target_url = target_url
+            button.target_url = _web_address(target_url)
         except ValueError as error:
             logger.warning("Button %r: %s", label, error)
+
+    if parts and parse_component_list:
+        button.content = parse_component_list(parts, component)
 
     # Store IDs for later resolution (class ID + method ID)
     if method_class:

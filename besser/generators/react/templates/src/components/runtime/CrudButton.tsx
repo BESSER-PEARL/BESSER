@@ -5,6 +5,8 @@ import { TableActionName, useTableContext } from "../../contexts/TableContext";
 export interface CrudButtonProps {
   id?: string;
   label?: string;
+  /** Shown instead of the label, such as an icon. */
+  children?: React.ReactNode;
   action: TableActionName;
   // The table bound to the entity: its dialog, endpoint and selected row are used
   tableId: string;
@@ -25,6 +27,7 @@ export interface CrudButtonProps {
 export const CrudButton: React.FC<CrudButtonProps> = ({
   id,
   label,
+  children,
   action,
   tableId,
   entity,
@@ -58,7 +61,7 @@ export const CrudButton: React.FC<CrudButtonProps> = ({
   return (
     <>
       <button id={id} type="button" className={className} style={style} onClick={handleClick}>
-        {label || `${action.charAt(0).toUpperCase()}${action.slice(1)}${entity ? ` ${entity}` : ""}`}
+        {children || label || `${action.charAt(0).toUpperCase()}${action.slice(1)}${entity ? ` ${entity}` : ""}`}
       </button>
       {message && (
         <span role="alert" style={{ marginLeft: "8px", color: "#b91c1c", fontSize: "13px" }}>

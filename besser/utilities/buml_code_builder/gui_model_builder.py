@@ -494,6 +494,10 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
     if button.target_url:
         params.append(f'target_url="{_escape_string(button.target_url)}"')
 
+    if button.content:
+        parts = [_write_component(f, part, created_vars, var_name, pending_button_events) for part in button.content]
+        params.append(f'content=[{", ".join(parts)}]')
+
     # Don't write targetScreen here - deferred to after all screens are defined
     # to avoid forward reference issues
 

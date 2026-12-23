@@ -390,9 +390,10 @@ def _serialize_children(elements: Any) -> List[Dict[str, Any]]:
     return children
 def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     """Serialize a BUML view element into a GrapesJS component object."""
-    component_type = getattr(element, "component_type", None) or _infer_component_type(
-        element
-    )
+    component_type = getattr(element, "component_type", None)
+    holds_parts = isinstance(element, Button) and bool(element.content)
+    if not component_type and not holds_parts:  # the editor draws only the label of an ``action-button``
+        component_type = _infer_component_type(element)
     tag_name = getattr(element, "tag_name", None)
     classes = _serialize_classes(getattr(element, "css_classes", None))
     attributes = _normalize_attributes(dict(getattr(element, "custom_attributes", {}) or {}))
@@ -409,6 +410,8 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         node["type"] = component_type
     elif isinstance(element, ViewContainer) and not tag_name:
         tag_name = "div"
+    if holds_parts:
+        tag_name = "button"
     if isinstance(element, InputField) and not _is_html_input(element):
         tag_name = None  # the editor draws its form fields as a box around the <input>
     if tag_name:
@@ -434,6 +437,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
             or element.name
             or "Button"
         )
+        children = _serialize_children(element.content)
         if not children:
             children = [{"type": "textnode", "content": label}]
     elif isinstance(element, Link) and element.label and not children:

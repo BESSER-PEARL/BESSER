@@ -58,7 +58,8 @@ The GUI metamodel provides a rich set of view components for building user inter
 - **Button**: A clickable control. Configured via ``ButtonType`` (``submit``, ``reset``, ``button``)
   and ``ButtonActionType`` (``navigate``, ``submit``, ``reset``, ``custom``). A button that
   navigates opens its ``targetScreen``, or the web address in ``target_url`` (``http``, ``https``
-  or ``mailto``).
+  or ``mailto``). ``content`` lists what it shows instead of its ``label`` when it holds more than
+  text, such as an icon.
 - **Text**: A static or dynamic text element for displaying labels, headings, or paragraphs.
 - **Image**: Displays an image resource within the interface.
 - **InputField**: A data-entry control. Configured via ``InputFieldType`` — see `Input Fields`_ below.

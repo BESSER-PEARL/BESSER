@@ -247,7 +247,8 @@ opens the page its label names. Without such a page, or with an address that is 
 and the generator logs a warning.
 
 A ``Button`` that navigates to a ``target_url`` opens that address, and one with a
-confirmation message asks for confirmation first.
+confirmation message asks for confirmation first. Its ``content``, such as an icon
+and words, is shown instead of its ``label``.
 
 A ``<nav>`` bar's fixed ``height`` is generated as its ``min-height``, except for a
 bar that scrolls inside its height (an ``overflow`` other than ``visible``), one

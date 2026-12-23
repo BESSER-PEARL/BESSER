@@ -50,6 +50,8 @@ export interface MethodButtonProps {
   // every entity screen.
   id?: string;
   label?: string;
+  /** Shown instead of the label, such as an icon. */
+  children?: React.ReactNode;
   parameters?: MethodParameter[];
   isClassMethod?: boolean;
   onSuccess?: (result: any) => void;
@@ -104,6 +106,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   methodName,
   id,
   label,
+  children,
   parameters = [],
   isClassMethod = false,
   onSuccess,
@@ -677,7 +680,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         className={hasOwnClass ? className : `method-button ${className}`.trim()}
         style={loading || waitsForSelection ? { ...style, opacity: 0.5, cursor: "not-allowed" } : style}
       >
-        {loading ? "Executing..." : label || methodName}
+        {loading ? "Executing..." : children || label || methodName}
       </button>
       {waitsForSelection && (
         <span role="status" className="method-button-hint">{`Select a row (${entityLabel}) in the table first`}</span>

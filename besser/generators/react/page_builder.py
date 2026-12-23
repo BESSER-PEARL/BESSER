@@ -355,7 +355,8 @@ class PageBuilderMixin:
 
         # Button
         if comp_type in {"button", "action-button"}:
-            return self._render_button(node, component_id, class_list, style, attributes, context, indent_str)
+            return self._render_button(node, component_id, class_list, style, attributes, selector_style_map,
+                                       context, indent)
 
         # Image
         if comp_type == "image":
@@ -1257,9 +1258,18 @@ class PageBuilderMixin:
         class_list: List[str],
         style: Dict[str, Any],
         attributes: Dict[str, Any],
+        selector_style_map: Dict[str, Dict[str, Any]],
         context: _PageRenderContext,
-        indent_str: str,
+        indent: int,
     ) -> str:
+        indent_str = " " * indent
+        # An icon or styled words in the button, shown instead of its label
+        content = self._render_inside("button", node.get("children") or [], selector_style_map, context, indent + 2)
+
+        def element(tag: str, props: str) -> str:
+            return f"{indent_str}<{tag}{props}>\n{content}\n{indent_str}</{tag}>" if content \
+                else f"{indent_str}<{tag}{props} />"
+
         action_type = node.get("action_type")
         crud = node.get("crud")
         if crud:
@@ -1279,7 +1289,7 @@ class PageBuilderMixin:
                 },
                 style_as_rule=True,
             )
-            return f"{indent_str}<CrudButton{props} />"
+            return element("CrudButton", props)
 
         if action_type == "run-method" or "endpoint" in attributes:
             context.imports.add("MethodButton")
@@ -1355,7 +1365,7 @@ class PageBuilderMixin:
                 },
                 style_as_rule=True,
             )
-            return f"{indent_str}<MethodButton{props} />"
+            return element("MethodButton", props)
 
         target_path = self._resolve_target_path(node)
         on_click_expr = None
@@ -1376,6 +1386,8 @@ class PageBuilderMixin:
                 "Button %r (%s) has no action, method or target page: it is generated as a button "
                 "that does nothing.", label, component_id,
             )
+        if content:
+            return element("button", props)
         content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         return f"{indent_str}<button{props}>{content_expr}</button>"
 

@@ -117,6 +117,23 @@ def _generalization_var_name(gen, label: Callable = lambda type_: type_.name) ->
     return f"gen_{identifier_part(label(gen.specific))}_{identifier_part(label(gen.general))}"
 
 
+def _in_dependency_order(association_classes: list) -> list:
+    """``association_classes``, each after those its own association ends on."""
+    ordered = []
+
+    def visit(ac, path=()):
+        if ac in ordered or ac in path:
+            return
+        for end in sort(ac.association.ends):
+            if isinstance(end.type, AssociationClass):
+                visit(end.type, (*path, ac))
+        ordered.append(ac)
+
+    for ac in association_classes:
+        visit(ac)
+    return ordered
+
+
 def _object_var_name(obj) -> str:
     """Python variable for an object instance: ``<safe name>_obj``.
 
@@ -301,12 +318,8 @@ def domain_model_to_code(
             else:
                 regular_classes.append(cls)
 
-        # Write regular classes
-        f.write("# Classes\n")
-        for cls in regular_classes:
-            cls_var_name = safe_class_name(label(cls))
-
-            # Build class creation parameters
+        def _class_params(cls) -> list[str]:
+            """The ``name``, ``is_abstract`` and ``metadata`` arguments of a class."""
             class_params = [f'name="{_escape_python_string(cls.name)}"']
 
             if cls.is_abstract:
@@ -325,20 +338,19 @@ def domain_model_to_code(
                 if metadata_params:
                     metadata_str = f"Metadata({', '.join(metadata_params)})"
                     class_params.append(f'metadata={metadata_str}')
+            return class_params
 
-            f.write(f"{cls_var_name} = Class({', '.join(class_params)}{timestamp_kwarg(cls)}{id_kwarg(cls, emit_ids)})\n")
-        f.write("\n")
-
-        # Write class members for regular classes
-        for cls in regular_classes:
-            cls_var_name = safe_class_name(label(cls))
-            f.write(f"# {_comment_safe(cls.name)} class attributes and methods\n")
-
-            # Write attributes
+        def _write_attributes(cls) -> None:
             for attr in sort(cls.attributes):
                 attr_type = PRIMITIVE_TYPE_MAPPING.get(attr.type.name, safe_class_name(label(attr.type)))
                 f.write(f"{attribute_var_name(label(cls), attr.name)}: Property = Property(name=\"{_escape_python_string(attr.name)}\", "
                        f"type={attr_type}{_attribute_kwargs(attr)}{timestamp_kwarg(attr)}{id_kwarg(attr, emit_ids)})\n")
+
+        def _write_members(cls) -> None:
+            """Write the attributes and methods of ``cls`` and assign them to it."""
+            cls_var_name = safe_class_name(label(cls))
+            f.write(f"# {_comment_safe(cls.name)} class attributes and methods\n")
+            _write_attributes(cls)
 
             # Write methods
             for method in sort(cls.methods):
@@ -403,6 +415,25 @@ def domain_model_to_code(
                 f.write(f"{cls_var_name}.methods={{{methods_str}}}\n")
             f.write("\n")
 
+        def _needs_association_class(cls) -> bool:
+            """Whether a member of ``cls`` has an association class as its type."""
+            types = [attr.type for attr in cls.attributes] + [method.type for method in cls.methods]
+            types += [param.type for method in cls.methods for param in method.parameters]
+            return any(isinstance(type_, AssociationClass) for type_ in types)
+
+        # Write regular classes
+        f.write("# Classes\n")
+        for cls in regular_classes:
+            f.write(f"{safe_class_name(label(cls))} = Class("
+                    f"{', '.join(_class_params(cls))}{timestamp_kwarg(cls)}{id_kwarg(cls, emit_ids)})\n")
+        f.write("\n")
+
+        # Members whose type is an association class are written after those exist.
+        late_members = [cls for cls in regular_classes if _needs_association_class(cls)]
+        for cls in regular_classes:
+            if cls not in late_members:
+                _write_members(cls)
+
         # Association and constraint variables must not shadow anything else
         # the script binds or reads.
         taken = set(_SCRIPT_NAMES) | {model_var_name, metadata_var_name, object_model_var_name}
@@ -420,146 +451,80 @@ def domain_model_to_code(
         association_class_associations = [ac.association for ac in association_classes]
         regular_associations = [assoc for assoc in sort(model.associations) if assoc not in association_class_associations]
 
-        # Write regular relationships
-        if regular_associations:
-            f.write("# Relationships\n")
-            for assoc in regular_associations:
-                ends_str = []
-                for end in sort(assoc.ends):
-                    # Determine max value for multiplicity
-                    max_value = '"*"' if end.multiplicity.max == "*" else end.multiplicity.max
-                    # Use safe class name for the type reference
-                    type_var_name = safe_class_name(label(end.type))
-                    # Build each property string with all attributes on the same line
-                    end_str = (f"Property(name=\"{_escape_python_string(end.name)}\", type={type_var_name}, "
-                             f"multiplicity=Multiplicity({end.multiplicity.min}, {max_value})"
-                             f"{', is_navigable=' + str(end.is_navigable) if end.is_navigable is not True else ''}"
-                             f"{', is_composite=True' if end.is_composite is True else ''}"
-                             f"{timestamp_kwarg(end)}{id_kwarg(end, emit_ids)})")
-                    ends_str.append(end_str)
+        def _write_association(assoc) -> None:
+            ends_str = []
+            for end in sort(assoc.ends):
+                # Determine max value for multiplicity
+                max_value = '"*"' if end.multiplicity.max == "*" else end.multiplicity.max
+                # Use safe class name for the type reference
+                type_var_name = safe_class_name(label(end.type))
+                # Build each property string with all attributes on the same line
+                end_str = (f"Property(name=\"{_escape_python_string(end.name)}\", type={type_var_name}, "
+                         f"multiplicity=Multiplicity({end.multiplicity.min}, {max_value})"
+                         f"{', is_navigable=' + str(end.is_navigable) if end.is_navigable is not True else ''}"
+                         f"{', is_composite=True' if end.is_composite is True else ''}"
+                         f"{timestamp_kwarg(end)}{id_kwarg(end, emit_ids)})")
+                ends_str.append(end_str)
 
-                # Write the BinaryAssociation with each property on a new line
-                f.write(
-                    f"{element_vars.name_for(assoc)}: BinaryAssociation = BinaryAssociation(\n"
-                    f"    name=\"{_escape_python_string(assoc.name)}\",\n"
-                    "    ends={\n        " +
-                    ",\n        ".join(ends_str) +
-                    "\n    }" + _timestamp_line(assoc) + _id_line(assoc, emit_ids) + "\n"
-                    ")\n"
-                )
+            # Write the BinaryAssociation with each property on a new line
+            f.write(
+                f"{element_vars.name_for(assoc)}: BinaryAssociation = BinaryAssociation(\n"
+                f"    name=\"{_escape_python_string(assoc.name)}\",\n"
+                "    ends={\n        " +
+                ",\n        ".join(ends_str) +
+                "\n    }" + _timestamp_line(assoc) + _id_line(assoc, emit_ids) + "\n"
+                ")\n"
+            )
+
+        # Variables are minted in this order wherever an association is written.
+        for assoc in regular_associations + association_class_associations:
+            element_vars.name_for(assoc)
+
+        # Associations that end on an association class are written after those exist.
+        late_associations = [
+            assoc for assoc in regular_associations
+            if any(isinstance(end.type, AssociationClass) for end in assoc.ends)
+        ]
+        early_associations = [assoc for assoc in regular_associations if assoc not in late_associations]
+
+        # Write regular relationships
+        if early_associations:
+            f.write("# Relationships\n")
+            for assoc in early_associations:
+                _write_association(assoc)
             f.write("\n")
 
         # Write Association Classes
         if association_classes:
             f.write("# Association Classes\n")
-            for ac in association_classes:
-                assoc = ac.association
-                ac_var_name = safe_class_name(label(ac))
-
-                # First write the BinaryAssociation
-                ends_str = []
-                for end in sort(assoc.ends):
-                    # Determine max value for multiplicity
-                    max_value = '"*"' if end.multiplicity.max == "*" else end.multiplicity.max
-                    # Use safe class name for the type reference
-                    type_var_name = safe_class_name(label(end.type))
-                    # Build each property string with all attributes on the same line
-                    end_str = (f"Property(name=\"{_escape_python_string(end.name)}\", type={type_var_name}, "
-                             f"multiplicity=Multiplicity({end.multiplicity.min}, {max_value})"
-                             f"{', is_navigable=' + str(end.is_navigable) if end.is_navigable is not True else ''}"
-                             f"{', is_composite=True' if end.is_composite is True else ''}"
-                             f"{timestamp_kwarg(end)}{id_kwarg(end, emit_ids)})")
-                    ends_str.append(end_str)
-
-                # Write the BinaryAssociation with each property on a new line
-                f.write(
-                    f"{element_vars.name_for(assoc)}: BinaryAssociation = BinaryAssociation(\n"
-                    f"    name=\"{_escape_python_string(assoc.name)}\",\n"
-                    "    ends={\n        " +
-                    ",\n        ".join(ends_str) +
-                    "\n    }" + _timestamp_line(assoc) + _id_line(assoc, emit_ids) + "\n"
-                    ")\n"
-                )
+            for ac in _in_dependency_order(association_classes):
+                _write_association(ac.association)
                 f.write("\n")
-
-                # Now write the attributes for the association class
-                for attr in sort(ac.attributes):
-                    attr_type = PRIMITIVE_TYPE_MAPPING.get(attr.type.name, safe_class_name(label(attr.type)))
-                    f.write(f"{attribute_var_name(label(ac), attr.name)}: Property = Property(name=\"{_escape_python_string(attr.name)}\", "
-                           f"type={attr_type}{_attribute_kwargs(attr)}{timestamp_kwarg(attr)}{id_kwarg(attr, emit_ids)})\n")
-
-                # Write methods for the association class
-                for method in sort(ac.methods):
-                    method_var = method_var_name(label(ac), method.name)
-
-                    method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(label(method.type))) if method.type else None
-                    visibility_str = f', visibility="{method.visibility}"' if method.visibility != "public" else ""
-
-                    method_code = method.code if hasattr(method, "code") and method.code else ""
-
-                    impl_str = ""
-                    impl_type = getattr(method, "implementation_type", None)
-                    impl_name = _get_impl_type_name(impl_type)
-                    if impl_name:
-                        impl_str = f", implementation_type=MethodImplementationType.{impl_name}"
-
-                    # Build parameters dictionary
-                    params = {}
-                    if sort(method.parameters):
-                        for param in method.parameters:
-                            param_type = PRIMITIVE_TYPE_MAPPING.get(param.type.name, safe_class_name(label(param.type)))
-                            default_str = f", default_value='{_escape_python_string(str(param.default_value))}'" if hasattr(param, 'default_value') and param.default_value is not None else ""
-                            params[param.name] = f"Parameter(name='{_escape_python_string(param.name)}', type={param_type}{default_str}{timestamp_kwarg(param)}{id_kwarg(param, emit_ids)})"
-
-                    # A list literal: parameter order is the method signature.
-                    params_str = "[" + ", ".join(f"{param}" for name, param in params.items()) + "]"
-
-                    if method_type:
-                        f.write(f"{method_var}: Method = Method(name=\"{_escape_python_string(method.name)}\""
-                               f"{visibility_str}, parameters={params_str}, type={method_type}{impl_str}{timestamp_kwarg(method)}{id_kwarg(method, emit_ids)})\n")
-                    else:
-                        f.write(f"{method_var}: Method = Method(name=\"{_escape_python_string(method.name)}\""
-                               f"{visibility_str}, parameters={params_str}{impl_str}{timestamp_kwarg(method)}{id_kwarg(method, emit_ids)})\n")
-                    if method_code:
-                        code_literal = _format_method_code_literal(method_code)
-                        f.write(f"{method_var}.code = {code_literal}\n")
-                    if impl_type == MethodImplementationType.STATE_MACHINE:
-                        f.write("try:\n")
-                        f.write(f"    {method_var}.state_machine = sm\n")
-                        f.write("except NameError:\n")
-                        f.write("    pass\n")
-                    if impl_type == MethodImplementationType.QUANTUM_CIRCUIT:
-                        f.write("try:\n")
-                        f.write(f"    {method_var}.quantum_circuit = qc\n")
-                        f.write("except NameError:\n")
-                        f.write("    pass\n")
-                    if impl_type == MethodImplementationType.NEURAL_NETWORK:
-                        f.write("try:\n")
-                        f.write(f"    {method_var}.neural_network = nn_model\n")
-                        f.write("except NameError:\n")
-                        f.write("    pass\n")
 
                 # ``attributes`` is a required AssociationClass argument, so an
                 # association class without attributes gets an empty set.
-                attributes_str = "attributes=set(), "
-                if sort(ac.attributes):
-                    attrs_str = ", ".join(sorted([attribute_var_name(label(ac), attr.name) for attr in ac.attributes]))
-                    attributes_str = f"attributes={{{attrs_str}}}, "
+                attributes_str = "set()"
+                if ac.methods or _needs_association_class(ac):
+                    late_members.append(ac)
+                elif ac.attributes:
+                    _write_attributes(ac)
+                    attrs_str = ", ".join(sorted(attribute_var_name(label(ac), attr.name) for attr in ac.attributes))
+                    attributes_str = f"{{{attrs_str}}}"
 
-                # Create methods set string if methods exist
-                methods_str = ""
-                if sort(ac.methods):
-                    methods_list = ", ".join(sorted(
-                        method_var_name(label(ac), method.name)
-                        for method in ac.methods
-                    ))
-                    methods_str = f", methods={{{methods_list}}}"
-
-                # Now create the association class
-                f.write(f"{ac_var_name} = AssociationClass(\n")
-                f.write(f"    name=\"{_escape_python_string(ac.name)}\",\n")
-                f.write(f"    {attributes_str}association={element_vars.name_for(assoc)}{methods_str}{timestamp_kwarg(ac)}{id_kwarg(ac, emit_ids)}\n")
+                f.write(f"{safe_class_name(label(ac))} = AssociationClass(\n")
+                f.write(f"    {', '.join(_class_params(ac))},\n")
+                f.write(f"    attributes={attributes_str}, association={element_vars.name_for(ac.association)}"
+                        f"{timestamp_kwarg(ac)}{id_kwarg(ac, emit_ids)}\n")
                 f.write(")\n\n")
+            f.write("\n")
+
+        for cls in late_members:
+            _write_members(cls)
+
+        if late_associations:
+            f.write("# Relationships of association classes\n")
+            for assoc in late_associations:
+                _write_association(assoc)
             f.write("\n")
 
         # Write generalizations

@@ -161,7 +161,7 @@ def test_without_bocl_validate_still_runs_when_ocl_is_not_asked_for(besser_witho
     assert besser_without_bocl("validate", write("broken.py", book_model(broken=True))).returncode == 1
 
 
-# An object value that breaks out of the string literal bocl builds for eval(): it writes MARKER when evaluated.
+# An object value that reads like Python. It stays a value: the file MARKER is never written.
 HOSTILE_VALUE_MODEL = '''
 from besser.BUML.metamodel.object import AttributeLink, DataValue, Object, ObjectModel
 from besser.BUML.metamodel.structural import Class, Constraint, DomainModel, Property, StringType
@@ -180,7 +180,7 @@ shelf = ObjectModel(name="Shelf", objects={novel})
 
 @pytest.fixture
 def hostile_json(besser, write, tmp_path):
-    """The hostile model as an editor export, and the file its value writes when it runs."""
+    """The model as an editor export, and the file that must not be written."""
     marker = tmp_path / "ran.txt"
     source = write("hostile.py", HOSTILE_VALUE_MODEL.replace("MARKER", json.dumps(str(marker))))
     assert besser("convert", source, "-o", "hostile.json").returncode == 0

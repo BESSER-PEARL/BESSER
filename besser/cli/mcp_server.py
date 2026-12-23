@@ -478,8 +478,8 @@ def _tools(generator_ids: list[str], regenerate_ids: list[str], exec_py: bool) -
                 "options": _OPTIONS,
                 "use": _USE,
                 "adopt": {"type": "boolean", "default": False,
-                          "description": "record a folder generated without a record as this model's output, "
-                                         "changing no file"},
+                          "description": "record a folder generated without a record as this model's output: "
+                                         "writes the files that are missing and changes no other"},
                 "dry_run": _DRY_RUN,
             }, ["generator", "model", "output_dir"]),
             True, _regenerate,

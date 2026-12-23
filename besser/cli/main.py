@@ -753,7 +753,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_generator_arguments(regenerate, "the directory holding the generated code (created if missing)")
     regenerate.add_argument(
         "--adopt", action="store_true",
-        help="record a directory generated without a record as this model's output, changing no file",
+        help="record a directory generated without a record as this model's output: writes the files that are "
+             "missing and changes no other",
     )
     add_dry_run(regenerate)
 

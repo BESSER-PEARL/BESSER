@@ -6,12 +6,12 @@ on each object model of the same file that instantiates it. It needs the
 ``bocl`` evaluator (``besser[ocl]``), which is optional: without it the check
 is skipped with a warning.
 
-bocl evaluates an invariant by building Python source from the constraint and
-the object model's values and running ``eval()`` on it, so a crafted value runs
-code. Parsing is safe. Invariants are evaluated only when running the file's
-code was already allowed: a ``.py`` model (it was executed to load it), or
-``--exec-py``. The value ranges of the attributes are checked on the object
-models in both cases: the checker compares numbers and runs nothing.
+bocl writes an invariant, with the object model's values in it, as a Python
+expression. The checker computes it only when it holds nothing but literals,
+lists and operators, and gives a warning for any other. The invariants are
+evaluated on the object models of a ``.py`` model, and on those of an editor
+``.json`` export with ``--exec-py``. The value ranges of the attributes are
+checked on the object models in both cases: the checker compares numbers.
 
 ``parse_problems`` is the part every validation runs, with or without ``--ocl``:
 it parses each invariant against the model, without evaluating anything.

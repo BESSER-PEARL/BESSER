@@ -489,8 +489,8 @@ def _is_credential_value(key: Any, value: Any) -> bool:
 
 
 def _redact_yaml_data(value: Any, seen: Optional[dict[int, Any]] = None) -> tuple[Any, int]:
-    """Parsed YAML with every value under a credential key replaced. What an alias repeats is one object, redacted
-    once (``seen``): a few lines of nested aliases stand for billions of values."""
+    """Parsed YAML with every value under a credential key replaced. A list or mapping that aliases repeat is read
+    once (``seen``) and stays one object in the result."""
     seen = {} if seen is None else seen
     if id(value) in seen:
         return seen[id(value)], 0

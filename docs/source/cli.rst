@@ -673,13 +673,12 @@ constraint: a value outside it is an error of the object model, named
    FAILED: 1 error, 0 warnings
    note: OCL: 1 constraint checked, invariants evaluated on 1 object model
 
-The evaluator works by building Python source from the constraint and the
-object model's values and calling ``eval()`` on it, so an object model whose
-values are crafted runs code when its invariants are evaluated. Parsing is
-safe. The invariants are therefore evaluated only where running the file's code
-was already allowed:
+The evaluator writes each constraint, with the object model's values in it, as
+a Python expression. It is computed only when it holds nothing but literals,
+lists and operators; for any other, a warning says that the invariant was not
+evaluated. The invariants are evaluated:
 
-* on the object models of a ``.py`` model, which was executed to load it;
+* on the object models of a ``.py`` model;
 * on those of an editor ``.json`` export only with ``--exec-py``. Without it,
   the constraints are still parsed, and the note says that the invariants were
   not evaluated:

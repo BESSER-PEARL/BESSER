@@ -361,7 +361,7 @@ def test_credential_keys_names_the_keys_and_no_value():
 @pytest.mark.parametrize("call", ["credential_keys(yaml.safe_load(text))", "credential_keys({'doc': text}, ['doc'])",
                                   "redact_credentials({'doc': text}, ['doc'])[1]"])
 def test_nested_yaml_aliases_are_read_once(call):
-    """Read as written out, these lines are 9 ** 12 lists. In a process of its own, which can be stopped."""
+    """However often aliases repeat a list, it is read once and its credential is found once."""
     lines = ["a0: &a0 [{password: Zx9Qw7Rt5Lp3}]"]
     lines += [f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 9)}]" for n in range(1, 13)]
     code = f"import yaml\nfrom besser.utilities.secret_redaction import *\ntext = {chr(10).join(lines)!r}\nprint({call})"

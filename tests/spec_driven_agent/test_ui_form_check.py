@@ -226,8 +226,8 @@ def test_only_clear_create_controls_are_exercised(tmp_path, monkeypatch):
 const list = document.querySelector('#rows');
 async function load() { list.textContent = JSON.stringify(await fetch('/book/').then(r => r.json())); }
 load();
-for (const form of document.forms) form.onsubmit = e => { e.preventDefault(); fetch('/touched', {method:'POST'}); };
-for (const id of ['delete', 'remove', 'unknown']) document.getElementById(id).onclick = () => fetch('/book/1', {method:'DELETE'});
+for (const form of document.forms) form.onsubmit = e => { e.preventDefault(); fetch('/touched'); fetch('/touched', {method:'POST'}); };
+for (const id of ['delete', 'remove', 'unknown']) document.getElementById(id).onclick = () => { fetch('/touched'); fetch('/book/1', {method:'DELETE'}); };
 document.querySelector('#create').onsubmit = async e => {
  e.preventDefault(); const f = e.target;
  await fetch('/book/', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -235,6 +235,7 @@ document.querySelector('#create').onsubmit = async e => {
 };</script>'''
     report, audit = _safety_app(tmp_path, page, monkeypatch)
     assert [(r['method'], r['path']) for r in audit if r['method'] != 'GET'] == [('POST', '/book/')]
+    assert not [r for r in audit if r['path'] == '/touched']
     assert all(any(row['title'] == 'Existing book' for row in r['rows']) for r in audit)
     assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True
     assert any('not checked: some create forms' in issue for issue in report['issues'])
@@ -304,4 +305,38 @@ def test_a_path_suffix_does_not_authorize_a_write(tmp_path, monkeypatch):
     report, audit = _safety_app(tmp_path, _create_page('/foreign/book/'), monkeypatch)
     assert not [r for r in audit if r['method'] != 'GET']
     assert report['forms'] == []
+    assert any('not checked: some create forms' in issue for issue in report['issues'])
+
+
+@needs_browser
+def test_a_create_label_never_overrides_a_destructive_submit(tmp_path, monkeypatch):
+    page = '''<h1>Books</h1><form aria-label="Create book"><input name="title">
+<button>Delete book</button></form><script>
+fetch('/book/'); document.querySelector('form').onsubmit = e => {
+ e.preventDefault(); fetch('/touched'); fetch('/book/1', {method:'DELETE'});
+};</script>'''
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert not [r for r in audit if r['path'] == '/touched' or r['method'] != 'GET']
+    assert report['forms'] == []
+    assert any('not checked: some create forms' in issue for issue in report['issues'])
+
+
+@needs_browser
+def test_a_missing_field_does_not_trigger_unclear_or_destructive_buttons(tmp_path, monkeypatch):
+    page = '''<h1>Books</h1><form><input name="title" required>
+<button type="button">Delete book</button><button type="button">Continue</button><button>Create book</button>
+</form><script>
+fetch('/book/'); document.querySelector('form').onsubmit = e => {
+ e.preventDefault(); fetch('/book/', {method:'POST', headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({title:e.target.elements.title.value})});
+};
+for (const b of document.querySelectorAll('button[type=button]')) b.onclick = () => {
+ fetch('/touched'); fetch('/book/1', {method:'DELETE'});
+};</script>'''
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert not [r for r in audit if r['path'] == '/touched' or r['method'] == 'DELETE']
+    assert [(r['method'], r['status']) for r in audit if r['method'] != 'GET'] == [('POST', 422)]
+    (issue,) = _about(report, '/')
+    assert "request has no 'pages'" in issue
+    assert _classify_issue(issue).severity == 'warning'
     assert any('not checked: some create forms' in issue for issue in report['issues'])

@@ -22,7 +22,7 @@ const PAGE_JS = String.raw`(() => {
   const candidates = () => Array.from(document.forms).filter((f) => seen(f) && submitOf(f) && fieldsOf(f).length);
   const clearCreate = (f) => {
     const context = [f.id, f.name, f.getAttribute("aria-label"), f.getAttribute("role")].filter(Boolean).join(" ");
-    return !excluded(context) && !f.querySelector('input[type="password"], input[type="search"]')
+    return !excluded(context) && !excluded(label(submitOf(f))) && !f.querySelector('input[type="password"], input[type="search"]')
       && (creates(label(submitOf(f))) || creates(f.getAttribute("aria-label") || ""));
   };
   const forms = () => candidates().filter(clearCreate);
@@ -34,8 +34,9 @@ const PAGE_JS = String.raw`(() => {
     .filter((el) => seen(el) && !el.disabled && !el.closest("form, table, nav, li")
       && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
   const openers = () => buttons().filter((el) => creates(label(el)));
-  const extras = (f) => Array.from(f?.elements || [])
-    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled && creates(label(el)));
+  const otherButtons = (f) => Array.from(f?.elements || [])
+    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled);
+  const extras = (f) => otherButtons(f).filter((el) => creates(label(el)));
   const set = (el, value) => {
     const owner = { INPUT: HTMLInputElement, SELECT: HTMLSelectElement, TEXTAREA: HTMLTextAreaElement }[el.tagName];
     Object.getOwnPropertyDescriptor(owner.prototype, "value").set.call(el, value);
@@ -64,7 +65,8 @@ const PAGE_JS = String.raw`(() => {
   };
   return {
     counts: () => ({ forms: forms().length, openers: openers().length,
-      uncertain: candidates().some((f) => !clearCreate(f)) || buttons().some((el) => !creates(label(el))) }),
+      uncertain: candidates().some((f) => !clearCreate(f) || otherButtons(f).some((el) =>
+        !creates(label(el)) && !excluded(label(el)))) || buttons().some((el) => !creates(label(el))) }),
     open: (index) => { const el = openers()[index]; if (el) el.click(); return Boolean(el); },
     // The number of fields still without a value; a field kind it cannot fill counts as one.
     fill: (index, marker) => {

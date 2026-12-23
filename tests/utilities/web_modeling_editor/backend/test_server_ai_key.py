@@ -173,13 +173,16 @@ def test_every_route_carries_the_check(client, openai_keys):
 
 # -- Limits on the server's key --------------------------------------------------
 
-def test_only_listed_models_run_on_the_server_key(client, openai_keys, signed_in):
-    refused = _post(client, "personalize-gui-page", headers=SESSION, model="gpt-5.5")
+@pytest.mark.parametrize("model", ["gpt-5.5", "gpt-5-mini", "gpt-5-nano"])
+def test_only_the_default_model_runs_on_the_server_key(client, openai_keys, signed_in, model):
+    """OpenAI has retired gpt-5-mini, and gpt-5-nano is unchecked: a call that names one may fail there."""
+    refused = _post(client, "personalize-gui-page", headers=SESSION, model=model)
     assert refused.status_code == 400
     assert DEFAULT_OPENAI_MODEL in refused.json()["detail"]
+    assert "gpt-5" not in refused.json()["detail"]
     assert openai_keys == []
 
-    assert _post(client, "personalize-gui-page", headers=SESSION, model="gpt-5-mini").status_code == 200
+    assert _post(client, "personalize-gui-page", headers=SESSION, model=DEFAULT_OPENAI_MODEL).status_code == 200
 
 
 def test_an_own_key_may_name_any_model(client, openai_keys):

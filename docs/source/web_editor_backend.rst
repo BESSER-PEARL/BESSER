@@ -599,7 +599,7 @@ level or under ``system``, of the body or of the generator's ``config``). Otherw
 use the server's ``OPENAI_API_KEY``, and the request then needs:
 
 - a GitHub session in the ``X-GitHub-Session`` header, else **401**;
-- an allowed model, when it names one (``SERVER_KEY_MODELS`` in
+- the default model when it names one (``SERVER_KEY_MODELS`` in
   ``services/server_ai_key.py``), else **400**;
 - at most ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` characters of model input over all its
   calls, else **413**;

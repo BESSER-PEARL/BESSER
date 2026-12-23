@@ -20,8 +20,8 @@ from besser.llm.environment_key import EnvironmentKeyRefused
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import SlidingWindowRateLimiter
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings, get_settings
 
-#: Models a request may run on the server's key: the default and two small ones.
-SERVER_KEY_MODELS = (DEFAULT_OPENAI_MODEL, "gpt-5-mini", "gpt-5-nano")
+#: Models a request may run on the server's key. Add one only while OpenAI serves it.
+SERVER_KEY_MODELS = (DEFAULT_OPENAI_MODEL,)
 
 # Accounts tracked at once; bounds the limiter's memory, not the use of the key.
 _MAX_TRACKED_ACCOUNTS = 10_000
@@ -66,7 +66,7 @@ class ServerAIKeyGuard:
             account = None if self._admitted else self._account()
             if model is not None and model not in SERVER_KEY_MODELS:
                 raise ServerAIKeyRefused(400, (
-                    f"This model is not available on the server's key. Use one of {', '.join(SERVER_KEY_MODELS)}, "
+                    f"This model is not available on the server's key. Use {' or '.join(SERVER_KEY_MODELS)}, "
                     f"{_OWN_KEY_HINT}."))
             if self._chars + chars > self._max_input_chars:
                 raise ServerAIKeyRefused(413, (

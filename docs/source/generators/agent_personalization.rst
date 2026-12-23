@@ -248,8 +248,8 @@ and asks it to return a valid configuration JSON. The output is parsed by
 ``normalize_recommended_agent_config`` before being returned to the caller.
 
 The LLM backend requires an OpenAI API key. The model name is caller-selectable:
-any OpenAI model with the caller's own key, ``gpt-6-luna`` (the default),
-``gpt-5-mini`` or ``gpt-5-nano`` on the server's.
+any OpenAI model with the caller's own key, only ``gpt-6-luna`` (the default) on
+the server's.
 
 
 Variants

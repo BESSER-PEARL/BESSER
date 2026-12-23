@@ -50,3 +50,26 @@ def test_a_subclass_that_is_specialized_itself(tmp_path):
     assert json.loads(run.stdout.splitlines()[-1]) == {
         "shapes": [["a", "Circle"], ["b", "Polygon"], ["c", "Square"]], "count": 3, "tables": 2,
         "polygons": ["b", "c"], "width": 1}
+
+
+def test_a_class_can_be_called_like_the_import_of_the_union(tmp_path):
+    """The name was refused, for every model."""
+    audited = Class("Audited", is_abstract=True, attributes={Property("author", StringType)})
+    person, mapper, other = Class("Person"), Class("_Mapper"), Class("_Mapper_")
+    model = DomainModel("Names", types={audited, person, mapper, other}, generalizations={
+        Generalization(audited, mapper), Generalization(person, mapper)})
+
+    SQLAlchemyGenerator(model, output_dir=str(tmp_path)).generate()
+    run = subprocess.run([sys.executable, "-c", """
+import sql_alchemy as s
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+engine = create_engine("sqlite://")
+s.Base.metadata.create_all(engine)
+with Session(engine) as session:
+    session.add_all([s._Mapper(author="a"), s._Mapper_()])
+    session.commit()
+    print([record.author for record in session.query(s.Audited)])
+"""], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+
+    assert run.stdout.splitlines()[-1:] == ["['a']"], run.stderr

@@ -479,6 +479,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             types=self.TYPES,
             associations=self.model.associations,
             enumerations=self.model.get_enumerations(),
+            mapper_name=free_name("_Mapper", {type_.name for type_ in self.model.types}),
             model_name=self.model.name,
             dbms=dbms,
             ids=self.get_ids(),

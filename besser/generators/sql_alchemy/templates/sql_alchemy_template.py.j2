@@ -30,7 +30,7 @@ from sqlalchemy.ext.declarative import AbstractConcreteBase
 {%- endif %}
 from sqlalchemy.orm import (
     column_property, DeclarativeBase, Mapped, Mapped as Mapped_, mapped_column,
-    relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as _Mapper{% endif %}
+    relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
 from uuid import uuid4 as _uuid4
@@ -263,7 +263,7 @@ class {{ class.name }}(
     {%- endfor %}
 {%- if deep_unions.get(class.name, {}).elsewhere %}
 
-@_sa_event.listens_for(_Mapper, "after_configured")
+@_sa_event.listens_for({{ mapper_name }}, "after_configured")
 def _{{ class.name.lower() }}_rows():
     # These also extend a class with a table, and SQLAlchemy maps a class below one parent only:
     # a query for {{ class.name }} reads their rows as plain {{ class.name }} records.

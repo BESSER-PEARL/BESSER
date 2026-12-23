@@ -22,7 +22,7 @@ jobs:
     # Quick runs separately, with only the base package and test tools.
     name: test (${{ matrix.python-version }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

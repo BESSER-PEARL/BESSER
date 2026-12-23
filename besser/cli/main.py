@@ -315,7 +315,7 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     ],
     "set-element": [
         (("path",), {"metavar": "ELEMENT", "help": _ELEMENT_HELP}),
-        (("options",), {"nargs": "+", "metavar": "OPTION=VALUE", "help": "arguments of its constructor (none unsets)"}),
+        (("options",), {"nargs": "+", "metavar": "OPTION=VALUE", "help": "arguments of its constructor (none: the default)"}),
     ],
     "connect": [
         (("source",), {"metavar": "FROM", "help": "an element; for features, the parent"}),

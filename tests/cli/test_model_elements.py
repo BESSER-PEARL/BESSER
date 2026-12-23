@@ -235,6 +235,10 @@ def test_removing_an_element_takes_its_edges_along(edit, folder, tmp_path, style
     ("quantum", "set-element q size=1", "Measurement would act on qubit 1, and the circuit has qubits 0 to 0"),
     ("quantum", "add-element PauliXGate target_qubit=1 control_qubits=1", "qubit 1 as target and control"),
     ("quantum", "add-element Measurement target_qubit=0 output_bit=7", "classical bit 7"),
+    ("quantum", "add-element QuantumRegister r size=0", "the register 'r' needs a size of 1 or more"),
+    ("quantum", "add-element SwapGate qubit1=0 qubit2=0", "SwapGate would act on a qubit twice"),
+    ("quantum", "set-element PauliXGate control_states=control,control", "2 control_states for 1 control_qubits"),
+    ("nn", "remove train_data.image", "unset it with 'besser model set-element train_data image=none'"),
 ])
 def test_what_would_leave_a_dangling_reference_is_refused(refused, kind, operation, message):
     assert message in refused(starter_source(kind, "model.py"), operation)
@@ -362,8 +366,9 @@ def test_a_file_with_two_kinds_finds_the_model_an_operation_is_for(edit, tmp_pat
     ("bpmn", "add-element Tsk x", "Tsk is not a class of a bpmn model; it takes "),
     ("bpmn", "add-element FlowNode x", "FlowNode is abstract; it takes "),
     ("bpmn", "add-element Task", "a Task needs a name"),
+    ("bpmn", 'add-element Task ""', "a Task needs a name"),
     ("bpmn", 'add-element Task "Ship order"', "Task 'Ship order' exists already"),
-    ("bpmn", "add-element Task x colour=red", "a Task has the options task_type, loop_characteristics"),
+    ("bpmn", "add-element Task x colour=red", "no option 'colour'; a Task has the options task_type, loop_characteristics"),
     ("bpmn", "add-element Task x task_type=robot", "task_type=robot: write one of DEFAULT, USER, SERVICE,"),
     ("bpmn", 'add-element SequenceFlow x', "is made with 'besser model connect FROM TO --as SequenceFlow'"),
     ("bpmn", 'connect "Ship order" "Order shipped"', "connects them already"),
@@ -381,7 +386,11 @@ def test_a_file_with_two_kinds_finds_the_model_an_operation_is_for(edit, tmp_pat
     ("object", "add-element Book x pages=many", "pages=many: write a whole number"),
     ("object", "add-element Book x release=soon", "release=soon: write a date, e.g. 2026-01-31"),
     ("object", "add-element Shelf x", "'Shelf' is not a class of the domain model (it has: Book, Library)"),
+    ("object", "set-element dune colour=red", "no attribute 'colour'; a Book has the attributes pages, release, title"),
+    ("object", "set-element dune pages=1 pages=2", "'pages=2': given twice"),
     ("feature", "set-element UserProfile max=0", "min=1 max=0"),
+    ("feature", "set-element Storage value=none value.t=int", "'value.t=int': given twice"),
+    ("kg", "connect Author Book id=austen_wrote_emma", "KGEdge 'austen_wrote_emma' exists already"),
     ("feature", "connect WiFi Connectivity", "'Connectivity' is above 'WiFi' in the tree"),
 ])
 def test_a_wrong_class_option_or_value_lists_the_right_ones(refused, kind, operation, message):
@@ -422,6 +431,36 @@ def test_none_unsets_an_option(edit, tmp_path):
     assert model_of(text, "nn", tmp_path).layers[0].actv_func is None
 
 
+@pytest.mark.parametrize("kind, operation, change", [
+    ("bpmn", "set-element yes name=none", (['SequenceFlow(in_stock, ship_order, name="yes"),'],
+                                           ["SequenceFlow(in_stock, ship_order),"])),
+    ("feature", "set-element UserProfile max=none", (['user_profile = Feature(name="UserProfile", min=1, max=5)'],
+                                                     ['user_profile = Feature(name="UserProfile", min=1)'])),
+])
+def test_none_gives_an_option_its_default_back(edit, kind, operation, change):
+    source = starter_source(kind, "model.py")
+    code, _, err, text = edit(source, operation)
+    assert code == 0, err
+    assert changed_lines(source, text) == change
+
+
+def test_none_replaces_an_argument_given_by_position(edit, tmp_path):
+    source = TWO_POOLS.replace("SequenceFlow(s1, ask)", 'SequenceFlow(s1, ask, "go")')
+    code, _, err, text = edit(source, "set-element go name=none")
+    assert code == 0, err
+    assert 'SequenceFlow(s1, ask, "")' in text
+
+
+def test_an_argument_that_is_no_text_is_an_error(edit, tmp_path, capsys):
+    """A byte of the command line that is not UTF-8 arrives as a lone surrogate."""
+    source = starter_source("bpmn", "model.py")
+    edit(source)
+    assert main(["model", "add-element", "Task", "a\udcffb"]) == 2
+    err = capsys.readouterr().err
+    assert "an argument is not valid UTF-8 text" in err and "Traceback" not in err
+    assert (tmp_path / "model.py").read_text(encoding="utf-8") == source
+
+
 # ── files with code of their own ─────────────────────────────────────────────
 
 BUILT_BY_A_LOOP = '''\
@@ -458,6 +497,50 @@ def test_the_rest_of_a_file_with_a_loop_is_edited(edit, tmp_path):
     assert 'fancy = Task(name="Fancy")  # the only one with a variable' in text
     assert {"Extra", "Fancy", "Check"} <= set(named(process.flow_nodes))
     assert ("Fancy", "End") in edges(process.sequence_flows)
+
+
+SHARED = '''\
+from besser.BUML.metamodel.bpmn import BPMNModel, Process, Task
+
+nodes = {Task(name="Ask")}
+first, second = Task(name="One"), Task(name="Two")
+buyer = Process(name="Buyer", flow_nodes=nodes)
+seller = Process(name="Seller", flow_nodes=nodes)
+other = Process(name="Other", flow_nodes={first, second})
+trade = BPMNModel(name="Trade", processes={buyer, seller, other})
+'''
+
+
+@pytest.mark.parametrize("operation, message", [
+    ("add-element Task Pay --in Buyer", "line 6 of model.py gives 'nodes' to Process 'Seller' too"),
+    ("set-element Buyer flow_nodes=", "line 6 of model.py gives 'nodes' to Process 'Seller' too"),
+    ("remove One", "line 4 of model.py builds Task 'One' together with others"),
+])
+def test_what_two_elements_share_is_not_changed_for_one(refused, operation, message):
+    assert message in refused(SHARED, operation)
+
+
+def test_a_layer_goes_before_one_that_starts_its_line(edit, refused, tmp_path):
+    source = starter_source("nn", "model.py").replace('"flatten"))\n', '"flatten")); ', 1).replace(
+        "; # in_features is what the layers above deliver: 8 channels of 13x13 values\n", "; ")
+    assert '"flatten")); digit_classifier' in source
+    operation = "add-element DropoutLayer extra rate=0.1 --before "
+    assert "holds other code too" in refused(source, operation + "hidden")
+
+    code, _, err, text = edit(source, operation + "flatten")
+    assert code == 0, err
+    assert [layer.name for layer in model_of(text, "nn", tmp_path).layers][2:5] == ["extra", "flatten", "hidden"]
+
+
+def test_a_file_with_a_dataclass_its_own_path_and_a_byte_order_mark_is_edited(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    source = "\ufeff" + starter_source("bpmn", "model.py") + (
+        "\nimport dataclasses\nimport pathlib\n\nHERE = pathlib.Path(__file__).name\n\n\n"
+        "@dataclasses.dataclass\nclass Row:\n    name: str\n")
+    (tmp_path / "model.py").write_bytes(source.encode("utf-8"))
+    assert main(["model", "rename", "Ship order", "Send order"]) == 0, capsys.readouterr().err
+    assert (tmp_path / "model.py").read_bytes() == source.replace(
+        "Ship order", "Send order").replace("ship_order", "send_order").encode("utf-8")
 
 
 def test_controls_added_to_a_gate_in_place_are_edited_there(refused, folder):

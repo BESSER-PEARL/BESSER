@@ -14,6 +14,7 @@ import linecache
 import runpy
 import sys
 import traceback
+import types
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -209,7 +210,7 @@ def load_python_text(path: Path, text: str, tree: ast.Module | None = None,
     Raises:
         ModelLoadError: The script fails to run.
     """
-    namespace = _execute(path, text, tree, names)
+    namespace = _execute(path, text, tree, {"__file__": str(path), **(names or {})})
     return _load_python(path, namespace), namespace
 
 
@@ -265,11 +266,17 @@ def _execute(path: Path, source: str | None = None, tree: ast.Module | None = No
         with stdout_to_stderr():
             if source is None:
                 return runpy.run_path(str(path), run_name=MODEL_RUN_NAME)
-            namespace: dict[str, Any] = {"__name__": MODEL_RUN_NAME, **(names or {})}
+            # In sys.modules while it runs, as run_path does with a file: a dataclass looks its module up.
+            module = sys.modules[MODEL_RUN_NAME] = types.ModuleType(MODEL_RUN_NAME)
+            namespace = vars(module)
+            namespace.update(names or {})
             # A model that passes a function (Body(callable=...)) has its source read with inspect,
             # which finds the text of code that is in no file in the line cache.
             linecache.cache[str(path)] = (len(source), None, source.splitlines(keepends=True), str(path))
-            exec(compile(tree or source, str(path), "exec"), namespace)  # as run_path does with a file
+            try:
+                exec(compile(tree or source, str(path), "exec"), namespace)
+            finally:
+                sys.modules.pop(MODEL_RUN_NAME, None)
             return namespace
     except SystemExit as exc:
         raise ModelLoadError(f"{path}: the file exited (status {exc.code}) while loading") from exc

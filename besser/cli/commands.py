@@ -2479,9 +2479,11 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         raw = _read_model_text(path)
     except _Stopped as stopped:
         return stopped.result
-    # Edits are made on "\n" lines; a file written with "\r\n" gets them back.
-    crlf = "\r\n" in raw
-    text = raw.replace("\r\n", "\n")
+    # Edits are made on "\n" lines, without a byte order mark; a file written with "\r\n" or one gets them back.
+    crlf, bom = "\r\n" in raw, "\ufeff" if raw.startswith("\ufeff") else ""
+    text = raw.removeprefix(bom).replace("\r\n", "\n")
+    if any("\ud800" <= char <= "\udfff" for operation in operations for char in operation.line):
+        return failure("model", f"an argument is not valid UTF-8 text ({path} not changed)", data=data)
     try:
         loaded_before = load_python_text(path, text)[0]
         kind = model_kind_of(operations[0], loaded_before, use)
@@ -2538,7 +2540,7 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         return Result(command="model", exit_code=EXIT_FAILED, data=data, warnings=check_warnings,
                       errors=[*new_refusals, f"{path} not changed: a generator of {CONFIG_FILENAME} would refuse "
                                              "the model"])
-    path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+    path.write_bytes((bom + (text.replace("\n", "\r\n") if crlf else text)).encode("utf-8"))
     warnings = [warning for edited in edits for warning in edited.warnings]
     if "domain" in changed:
         warnings += _left_behind(path, operations)

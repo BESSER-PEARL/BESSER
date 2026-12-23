@@ -678,6 +678,22 @@ class ElementEditor(ModelEditor):
         value = self.argument(self.built[id(owner)], type(owner), slot.attribute)
         return self._literal(value) if value is not None else None
 
+    def _refuse_shared(self, owner: Any, literal: ast.AST) -> None:
+        """Refuse to change for ``owner`` a literal that the file gives another element too, by its variable."""
+        statement = self.parents[literal]
+        targets = statement.targets if isinstance(statement, ast.Assign) else [getattr(statement, "target", None)]
+        names = {target.id for target in targets if isinstance(target, ast.Name)}
+        for node in _references(self, names) if names else ():
+            user = self.parents[node]
+            if isinstance(user, ast.keyword):
+                user = self.parents[user]
+            given = [target.value for target in user.targets if isinstance(target, ast.Attribute)] \
+                if isinstance(user, ast.Assign) else [user]
+            other = next((value for place in given for value in self.values.get(place, ())
+                          if value is not owner and id(value) in self.inventory.holders), None)
+            if other is not None and isinstance(node.ctx, ast.Load):
+                raise self.line_error(node, f"gives '{node.id}' to {self.inventory.text(other)} too")
+
     def require_defined(self, refs: Iterable[Any], user: ast.stmt) -> None:
         """Refuse a reference in the statement ``user`` to what the file defines below it."""
         late = next((statement for statement in (self.src.assignment(self.reference(ref)) for ref in refs)
@@ -698,6 +714,7 @@ class ElementEditor(ModelEditor):
             raise EditError(f"--before is for what is applied in order; the {slot.attribute.replace('_', ' ')} of "
                             f"{self.inventory.text(owner)} have none")
         if literal is not None and not additions:
+            self._refuse_shared(owner, literal)
             items = _items(literal)
             return _Place(owner, slot, literal=literal,
                           variables=all(isinstance(item, ast.Name) for item in items) if items else None)
@@ -721,6 +738,9 @@ class ElementEditor(ModelEditor):
                 if not self._by_itself(last) or not isinstance(self.parents[last], ast.Expr):
                     raise self.line_error(last, f"adds {self.inventory.text(before)} with code of its own")
                 place.before = self._first_statement(last)
+                start = self.src.start(place.before)
+                if self.src.text[self.src.line_start(start):start].strip():
+                    raise EditError(f"line {place.before.lineno} holds other code too; edit it by hand")
             place.after = self._statement_of(last)
             place.variables = bool(last.args) and isinstance(last.args[0], ast.Name)
             place.spaced = self._after_blank_line(self._first_statement(last))
@@ -839,6 +859,9 @@ class ElementEditor(ModelEditor):
                 raise self.still_used(element, owner, target.attr)
             self.src.delete_statement(parent)
         elif isinstance(parent, (ast.Set, ast.List, ast.Tuple)):
+            holder = self.parents[parent]
+            if isinstance(holder, ast.Assign) and any(isinstance(target, (ast.Tuple, ast.List)) for target in holder.targets):
+                raise self.line_error(node, f"builds {what} together with others")  # a, b = Task(...), Task(...)
             self.dropped.setdefault(id(parent), (parent, set()))[1].add(parent.elts.index(node))
         elif isinstance(parent, ast.Call) and isinstance(self.parents[parent], ast.Expr) and parent.args == [node]:
             self.src.delete_statement(self.parents[parent])
@@ -861,8 +884,11 @@ class ElementEditor(ModelEditor):
 
     def still_used(self, element: Any, user: Any, option: str) -> EditError:
         path = self.inventory.path_of(user)
-        change = f"give it another with 'besser model set-element {_shell(path)} {option}=...'" \
-            if option in _parameters(type(user)) else "change it"
+        parameter, change = _parameters(type(user)).get(option), "change it"
+        if parameter is not None:
+            command = f"'besser model set-element {_shell(path)} {option}="
+            change = f"unset it with {command}none'" if self._value_class(parameter) else \
+                f"give it another with {command}...'{' (none unsets it)' if parameter.default is None else ''}"
         return EditError(f"{self.inventory.text(user)} uses {self.inventory.text(element)}"
                          f"{f' ({option})' if option else ''}: {change}, or remove it first")
 
@@ -906,9 +932,12 @@ class ElementEditor(ModelEditor):
             name, separator, text = word.partition("=")
             option, _, part = name.partition(".")
             nested = self._value_class(parameters[option]) if option in parameters else None
-            if not separator or option not in parameters or (part and nested is None) or name in given:
-                raise EditError(f"'{word}': {'given twice' if name in given else 'write OPTION=VALUE'}; "
-                                f"{_a(cls.__name__)} has the options {_listed(self._option_names(parameters))}")
+            problem = "write OPTION=VALUE" if not separator else \
+                f"no option '{name}'" if option not in parameters or (part and nested is None) else \
+                "given twice" if name in given or (part and isinstance(given.get(option), _Value)) else ""
+            if problem:
+                raise EditError(f"'{word}': {problem}; {_a(cls.__name__)} has the options "
+                                f"{_listed(self._option_names(parameters))}")
             if part:
                 given.setdefault(option, []).append(f"{part}={text}")
             elif nested is not None and text.lower() != "none":
@@ -940,8 +969,8 @@ class ElementEditor(ModelEditor):
     def value(self, text: str, parameter: inspect.Parameter, name: str) -> "_Value":
         """``text`` as the code of a value of the argument's type."""
         type_, items = parameter.annotation, _item_type(parameter.annotation)
-        if text.lower() == "none" and parameter.default is None:
-            return _Value("None", none=True)
+        if text.lower() == "none" and parameter.default is not parameter.empty:
+            return _Value(repr(parameter.default), none=True, plain=parameter.default)
         if items is not None:
             container, item_type = items
             if item_type is None and container is set:  # what goes in it is said by the method that adds one
@@ -1065,6 +1094,7 @@ class _Value:
 
     code: str
     refs: list[Any] = field(default_factory=list)
+    # Unset: the argument is left out, and ``code`` and ``plain`` are its default.
     none: bool = False
     # The value itself when it is a plain one, to check the reloaded model has it.
     plain: Any = None
@@ -1088,7 +1118,7 @@ class _Value:
             return not left
         if self.refs:
             return type(value) is type(self.refs[0]) and _name(value) == _name(self.refs[0])
-        return self.plain is None or value == self.plain
+        return self.none or self.plain is None or value == self.plain
 
 
 ELEMENT_EDITORS: dict[str, type[ElementEditor]] = {
@@ -1162,10 +1192,27 @@ def _check_qubits(editor: ElementEditor, changed: QuantumCircuit) -> None:
                     != positions[number]:
                 raise EditError(f"{operation} acts on {noun} {number}, which would be another one: the {noun}s are "
                                 "numbered across the registers. Change the operations first")
-    for operation in changed.operations:
-        shared = set(operation.target_qubits) & set(operation.control_qubits)
+    before = _circuit_problems(editor.model)
+    problem = next((problem for problem in _circuit_problems(changed) if problem not in before), None)
+    if problem:
+        raise EditError(problem)
+
+
+def _circuit_problems(circuit: QuantumCircuit) -> list[str]:
+    """What no generator can write of a circuit, whatever its registers."""
+    found = [f"the register '{register.name}' needs a size of 1 or more" for register in [*circuit.qregs, *circuit.cregs]
+             if register.size < 1]
+    for operation in circuit.operations:
+        cls, targets, controls = type(operation).__name__, operation.target_qubits, operation.control_qubits
+        shared = set(targets) & set(controls)
         if shared:
-            raise EditError(f"{type(operation).__name__} would have qubit {min(shared)} as target and control")
+            found.append(f"{cls} would have qubit {min(shared)} as target and control")
+        if len(set(targets)) < len(targets) or len(set(controls)) < len(controls):
+            found.append(f"{cls} would act on a qubit twice (targets {targets}, controls {controls})")
+        if len(operation.control_states) != len(controls):
+            found.append(f"{cls} would have {len(operation.control_states)} control_states for {len(controls)} "
+                         "control_qubits")
+    return found
 
 
 # ── the operations ───────────────────────────────────────────────────────────
@@ -1244,7 +1291,7 @@ def add_element(editor: ElementEditor, class_name: str, words: Sequence[str], wi
     cls = _class_named(editor, class_name)
     identity = _identity(cls)
     name = words[0] if words and "=" not in words[0] else None
-    if identity and name is None:
+    if identity and not (name or "").strip():
         raise EditError(f"{_a(class_name)} needs a name: add-element {class_name} NAME OPTION=VALUE")
     if name is not None and not identity:
         raise EditError(f"'{name}': {_a(class_name)} has no name; write OPTION=VALUE")
@@ -1403,6 +1450,7 @@ def _set_collection(editor: ElementEditor, element: Any, call: ast.Call, slot: _
     if literal is None:
         _set_argument(editor, element, call, slot.attribute, value)
         return
+    editor._refuse_shared(element, literal)
     editor.require_defined(new, editor.src.top_statement(literal))
     items = _items(literal)
     kept = [item for item in items if not any(editor._gave(item, other) for other in gone)]
@@ -1440,9 +1488,11 @@ def connect(editor: ElementEditor, source: str, target: str, options: Sequence[s
                 getattr(edge, "label", None) or _name(edge) if cls.__name__ == "KGEdge" else _name(edge)) == (
                 label or (_name(edge) if cls.__name__ == "KGEdge" and label is None else None)):
             raise EditError(f"{inventory.text(edge)} connects them already")
+    taken = {_name(edge) for edge in inventory.edges()} if _identity(cls) == "id" else set()
+    if "id" in values and values["id"].plain in taken:
+        raise EditError(f"{cls.__name__} '{values['id'].plain}' exists already; rename or remove it first")
     if _identity(cls) == "id" and "id" not in values:
         base = "_".join(re.sub(r"\W+", "_", part) for part in (source, label or "to", target))
-        taken = {_name(edge) for edge in inventory.edges()}
         number = 1
         while (edge_id := base if number == 1 else f"{base}_{number}") in taken:
             number += 1
@@ -1645,12 +1695,16 @@ def _object_values(editor: ElementEditor, cls: Class, words: Sequence[str]) -> t
     links: list[tuple] = []
     for word in words:
         name, separator, text = word.partition("=")
+        if separator and (name in values or any(end.name == name for end, _ in links)):
+            raise EditError(f"'{word}': given twice")
         if separator and name in attributes:
             values[name] = _attribute_value(editor, attributes[name], text)
         elif separator and name in ends:
             links.append((ends[name], [editor.inventory.find(item, Object, "object") for item in _split(text)]))
         else:
-            raise EditError(f"'{word}': write ATTRIBUTE=VALUE; {_a(cls.name)} has the attributes "
+            problem = f"no attribute '{name}'" if separator else "write ATTRIBUTE=VALUE"
+            raise EditError(f"'{word}': {problem}; "
+                            f"{_a(cls.name)} has the attributes "
                             f"{_listed(sorted(attributes))} and the links {_listed(sorted(ends))}")
     return values, links
 
@@ -1699,7 +1753,7 @@ def _add_object(editor: ElementEditor, class_name: str, words: Sequence[str], pl
     if placed:
         raise EditError("an object goes in the object model: --in, --as and --before are for other kinds of model")
     cls = _domain_class(editor, class_name)
-    if not words or "=" in words[0]:
+    if not words or "=" in words[0] or not words[0].strip():
         raise EditError(f"an object needs a name: add-element {class_name} NAME ATTRIBUTE=VALUE")
     name = words[0]
     if editor.inventory.matches(name, Object):

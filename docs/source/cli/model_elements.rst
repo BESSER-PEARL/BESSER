@@ -49,7 +49,8 @@ Values
 
 Numbers, ``true`` and ``false``, the literals of an enumeration and the names of other elements are written as they
 are; several are separated by commas (``metrics=accuracy,f1-score``); a part of a value takes a dot
-(``resources_limit.cpu=700``); ``none`` unsets an option. An unknown option or value is an error with the valid ones:
+(``resources_limit.cpu=700``); ``none`` leaves an option out, so that it has its default again. An unknown option or
+value is an error with the valid ones:
 
 .. code-block:: console
 

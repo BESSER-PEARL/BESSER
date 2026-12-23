@@ -340,7 +340,7 @@ const getComputedStyle = (element: any) => {
            getPropertyValue: (role: string) => ({ "--bsr-page": PAGE, "--bsr-surface": CARD, "--bsr-raised": RAISED,
                                                 "--bsr-selected": SELECTED_ROW })[role] ?? "" };
 };
-const window = { matchMedia: () => ({ get matches() { return isDark; },
+const window = { location: { origin: "http://localhost:3000" }, matchMedia: () => ({ get matches() { return isDark; },
                                       addEventListener: (_: string, run: () => void) => { onChange = run; } }) };
 let changed = (_: any[]) => {}, taken = 0;
 class MutationObserver { constructor(run: any) { changed = run; } observe() {} takeRecords() { taken += 1; return []; } }
@@ -553,7 +553,7 @@ POINTED_AT = {
 @pytest.fixture
 def dark_page(app, run_ts, ts_modules, lay_out):
     """Open a design in a browser on a dark device and return the value of ``measure``. No script can move the pointer:
-    ``pointAt(element)`` gives an element what the style sheets have for :hover."""
+    ``pointAt(element)`` gives an element what the style sheets have for :hover (or for another ``state``)."""
     module = ts_modules(app, "components/runtime/surfaces.ts").replace("export const", "const")
     # A function shows its source without the types, which Node.js takes out.
     start = run_ts(f"const start = () => {{ {module} {SEEN} followDeviceTheme(); return reads; }};\n"
@@ -567,8 +567,8 @@ window.matchMedia = (query) => query.includes("prefers-color-scheme") ? {{ match
 const reads = ({start})();
 const texts = [...document.querySelectorAll(".app-main *")].filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()));
 const colours = () => texts.map((e) => getComputedStyle(e).color);
-const pointAt = (element) => {{
-  document.querySelectorAll("style").forEach((style) => {{ style.textContent = style.textContent.replaceAll(":hover", ".pointed-at"); }});
+const pointAt = (element, state = ":hover") => {{
+  document.querySelectorAll("style").forEach((style) => {{ style.textContent = style.textContent.replaceAll(state, ".pointed-at"); }});
   element.classList.add("pointed-at");
 }};
 </script>""", measure)
@@ -601,31 +601,33 @@ def test_a_moved_text_stays_moved_where_the_design_does_not_change_its_colours(d
     assert pointed_at == at_rest != ["rgb(29, 78, 216)"]
 
 
-@pytest.mark.parametrize("state, body, enter, leave", [
-    (".b:focus", '<button class="b" id="e">Book</button>', "e.focus()", "e.blur()"),
-    (".b:disabled", '<button class="b" id="e">Book</button>', "e.disabled = true", "e.disabled = false"),
-    (":checked + .b", '<input type="checkbox" id="e"><span class="b">Book</span>', "e.checked = true", "e.checked = false"),
-    ("[open] > .b", '<details id="e"><summary class="b">Book</summary></details>', "e.open = true", "e.open = false"),
+@pytest.mark.parametrize("state, body, enter", [
+    (".b:active", BUTTON, "pointAt(b, ':active')"),
+    (".b:focus", BUTTON, "pointAt(b, ':focus')"),
+    (".b:focus-visible", BUTTON, "pointAt(b, ':focus-visible')"),
+    (".b:disabled", '<button class="b">Book</button>', "b.disabled = true"),
+    (":checked + .b", '<input type="checkbox"><span class="b">Book</span>', "b.previousSibling.checked = true"),
+    ("[open] > .b", '<details><summary class="b">Book</summary></details>', "b.parentElement.open = true"),
 ])
-def test_the_same_holds_for_what_is_in_focus_chosen_or_open(dark_page, state, body, enter, leave):
-    contrasts, colour = dark_page(".b { %s } %s { %s }" % (PALE, state, INVERTED), body, f"""(() => {{
-  const e = document.getElementById("e"), b = document.querySelector(".b"), contrasts = [reads(b)];
-  {enter}; const colour = getComputedStyle(b).color; contrasts.push(reads(b)); {leave}; contrasts.push(reads(b));
-  return [contrasts, colour];
+def test_the_same_holds_for_what_is_pressed_in_focus_chosen_or_open(dark_page, state, body, enter):
+    at_rest, colour = dark_page(".b { %s } %s { %s }" % (PALE, state, INVERTED), body, f"""(() => {{
+  const b = document.querySelector(".b"), atRest = reads(b); {enter}; return [atRest, getComputedStyle(b).color];
 }})()""")
-    assert min(contrasts) >= READABLE
+    assert at_rest >= READABLE
     assert colour == "rgb(255, 255, 255)"
 
 
-def test_what_was_in_focus_while_the_page_changed_is_looked_at_again_after_it(dark_page):
+@pytest.mark.parametrize("over", ["mouseout", "focusout"])
+def test_what_was_in_such_a_state_while_the_page_changed_is_looked_at_again_after_it(dark_page, over):
     """Its colours at rest are not seen then: a white button took the white of the text around it, 1.25:1."""
     white, pale = dark_page(
-        PANEL + " .white { background: #fff } .pale { %s } button:focus { %s }" % (PALE, INVERTED),
-        '<div class="p">Panel <button class="white">Open</button></div><button class="pale">Book</button>', """
-[...document.querySelectorAll("button")].map((button) => {
-  button.focus(); document.querySelector(".p").dispatchEvent(new Event("load")); const inFocus = reads(button);
-  button.blur(); return [inFocus, reads(button)];
-})""")
+        PANEL + " .white { background: #fff } .pale { %s } :checked + button { %s }" % (PALE, INVERTED),
+        '<div class="p">Panel <input type="checkbox" checked><button class="white">Open</button></div>'
+        '<input type="checkbox" checked><button class="pale">Book</button>', f"""
+[...document.querySelectorAll("button")].map((button) => {{
+  const inState = reads(button); button.previousSibling.checked = false;
+  button.dispatchEvent(new Event("{over}", {{ bubbles: true }})); return [inState, reads(button)];
+}})""")
     assert min(white + pale) >= READABLE
 
 
@@ -635,6 +637,16 @@ def test_a_text_gets_no_colour_for_what_is_seen_only_in_such_a_state(dark_page):
                      '<input type="checkbox" checked><span class="b">Book</span>', """(() => {
   document.querySelector("input").checked = false; return colours();
 })()""") == ["rgb(29, 78, 216)"]
+
+
+def test_the_style_sheet_of_a_web_font_does_not_stop_the_app(surfaces):
+    """A browser refuses to show the rules of another site, and this runs before the app renders."""
+    assert surfaces("""
+document.styleSheets.push({ href: "https://fonts.example/css2?family=Inter", get cssRules() { throw new Error("SecurityError"); } });
+const text = new Box({ color: "rgb(71, 85, 105)" }, "Grey");
+open(new Box({ backgroundColor: "rgba(180, 180, 180, 0.5)" }, "", [text]), new Box({}, "Below it"));
+console.log(JSON.stringify(Object.keys(text.dataset)));
+""") == ["moved"]
 
 
 @pytest.mark.parametrize("panel", [

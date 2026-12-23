@@ -641,7 +641,9 @@ class ElementEditor(ModelEditor):
 
     def _statement_of(self, node: ast.AST) -> ast.stmt:
         """The top-level statement that runs ``node``: for one in a function, the last that names the function."""
-        statement = self.src.top_statement(node)
+        statement = node
+        while not isinstance(self.parents[statement], ast.Module):
+            statement = self.parents[statement]
         if isinstance(statement, ast.FunctionDef):
             uses = [self.src.top_statement(name) for name in _references(self, {statement.name})]
             return max((use for use in uses if use is not statement), key=lambda use: use.lineno, default=statement)

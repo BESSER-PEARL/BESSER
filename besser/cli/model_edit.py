@@ -410,10 +410,11 @@ class _Text:
             start, end = self.start(node), self.end(node)
             line_start, line_end = self.line_start(start), self.line_end(end)
             rest = self.text[end:line_end]
+            following = next((item for i, item in enumerate(items) if i > index and i not in drop), None)
             if not self.text[line_start:start].strip() and re.fullmatch(r"[ \t]*,?[ \t]*(#.*)?\n?", rest):
                 self.replace(line_start, line_end, "")
-            elif index + 1 < len(items) and index + 1 not in drop:
-                self.replace(start, self.start(items[index + 1]), "")
+            elif following is not None and following.lineno == node.end_lineno:
+                self.replace(start, self.start(following), "")
             else:
                 previous = max(i for i in range(len(items)) if i not in drop and i < index) \
                     if any(i not in drop and i < index for i in range(len(items))) else None

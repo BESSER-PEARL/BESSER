@@ -265,6 +265,24 @@ def test_removing_a_feature_removes_what_is_below_it(edit, tmp_path):
     assert model_of(text, "feature", tmp_path).root_feature.name == "EReader"
 
 
+def test_removing_the_last_name_of_a_line_leaves_the_lines_as_they_are(edit):
+    source = TWO_POOLS.replace("Process, SequenceFlow, StartEvent, Task,\n", "Process, SequenceFlow, StartEvent, Task,\n"
+                               "    Lane, DataObject,  # who, what\n    TextAnnotation,\n").replace(
+        "buyer = Process(", 'form = DataObject(name="Form")\nbuyer = Process(data_objects={form}, ')
+    code, _, err, text = edit(source, "remove Form")
+    assert code == 0, err
+    assert "    Lane,  # who, what\n    TextAnnotation,\n" in text
+
+
+def test_removing_the_first_names_of_a_line_leaves_the_lines_as_they_are(edit):
+    source = TWO_POOLS.replace("StartEvent, Task,\n", "StartEvent, Task,\n    DataObject, DataAssociation, Lane,\n").replace(
+        "buyer = Process(", 'form = DataObject(name="Form")\n'
+                            "buyer = Process(data_objects={form}, data_associations={DataAssociation(form, ask)}, ")
+    code, _, err, text = edit(source, "remove Form")
+    assert code == 0, err
+    assert "StartEvent, Task,\n    Lane,\n)" in text
+
+
 # ── what refers to an element by name follows it ─────────────────────────────
 
 

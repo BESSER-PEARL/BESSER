@@ -9,7 +9,7 @@
    main_api includes alongside the CRUD one. #}
 {# The name of the parameter `type` of a route (see router.py.j2) in the code: a method body calls type() #}
 {% set kind = class.name | kind_parameter %}
-{% set kind_variable = '_' ~ kind %}
+{% set kind_variable = ('_' ~ kind) | free_variable %}
 {% if aliases_paths or kind %}
 import typing
 {% endif %}

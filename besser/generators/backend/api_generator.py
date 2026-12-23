@@ -48,8 +48,8 @@ from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.python_names import (
-    discriminator_name, generated_names, is_reserved_word, parameter_variables, python_safe_model, register_table_names,
-    router_modules,
+    discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
+    register_table_names, router_modules,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
@@ -394,6 +394,7 @@ def generate_modular_api(
     # NEURAL_NETWORK methods get a generated body calling nn_runtime.run_network.
     nn_modules = collect_nn_modules(model)
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
+    env.filters['free_variable'] = lambda name: free_name(name, type_names) if name in type_names else name
     env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
     env.filters['method_body'] = method_body
     env.filters['sent_parameters'] = sent_parameters

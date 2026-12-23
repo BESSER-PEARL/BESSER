@@ -203,6 +203,23 @@ def test_classes_named_like_fastapi(tmp_path):
     assert failures(_classes(names), tmp_path) == []
 
 
+@pytest.mark.parametrize("name", ["type", "_type"])
+def test_a_class_named_like_the_parameter_that_tells_the_subclasses_apart(name, tmp_path):
+    """The parameter hid the class, and the routes by id of the abstract class answered 500."""
+    payment = Class("Payment", is_abstract=True, attributes={Property("amount", IntegerType)}, methods={
+        Method("double", implementation_type=MethodImplementationType.CODE,
+               code="def double(self):\n    return str(self.amount)")})
+    card, cash = Class(name), Class("Cash")
+    model = DomainModel("Pay", types={payment, card, cash},
+                        generalizations={Generalization(payment, card), Generalization(payment, cash)})
+    assert failures(model, tmp_path) == []
+
+
+def test_a_class_named_like_an_import_other_models_need(tmp_path):
+    """``_Mapper`` was refused in every model, also in one whose sql_alchemy.py does not import it."""
+    assert failures(_classes(["_Mapper"]), tmp_path) == []
+
+
 def test_every_attribute_type_required_optional_and_with_a_default(tmp_path):
     variants = {"Required": lambda name: {}, "Optional": lambda name: {"is_optional": True},
                 "Defaulted": lambda name: {"default_value": DEFAULTS[name]}}

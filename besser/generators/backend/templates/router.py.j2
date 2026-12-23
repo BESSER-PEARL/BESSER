@@ -38,11 +38,15 @@
    non-`id` primary keys (e.g. Seat.code) are handled exactly as the monolith does; the
    `pk` filter yields each class's real primary-key attribute name, and link_target /
    link_attrs (from bal_stdlib) read the {target, <attrs>} link payloads. #}
+{# An abstract class whose records are in the tables of its subclasses: they answer with their class, and an id that
+   several of them have needs it as the query parameter of that name. #}
+{% set kind = class.name | kind_parameter %}
+{% set kind_variable = kind | free_variable %}
 import logging
 {% if aliases_paths %}
 import typing
 {% endif %}
-from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
+from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members or kind_variable != kind %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
 
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
@@ -82,17 +86,14 @@ router = APIRouter()
 {% set own_id = class.name | lower ~ '_id' %}
 {% set own_path = path_segment(path_parameters(own_id)[0]) %}
 {% set own_argument = path_argument(own_id, path_parameters(own_id)[0], pk_types.get(class.name, 'int')) %}
-{# An abstract class whose records are in the tables of its subclasses: they answer with their class, and an id that
-   several of them have needs it as the query parameter of that name. #}
-{% set kind = class.name | kind_parameter %}
-{% set kind_argument = ', ' ~ kind ~ ': str = None' if kind else '' %}
-{%- macro own_record(id) -%}{% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ id }}, "{{ kind }}", {{ kind }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ id }}).first(){% endif %}{%- endmacro -%}
+{% set kind_argument = ', ' ~ kind_variable ~ (': str = None' if kind_variable == kind else ': str = ' ~ ('Query' | own) ~ '(None, alias="' ~ kind ~ '")') if kind else '' %}
+{%- macro own_record(id) -%}{% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ id }}, "{{ kind }}", {{ kind_variable }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ id }}).first(){% endif %}{%- endmacro -%}
 {%- macro key_holder(data) -%}{% set root = class.name | shares_key_of %}abstract_record(database, "{{ root }}", [{{ root | tables_of_records }}], "{{ root | pk }}", {{ data }}.{{ root | pk }}, "{{ root | kind_parameter }}"){%- endmacro -%}
 {%- macro own_records(records) -%}{% if kind %}[with_type(record, "{{ kind }}") for record in {{ records }}]{% else %}{{ records }}{% endif %}{%- endmacro -%}
 {# Far end of each association, own or inherited -> the key its links hold for this class: the key of the class
    the association is with. Below a class with its own identifier that is not the key of this one. #}
 {% set link_keys = {} %}
-{%- macro link_record_keys(end) -%}{% if link_keys[end] == pk %}keys{% else %}[record.{{ link_keys[end] }} for record in {{ class.name | lower }}_list]{% endif %}{%- endmacro -%}
+{%- macro link_record_keys(end) -%}{% if link_keys[end] == pk %}{{ 'keys' | own }}{% else %}[record.{{ link_keys[end] }} for record in {{ class.name | lower }}_list]{% endif %}{%- endmacro -%}
 {%- macro link_value(end) -%}{% if link_keys[end] == pk %}{{ class.name | lower }}_id{% else %}db_{{ class.name | lower }}.{{ link_keys[end] }}{% endif %}{%- endmacro -%}
 {% set is_assoc_class = class.name in assoc_classes %}
 {% set ns = namespace(end_name_one=[], end_name_multiple=[], one_to_many=[], assoc_links=[], lower_bound_guards=[], reverse_one=[], parts=[]) %}

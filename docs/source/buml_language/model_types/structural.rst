@@ -197,7 +197,8 @@ The structural metamodel performs validation at multiple levels:
   whitespace-only names and warn when the name is a Python keyword.
 - **Attribute shadowing**: ``DomainModel.validate()`` checks that subclass attributes do not
   shadow inherited attributes from parent classes. An error is reported if a subclass defines
-  an attribute with the same name as one already present in a superclass.
+  an attribute with the same name as one already present in a superclass, or if a class inherits
+  attributes of the same name from two parents. An attribute of a common ancestor counts once.
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
   `Association Navigability`_).

@@ -2733,6 +2733,7 @@ class DomainModel(Model):
         self._validate_constraints(errors)
         self._validate_circular_inheritance(errors)
         self._validate_attribute_shadowing(errors, hierarchy)
+        self._validate_inherited_attribute_clashes(errors, hierarchy)
         self._validate_member_name_collisions(errors, hierarchy)
         self._validate_unique_end_names(errors, hierarchy)
         self._validate_identifier_names(errors)
@@ -3479,6 +3480,29 @@ class DomainModel(Model):
                         f"Class '{cls.name}' defines attribute '{attr.name}' "
                         f"which already exists in a parent class.",
                         attr, cls,
+                    ))
+
+    def _validate_inherited_attribute_clashes(self, errors: list[str], hierarchy: _ValidationHierarchy):
+        """Validate that the parents of a class do not bring it two attributes of the same name.
+
+        Reported on the class that joins the parents only. An attribute reached along two paths (a diamond)
+        is one attribute.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            lineages = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
+            if len(lineages) < 2:
+                continue
+            declared: dict[str, list[Class]] = {}
+            for ancestor in set().union(*lineages):
+                for attr in ancestor.attributes:
+                    declared.setdefault(attr.name, []).append(ancestor)
+            for name, owners in sorted(declared.items()):
+                if len(owners) > 1 and not any(lineage.issuperset(owners) for lineage in lineages):
+                    listed = " and ".join(f"'{owner}'" for owner in sorted(owner.name for owner in owners))
+                    errors.append(ValidationIssue(
+                        f"Class '{cls.name}' inherits more than one attribute named '{name}', from {listed}. "
+                        f"Rename one of them, or move the attribute to a common parent class.",
+                        cls,
                     ))
 
     def _validate_member_name_collisions(self, errors: list[str], hierarchy: _ValidationHierarchy):

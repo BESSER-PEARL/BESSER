@@ -55,6 +55,9 @@ class BUMLGenerationListener(PlantUMLListener):
         found = self.__buml_model.get_type_by_name(name) \
             or self.__buml_model.get_type_by_name(name.lower()) \
             or self.__buml_model.get_type_by_name(_TYPE_ALIASES.get(name.lower(), ""))
+        if found is None and name in self.__source.type_parameters.get(used_by.split(".")[0], ()):
+            self.warnings.append(f"the type parameter '{name}' of {used_by} was read as any (line {self.line})")
+            return self.__buml_model.get_type_by_name("any")
         if found is None or (found.name != name and not isinstance(found, PrimitiveDataType)):
             raise ValueError(f"the type '{name}' of '{used_by}' is neither a primitive type nor a class or "
                              "enumeration of the diagram")

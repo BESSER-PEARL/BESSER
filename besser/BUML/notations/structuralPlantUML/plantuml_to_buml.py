@@ -30,6 +30,11 @@ class _SyntaxErrors(ErrorListener):
         causes = [line for line in self.__found if line in self.__unknown]
         return [self.__found[line] for line in causes or self.__found]
 
+    @property
+    def line(self) -> int:
+        """The line of the diagram the first of ``messages`` is about."""
+        return self.__lines[next((line for line in self.__found if line in self.__unknown), next(iter(self.__found))) - 1]
+
     def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):  # noqa: N802 (ANTLR's name)
         self.__found.setdefault(line, f"line {self.__lines[line - 1]}, column {column + 1}: "
                                       f"'{self.__text[line - 1].strip()}' is not read ({msg})")
@@ -53,7 +58,61 @@ def read_plantuml(plantUML_model_path: str) -> tuple[DomainModel, list[str]]:
             text = file.read()
     except UnicodeDecodeError as exc:
         raise PlantUMLError("the file is not UTF-8 text: save it with that encoding") from exc
-    source = normalize(text)
+    return _read(normalize(text))
+
+
+def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
+    """Read what can be read of a PlantUML class diagram its user did not write, such as a language model's answer.
+
+    A line that cannot be read is left out, with its block when it opens one (``class a.B {``).
+
+    Args:
+        text (str): The PlantUML code.
+
+    Returns:
+        The B-UML model, and the messages of :func:`read_plantuml`, after one for each line left out.
+
+    Raises:
+        PlantUMLError: There is no diagram, or no class or enumeration is left of it.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    left_out: list[tuple[int, str]] = []
+    while True:
+        try:
+            source = normalize("\n".join(lines), pass_unknown_on=False)
+            unclosed, source.unclosed = source.unclosed, None
+            model, messages = _read(source)
+            break
+        except PlantUMLError as exc:
+            if exc.line is None or not lines[exc.line - 1].strip():
+                raise
+            start, end = exc.line - 1, _end_of_block(lines, exc.line - 1)
+            lines[start:end + 1] = [""] * (end + 1 - start)
+            left_out.append((exc.line, str(exc) + (f" (with its block, up to line {end + 1})" if end > start else "")))
+    messages_left_out = [message for _, message in sorted(left_out)]
+    if left_out and not (model.get_classes() or model.get_enumerations()):
+        raise PlantUMLError(_first(messages_left_out))
+    return model, ([f"left out, {message}" for message in messages_left_out] + ([str(unclosed)] if unclosed else [])
+                   + messages)
+
+
+def _end_of_block(lines: list[str], start: int) -> int:
+    """The index of the line that closes the block the line ``start`` opens; ``start`` when it opens none."""
+    depth = 0
+    for index in range(start, len(lines)):
+        line = lines[index].strip()
+        depth += line.endswith("{") - line.startswith("}")
+        if depth == 0:
+            return index
+    return start
+
+
+def _first(messages: list[str]) -> str:
+    more = len(messages) - _MAX_SYNTAX_ERRORS_SHOWN
+    return "; ".join(messages[:_MAX_SYNTAX_ERRORS_SHOWN]) + (f" (and {more} more)" if more > 0 else "")
+
+
+def _read(source: Normalized) -> tuple[DomainModel, list[str]]:
     errors = _SyntaxErrors(source)
     lexer = PlantUMLLexer(InputStream(source.text))
     parser = PlantUMLParser(CommonTokenStream(lexer))
@@ -62,16 +121,16 @@ def read_plantuml(plantUML_model_path: str) -> tuple[DomainModel, list[str]]:
         recognizer.addErrorListener(errors)
     parse_tree = parser.domainModel()
     if errors.messages:
-        more = len(errors.messages) - _MAX_SYNTAX_ERRORS_SHOWN
-        raise PlantUMLError("; ".join(errors.messages[:_MAX_SYNTAX_ERRORS_SHOWN])
-                            + (f" (and {more} more)" if more > 0 else ""))
+        error = PlantUMLError(_first(errors.messages))
+        error.line = errors.line  # the messages say it, with the column
+        raise error
     if source.unclosed:
         raise source.unclosed
     listener = BUMLGenerationListener(source)
     try:
         ParseTreeWalker().walk(listener, parse_tree)
     except ValueError as exc:  # what the metamodel refuses
-        raise PlantUMLError(f"line {listener.line}: {exc}") from exc
+        raise PlantUMLError(str(exc), listener.line) from exc
     return listener.get_buml_model(), source.warnings + listener.warnings
 
 

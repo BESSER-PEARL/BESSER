@@ -1095,6 +1095,52 @@ def test_a_rename_follows_into_the_filters_of_cards_and_charts(starter, change, 
     assert '"filter_expression": "loaned == false"' in page and '"entity": "Volume"' in page
 
 
+def test_a_literal_a_filter_compares_to_is_not_removed(starter, change, besser):
+    """The card then kept no object ("genre == 'NOVEL'" of a Genre without NOVEL), and no command said so."""
+    change("batch", stdin="set-enum Genre NOVEL ESSAY\n"
+                          "set-enum Mood NOVEL CALM\n"
+                          "add-attribute Book genre:Genre mood:Mood pages2:int\n"
+                          "add-page Overview --route /home\n"
+                          "add-card /home Long count:Book --where 'pages > 100 and genre == NOVEL'\n"
+                          "add-chart Books 'Others' count:Book --by mood --where 'genre != ESSAY'\n")
+    before = starter.read_text(encoding="utf-8")
+    for literal, left, user in (("NOVEL", "ESSAY", "card 'Long' of screen Overview"),
+                                ("ESSAY", "NOVEL", "chart 'Others' of screen Books")):
+        for arguments in (("remove", f"Genre.{literal}"), ("set-enum", "Genre", left)):
+            refused = besser("model", *arguments)
+            assert refused.returncode == 2, refused.stdout
+            assert f"the filter of {user} compares to Genre.{literal}: change it first" in refused.stderr
+    assert starter.read_text(encoding="utf-8") == before
+    # The literal of that name in another enumeration, and one no filter names, go.
+    change("remove", "Mood.NOVEL")
+    change("set-enum", "Genre", "NOVEL", "ESSAY", "POEM")
+    change("remove", "Genre.POEM")
+    change("remove-card", "/home", "Long")
+    change("remove", "Genre.NOVEL")
+
+
+def test_a_literal_the_filter_of_a_series_compares_to_is_not_removed(besser, tmp_path):
+    """The editor keeps the filter of a chart in its series, in any spelling the pages read."""
+    (tmp_path / "model.py").write_text('''\
+from besser.BUML.metamodel.gui import BarChart, DataBinding, GUIModel, Module, Screen, Series
+from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, EnumerationLiteral, Property
+
+stage = Enumeration(name="Stage", literals={EnumerationLiteral(name="WON"), EnumerationLiteral(name="LOST")})
+deal = Class(name="Deal", attributes={Property(name="stage", type=stage)})
+sales = DomainModel(name="Sales", types={deal, stage})
+chart = BarChart(name="won", title="Won", series=[Series(name="won", label="Won", styling=None, data_binding=DataBinding(
+    domain_concept=deal, filter_expression="stage=WON"))])
+gui = GUIModel(name="App", package="", versionCode="1", versionName="1", description="", modules={
+    Module(name="main", screens={Screen(name="Home", description="", is_main_page=True, view_elements={chart})})})
+''', encoding="utf-8")
+
+    refused = besser("model", "remove", "Stage.WON")
+
+    assert refused.returncode == 2, refused.stdout
+    assert "the filter of chart 'Won' of screen Home compares to Stage.WON" in refused.stderr
+    assert besser("model", "remove", "Stage.LOST").returncode == 0
+
+
 @pytest.mark.parametrize("arguments, said", [
     (("add-page", "Sales", "overview", "--route", "/home"),
      "unrecognized arguments: overview; a title of several words is quoted: add-page 'Sales overview' (see"),

@@ -7,7 +7,9 @@ import textwrap
 import pytest
 
 from besser.BUML.metamodel.structural import AssociationClass
-from besser.BUML.notations.structuralPlantUML import PlantUMLError, plantuml_to_buml, read_plantuml
+from besser.BUML.notations.structuralPlantUML import (
+    PlantUMLError, plantuml_to_buml, read_plantuml, read_plantuml_leniently,
+)
 
 
 @pytest.fixture
@@ -189,6 +191,100 @@ def test_methods_with_any_number_of_parameters(read):
     assert messages == ["B-UML has no static members, read as ordinary ones: A.main (line 6)"]
 
 
+@pytest.mark.parametrize("line, visibility, read_only", [
+    ("private isbn : String", "private", False), ("protected String isbn", "protected", False),
+    ("public isbn", "public", False), ("- private isbn: string", "private", False),
+    ("private static final String isbn", "private", True), ("+ readonly isbn : str {id}", "public", True),
+])
+def test_visibility_and_modifiers_in_words(read, line, visibility, read_only):
+    model, _ = read(f"class A {{\n  {line}\n}}")
+    isbn = _attribute(model, "A", "isbn")
+
+    assert (isbn.type.name, isbn.visibility, isbn.is_read_only) == ("str", visibility, read_only)
+
+
+def test_modifiers_of_methods_in_words(read):
+    model, messages = read("class A {\n  public abstract void f()\n  private static final int g(int x)\n}")
+    methods = {method.name: method for method in model.get_class_by_name("A").methods}
+
+    assert (methods["f"].visibility, methods["f"].is_abstract, methods["f"].type) == ("public", True, None)
+    assert (methods["g"].visibility, methods["g"].type.name) == ("private", "int")
+    assert messages == ["properties B-UML does not have were left out: {readOnly} of A.g (line 4)",
+                        "B-UML has no static members, read as ordinary ones: A.g (line 4)"]
+
+
+def test_a_member_can_be_called_like_a_modifier(read):
+    model, messages = read("class A {\n  private : bool\n  final : date\n  - static : str = x\n  public() : int\n}")
+    cls = model.get_class_by_name("A")
+
+    assert {(attribute.name, attribute.type.name) for attribute in cls.attributes} == {
+        ("private", "bool"), ("final", "date"), ("static", "str")}
+    assert [method.name for method in cls.methods] == ["public"]
+    assert messages == []
+
+
+@pytest.mark.parametrize("line", ["x : int, private b : int", "private x : int, static b : int"])
+def test_a_second_attribute_with_a_word_before_it_is_not_lost(read, line):
+    model, _ = read(f"class A {{\n  {line}\n}}")
+
+    assert (_attribute(model, "A", "b").type.name, len(model.get_class_by_name("A").attributes)) == ("int", 2)
+
+
+def test_type_parameters_are_left_out_and_said_so(read):
+    model, messages = read("""\
+        class Page<T> {
+          items : List<T>
+          number : int
+          first() : T
+        }
+        interface Repository<K extends Comparable<K>, V>
+        class BookPage extends Page<Book>
+        class Book
+        Page<T> "1" -- "*" Book : holds
+        class Shelf<Book> { best : Book }
+        """)
+
+    assert {cls.name for cls in model.get_classes()} == {"Page", "Repository", "BookPage", "Book", "Shelf"}
+    assert _attribute(model, "Page", "items").type.name == "any"
+    assert [(g.general.name, g.specific.name) for g in model.generalizations] == [("Page", "BookPage")]
+    # The name of a class of the diagram is that class.
+    assert _attribute(model, "Shelf", "best").type is model.get_class_by_name("Book")
+    assert ("type parameters were left out: Page<T> (line 2), Repository<K extends Comparable<K>, V> (line 7), "
+            "Page<Book> (line 8), Page<T> (line 10), Shelf<Book> (line 11)") in messages
+    assert "the type parameter 'T' of Page.items was read as any (line 3)" in messages
+    assert "the type parameter 'T' of Page.first was read as any (line 5)" in messages
+
+
+@pytest.mark.parametrize("arrow, left, right", [
+    ("||--o{", (1, 1), (0, 9999)), ("}|--|{", (1, 9999), (1, 9999)), ("|o--o|", (0, 1), (0, 1)),
+    ("}o..||", (0, 9999), (1, 1)), ("--o{", (1, 1), (0, 9999)), ("}|-down-||", (1, 9999), (1, 1)),
+])
+@pytest.mark.parametrize("space", [" ", ""])
+def test_crows_foot_ends_are_multiplicities(read, arrow, left, right, space):
+    model, messages = read(f"class A\nclass B\nA{space}{arrow}{space}B : link")
+    ends = _ends(model, "link")
+
+    assert [(ends[name].multiplicity.min, ends[name].multiplicity.max) for name in "AB"] == [left, right]
+    assert all(end.is_navigable and not end.is_composite for end in ends.values())
+    assert messages == []
+
+
+def test_a_multiplicity_in_quotes_comes_before_a_crows_foot(read):
+    model, messages = read('class A\nclass B\nA "1" ||--o{ "1..* books" B : link')
+    books = _ends(model, "link")["books"]
+
+    assert (books.multiplicity.min, books.multiplicity.max) == (1, 9999)
+    assert messages == ['ends with two multiplicities, the one in quotes was read: "1..*" and o{ (line 4)']
+
+
+def test_a_hash_begins_a_comment_only_outside_a_class(read):
+    model, messages = read("# class diagram\n#class A {\n  # x : int\n}\n## Relationships\n#A -- A")
+
+    assert [cls.name for cls in model.get_classes()] == ["A"]
+    assert _attribute(model, "A", "x").visibility == "protected"
+    assert "read as comments, left out: # class diagram (line 2), ## Relationships (line 6), #A -- A (line 7)" in messages
+
+
 def test_a_member_written_outside_its_class(read):
     model, _ = read("class A\nA : total : float\nA : pay(amount : float)")
 
@@ -336,7 +432,7 @@ def test_a_file_that_is_included_is_not_read_and_said_so(read):
     ("class A\nclass {{{ nope", "line 3, column 7: "),
     ("class A {\n  x : int\n  foo bar baz\n}", "line 4, column 7: 'foo bar baz' is not read ("),
     ("class A\n\n' comment\nfoo bar", "line 5, column 5: 'foo bar' is not read ("),
-    ("class A\nA }|--|{ B", "line 3, column 4: 'A }|--|{ B' is not read ("),
+    ("class A\nA }|--{| B", "line 3, column 4: 'A }|--{| B' is not read ("),
     ("class A {\n  x : UUID\n}", "line 3: the type 'UUID' of 'A.x' is neither a primitive type nor"),
     ("class A {\n  x : Map<str>\n}", "line 3: the type 'Map<str>' of 'A.x' is not read"),
     ("class A {\n  f() : Missing\n}", "line 3: the type 'Missing' of 'A.f'"),
@@ -398,3 +494,56 @@ def test_the_library_function_warns(tmp_path):
 
     with pytest.warns(UserWarning, match=r"associations without a name were named: A_B \(line 4\)"):
         plantuml_to_buml(str(path))
+
+
+def test_a_lenient_reading_leaves_out_only_what_cannot_be_read(tmp_path):
+    text = """\
+@startuml
+class com.shop.Order {
+  total : float
+}
+class Book {
+  title : str
+  first name : str
+  id : UUID
+  prices : Map<str, float>
+  void open() {
+    return;
+  }
+  title : int
+}
+class int {
+  x : int
+}
+class Author
+Author "lots of" -- Book : signs
+Author -- Book : writes
+(Author, Book) .. Missing
+some words here
+enum Empty {}}
+@enduml
+"""
+    model, messages = read_plantuml_leniently(text)
+
+    assert {cls.name for cls in model.get_classes()} == {"Book", "Author", "Missing"}
+    assert [(attribute.name, attribute.type.name) for attribute in model.get_class_by_name("Book").attributes] == [
+        ("title", "str")]
+    assert [association.name for association in model.associations] == ["writes"]
+    left_out = [message for message in messages if message.startswith("left out, ")]
+    assert [int(message.split()[3].rstrip(":,")) for message in left_out] == [2, 7, 8, 9, 10, 13, 15, 19, 22, 23]
+    assert left_out[0] == "left out, line 2: 'class com.shop.Order {' is not read (with its block, up to line 4)"
+    path = tmp_path / "model.puml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(PlantUMLError):  # a file of the user's own
+        read_plantuml(str(path))
+
+
+@pytest.mark.parametrize("text, message", [
+    ("no diagram", "line 1: no diagram found"),
+    ("@startuml\nclass a.B {\n  x : int\n}\nfoo bar\n@enduml", "line 2: 'class a.B {' is not read (with its block, up to line 4); line 5: 'foo bar' is not read"),
+])
+def test_a_lenient_reading_of_nothing_is_an_error(text, message):
+    with pytest.raises(PlantUMLError) as error:
+        read_plantuml_leniently(text)
+
+    assert str(error.value).startswith(message)

@@ -76,6 +76,11 @@ Besides the spelling above, what people usually write: classes without a body, `
 arrows with a direction or a colour, ``Book : title : str``, several attributes or literals on one line, and
 classes that appear only in a relationship. ``"many"`` at an end is ``0..*``, as ``"*"`` is.
 
+Members can be written as in Java or TypeScript: ``private``, ``public`` and ``protected`` are the visibility,
+``final`` and ``readonly`` make an attribute read-only, ``abstract`` is ``{abstract}`` and ``static`` is ``{static}``.
+Crow's foot ends are multiplicities: ``||`` is 1, ``|o`` 0..1, ``}o`` 0..* and ``}|`` 1..* (``o|``, ``o{`` and ``|{``
+at the right). A multiplicity in quotes at the same end comes first.
+
 What B-UML cannot hold is left out or read as something close, and a warning says which with its line:
 
 .. code-block:: console
@@ -87,8 +92,11 @@ What B-UML cannot hold is left out or read as something close, and a warning say
    warning: declared nowhere, added as classes with no attribute: Customer (line 4)
    Converted shop.puml (1 model) to shop.py
 
+The type parameters of a class (``class Page<T>``) are left out so too, and a member of the type ``T`` is read as
+``any``.
+
 So is what stands around a member whose name and type are read: a stereotype, ``(10,2)``, ``NOT NULL``, a
-``// comment``, or a ``...`` for members that are not shown:
+``// comment``, a ``# comment`` outside a class, or a ``...`` for members that are not shown:
 
 .. code-block:: console
 
@@ -113,5 +121,5 @@ Anything else is an error with its line, and nothing is written (exit status 2):
    error: broken.puml: line 3: the type 'UUID' of 'Order.id' is neither a primitive type nor a class or enumeration of the diagram
 
 A member whose name or type cannot be read is such an error: ``first name : str``, ``born : java.util.Date``,
-``prices : Map<str, float>``. Not read either: crow's foot ends (``}|--|{``), type parameters (``class Box<T>``) and PlantUML's preprocessor
-(``!define``, ``!if``). ``!include`` is a warning: the other file is not read.
+``prices : Map<str, float>``. Not read either: PlantUML's preprocessor (``!define``, ``!if``). ``!include`` is a
+warning: the other file is not read.

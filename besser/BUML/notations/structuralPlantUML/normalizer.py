@@ -29,9 +29,14 @@ _TYPE = rf"{NAME}(?:\s*<\s*{NAME}\s*>)?(?:\s*\[[^\]]*\])?{_OPTIONAL}?"
 _DEFAULT = r"(?:\s*=\s*(?P<default>.+?))?"
 # ``{id, min=0} <<PK>>``
 _MARKS = r'(?P<marks>(?:\s*(?:\{(?:[^{}"]|"[^"]*")*\}|<<[^<>]*>>))*)'
+# ``private static final``, before a member; a member can be called so too (``final : date``).
+_WORDS = {"private": "-", "public": "+", "protected": "#", "static": "{static}", "abstract": "{abstract}",
+          "final": "{readOnly}", "readonly": "{readOnly}"}
+_VISIBILITIES = ("-", "+", "#", "~")
+_WORD = rf"(?:{'|'.join(_WORDS)})\s+(?=[^\W\d]|/)"
 # What people add after the type of a member (``(10,2)``, ``NOT NULL``): not the rest of a type, as in ``Map<A, B>`` or
 # ``java.util.Date``, nor a second attribute, nor the beginning of a block.
-_TAIL = rf"(?P<tail>(?!.*[,;]\s*{NAME}\s*:)(?!.*\{{$)(?:\s+(?![\s:=<\[]|->)|(?=[(,|]|//)).+)"
+_TAIL = rf"(?P<tail>(?!.*[,;]\s*(?:{_WORD})*{NAME}\s*:)(?!.*\{{$)(?:\s+(?![\s:=<\[]|->)|(?=[(,|]|//)).+)"
 
 _CLASSIFIER = re.compile(
     rf"(?P<visibility>[-+#~])?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
@@ -39,12 +44,19 @@ _CLASSIFIER = re.compile(
     rf"(?:\s+extends\s+(?P<extends>{_REFS}))?(?:\s+implements\s+(?P<implements>{_REFS}))?"
     r"\s*(?P<body>\{(?:(?P<members>.*)\})?)?"
 )
+# A statement before its body or its label, and the type parameters in it: ``Page<T>``, ``Box<T extends Comparable<T>>``.
+_HEAD = re.compile(r'(?:"[^"]*"|[^"{:])*')
+_TYPE_PARAMETERS = re.compile(
+    rf'"[^"]*"|(?<!\w)(?P<name>{NAME})\s?<(?P<parameters>\s*{NAME}(?:[\w\s,.?&]|<[\w\s,.?&]*>)*)>'
+)
+# The end of a relationship in crow's foot notation -> its multiplicity.
+_CROWS_FOOT = {"||": "1", "|o": "0..1", "o|": "0..1", "}o": "0..*", "o{": "0..*", "}|": "1..*", "|{": "1..*"}
 _STYLE_OF_LINE = r"\[[^\]]*\]"
 _DIRECTION = r"(?:left|right|up|down|le|ri|do|[lrud])"
 _RELATIONSHIP = re.compile(
-    rf'(?P<left>{_REF}|{_PAIR})\s*(?P<left_label>"[^"]*")?\s*(?P<left_head><\||[<*]|(?<=[\s"])o)?'
+    rf'(?P<left>{_REF}|{_PAIR})\s*(?P<left_label>"[^"]*")?\s*(?P<left_head>[|}}][|o]|<\||[<*]|(?<=[\s"])o)?'
     rf"(?P<line>[-.]+(?:(?:{_STYLE_OF_LINE}{_DIRECTION}?|{_DIRECTION})(?:{_STYLE_OF_LINE})?[-.]+)?)"
-    rf'(?P<right_head>\|>|[>*]|o(?=[\s"]))?\s*(?P<right_label>"[^"]*")?\s*(?P<right>{_REF}|{_PAIR})'
+    rf'(?P<right_head>[|o][|{{]|\|>|[>*]|o(?=[\s"]))?\s*(?P<right_label>"[^"]*")?\s*(?P<right>{_REF}|{_PAIR})'
     r"(?:\s*:\s*(?P<label>.*))?"
 )
 _END_LABEL = re.compile(
@@ -53,7 +65,9 @@ _END_LABEL = re.compile(
 _MEMBER_OF = re.compile(rf"(?P<owner>{_REF})\s*:\s*(?P<member>.+)")
 
 # ``*`` marks a mandatory attribute, which every one is whose type does not say otherwise.
-_MODIFIER = re.compile(r"(?:(?P<mark>\{[^{}]*\}|<<[^<>]*>>)|(?P<visibility>[-+#~])|\*(?!\*))\s*")
+_MODIFIER = re.compile(
+    rf"(?:(?P<mark>\{{[^{{}}]*\}}|<<[^<>]*>>)|(?P<visibility>[-+#~])|(?P<word>{_WORD})|\*(?!\*))\s*"
+)
 _METHOD = re.compile(
     rf'(?:(?P<type_before>{_TYPE})\s+)?(?P<name>{NAME})\s*\((?P<parameters>(?:"(?:\\.|[^"\\])*"|\([^()]*\)|[^()"])*)\)'
     rf"\s*(?:(?::|->)\s*(?P<type>{_TYPE}))?{_MARKS}{_TAIL}?"
@@ -63,7 +77,7 @@ _TYPED = tuple(re.compile(rf"(?P<derived>/)?\s*{spelling}{_MARKS}") for spelling
     rf"(?P<name>{NAME})\s*:\s*(?P<type>{_TYPE}){_DEFAULT}", rf"(?P<type>{_TYPE})\s+(?P<name>{NAME}){_DEFAULT}",
     rf"(?P<name>{NAME}){_DEFAULT}",
 )) + (re.compile(rf"(?P<derived>/)?\s*(?P<name>{NAME})\s*:\s*(?P<type>{_TYPE}){_MARKS}(?:{_DEFAULT}|{_TAIL})"),)
-_ATTRIBUTE_START = re.compile(rf"(?:[-+#~]\s*)?{NAME}\s*:")
+_ATTRIBUTE_START = re.compile(rf"(?:[-+#~]\s*)?(?:{_WORD})*{NAME}\s*:")
 # What stands between the commas and semicolons of a line that are not in quotes or brackets.
 _PARTS = re.compile(r'(?:"(?:\\.|[^"\\])*"|<[^<>]*>|\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}|[^,;])+')
 _LITERAL = re.compile(rf'(?P<sign>[-+#~*])?\s*(?P<quote>")?(?P<name>{NAME})(?(quote)")\s*'
@@ -101,7 +115,11 @@ _COLLECTIONS = frozenset(("list", "set", "collection", "sequence", "array"))
 
 
 class PlantUMLError(ValueError):
-    """A PlantUML diagram that cannot be read, with the line it fails at."""
+    """A PlantUML diagram that cannot be read; ``line`` is the line it fails at, when it is one."""
+
+    def __init__(self, message: str, line: int | None = None):
+        super().__init__(f"line {line}: {message}" if line else message)
+        self.line = line
 
 
 @dataclass(frozen=True)
@@ -171,19 +189,25 @@ class Normalized:
     association_classes: list[AssociationClassLink] = field(default_factory=list)
     # Every name and alias a classifier is declared with -> its name in the model.
     references: dict[str, str] = field(default_factory=dict)
+    # Class -> the names in ``<K, V>`` after its name, which its members can have as their type.
+    type_parameters: dict[str, set[str]] = field(default_factory=dict)
     model_name: str | None = None
     # What is still open where the diagram ends. A line the parser stops at comes first: it may be the cause.
     unclosed: PlantUMLError | None = None
     warnings: list[str] = field(default_factory=list)
 
 
-def normalize(text: str) -> Normalized:
+def normalize(text: str, pass_unknown_on: bool = True) -> Normalized:
     """The diagram between ``@startuml`` and ``@enduml`` of ``text``, in the subset the grammar reads.
+
+    Args:
+        text: The diagram.
+        pass_unknown_on: Leave a line it does not know to the parser, instead of raising for it.
 
     Raises:
         PlantUMLError: There is no diagram, or it holds something that cannot be read.
     """
-    return _Normalizer(text).run()
+    return _Normalizer(text, pass_unknown_on).run()
 
 
 def multiplicity_of(text: str) -> tuple[int, int | str]:
@@ -210,7 +234,8 @@ def identifier(text: str) -> str:
 class _Normalizer:
     """One reading of one diagram, line by line."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, pass_unknown_on: bool):
+        self._pass_unknown_on = pass_unknown_on
         self._source = text.replace("\r\n", "\n").split("\n")
         self._out = Normalized()
         self._output: list[str] = []
@@ -317,12 +342,20 @@ class _Normalizer:
     # ── statements outside a class ───────────────────────────────────────────
 
     def _read_statement(self, line: str, numbered: Iterable[tuple[int, str]]) -> None:
-        # A relationship comes first: a class can be named like a keyword (``page -- book``).
         compact = _compact(line)
+        # ``#class A`` is a protected class.
+        if line.startswith("#") and line[-1] not in "{}" and (line[1:2] in (" ", "#")
+                                                              or not _CLASSIFIER.fullmatch(compact)):
+            self._report("read as comments, left out", line)
+            return
+        head = _HEAD.match(compact)[0]
+        generic = {match["name"]: match["parameters"] for match in _TYPE_PARAMETERS.finditer(head) if match["name"]}
+        compact = _TYPE_PARAMETERS.sub(self._leave_type_parameters_out, head) + compact[len(head):]
+        # A relationship comes first: a class can be named like a keyword (``page -- book``).
         if match := _RELATIONSHIP.fullmatch(compact):
             self._read_relationship(match)
         elif match := _CLASSIFIER.fullmatch(compact):
-            self._read_classifier(match)
+            self._read_classifier(match, generic.get(match["name"], ""))
         elif match := _NOTE.fullmatch(compact):
             self._read_note(match["rest"], numbered)
         elif match := _CONTAINER.fullmatch(compact):
@@ -338,6 +371,12 @@ class _Normalizer:
             self._members.append((self._line, self._refer(match["owner"]), match["member"].strip()))
         elif not self._read_filler(line):
             self._write_unknown(line)
+
+    def _leave_type_parameters_out(self, match: re.Match) -> str:
+        if not match["name"]:
+            return match[0]
+        self._report("type parameters were left out", match[0])
+        return match["name"]
 
     def _read_style(self, match: re.Match, numbered: Iterable[tuple[int, str]]) -> None:
         keyword, rest = match[1].lower(), match["rest"].strip()
@@ -375,7 +414,7 @@ class _Normalizer:
             raise self._error(f"PlantUML's preprocessor is not supported ('{line}'): write what it produces")
         self._report("not read, what these files declare is not in the model", f"'{line}'")
 
-    def _read_classifier(self, match: re.Match) -> None:
+    def _read_classifier(self, match: re.Match, type_parameters: str) -> None:
         kind, stereotypes = " ".join(match["kind"].split()), match["stereotypes"] or ""
         next_line = "".join(self._source[self._line:self._line + 1]).strip()
         # ``<<enumeration>>`` stands after the name, or on the first line of the body.
@@ -384,6 +423,8 @@ class _Normalizer:
         if kind == "enum":
             stereotypes = _ENUMERATION.sub("", stereotypes).strip()
         name = self._declare(match["name"], match["alias"])
+        self._out.type_parameters.setdefault(name, set()).update(
+            re.match(NAME, parameter)[0] for parameter in _parts(type_parameters))
         if kind in ("interface", "entity"):
             self._report("read as abstract classes" if kind == "interface" else "read as classes", f"{kind} {name}")
         if match["visibility"] not in (None, "+"):
@@ -425,7 +466,7 @@ class _Normalizer:
             self._generalizations.append((self._line, left, right) if heads[0] else (self._line, right, left))
         elif "<|" in heads or "|>" in heads:
             raise self._error(f"'{match[0]}' is an inheritance and something else")
-        elif "." in re.sub(_STYLE_OF_LINE, "", match["line"]) and not {"*", "o"} & set(heads):
+        elif "." in re.sub(_STYLE_OF_LINE, "", match["line"]) and not {"*", "o", *_CROWS_FOOT} & set(heads):
             self._report("dependencies were left out", f"{left} to {right}")
         else:
             if "o" in heads:
@@ -642,8 +683,8 @@ class _Normalizer:
                 self._report("names of two associations were made unique", f"{name} to {unique}")
                 name = unique
             names.add(name)
-            ends = [self._end(match[side]) for side in ("left_label", "right_label")]
-            heads = [(match[side] or "").replace("o", "") for side in ("left_head", "right_head")]
+            ends = [self._end(match[f"{side}_label"], match[f"{side}_head"]) for side in ("left", "right")]
+            heads = [head if head in ("*", "<", ">") else "" for head in (match["left_head"], match["right_head"])]
             near, far = ('"{}..{}"'.format(*bounds) if bounds else "" for bounds, _ in ends)
             self._write(f"{self._token(left)} {near} {heads[0]}--{heads[1]} {far} {self._token(right)} "
                         f": {self._token(name)}")
@@ -656,13 +697,17 @@ class _Normalizer:
                          " and ".join(names))
         return enumeration is not None
 
-    def _end(self, label: str | None) -> tuple[tuple[int, int | str] | None, EndDetails]:
-        """``"0..* books"`` -> its multiplicity and its role; both are optional, in either order."""
+    def _end(self, label: str | None, head: str | None) -> tuple[tuple[int, int | str] | None, EndDetails]:
+        """``"0..* books"`` -> its multiplicity and its role; both are optional, in either order. A crow's foot
+        at the end (``o{``) is its multiplicity too, when the text gives none."""
         text = " ".join((label or "").strip('"').replace("\\n", " ").split())
         match = _END_LABEL.fullmatch(text)
         if not match or (match["before"] and match["after"]):
             raise self._error(f'the end "{text}" is not read: write a multiplicity, a role name or both ("0..* books")')
-        written = match["before"] or match["after"]
+        written, drawn = match["before"] or match["after"], _CROWS_FOOT.get(head)
+        if written and drawn and self._multiplicity(written) != self._multiplicity(drawn):
+            self._report("ends with two multiplicities, the one in quotes was read", f'"{written}" and {head}')
+        written = written or drawn
         return (self._multiplicity(written) if written else None), EndDetails(match["role"], match["visibility"])
 
     # ── names, output and reports ────────────────────────────────────────────
@@ -713,6 +758,8 @@ class _Normalizer:
 
     def _write_unknown(self, line: str) -> None:
         """Pass a line on as it is, indentation included, for the parser to say what it stops at."""
+        if not self._pass_unknown_on:
+            raise self._error(f"'{line}' is not read")
         original = self._source[self._line - 1]
         self._write(original if line in original else line)
         self._out.unknown.add(len(self._output))
@@ -726,7 +773,7 @@ class _Normalizer:
         self._out.unclosed = self._out.unclosed or self._error(message, line)
 
     def _error(self, message: str, line: int | None = None) -> PlantUMLError:
-        return PlantUMLError(f"line {line or self._line}: {message}")
+        return PlantUMLError(message, line or self._line)
 
 
 def _compact(line: str) -> str:
@@ -746,10 +793,14 @@ def _match_member(text: str) -> tuple[re.Match, str, str] | None:
     """The match of the method or attribute ``text`` writes, its visibility, and the marks before its name."""
     marks = visibility = ""
     while match := _MODIFIER.match(text):
-        if match["visibility"] and visibility:
-            break
-        marks += match["mark"] or ""
-        visibility = visibility or match["visibility"] or ""
+        # ``private`` or ``static`` is the sign or the property that says the same.
+        said = _WORDS.get((match["word"] or "").strip()) or match["mark"] or match["visibility"] or ""
+        if said in _VISIBILITIES:
+            if visibility and not (match["word"] and said == visibility):  # ``- private name`` says it twice
+                break
+            visibility = said
+        else:
+            marks += said
         text = text[match.end():]
     found = (None if "{field}" in marks else _METHOD.fullmatch(text)) or _first_match(_TYPED, text)
     return (found, visibility, marks) if found else None

@@ -256,3 +256,20 @@ def test_image_to_buml_says_why_there_is_no_model(openai, picture):
     openai.answer = _Response("no diagram here")
     with pytest.raises(ValueError, match="holds no PlantUML diagram"):
         image_to_buml(image_path=picture, openai_token=KEY)
+
+
+def test_image_to_buml_keeps_what_it_can_read(openai, picture, tmp_path, capsys):
+    from besser.utilities.image_to_buml import image_to_buml
+
+    text = "@startuml\nclass Book {\n title: str\n id: UUID\n}\n@enduml"
+    openai.answer = _Response(text)
+    with pytest.warns(UserWarning, match="left out, line 4: the type 'UUID' of 'Book.id'"):
+        model = image_to_buml(image_path=picture, openai_token=KEY)
+    messages = []
+    image_to_buml(image_path=picture, openai_token=KEY, messages=messages)
+
+    assert [attribute.name for attribute in model.get_class_by_name("Book").attributes] == ["title"]
+    assert len(messages) == 1
+    # A file of the user's own is read whole or not at all.
+    (tmp_path / "book.puml").write_text(text, encoding="utf-8")
+    assert convert(capsys, "book.puml", "-o", "model.py")[0] == 2 and not (tmp_path / "model.py").exists()

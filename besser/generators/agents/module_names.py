@@ -77,11 +77,11 @@ def condition_guard(condition: Condition, suffix: str = "") -> str:
 
 
 def needs_set_variable(condition: Condition) -> bool:
-    """Whether ``condition`` compares a session variable in a way that must not see an unset one: BAF passes None
-    for it, ``None >= 18`` raises, and BAF then checks no other transition of the state. An equality is false by
-    itself, and a comparison with None asks whether the variable is set."""
+    """Whether ``condition`` orders a session variable (``<``, ``<=``, ``>``, ``>=``), which must not see an unset one:
+    BAF passes None for it, ``None >= 18`` raises, and BAF then checks no other transition of the state. ``==`` and
+    ``!=`` never raise: an unset variable equals no target, so ``!=`` is true while it is unset."""
     return isinstance(condition, VariableOperationMatcher) and condition.target is not None \
-        and condition.operation is not operator.eq
+        and condition.operation in (operator.lt, operator.le, operator.gt, operator.ge)
 
 
 def compares_variables(agent: Agent) -> bool:

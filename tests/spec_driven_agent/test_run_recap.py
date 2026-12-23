@@ -362,9 +362,9 @@ def test_a_moved_recap_carries_no_credential(tmp_path):
 
 def test_the_cli_guide_and_the_pointer_share_agents_md_without_repeating(tmp_path):
     # besser init writes its guide block; a push adds its pointer; each later write replaces only its own.
-    write_agent_files(tmp_path, [])
+    write_agent_files(tmp_path, [], [])
     add_agents_block(str(tmp_path), AGENTS_POINTER)
-    write_agent_files(tmp_path, [])
+    write_agent_files(tmp_path, [], [])
     migrate_agents_recap(str(tmp_path))
     add_agents_block(str(tmp_path), AGENTS_POINTER)
     agents = _read(tmp_path / "AGENTS.md")

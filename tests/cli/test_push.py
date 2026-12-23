@@ -15,6 +15,7 @@ from tests.cli.conftest import LIBRARY_MODEL, LIBRARY_MODEL_WITH_ISBN
 pytest.importorskip("pygit2", reason='push needs pip install "besser[github]"')
 pytest.importorskip("fastapi", reason='push needs pip install "besser[github]"')
 
+from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import EDITOR_ID  # noqa: E402
 from tests.utilities.web_modeling_editor.backend.fake_github import FakeGitHub, use_fake_github  # noqa: E402
 
 # A name in the token's shape would be found by the secret scan of a commit of this file.
@@ -592,6 +593,49 @@ def test_a_change_is_sent_and_a_deleted_file_is_deleted(github, project, push, p
     assert "app/old.py" not in files and "app/local.py" in files and "README.md" in files
     assert "isbn" in files["buml/domain_model.py"] and "isbn" in files["buml/diagrams.json"]
     assert last_message(github, pushed).startswith("Add the ISBN\n")
+
+
+def test_a_model_change_keeps_the_ids_and_the_layout_of_the_repository(github, project, push, pushed):
+    """Before: one new attribute gave every element another id, credited them all to the last push, and put a
+    diagram arranged in the editor back on the grid."""
+    path = "buml/diagrams.json"
+    saved = json.loads(texts(github, pushed)[path])
+
+    def nodes(document):
+        return {node["data"]["name"]: node for node in document["project"]["diagrams"]["ClassDiagram"][0]["model"]["nodes"]}
+
+    nodes(saved)["Book"]["position"] = {"x": 1234, "y": 567}
+    github.commit_files(pushed, {path: json.dumps(saved, indent=2)}, "Arranged in the editor")
+    first = push("ana/shop")  # takes that commit as the last one it knows
+    assert first.status == 0, first.error
+    (project / "library.py").write_text(LIBRARY_MODEL_WITH_ISBN, encoding="utf-8")
+    assert push("ana/shop").status == 0
+
+    after = json.loads(texts(github, pushed)[path])
+    assert after["project"]["id"] == saved["project"]["id"]
+    assert after["project"]["diagrams"]["ClassDiagram"][0]["id"] == saved["project"]["diagrams"]["ClassDiagram"][0]["id"]
+    assert {name: node["id"] for name, node in nodes(after).items()} == {
+        name: node["id"] for name, node in nodes(saved).items()}
+    assert nodes(after)["Book"]["position"] == {"x": 1234, "y": 567}
+    rows = {row["name"]: row["id"] for row in nodes(saved)["Book"]["data"]["attributes"]}
+    assert rows.items() <= {row["name"]: row["id"] for row in nodes(after)["Book"]["data"]["attributes"]}.items()
+    assert "isbn" in {row["name"] for row in nodes(after)["Book"]["data"]["attributes"]}
+
+
+def test_the_pages_of_an_app_still_name_its_classes_after_a_model_change(github, project, push):
+    """A page refers to its class by id, so the ids of both have to move together."""
+    (project / "besser.toml").write_text(CONFIG.replace("library.py", "app.py"), encoding="utf-8")
+    assert main(["init", "shop", "--kind", "gui", "-q"]) == 0
+    os.replace(project / "shop" / "model.py", project / "app.py")
+    assert push("ana/shop", "app", "--model", "app.py", "--create").status == 0
+    repo = github.repos["ana/shop"]
+    before = set(EDITOR_ID.findall(texts(github, repo)["buml/diagrams.json"]))
+    assert main(["model", "add-attribute", "Author", "born:int?", "--file", "app.py", "-q"]) == 0
+
+    assert push("ana/shop", "app", "--model", "app.py").status == 0
+    after = set(EDITOR_ID.findall(texts(github, repo)["buml/diagrams.json"]))
+    # Only the frame of a page that shows the new attribute is a new one.
+    assert {held for held in before - after if not held.startswith("frame-")} == set()
 
 
 def test_commits_made_since_are_merged(github, project, push, pushed):

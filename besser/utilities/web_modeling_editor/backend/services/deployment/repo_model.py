@@ -140,7 +140,7 @@ def project_of(export: dict) -> dict:
     return inner if isinstance(inner, dict) else export
 
 
-def _with_project(export: dict, project: dict) -> dict:
+def with_project(export: dict, project: dict) -> dict:
     """``export`` holding ``project`` in place of its own (see ``project_of``)."""
     return {**export, "project": project} if isinstance(export.get("project"), dict) else project
 
@@ -158,7 +158,7 @@ def in_editor_envelope(run_export: dict, editor_export: Optional[dict]) -> dict:
     project = {k: v for k, v in project_of(run_export).items() if k not in ("trace", *_EDITOR_PROJECT_SIDECARS)}
     project.update({k: editor_project[k] for k in _EDITOR_PROJECT_SIDECARS if k in editor_project})
     _take_planned_diagrams(project, editor_project)
-    return _with_project(editor, project) if isinstance(editor.get("project"), dict) else project
+    return with_project(editor, project) if isinstance(editor.get("project"), dict) else project
 
 
 def _take_planned_diagrams(project: dict, editor_project: dict) -> None:
@@ -220,16 +220,16 @@ async def attribute_new_elements(
     except httpx.HTTPError:
         logger.warning("GitHub did not answer for the model of %s/%s; new elements are not credited",
                        owner, repo, exc_info=True)
-        return _with_project(export, with_well_formed_records(project_of(export)))
+        return with_project(export, with_well_formed_records(project_of(export)))
     # RuntimeError: a model nested too deep to parse (RecursionError), or a tree too large to list.
     except (ValueError, RuntimeError):
         logger.warning("Could not read the model of %s/%s; this save credits nobody", owner, repo, exc_info=True)
-        return _with_project(export, without_records(project_of(export)))
+        return with_project(export, without_records(project_of(export)))
     if not login:
         logger.warning("GitHub named no user for %s/%s; new elements are not credited", owner, repo)
-        return _with_project(export, with_well_formed_records(project_of(export)))
+        return with_project(export, with_well_formed_records(project_of(export)))
     project = project_of(export)
-    return _with_project(export, attribute_project(project, project_of(base) if is_besser_project(base) else None, login))
+    return with_project(export, attribute_project(project, project_of(base) if is_besser_project(base) else None, login))
 
 
 def link_record(export: dict, sources: Optional[Mapping[str, str]] = None) -> dict:
@@ -672,7 +672,7 @@ def _keeping_records(document: Optional[dict], base: Optional[dict]) -> Optional
     project = project_of(document)
     if ATTRIBUTION_KEY in project or ATTRIBUTION_KEY not in project_of(base):
         return document
-    return _with_project(document, {**project, ATTRIBUTION_KEY: project_of(base)[ATTRIBUTION_KEY]})
+    return with_project(document, {**project, ATTRIBUTION_KEY: project_of(base)[ATTRIBUTION_KEY]})
 
 
 def _keeping_active_diagrams(merged: dict, ours: dict) -> dict:
@@ -696,7 +696,7 @@ def _keeping_active_diagrams(merged: dict, ours: dict) -> dict:
         active = there[index].get("id") if 0 <= index < len(there) and isinstance(there[index], dict) else None
         ids = [diagram.get("id") if isinstance(diagram, dict) else None for diagram in here]
         resolved[diagram_type] = ids.index(active) if active in ids else min(max(index, 0), len(here) - 1)
-    return _with_project(merged, {**project, "currentDiagramIndices": resolved})
+    return with_project(merged, {**project, "currentDiagramIndices": resolved})
 
 
 class ModelMerge:

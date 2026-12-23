@@ -35,6 +35,7 @@ from .component_diagram_converter import component_buml_to_json
 from .deployment_diagram_converter import deployment_buml_to_json
 from .trace_converter import parse_trace_code, trace_buml_to_json
 from .trace_matching import match_trace_to_project
+from ..layout_adoption import EDITOR_ID
 
 logger = logging.getLogger(__name__)
 
@@ -726,10 +727,6 @@ def project_to_json(
         return _project_to_json(content, warnings)
 
 
-# An editor id: a uuid, or what the GUI converter mints ("page-0123456789").
-_EDITOR_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[a-z-]+-[0-9a-f]{10}\b")
-
-
 def reproducible_project_to_json(
     content: str, warnings: Optional[List[str]] = None, *, timestamp: str,
 ) -> Dict[str, Any]:
@@ -742,7 +739,7 @@ def reproducible_project_to_json(
     """
     draft = project_to_json(content, [], id_seed="", timestamp=timestamp)
     # In the converters' own order: sorting the keys would order elements by their ids.
-    held = _EDITOR_ID.sub("", json.dumps(draft))
+    held = EDITOR_ID.sub("", json.dumps(draft))
     seed = hashlib.sha256(held.encode("utf-8")).hexdigest()
     return project_to_json(content, warnings, id_seed=seed, timestamp=timestamp)
 

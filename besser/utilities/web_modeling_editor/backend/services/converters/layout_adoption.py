@@ -27,6 +27,7 @@ Content always comes from the import. Nothing here reads B-UML.
 
 import copy
 import json
+import re
 from collections import defaultdict
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -48,6 +49,8 @@ _ROW_FIELDS = {
     "bodies": ("replyType", "name"),
     "fallbackBodies": ("replyType", "name"),
 }
+# An editor id: a uuid, or what the GUI converter mints ("page-0123456789").
+EDITOR_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[a-z-]+-[0-9a-f]{10}\b")
 # Edge data fields that are layout, not content.
 _EDGE_LAYOUT_FIELDS = ("points", "isManuallyLayouted")
 
@@ -59,8 +62,9 @@ def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Di
     is modified. The report holds ``matched`` (nodes that kept their id and
     place), ``renamed``, ``added`` (new top-level nodes and the neighbour they
     were placed next to), ``notInImport`` (existing nodes the import no longer
-    has), and the edge counts ``edgesKept``, ``edgesRerouted`` (kept, bend
-    points dropped because an end changed size) and ``edgesAdded``.
+    has), the edge counts ``edgesKept``, ``edgesRerouted`` (kept, bend
+    points dropped because an end changed size) and ``edgesAdded``, and ``ids``
+    (each id of ``imported`` that was replaced -> the existing one).
     """
     result = copy.deepcopy(imported)
     old_nodes = {n["id"]: n for n in _nodes(existing)}
@@ -103,6 +107,7 @@ def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Di
             _describe(n) for n in old_nodes.values()
             if n["id"] not in matched_old and (n.get("parentId") is None or n.get("parentId") in matched_old)
         ],
+        "ids": {**id_map, **edge_map},
         **edge_report,
     }
     return result, report
@@ -440,6 +445,44 @@ def _replace_ids(value: Any, mapping: Dict[str, str]) -> Any:
     if isinstance(value, dict):
         return {mapping.get(k, k): _replace_ids(v, mapping) for k, v in value.items()}
     return value
+
+
+def adopt_project(existing: Dict[str, Any], imported: Dict[str, Any]) -> Dict[str, Any]:
+    """``imported``, an editor project written from B-UML, with the ids and the layout of ``existing``, the same
+    project as it was saved before; neither is modified.
+
+    A diagram is matched by type and title. The references between diagrams (a page to its class) follow the ids.
+    A diagram of a type ``adopt_layout`` does not handle keeps its ids when only its ids differ.
+    """
+    pairs = [(old, new) for diagram_type, diagrams in imported["diagrams"].items()
+             for new in _entries(diagrams)
+             for old in [next((entry for entry in _entries(existing["diagrams"].get(diagram_type))
+                               if entry.get("title") == new.get("title")), None)] if old]
+    ids = {imported.get("id"): existing.get("id"), **{new.get("id"): old.get("id") for old, new in pairs}}
+    models = {}
+    for old, new in pairs:
+        if new["model"].get("type") in LAYOUT_ADOPTION_DIAGRAM_TYPES and isinstance(old["model"].get("nodes"), list):
+            models[id(new)], report = adopt_layout(old["model"], new["model"])
+            ids.update(report["ids"])
+    ids = {new: old for new, old in ids.items() if new and old}
+    result = {**imported, "diagrams": {
+        diagram_type: [{**entry, "model": models.get(id(entry), entry["model"])} if id(entry) in models else entry
+                       for entry in diagrams] if isinstance(diagrams, list) else diagrams
+        for diagram_type, diagrams in imported["diagrams"].items()}}
+    result = _replace_ids(result, ids)
+    same = {}
+    for old, new in pairs:
+        if id(new) not in models:
+            before, after = json.dumps(old["model"]), json.dumps(_replace_ids(new["model"], ids))
+            if EDITOR_ID.sub("", before) == EDITOR_ID.sub("", after):
+                same.update(zip(EDITOR_ID.findall(after), EDITOR_ID.findall(before)))
+    return _replace_ids(result, same)
+
+
+def _entries(diagrams: Any) -> List[dict]:
+    """The diagram entries of one type that hold a model."""
+    return [entry for entry in diagrams if isinstance(entry, dict) and isinstance(entry.get("model"), dict)] \
+        if isinstance(diagrams, list) else []
 
 
 # ---------------------------------------------------------------------------

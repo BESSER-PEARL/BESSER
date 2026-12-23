@@ -185,6 +185,7 @@ class _Package:
     skipped: list[dict[str, str]]
     models: LoadedModels | None = None
     export: dict | None = None  # the model as an editor project
+    drawn: bool = False  # whether ``export`` was written from a model without the editor's ids and layout
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -421,6 +422,7 @@ def _read_model(package: _Package, model_path: str) -> None:
             target = Path(scratch, f"{Path(model_path).stem}.json")
             package.warnings += write_editor_json(package.models, target)
             package.export = json.loads(target.read_text(encoding="utf-8"))
+            package.drawn = True
     # As in the editor's own save: a diagram type with nothing in it is left out, else it gets a B-UML file too.
     diagrams = project_of(package.export)["diagrams"]
     for diagram_type in [name for name, held in diagrams.items() if isinstance(held, list) and all(map(_is_blank, held))]:
@@ -724,6 +726,13 @@ class _Push:
         if args.render:
             current = await github.get_file_content(self.owner, self.repo, "render.yaml", ref=start) if start else None
             _add_render(package, self.repo, current and current.get("content"))
+        if package.drawn and start:
+            from besser.utilities.web_modeling_editor.backend.services.converters.layout_adoption import adopt_project
+
+            saved = await repo_model.read_project_file(github, self.owner, self.repo, repo_model.MODEL_FILE, base or start)
+            if saved:
+                package.export = repo_model.with_project(package.export, adopt_project(
+                    repo_model.project_of(saved), repo_model.project_of(package.export)))
         if package.export:
             export = await repo_model.attribute_new_elements(
                 github, self.owner, self.repo, package.export, login=login, ref=base or start, branch=target)

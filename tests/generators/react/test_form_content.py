@@ -6,6 +6,8 @@ checkboxes or a multi-select saved nothing or one value.
 """
 import json
 import logging
+import re
+from pathlib import Path
 
 import pytest
 
@@ -289,6 +291,21 @@ def test_several_files_are_all_saved(page):
         _block("file", "File", "notes", data_multiple="true"), _block("text", "text", "title")), "fields")}
     assert fields["notes"]["multiple"] == "text"
     assert "multiple" not in fields["title"]
+
+
+def test_only_the_buttons_of_the_form_save_it(build_app):
+    """A button without a type saves the form around it, and so did the dialog of a table inside the form."""
+    app = build_app(CLASSES, {"Books": []})
+    for path in Path(app.src).rglob("*.tsx"):
+        for tag in re.findall(r"<button\b(?:[^>{]|\{[^}]*\}|=>)*", path.read_text(encoding="utf-8")):
+            assert "type=" in tag, f"{path.name}: {tag}"
+
+    form = app.file("components", "runtime", "FormBlock.tsx")
+    assert "if (event.target !== event.currentTarget) return;" in form
+    assert "onKeyPress={handleKeyPress}" in form
+    # A browser runs no submit handler for a form inside a form: the page was loaded again
+    method = app.file("components", "MethodButton.tsx")
+    assert method.count("&& createPortal((") == method.count("), document.body)}") == 4
 
 
 def test_a_slider_without_a_stored_value_shows_none(page):

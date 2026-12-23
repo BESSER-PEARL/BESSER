@@ -348,7 +348,7 @@ export const AgentComponent: React.FC<Props> = ({
           disabled={!isConnected}
           style={inputStyle}
         />
-        <button onClick={sendMessage} disabled={!isConnected} style={buttonStyle}>
+        <button type="button" onClick={sendMessage} disabled={!isConnected} style={buttonStyle}>
           Send
         </button>
       </div>

@@ -1,5 +1,6 @@
 """Custom transition conditions as the editor writes them."""
 
+import operator
 import os
 import runpy
 from types import SimpleNamespace
@@ -84,6 +85,21 @@ def test_condition_that_raises_does_not_stop_the_session(tmp_path, monkeypatch, 
     transition = runpy.run_path(str(tmp_path / "Helper.py"))["agent"].states[0].transitions[0]
     assert transition.is_condition_true(SimpleNamespace(get={}.get)) is False
     assert transition.is_condition_true(SimpleNamespace(get={"x": 11}.get)) is True
+
+
+def test_variable_operation_on_an_unset_variable_does_not_stop_the_session(tmp_path, monkeypatch):
+    """``x > 10`` raises while ``x`` is unset. BAF's own matcher is a ``functools.partial``, on which its
+    error handler fails, so the session stopped at its first check."""
+    agent = Agent("Helper")
+    start, reply = agent.new_state("start", initial=True), agent.new_state("reply")
+    start.when_variable_matches_operation("x", operator.gt, "10").go_to(reply)
+    code = _generate(agent, tmp_path)
+    assert "start.when_condition(lambda session: operator.gt(session.get('x'), '10')).go_to(reply)" in code
+    pytest.importorskip("baf.core.agent")
+    monkeypatch.chdir(tmp_path)
+    transition = runpy.run_path(str(tmp_path / "Helper.py"))["agent"].states[0].transitions[0]
+    assert transition.is_condition_true(SimpleNamespace(get={}.get)) is False
+    assert transition.is_condition_true(SimpleNamespace(get={"x": "11"}.get)) is True
 
 
 def test_intent_matcher_with_a_guard_is_refused(tmp_path):

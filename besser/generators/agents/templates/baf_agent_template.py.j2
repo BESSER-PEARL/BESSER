@@ -1045,7 +1045,8 @@ _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition
 {% endif %}
 {% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}
-{{ state_name }}.when_variable_matches_operation('{{ primary_condition.var_name | py_str }}', operator.{{ primary_condition.operation.__name__ }}, '{{ primary_condition.target | py_str }}').go_to({{ dest_name }})
+{# Not BAF's when_variable_matches_operation: comparing an unset variable there stops the session. #}
+{{ state_name }}.when_condition(lambda session: operator.{{ primary_condition.operation.__name__ }}(session.get('{{ primary_condition.var_name | py_str }}'), '{{ primary_condition.target | py_str }}')).go_to({{ dest_name }})
 {% elif transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'FileTypeMatcher') %}
 {{ state_name }}.when_file_received({% if primary_condition.allowed_types %}{% if is_type(primary_condition.allowed_types, 'list') %}[{% for t in primary_condition.allowed_types %}{{ t | string | tojson }}{% if not loop.last %}, {% endif %}{% endfor %}]{% else %}{{ primary_condition.allowed_types | string | tojson }}{% endif %}{% endif %}).go_to({{ dest_name }})
 {% elif transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'FormSubmitMatcher') %}

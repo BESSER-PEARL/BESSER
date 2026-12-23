@@ -681,14 +681,21 @@ def render_api_markdown(contract: dict) -> str:
     enums = contract["enums"]
     entities = {entity["name"]: entity for entity in contract["entities"]}
     base = contract["base_url"]
+    if "port" in base:
+        base_url = [
+            f"- Base URL: `{base['env']}`, else port {base['port']} of the host the page was opened on (not a fixed",
+            "  `localhost`: on a phone that is the phone). Paths end with `/` except `/health` and `/statistics`.",
+        ]
+    else:  # a saved version-1 contract: its frontend falls back to the fixed address it states
+        base_url = [f"- Base URL: `{base['env']}` (default `{base['default']}`). Paths end with `/` except `/health` and"
+                    " `/statistics`."]
     lines = [
         f"# {contract['model']} API",
         "",
         "Generated from the domain model, like `api_contract.json` (the same facts, machine-readable) and the",
         "frontend's typed client `src/api/generated/client.ts`. Regenerating the backend rewrites this file.",
         "",
-        f"- Base URL: `{base['env']}`, else port {base['port']} of the host the page was opened on (not a fixed",
-        "  `localhost`: on a phone that is the phone). Paths end with `/` except `/health` and `/statistics`.",
+        *base_url,
         "- A relation is WRITTEN by its end name holding ids (`project: 3`, `tags: [1, 2]`) and READ back as a",
         "  foreign-key column (`project_id`) on the record that holds it; lists of related records come from the",
         "  relation routes or `?detailed=true`.",

@@ -769,6 +769,7 @@ class GuiSerializationMixin:
                     "centerLatitude": element.center_latitude,
                     "centerLongitude": element.center_longitude,
                     "zoom": element.zoom,
+                    "fitToData": element.effective_fit_to_data(),
                 }
             )
             # Serialize each MapLayer with its own data binding and field references
@@ -1187,11 +1188,13 @@ class GuiSerializationMixin:
                 "custom_endpoint": bool(custom_endpoint and use_endpoint) or None,
                 "row_key_fields": self._row_key_fields(domain),
                 "label_field": label_field_value,
+                "label_type": self._field_type(domain, label_field_value),
                 "data_field": data_field_value,
                 "filter": str(data_filter) if data_filter else None,
                 "filter_expression": binding.filter_expression or None,
                 "context_end": binding.context_end.name if binding.context_end is not None else None,
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
+                "group_by": binding.group_by,
             }
         )
 
@@ -1215,12 +1218,27 @@ class GuiSerializationMixin:
         id_attr = next((attr.name for attr in sort_by_timestamp(attributes) if getattr(attr, "is_id", False)), None)
         return [id_attr or "id"]
 
+    @staticmethod
+    def _field_type(domain, path: Optional[str]) -> Optional[str]:
+        """The type of the attribute ``path`` leads to from a class (``customer.birth_date``), as
+        ``formatValue`` of the runtime knows it; None when it names no attribute."""
+        *roles, name = (path or "").split(".")
+        for role in roles:
+            end = next((end for end in domain.all_association_ends() if end.name == role), None) if domain else None
+            domain = end.type if end is not None else None
+        attribute = next((attr for attr in domain.all_attributes() if attr.name == name), None) if domain else None
+        if attribute is None:
+            return None
+        return "enum" if isinstance(attribute.type, Enumeration) else attribute.type.name
+
     def _serialize_chart_series(self, series_list) -> Optional[List[Dict[str, Any]]]:
         """Serialize chart series with their data bindings."""
         if not series_list:
             return None
 
         serialized = []
+        # The runtime keeps the values of a series under its name, beside the label under "name".
+        used_names = {"name"}
         default_colors = ["#4CAF50", "#2196F3", "#FF9800", "#E91E63", "#9C27B0", "#00BCD4", "#FF5722", "#795548"]
 
         for idx, series in enumerate(series_list):
@@ -1241,10 +1259,16 @@ class GuiSerializationMixin:
             if not color:
                 color = default_colors[idx % len(default_colors)]
 
+            name, repeat = series.name, 2
+            while name in used_names:
+                name, repeat = f"{series.name}_{repeat}", repeat + 1
+            used_names.add(name)
+            palette = getattr(getattr(styling, "color", None), "color_palette", None)
             series_data: Dict[str, Any] = {
-                "name": series.name,
+                "name": name,
                 "label": series.label or series.name,
                 "color": color,
+                "palette": palette.split(",") if palette and palette != "default" else None,
             }
 
             # Add data binding info if available
@@ -1274,6 +1298,9 @@ class GuiSerializationMixin:
                     series_data["dataField"] = data_field_path
                 elif data_field:
                     series_data["dataField"] = getattr(data_field, "name", None)
+
+                series_data["labelType"] = self._field_type(domain, series_data.get("labelField"))
+                series_data["groupBy"] = binding.group_by
 
                 if filter_expression:
                     series_data["filter"] = str(filter_expression)

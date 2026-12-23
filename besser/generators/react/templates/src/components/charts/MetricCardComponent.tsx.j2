@@ -6,40 +6,31 @@ interface Props {
   "value-color"?: string;
   "value-size"?: number;
   format?: "number" | "currency" | "percentage" | "time";
-  value?: number;
-  data_binding?: {
-    entity?: string;
-    endpoint?: string;
-    data_field?: string;
-    aggregation?: string;
-  };
+  // Null: there is no value (yet)
+  value?: number | null;
   styles?: CSSProperties;
   className?: string;
+  children?: React.ReactNode;
 }
 
-// Format value based on format type
+// The currency of the app, set once in the model.
+const CURRENCY = [[ currency | tojson ]];
+
 const formatValue = (value: number, format: string): string => {
   switch (format) {
     case "currency":
-      return `$${value.toLocaleString("en-US", {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 0,
-      })}`;
+      return new Intl.NumberFormat(undefined, { style: "currency", currency: CURRENCY }).format(value);
     case "percentage":
       return `${value.toFixed(2)}%`;
-    case "time":
+    case "time": {
       const hours = Math.floor(value / 60);
-      const minutes = value % 60;
+      const minutes = Math.round(value % 60);
       return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-    case "number":
+    }
     default:
-      return value.toLocaleString("en-US", {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 0,
-      });
+      return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
   }
 };
-
 
 export const MetricCardComponent: React.FC<Props> = ({
   id,
@@ -47,21 +38,11 @@ export const MetricCardComponent: React.FC<Props> = ({
   "value-color": valueColor = "#2c3e50",
   "value-size": valueSize = 32,
   format = "number",
-  value = 0,
-  data_binding,
+  value = null,
   styles,
   className,
+  children,
 }) => {
-    // TODO: Uncomment when backend aggregation is ready
-  // const displayValue = data_binding?.entity
-  //   ? `${data_binding.aggregation?.toUpperCase() || "SUM"}(${
-  //       data_binding.data_field || "field"
-  //     })`
-  //   : formatValue(value, format);
-  
-  // For now, just show formatted placeholder value
-  const displayValue = formatValue(value, format);
-
   const containerStyle: CSSProperties = {
     background: "white",
     padding: "25px",
@@ -99,28 +80,9 @@ export const MetricCardComponent: React.FC<Props> = ({
           wordBreak: "break-word",
         }}
       >
-        {displayValue}
+        {value === null ? "–" : formatValue(value, format)}
       </div>
-
-      {/* TODO: Uncomment when backend aggregation is ready */}
-      {/* Data Binding Info (only in development) */}
-      {/* {hasDataBinding && process.env.NODE_ENV === "development" && (
-        <div
-          style={{
-            marginTop: "10px",
-            padding: "8px",
-            background: "#f0f0f0",
-            borderRadius: "4px",
-            fontSize: "11px",
-            color: "#666",
-            fontFamily: "monospace",
-          }}
-        >
-          <div>📦 Entity: {data_binding.entity}</div>
-          <div>📊 Field: {data_binding.data_field || "none"}</div>
-          <div>🧮 Agg: {data_binding.aggregation || "none"}</div>
-        </div>
-      )} */}
+      {children}
     </div>
   );
 };

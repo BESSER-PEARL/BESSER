@@ -19,20 +19,22 @@ const ALIASES: Record<string, Aggregation> = {
 export const normalizeAggregation = (value?: string | null): Aggregation | undefined =>
   value ? ALIASES[String(value).trim().toLowerCase()] : undefined;
 
-export const readField = (row: any, path?: string): any => {
-  if (!row || !path) return undefined;
-  return path.split(".").reduce((value: any, key) => {
-    const current = Array.isArray(value) ? value[0] : value;
-    return current == null ? undefined : current[key];
-  }, row);
+/** The values a path leads to; through a to-many relation there is one per related record. */
+export const valuesAlong = (row: any, path: string): any[] => {
+  if (row?.[path] !== undefined) return [row[path]].flat().filter((value) => value != null);
+  return path
+    .split(".")
+    .reduce((values: any[], key) => values.flatMap((value) => value?.[key] ?? []), [row]);
 };
 
-export const aggregate = (rows: any[], aggregation: Aggregation, field?: string): number => {
+/** Null when there is nothing to take an average, a minimum... of. */
+export const aggregate = (rows: any[], aggregation: Aggregation, field?: string): number | null => {
   if (aggregation === "count") return rows.length;
   const values = rows
-    .map((row) => Number(readField(row, field)))
+    .flatMap((row) => (field ? valuesAlong(row, field) : []))
+    .map((value) => (value === "" ? NaN : Number(value)))
     .filter((value) => Number.isFinite(value));
-  if (values.length === 0) return 0;
+  if (values.length === 0) return aggregation === "sum" ? 0 : null;
   switch (aggregation) {
     case "sum":
       return values.reduce((total, value) => total + value, 0);

@@ -37,6 +37,7 @@ interface Props {
   options?: Record<string, any>;
   styles?: CSSProperties;
   className?: string;
+  children?: React.ReactNode;
 }
 
 const defaultColors = ["#4a90e2", "#10B981", "#F97316", "#F43F5E", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
@@ -84,6 +85,7 @@ export const LineChartComponent: React.FC<Props> = ({
   options,
   styles,
   className,
+  children,
 }) => {
   // Track visible series for clickable legend
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
@@ -253,6 +255,7 @@ export const LineChartComponent: React.FC<Props> = ({
           ))}
         </LineChart>
       </ResponsiveContainer>
+      {children}
     </div>
   );
 };

@@ -1,9 +1,9 @@
 import React, { CSSProperties, useEffect, useState } from "react";
-import { apiRequest } from "../../api/generated/client";
 import { MetricCardComponent } from "../charts/MetricCardComponent";
 import { aggregate, normalizeAggregation } from "./aggregate";
-import { applyFilter, extractRows, parseFilterExpression } from "./bindingData";
+import { DataMessage, FAILED_TEXT, UNBOUND_TEXT } from "./DataMessage";
 import { useDataVersion } from "./dataVersion";
+import { loadRows } from "./loadRows";
 
 export interface MetricCardBlockProps {
   id: string;
@@ -15,9 +15,9 @@ export interface MetricCardBlockProps {
 
 // The card's value over all records: its aggregation over the bound field,
 // else the field's sum, else the number of records.
-const metricValue = (data: any[], dataField?: string, aggregation?: string): number => {
-  const resolved = normalizeAggregation(aggregation) ?? (dataField ? "sum" : "count");
-  return aggregate(data || [], resolved, dataField);
+const metricValue = (data: any[], dataField?: string, aggregation?: string): number | null => {
+  const resolved = normalizeAggregation(aggregation) ?? "sum";
+  return aggregate(data, dataField ? resolved : "count", dataField);
 };
 
 export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
@@ -27,30 +27,43 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
   styles,
   className,
 }) => {
-  const [value, setValue] = useState<number>(metric?.value ?? 0);
+  // Null until there is a value: a 0 would read as a real one.
+  const [value, setValue] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const dataVersion = useDataVersion();
+  const endpoint = dataBinding?.endpoint;
 
   useEffect(() => {
-    const endpoint = dataBinding?.endpoint;
     if (!endpoint) return;
-    // The filter applies to the rows the endpoint returns, as on a chart.
-    const parsedFilter = parseFilterExpression(dataBinding?.filter_expression || dataBinding?.filter);
-
-    apiRequest<unknown>("GET", endpoint)
-      .then((body) => {
-        const data = applyFilter(extractRows(body), parsedFilter);
+    let current = true;
+    loadRows({
+      endpoint,
+      customEndpoint: dataBinding?.custom_endpoint,
+      filter: dataBinding?.filter_expression || dataBinding?.filter,
+      fields: [dataBinding?.data_field],
+    })
+      .then((data) => {
+        if (!current) return;
         setValue(metricValue(data, dataBinding?.data_field, dataBinding?.aggregation));
+        setFailed(false);
       })
-      .catch(() => {
-        setValue(metric?.value ?? 0);
+      .catch((error) => {
+        console.error("[MetricCardBlock] Could not load", endpoint, error);
+        // The last value stays.
+        if (current) setFailed(true);
       });
+    return () => {
+      current = false;
+    };
   }, [
-    dataBinding?.endpoint,
+    endpoint,
+    dataBinding?.custom_endpoint,
     dataBinding?.filter,
     dataBinding?.filter_expression,
     dataBinding?.data_field,
     dataBinding?.aggregation,
-    metric?.value,
+    attempt,
     dataVersion,
   ]);
 
@@ -62,9 +75,11 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
       value-color={metric?.valueColor}
       value-size={metric?.valueSize}
       value={value}
-      data_binding={dataBinding}
       styles={styles}
       className={className}
-    />
+    >
+      {!endpoint && <DataMessage text={UNBOUND_TEXT} />}
+      {failed && <DataMessage text={FAILED_TEXT} onRetry={() => setAttempt((last) => last + 1)} />}
+    </MetricCardComponent>
   );
 };

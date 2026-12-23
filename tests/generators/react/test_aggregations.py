@@ -72,12 +72,29 @@ def test_metric_cards_aggregate_all_records(build_app, jsx):
 
     block = app.file("components", "runtime", "MetricCardBlock.tsx")
     assert "getLastValue" not in block
-    assert 'normalizeAggregation(aggregation) ?? (dataField ? "sum" : "count")' in block
     assert "setValue(metricValue(data, dataBinding?.data_field, dataBinding?.aggregation));" in block
 
-    runtime = app.file("components", "runtime", "aggregate.ts")
-    assert 'if (aggregation === "count") return rows.length;' in runtime
-    assert "values.reduce((total, value) => total + value, 0) / values.length" in runtime
+
+def test_a_metric_card_without_a_value_has_none(build_app, run_ts, ts_modules):
+    """The average of no records was 0, which reads as a real average."""
+    app = build_app(CLASSES, {"Dashboard": [_metric("tasks", "Tasks")]})
+    block = app.file("components", "runtime", "MetricCardBlock.tsx")
+    start = block.index("const metricValue")
+    source = ts_modules(app, "components/runtime/aggregate.ts") + block[start:block.index("\n};\n", start) + 4]
+
+    def value(rows, *arguments):
+        arguments = ", ".join("undefined" if one is None else f'"{one}"' for one in arguments)
+        return run_ts(f"{source}\nconst rows: any[] = {rows};\nconsole.log(JSON.stringify(metricValue(rows, {arguments})));")
+
+    rows = '[{ hours: 1, tags: [{ n: 2 }, { n: 3 }] }, { hours: 4, tags: [] }, { hours: null, tags: [{ n: 5 }] }]'
+    assert value(rows, None, None) == 3
+    assert value(rows, None, "avg") == 3
+    assert value(rows, "hours", None) == 5
+    assert value(rows, "hours", "average") == 2.5
+    assert value(rows, "tags.n", "sum") == 10
+    assert value("[]", "hours", "sum") == 0 and value("[]", None, "count") == 0
+    for aggregation in ("avg", "min", "max", "median", "first", "last"):
+        assert value("[]", "hours", aggregation) is None
 
 
 def test_a_chart_series_counts_or_sums_per_label(build_app, jsx):
@@ -87,11 +104,6 @@ def test_a_chart_series_counts_or_sums_per_label(build_app, jsx):
     by_status = jsx(page, "ChartBlock", 'id="by-status"')
     assert '"aggregation": "count"' in by_status and '"labelField": "status"' in by_status
     assert '"aggregation": "sum"' in jsx(page, "ChartBlock", 'id="hours"')
-
-    block = app.file("components", "runtime", "ChartBlock.tsx")
-    assert "combined[key][s.name || \"Series\"] = aggregate(rows, aggregation, s.dataField);" in block
-    # A bound series with no value field counts records per label.
-    assert '? "count"' in block
 
 
 def test_the_aggregation_survives_export_and_reimport(build_app):

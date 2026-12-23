@@ -1,3 +1,4 @@
+import ast
 import copy
 import logging
 import os
@@ -7,14 +8,16 @@ from typing import Optional
 
 from jinja2 import Environment
 import json
+import keyword
 import re
 
 from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
+from besser.BUML.metamodel.state_machine.state_machine import Condition
 from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
 from besser.generators import GeneratorInterface
-from besser.generators.generator_interface import path_inside
+from besser.generators.generator_interface import InvalidIdentifierError, path_inside
 
 from besser.generators.agents.agent_personalization import (
     DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
@@ -346,6 +349,115 @@ def collect_gui_modules(agent: Agent) -> dict[str, GUIReplyAction]:
     return modules
 
 
+def profile_slug(name: str) -> str:
+    """The suffix that keeps the states and intents of personalization profile *name* apart."""
+    return re.sub(r'\W', '_', name)
+
+
+def llm_variables(agent: Agent) -> dict[str, str]:
+    """Map each LLM name of *agent* to its variable in the generated agent.
+
+    The variable is ``safe_var_name(name)``; a later LLM whose name gives a taken one
+    (``gpt-4o`` and ``gpt.4o``) gets a numeric suffix.
+    """
+    variables: dict[str, str] = {}
+    for llm in agent.llms:
+        base = variable = safe_var_name(llm.name)
+        number = 2
+        while variable in variables.values():
+            variable = f"{base}_{number}"
+            number += 1
+        variables[llm.name] = variable
+    return variables
+
+
+def takes_params(condition: Condition) -> bool:
+    """True when *condition* is a ``(session, params)`` function, False for ``(session)``.
+
+    Raises:
+        ValueError: If there is no such function, or its signature is neither ``(session)``
+            nor ``(session, params)``.
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(condition.code or ''))
+    except SyntaxError:
+        return False  # reported by require_parsing
+    function = None
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == condition.name:
+            function = node
+        elif isinstance(node, ast.Assign) and condition.name in [getattr(t, 'id', None) for t in node.targets]:
+            function = node.value
+    if function is None:
+        raise ValueError(
+            f"Condition '{condition.name}' does not define a function of that name, "
+            f"so the generated agent cannot call it.")
+    if not isinstance(function, (ast.FunctionDef, ast.Lambda)):
+        return False
+    arguments = function.args
+    names = [arg.arg for arg in (*arguments.posonlyargs, *arguments.args, arguments.vararg,
+                                 *arguments.kwonlyargs, arguments.kwarg) if arg]
+    if len(names) == 1:
+        return False
+    if len(names) == 2 and names[1] == 'params':
+        return True
+    raise ValueError(
+        f"Condition '{condition.name}' takes ({', '.join(names)}). A condition takes (session) or (session, params).")
+
+
+def condition_call(condition: Condition, suffix: str) -> str:
+    """The call of *condition* on ``session``; *suffix* is the one of the personalization profile."""
+    return f"{condition.name}{suffix}(session{', {}' if takes_params(condition) else ''})"
+
+
+def condition_argument(conditions: list, suffix: str) -> str:
+    """The argument that registers *conditions* on one BAF transition.
+
+    Several conditions become one function: BAF's own way of chaining them raises
+    a ``NameError`` before Python 3.14. A ``(session, params)`` one is wrapped too: BAF
+    registers it as a ``partial``, and a condition that raises then stops the session.
+    """
+    if len(conditions) > 1 or takes_params(conditions[0]):
+        return "lambda session: " + " and ".join(condition_call(condition, suffix) for condition in conditions)
+    return f"{conditions[0].name}{suffix}"
+
+
+def require_agent_identifiers(agent: Agent) -> None:
+    """Refuse an agent whose states, intents, entities or bodies could not be Python names.
+
+    The generated agent uses these names as written, so ``ask?`` does not parse
+    and ``f();x`` would run as code.
+
+    Raises:
+        InvalidIdentifierError: With every offending name, one per line.
+    """
+    bodies = [body for state in agent.states for body in (state.body, state.fallback_body) if body]
+    named = [("State", agent.states), ("Intent", agent.intents), ("Entity", agent.entities), ("Body", bodies)]
+    errors = [
+        f"{label} name {element.name!r} cannot be used in the generated Python code. Use letters, "
+        f"digits and '_' only, not starting with a digit, and no Python keyword."
+        for label, elements in named for element in elements
+        if not element.name.isidentifier() or keyword.iskeyword(element.name)
+    ]
+    if errors:
+        raise InvalidIdentifierError("Cannot generate the agent:\n" + "\n".join(errors))
+
+
+def require_parsing(file_name: str, code: str) -> None:
+    """Refuse a generated file that does not parse, such as one with a syntax error in a code action.
+
+    Raises:
+        ValueError: With the line that does not parse.
+    """
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        raise ValueError(
+            f"The generated file '{file_name}' is not valid Python: {exc.msg} "
+            f"(line {exc.lineno}: {(exc.text or '').strip()!r}). Check the custom code of the agent."
+        ) from exc
+
+
 class GenerationMode(Enum):
     FULL = "full"
     PERSONALIZED_ONLY = "personalized_only"
@@ -540,6 +652,15 @@ class BAFGenerator(GeneratorInterface):
                 rag_db_name,
             )
             return ''
+
+        def llm_var(name: str) -> str:
+            """Return the variable of the LLM called *name*."""
+            variable = llm_variables(self.model).get(name)
+            if variable is None:
+                raise ValueError(
+                    f"The agent refers to LLM {name!r}, which is not registered on agent '{self.model.name}'.")
+            return variable
+
         generate_personalized_assets = self.generation_mode in (
             GenerationMode.FULL,
             GenerationMode.PERSONALIZED_ONLY,
@@ -558,13 +679,20 @@ class BAFGenerator(GeneratorInterface):
         # Shared helper so generated identifiers match the code builder and are
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
+        env.globals['llm_var'] = llm_var
+        env.globals['takes_params'] = takes_params
+        env.globals['condition_call'] = condition_call
+        env.globals['condition_argument'] = condition_argument
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
+        env.filters['profile_slug'] = profile_slug
         register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
+        if generate_code_assets:
+            require_agent_identifiers(self.model)
         gui_modules = collect_gui_modules(self.model)
         agent_file = f"{self.model.name}.py"
         personalized_agent_path = self.build_generation_path(file_name="personalized_agent_model.py")
@@ -628,8 +756,8 @@ class BAFGenerator(GeneratorInterface):
                             personalized_json_path,
                         )
 
-            if not generate_code_assets:
-                return
+        if not generate_code_assets:
+            return
 
         deployment_component_bindings = None
         if self.deployment_component_metadata and generate_code_assets:
@@ -647,6 +775,10 @@ class BAFGenerator(GeneratorInterface):
             )
 
         if config_for_personalization and 'personalizationMapping' in config_for_personalization:
+            for mapping in config_for_personalization['personalizationMapping']:
+                profile_agent = mapping.get('agent_model', mapping.get('model'))
+                if profile_agent:
+                    require_agent_identifiers(profile_agent)
             logger.info("Generating agent with personalization mappings")
             rendered = agent_template.render(
                 agent=self.model,
@@ -659,7 +791,8 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            agent_code = self._write_traced(
+                agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
         else:
             # TODO: how to handle llm variable names that are used in bodies?
             rendered = agent_template.render(
@@ -672,8 +805,10 @@ class BAFGenerator(GeneratorInterface):
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
             )
-            self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+            agent_code = self._write_traced(
+                agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
+        require_parsing(agent_file, agent_code)
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:
@@ -700,7 +835,8 @@ class BAFGenerator(GeneratorInterface):
             tools = getattr(self.model, 'tools', []) or []
             if tools and not self.deployment_component_metadata:
                 tools_path = self.build_generation_path(file_name="tools.py")
-                self._write_traced("tools.py", env.get_template('tools.py.j2').render(tools=tools))
+                require_parsing("tools.py", self._write_traced(
+                    "tools.py", env.get_template('tools.py.j2').render(tools=tools)))
                 logger.info("Tools file generated at %s", tools_path)
 
             # Generate skills/ directory — one .md file per skill

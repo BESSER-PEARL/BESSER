@@ -464,7 +464,9 @@ def test_inbound_dispatch_honors_authored_transition_guard(tmp_path, load_runtim
     assert result['reply'] == 'Received allowed\n\nauthored answer: allowed'
 
 
-def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch):
+@pytest.mark.parametrize('signature', ['session', 'session, params'])
+def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch, signature):
+    """A guard with the editor's (session, params) signature was called with the session only."""
     agent = Agent('Intake')
     agent._human_facing = True
     agent.platforms.append(WebSocketPlatform())
@@ -477,8 +479,8 @@ def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch)
     peer_intent = Intent('peer_completed', training_sentences=['completed a review'])
     chat_intent = Intent('recv_help', training_sentences=['help'])
     agent.intents.extend([peer_intent, chat_intent])
-    guard = Condition('allow_peer_result', source="""
-        def allow_peer_result(session):
+    guard = Condition('allow_peer_result', source=f"""
+        def allow_peer_result({signature}):
             return session.params.get('allow', False)
     """)
     intake.when_intent_matched(peer_intent).with_condition(guard).go_to(received)

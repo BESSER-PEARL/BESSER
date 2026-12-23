@@ -28,12 +28,14 @@ _A2A_STATES = {
 {% endfor %}
 }
 _A2A_PROFILES = {}
+_A2A_PROFILE_SLUGS = {}
 _A2A_FALLBACK_STATES = set()
 {% if has_personalization %}
 {% for mapping in personalization_mapping %}
-{% set profile_suffix = (mapping.name if mapping.name is defined else 'variant_' ~ loop.index) | replace(' ', '_') | replace('-', '_') %}
+{% set profile_suffix = (mapping.name if mapping.name is defined else 'variant_' ~ loop.index) | profile_slug %}
 {% set profile_agent = mapping.agent_model if mapping.agent_model is defined else mapping.model %}
 {% if profile_agent and profile_agent.states %}
+_A2A_PROFILE_SLUGS[{{ mapping.name | tojson }}] = {{ profile_suffix | tojson }}
 _A2A_PROFILES[{{ mapping.name | tojson }}] = {
 {% for state in profile_agent.states %}
     {{ state.name | tojson }}: {{ state.name }}_{{ profile_suffix }},
@@ -242,7 +244,7 @@ def _a2a_queue_reply(session, service, message, flow=None):
         intent = getattr(condition, '_intent', None)
         intent_name = intent.name if intent is not None else ''
     elif session.get('user_profile') in _A2A_PROFILES:
-        intent_name += '_' + session.get('user_profile').replace(' ', '_').replace('-', '_')
+        intent_name += '_' + _A2A_PROFILE_SLUGS[session.get('user_profile')]
     _a2a_set_received_intent(event, session.current_state, SimpleNamespace(name=intent_name))
     if transition is not None and not transition.is_event():
         session.event = event
@@ -451,7 +453,7 @@ def _a2a_handle_sync(**params):
     profile = params.get('user_profile')
     if profile in _A2A_PROFILES:
         # Direct inbound dispatch can bypass the profile's initial body.
-        slug = profile.replace(' ', '_').replace('-', '_')
+        slug = _A2A_PROFILE_SLUGS[profile]
         reply_llm.add_user_context(session=session, context=context_prompts.get(slug),
                                    context_name='agent_configuration')
         if slug in profile_prompts:
@@ -508,7 +510,7 @@ def _a2a_handle_sync(**params):
                                and (not t.is_event() or isinstance(t.event, ReceiveMessageEvent))]
                 intent_name = route.get('intent', '')
                 if profile in _A2A_PROFILES:
-                    intent_name += '_' + profile.replace(' ', '_').replace('-', '_')
+                    intent_name += '_' + _A2A_PROFILE_SLUGS[profile]
                 intent = SimpleNamespace(name=intent_name)
             if transitions:
                 session._current_state = source

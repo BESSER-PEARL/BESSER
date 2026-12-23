@@ -113,6 +113,8 @@ def test_web_app_generator_creates_docker_compose(domain_model, gui_model, tmpdi
         content = f.read()
 
     assert len(content) > 0, "docker-compose.yml should not be empty"
+    # Compose warns on every command that "the attribute `version` is obsolete".
+    assert "version:" not in content
 
 
 def test_web_app_generator_creates_dockerfiles(domain_model, gui_model, tmpdir):

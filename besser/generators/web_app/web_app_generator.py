@@ -311,3 +311,14 @@ class WebAppGenerator(GeneratorInterface):
                 needs_torch = resolve_intent_recognition_technology(cfg) == "classical"
                 with open(agent_dockerfile_path, 'w') as f:
                     f.write(agent_dockerfile_template.render(agent_model=agent, needs_torch=needs_torch, baf_version=BAF_VERSION))
+
+        self._generate_ignore_files(env)
+
+    def _generate_ignore_files(self, env):
+        """Keep what a local run leaves behind (database, virtualenv, node_modules) out of git and of the images."""
+        with open(os.path.join(self.output_dir, '.gitignore'), 'w') as f:
+            f.write(env.get_template('gitignore.j2').render())
+        folders = ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]
+        for folder in folders:
+            with open(os.path.join(self.output_dir, folder, '.dockerignore'), 'w') as f:
+                f.write(env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))

@@ -11,6 +11,8 @@ verify the WebAppGenerator wiring around it.
 """
 
 import os
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
@@ -23,6 +25,7 @@ from besser.BUML.metamodel.structural import (
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
 from besser.generators.web_app import WebAppGenerator
 from besser.generators.web_app.web_app_generator import agent_slug
+from besser.spec_driven_agent.repair.scaffold_repair import _dockerignore_for
 
 
 def _make_domain_model():
@@ -191,6 +194,39 @@ def test_docker_compose_agent_urls_parse_as_yaml(domain_model, gui_model, tmpdir
         "Alpha": "ws://localhost:8765",
         "Beta": "ws://localhost:8766",
     }
+
+
+def test_what_a_local_run_leaves_behind_stays_out_of_the_images_and_of_git(
+        domain_model, gui_model, tmp_path, mock_baf_generator):
+    """A web app run once locally and then built or pushed carried its database (backend/data/*.db),
+    the host's node_modules and any .env file along: only the frontend had an ignore file."""
+    WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir=str(tmp_path),
+                    agent_models=[_fake_agent("Alpha")]).generate()
+
+    for folder in ("frontend", "backend", "agents/alpha"):
+        patterns = (tmp_path / folder / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        # The Spec-Driven Agent adds this list to a folder that has none; ours must leave out as much.
+        expected = _dockerignore_for((tmp_path / folder / "Dockerfile").read_text(encoding="utf-8"), ("frontend",))
+        needless = {"!frontend/.env", "!frontend/.env.*"}
+        if folder == "frontend":
+            needless = {line for line in expected.splitlines() if line.startswith("**/*.") or "venv" in line
+                        or "pycache" in line} - {"**/*.log"}
+            # .env.production is an input of the Vite build.
+            assert "**/.env" not in patterns and "**/.env.*" not in patterns
+        assert set(expected.splitlines()) - needless <= set(patterns), folder
+
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("needs git to read the .gitignore")
+    subprocess.run([git, "init", "-q", str(tmp_path)], check=True)
+    ignored = ["backend/data/TestModel.db", "backend/__pycache__/main_api.cpython-311.pyc", "backend/.venv/bin/python",
+               "backend/.env", "agents/alpha/data/chat.sqlite", "frontend/node_modules/react/index.js",
+               "frontend/build/index.html"]
+    kept = ["backend/main_api.py", "backend/.env.example", "frontend/src/App.tsx", "docker-compose.yml",
+            "backend/.dockerignore"]
+    found = subprocess.run([git, "-C", str(tmp_path), "check-ignore", "--no-index", *ignored, *kept],
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert found == ignored
 
 
 def test_every_build_argument_of_the_compose_file_reaches_the_frontend_build(

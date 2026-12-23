@@ -173,7 +173,7 @@ a conversational agent (besser new agent.py --kind agent, or add-agent to a file
 
 a state machine (besser new machine.py --kind state_machine, or add-state-machine to a file without one):
   besser model add-state refunded --final
-  besser model add-transition cancelled refunded --event refund_sent       (an event of the file, or a new one)
+  besser model add-transition paid refunded --event refund_sent            (an event of the file, or a new one)
   besser model add-transition paid cancelled --event order_cancelled --condition refund_allowed
   besser model add-transition checked paid --condition "def in_time(session, params): ..."
   besser model add-transition draft created     (no trigger: at once)

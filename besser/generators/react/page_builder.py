@@ -418,7 +418,7 @@ class PageBuilderMixin:
             bound = bool(binding.get("endpoint") and fields)
             input_lines = []
             for field in inputs:
-                input_lines.append(self._render_form_field(field, indent_str + "  ", named=bound, context=context))
+                input_lines.append(self._render_form_field(field, indent_str + "  ", context, named=bound))
             inner = "\n".join(input_lines) if input_lines else ""
             if bound:
                 context.imports.add("FormBlock")
@@ -668,7 +668,7 @@ class PageBuilderMixin:
         style: Dict[str, Any],
         attributes: Dict[str, Any],
         indent_str: str,
-        context: Optional[_PageRenderContext] = None,
+        context: _PageRenderContext,
     ) -> str:
         input_type = node.get("input_type") or attributes.get("type") or "Text"
         label = node.get("label") or ""
@@ -712,8 +712,7 @@ class PageBuilderMixin:
 
         # Toggle — ToggleInput handles its own label inline
         if input_type == "Toggle":
-            if context is not None:
-                context.input_components.add("ToggleInput")
+            context.input_components.add("ToggleInput")
             checked = str(default_value).lower() in ("true", "1", "yes") if default_value else False
             props = self._build_component_props(
                 component_id=component_id, class_list=class_list, style=style,
@@ -728,8 +727,7 @@ class PageBuilderMixin:
 
         # Slider — shows live value next to thumb
         if input_type == "Slider":
-            if context is not None:
-                context.input_components.add("SliderInput")
+            context.input_components.add("SliderInput")
             props = self._build_component_props(
                 component_id=component_id, class_list=class_list, style=style,
                 extra_props=ep(
@@ -742,8 +740,7 @@ class PageBuilderMixin:
 
         # Rating — interactive star buttons
         if input_type == "Rating":
-            if context is not None:
-                context.input_components.add("RatingInput")
+            context.input_components.add("RatingInput")
             max_stars = int(max_value) if max_value is not None else 5
             dv = int(default_value) if default_value is not None else None
             props = self._build_component_props(
@@ -754,8 +751,7 @@ class PageBuilderMixin:
 
         # Tags — chip-based text input
         if input_type == "Tags":
-            if context is not None:
-                context.input_components.add("TagsInput")
+            context.input_components.add("TagsInput")
             props = self._build_component_props(
                 component_id=component_id, class_list=class_list, style=style,
                 extra_props=ep(
@@ -768,8 +764,7 @@ class PageBuilderMixin:
 
         # OTP — segmented digit boxes
         if input_type == "OTP":
-            if context is not None:
-                context.input_components.add("OTPInput")
+            context.input_components.add("OTPInput")
             length = int(max_value) if max_value is not None else 6
             props = self._build_component_props(
                 component_id=component_id, class_list=class_list, style=style,
@@ -779,8 +774,7 @@ class PageBuilderMixin:
 
         # DateRange — two linked date pickers
         if input_type == "DateRange":
-            if context is not None:
-                context.input_components.add("DateRangeInput")
+            context.input_components.add("DateRangeInput")
             props = self._build_component_props(
                 component_id=component_id, class_list=class_list, style=style,
                 extra_props=ep(
@@ -792,8 +786,7 @@ class PageBuilderMixin:
 
         # MultiSelect — click-to-toggle chip list
         if input_type == "MultiSelect":
-            if context is not None:
-                context.input_components.add("MultiSelectInput")
+            context.input_components.add("MultiSelectInput")
             dv_list: List[str] = []
             if isinstance(default_value, str) and default_value:
                 dv_list = [s.strip() for s in default_value.split(",") if s.strip()]
@@ -980,8 +973,8 @@ class PageBuilderMixin:
         inner = f'{indent_str}<input type={json.dumps(html_type)}{props} />'
         return with_label(inner) if label else inner
 
-    def _render_form_field(self, field: Dict[str, Any], indent_str: str, named: bool = False,
-                           context: Optional[_PageRenderContext] = None) -> str:
+    def _render_form_field(self, field: Dict[str, Any], indent_str: str, context: _PageRenderContext,
+                           named: bool = False) -> str:
         field_id = field.get("id") or ""
         label = field.get("label") or field_id
         field_type = field.get("type") or "Text"
@@ -1016,7 +1009,7 @@ class PageBuilderMixin:
             "default_value": default_value,
         }
         lookup = field.get("lookup")
-        if lookup and named and context is not None:
+        if lookup and named:
             # A related record is chosen from the records of its class
             context.imports.add("LookupSelect")
             props = self._build_component_props(
@@ -1029,7 +1022,7 @@ class PageBuilderMixin:
         else:
             # A submitting form reads each control by its name (the field id)
             field_attrs = {"name": field_id} if named and field_id else {}
-            input_jsx = self._render_input(field_node, field_id, [], {}, field_attrs, indent_str)
+            input_jsx = self._render_input(field_node, field_id, [], {}, field_attrs, indent_str, context)
 
         return (
             f"{indent_str}<div {wrapper_style}>\n"

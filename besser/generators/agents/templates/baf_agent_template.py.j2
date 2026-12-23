@@ -1041,7 +1041,7 @@ def {{ fallback_name }}(session: Session):
 {% if inbound_binding %}
 _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition.intent.name | tojson }}] = (
     {{ state_name }}.transitions[-1], {{ intent_name }},
-    ({% for condition in transition_conditions[1:] %}{{ condition.name }}{{ suffix_part }}, {% endfor %}))
+    ({% for condition in transition_conditions[1:] %}{% if takes_params(condition) %}lambda session: {{ condition_call(condition, suffix_part) }}{% else %}{{ condition.name }}{{ suffix_part }}{% endif %}, {% endfor %}))
 {% endif %}
 {% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}
@@ -1060,24 +1060,12 @@ _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition
 {% else %}
 {% set event_ns = namespace(chain=state_name ~ '.when_event(' ~ transition.event.__class__.__name__ ~ '())') %}
 {% endif %}
-{% for custom_condition in transition_conditions %}
-{% if custom_condition %}
-{% set condition_name = custom_condition.name ~ suffix_part %}
-{% set event_ns.chain = event_ns.chain ~ '.with_condition(' ~ condition_name ~ ')' %}
+{% if transition_conditions %}
+{% set event_ns.chain = event_ns.chain ~ '.with_condition(' ~ condition_argument(transition_conditions, suffix_part) ~ ')' %}
 {% endif %}
-{% endfor %}
 {{ event_ns.chain }}.go_to({{ dest_name }})
 {% elif transition_conditions|length > 0 %}
-{% set base_condition = transition_conditions[0] %}
-{% set base_name = base_condition.name ~ suffix_part %}
-{% set condition_ns = namespace(chain=state_name ~ '.when_condition(' ~ base_name ~ ')') %}
-{% for custom_condition in transition_conditions[1:] %}
-{% if custom_condition %}
-{% set condition_name = custom_condition.name ~ suffix_part %}
-{% set condition_ns.chain = condition_ns.chain ~ '.with_condition(' ~ condition_name ~ ')' %}
-{% endif %}
-{% endfor %}
-{{ condition_ns.chain }}.go_to({{ dest_name }})
+{{ state_name }}.when_condition({{ condition_argument(transition_conditions, suffix_part) }}).go_to({{ dest_name }})
 {% else %}
 {{ state_name }}.go_to({{ dest_name }})
 {% endif %}

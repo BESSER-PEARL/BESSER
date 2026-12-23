@@ -12,6 +12,7 @@ import keyword
 import re
 
 from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
+from besser.BUML.metamodel.state_machine.state_machine import Condition
 from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
@@ -370,6 +371,51 @@ def llm_variables(agent: Agent) -> dict[str, str]:
     return variables
 
 
+def takes_params(condition: Condition) -> bool:
+    """True when *condition* is a ``(session, params)`` function, which BAF registers only with ``params``.
+
+    Raises:
+        ValueError: If there is no such function, or its signature is neither ``(session)``
+            nor ``(session, params)``.
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(condition.code or ''))
+    except SyntaxError:
+        return False  # reported by require_parsing
+    function = next((node for node in tree.body
+                     if isinstance(node, ast.FunctionDef) and node.name == condition.name), None)
+    if function is None:
+        raise ValueError(
+            f"Condition '{condition.name}' has no function of that name, so it cannot be combined with "
+            f"other conditions or called by the generated agent.")
+    arguments = function.args
+    names = [arg.arg for arg in (*arguments.posonlyargs, *arguments.args, arguments.vararg,
+                                 *arguments.kwonlyargs, arguments.kwarg) if arg]
+    if len(names) == 1:
+        return False
+    if len(names) == 2 and names[1] == 'params':
+        return True
+    raise ValueError(
+        f"Condition '{condition.name}' takes ({', '.join(names)}). A condition takes (session) or (session, params).")
+
+
+def condition_call(condition: Condition, suffix: str) -> str:
+    """The call of *condition* on ``session``; *suffix* is the one of the personalization profile."""
+    return f"{condition.name}{suffix}(session{', {}' if takes_params(condition) else ''})"
+
+
+def condition_argument(conditions: list, suffix: str) -> str:
+    """The argument that registers *conditions* on one BAF transition.
+
+    Several conditions become one function: BAF's own way of chaining them raises
+    a ``NameError`` before Python 3.14.
+    """
+    if len(conditions) > 1:
+        return "lambda session: " + " and ".join(condition_call(condition, suffix) for condition in conditions)
+    params = ', params={}' if takes_params(conditions[0]) else ''
+    return f"{conditions[0].name}{suffix}{params}"
+
+
 def require_agent_identifiers(agent: Agent) -> None:
     """Refuse an agent whose states, intents or entities could not be Python variables.
 
@@ -627,6 +673,9 @@ class BAFGenerator(GeneratorInterface):
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
         env.globals['llm_var'] = llm_var
+        env.globals['takes_params'] = takes_params
+        env.globals['condition_call'] = condition_call
+        env.globals['condition_argument'] = condition_argument
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
         env.filters['python_repr'] = repr

@@ -43,6 +43,7 @@ from besser.BUML.metamodel import structural as structural_metamodel
 from besser.BUML.metamodel.gui import (
     Button,
     Chart,
+    DataBinding,
     Link,
     LookupColumn,
     Menu,
@@ -1166,7 +1167,9 @@ def set_enum(editor: ModelEditor, name: str, literals: Sequence[str]) -> Edited:
             raise EditError(f"the default of {', '.join(stranded)} is a literal this removes: change it first")
         if current == set(literals):
             raise EditError(f"{name} has these literals already")
-        _refuse_literal_in_constraints(editor, [lit for lit in enumeration.literals if lit.name not in literals])
+        removed = [literal for literal in enumeration.literals if literal.name not in literals]
+        _refuse_literal_in_constraints(editor, removed)
+        _refuse_literal_in_filters(editor, removed)
         literal_set = editor.collection(enumeration, "literals")
         items = _items(literal_set) if literal_set is not None else []
         located = {_item_name(editor, item): item for item in items}
@@ -2138,6 +2141,30 @@ def _refuse_literal_in_constraints(editor: ModelEditor, literals: Sequence[Enume
                                f"{literal.owner.name}.{literal.name}: check it" for name in unclear)
 
 
+def _refuse_literal_in_filters(editor: ModelEditor, literals: Sequence[EnumerationLiteral]) -> None:
+    """Refuse removing ``literals`` the filter of a card or chart compares to: it would keep no object."""
+    for literal in literals:
+        users = []
+        for screen, metric in _metrics(editor):
+            # The editor writes the filters of a chart in its series.
+            bindings = [shown.data_binding for shown in (metric, *getattr(metric, "series", ()))]
+            if any(_compares_to(binding, literal) for binding in bindings if binding is not None):
+                users.append(_metric_text(metric) + (f" of screen {screen.name}" if screen is not None else ""))
+        if users:
+            raise EditError(f"the filter of {', '.join(sorted(users))} compares to {literal.owner.name}.{literal.name}: "
+                            "change it first, or remove the card or chart (besser model remove-card, remove-chart)")
+
+
+def _compares_to(binding: DataBinding, literal: EnumerationLiteral) -> bool:
+    """Whether the filter of ``binding`` compares an attribute of the enumeration of ``literal`` to it."""
+    if not isinstance(binding.domain_concept, Class):
+        return False
+    of_type = {a.name for a in binding.domain_concept.all_attributes() if a.type is literal.owner}
+    conditions = map(_CONDITION.match, _CONDITION_BREAK.split((binding.filter_expression or "").strip()))
+    return any(match["field"] in of_type and match["value"].strip().strip("'\"") == literal.name
+               for match in conditions if match)
+
+
 # ── changing an element in place ─────────────────────────────────────────────
 #
 # The element stays the object it was, written where it was: what refers to it (constraints, table columns,
@@ -2577,6 +2604,7 @@ def _removed_elements(editor: ModelEditor, element: Any) -> tuple[list[Any], lis
         if users:
             raise EditError(f"the default of {', '.join(sorted(users))} is {element.name}: change it first")
         _refuse_literal_in_constraints(editor, [element])
+        _refuse_literal_in_filters(editor, [element])
     members: list[Any] = []
     for item in outer:
         if isinstance(item, Class):
@@ -3409,6 +3437,8 @@ _VALUE = re.compile(r"^(?P<how>[A-Za-z]+):(?P<cls>[A-Za-z_]\w*)(?:\.(?P<attribut
 # What a card or chart computes -> the member of DataAggregation.
 _AGGREGATIONS = {"sum": "SUM", "avg": "AVG", "count": "COUNT", "min": "MIN", "max": "MAX", "median": "MEDIAN"}
 _CONDITION = re.compile(r"^(?P<field>[A-Za-z_]\w*)\s*(?P<op>==|!=|>=|<=|=|>|<)\s*(?P<value>.+)$")
+# Where the generated pages end one condition of a filter and begin the next (bindingData.ts).
+_CONDITION_BREAK = re.compile(r"\s*(?:&&|\band\b|[;,])\s*", re.IGNORECASE)
 _CHARTS = {"bar": "BarChart", "line": "LineChart", "pie": "PieChart"}
 
 

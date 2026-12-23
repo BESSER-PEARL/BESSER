@@ -5,15 +5,19 @@ file calls (``StateMachine(...)``, ``Agent(...)``), read from the syntax tree.
 """
 
 import ast
+import os
+import tempfile
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from besser.BUML.metamodel.object import ObjectModel
+from besser.BUML.metamodel.object import AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel
+from besser.BUML.metamodel.structural import DomainModel
+from besser.utilities.buml_code_builder.domain_model_builder import object_model_to_code
 from besser.utilities.buml_code_builder.project_builder import is_user_reference_domain_model
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 from .agent_diagram_converter import agent_buml_to_json
 from .bpmn_diagram_converter import bpmn_buml_to_json
-from .class_diagram_converter import class_buml_to_json, parse_buml_content
+from .class_diagram_converter import class_buml_to_json, load_buml_content, parse_buml_content
 from .component_diagram_converter import component_buml_to_json
 from .deployment_diagram_converter import deployment_buml_to_json
 from .gui_diagram_converter import gui_buml_to_json
@@ -56,6 +60,9 @@ _READERS = {
 }
 
 SINGLE_DIAGRAM_TYPES = ("ClassDiagram", "ObjectDiagram", "UserDiagram", "AgentDiagram", "ComponentDiagram", *_READERS)
+
+
+_OBJECT_NAMES = {cls.__name__: cls for cls in (AttributeLink, DataValue, Link, LinkEnd, Object, ObjectModel)}
 
 
 class _ConstructorCalls:
@@ -153,22 +160,77 @@ def detect_diagram_type(content: str) -> str:
                  if name in constructors), "")
 
 
+def _load_objects(content: str, warnings: List[str]) -> Tuple[DomainModel, ObjectModel]:
+    """The classes and the objects of a B-UML file, however its code builds the objects.
+
+    The objects come from the variables the file set and from its object models, as the classes do.
+    """
+    domain_model, variables = load_buml_content(content, warnings, extra_names=_OBJECT_NAMES)
+    object_models = [value for value in variables.values() if isinstance(value, ObjectModel)]
+    objects = {value for value in variables.values() if isinstance(value, Object)}
+    objects = objects.union(*(model.objects for model in object_models))
+    classes = {cls.name for cls in domain_model.get_classes()}
+    stray = sorted(str(obj.name_) for obj in objects if obj.classifier.name not in classes)
+    if stray:
+        raise ValueError(f"the class of object '{stray[0]}' is not one of the classes of the file")
+    merged = ObjectModel("object_model", objects)
+    merged.metadata = next((model.metadata for model in object_models if model.metadata), None)
+    return domain_model, merged
+
+
+def _object_model_to_json(
+    object_model: ObjectModel, domain_json: Dict[str, Any], diagram_type: str = "ObjectDiagram",
+) -> Dict[str, Any]:
+    """The v4 payload of ``object_model``, whose classes are those of the diagram ``domain_json``."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "objects.py")
+        object_model_to_code(object_model, path)
+        with open(path, encoding="utf-8") as file:
+            return object_buml_to_json(file.read(), domain_json, diagram_type)
+
+
+def _objects_to_json(content: str, repairs: List[str], unread: List[str]) -> Tuple[str, Dict[str, Any]]:
+    """The object diagram, user diagram or, without readable objects, class diagram of a file."""
+    loaded: List[str] = []
+    try:
+        domain_model, object_model = _load_objects(content, loaded)
+        if is_user_reference_domain_model(domain_model):
+            result = "UserDiagram", _object_model_to_json(object_model, class_buml_to_json(domain_model), "UserDiagram")
+        elif object_model.objects or not domain_model.types:
+            result = "ObjectDiagram", _object_model_to_json(object_model, class_buml_to_json(domain_model))
+        else:
+            result = "ClassDiagram", class_buml_to_json(domain_model)
+            unread.append("The object model of the file has no objects, so its class diagram was imported.")
+        repairs += loaded
+        return result
+    except (ValueError, TypeError, AttributeError) as error:
+        loaded = []
+        try:
+            domain_model = parse_buml_content(content, loaded)
+        except ValueError:
+            raise error from None
+        if not domain_model.types or is_user_reference_domain_model(domain_model):
+            raise
+        repairs += loaded
+        unread.append(f"The objects of the file could not be read, so only its class diagram was imported: {error}")
+        return "ClassDiagram", class_buml_to_json(domain_model)
+
+
 def single_diagram_to_json(
     content: str, diagram_type: str, repairs: Optional[List[str]] = None, unread: Optional[List[str]] = None,
 ) -> Tuple[str, Dict[str, Any]]:
     """Convert a one-model B-UML file, detected as ``diagram_type``, to ``(diagram type, model JSON)``.
 
     The objects of a user profile are an object model too: their file is detected as an
-    ObjectDiagram and returned as a UserDiagram. ``repairs`` receives what was changed to load
-    the file, ``unread`` the parts of an agent that could not be read.
+    ObjectDiagram and returned as a UserDiagram. A file without objects, or whose objects cannot
+    be read, is returned as its ClassDiagram. ``repairs`` receives what was changed to load the
+    file, ``unread`` the parts that could not be read (those of an object diagram go to ``repairs`` without it).
     """
     if diagram_type == "ClassDiagram":
         return diagram_type, class_buml_to_json(parse_buml_content(content, repairs))
     if diagram_type == "ObjectDiagram":
-        domain_model = parse_buml_content(content, repairs, extra_names={"ObjectModel": ObjectModel})
-        if is_user_reference_domain_model(domain_model):
-            diagram_type = "UserDiagram"
-        return diagram_type, object_buml_to_json(content, class_buml_to_json(domain_model), diagram_type)
+        repairs = [] if repairs is None else repairs
+        return _objects_to_json(content, repairs, repairs if unread is None else unread)
     if diagram_type == "AgentDiagram":
         return diagram_type, agent_buml_to_json(content, unread)
     if diagram_type == "ComponentDiagram":

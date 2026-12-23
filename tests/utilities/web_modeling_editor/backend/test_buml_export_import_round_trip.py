@@ -217,6 +217,91 @@ def test_object_values_and_links_survive_the_round_trip(client):
             ["buml-import-partial"] if endpoint == "get-json-model" else [])
 
 
+_PERSON_AND_DOG = """from besser.BUML.metamodel.structural import *
+from besser.BUML.metamodel.object import *
+name = Property(name="name", type=StringType)
+person = Class(name="Person", attributes={name})
+dog = Class(name="Dog")
+owner = Property(name="owner", type=person, multiplicity=Multiplicity(1, 1))
+dogs = Property(name="dogs", type=dog, multiplicity=Multiplicity(0, "*"))
+owns = BinaryAssociation(name="owns", ends={owner, dogs})
+domain_model = DomainModel(name="D", types={person, dog}, associations={owns})
+"""
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+@pytest.mark.parametrize("code", [
+    pytest.param("""
+john = Object(name="john", classifier=person, slots=[
+    AttributeLink(attribute=name, value=DataValue(classifier=StringType, value="John"))])
+rex = Object(name="rex", classifier=dog)
+link = Link(name="l", association=owns, connections=[
+    LinkEnd(name="o", association_end=owner, object=john), LinkEnd(name="d", association_end=dogs, object=rex)])
+object_model = ObjectModel(name="M", objects={john, rex})
+""", id="constructors"),
+    pytest.param("""
+john: Object = Object(name="john", classifier=person)
+john.add_slot(AttributeLink(attribute=name, value=DataValue(classifier=StringType, value="John")))
+rex = Object(name="rex", classifier=dog)
+john.dogs = rex
+object_model = ObjectModel(name="M")
+object_model.add_object(john)
+object_model.add_object(rex)
+""", id="add_slot and add_object"),
+    pytest.param("""
+rex = dog("rex").build()
+john = person("john").attributes(name="John").link(rex, "dogs").build()
+object_model = ObjectModel(name="M", objects={john, rex})
+""", id="variables not named like the class"),
+    pytest.param("""
+from besser.BUML.metamodel.object import ObjectModel as Objects
+def build():
+    rex = dog("rex").build()
+    john = person("john").attributes(name="John").build()
+    john.dogs = {rex}
+    return Objects(name="M", objects={john, rex})
+object_model = build()
+""", id="helper function and import alias"),
+])
+def test_objects_are_read_however_the_file_builds_them(client, endpoint, code):
+    """Only ``Person("john")...build()`` with a variable named like the class was read. A file with ``Object(...)``,
+    the style of the documentation, was refused with its classes, and ``person("john")`` gave an empty diagram."""
+    found, warnings = _import(client, endpoint, _PERSON_AND_DOG + code)
+    [objects] = found["ObjectDiagram"]
+    assert {n["data"]["name"]: (n["data"]["className"], [(row["name"], row["value"]) for row in n["data"]["attributes"]])
+            for n in objects["nodes"]} == {"john": ("Person", [("name", "John")]), "rex": ("Dog", [])}
+    names = {n["id"]: n["data"]["name"] for n in objects["nodes"]}
+    [link] = objects["edges"]
+    assert (names[link["source"]], names[link["target"]], link["data"]["name"]) == ("john", "rex", "dogs")
+    if endpoint == "get-project-json-model":
+        assert [_size(m) for m in found["ClassDiagram"]] == [(2, 1)] and warnings is None
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+@pytest.mark.parametrize("code, message", [
+    ('john = Object(name="john", classifier=person)\nobject_model = ObjectModel(name="M", instances={john})\n',
+     "unexpected keyword argument 'instances'"),
+    ('john = Object(name="john", classifier=Class(name="Cat"))\nobject_model = ObjectModel(name="M", objects={john})\n',
+     "the class of object 'john' is not one of the classes of the file"),
+    ('object_model = ObjectModel(name="M")\n', "has no objects"),
+], ids=["wrong argument", "class outside the model", "no objects"])
+def test_a_file_without_readable_objects_gives_its_class_diagram(client, endpoint, code, message):
+    """The classes were lost: the import answered 400, or 200 with an empty object diagram."""
+    found, warnings = _import(client, endpoint, _PERSON_AND_DOG + code)
+    assert {t: [_size(m) for m in models] for t, models in found.items()} == {"ClassDiagram": [(2, 1)]}
+    assert message in warnings[-1]["message"]
+
+
+def test_a_class_may_have_the_name_of_an_object_metaclass(client):
+    classes = _model("ClassDiagram", [
+        _class(name, name, [{"id": f"{name}-a", "name": "size", "attributeType": "int", "visibility": "public"}])
+        for name in ("Link", "Object")])
+    objects = _model("ObjectDiagram", [_node("l1", "objectName", name="l1", classId="Link", attributes=[])])
+    found, _ = _import(client, "get-project-json-model", _export(client, objects, referenceDiagramData=classes))
+    assert {t: [_size(m) for m in models] for t, models in found.items()} == {
+        "ClassDiagram": [(2, 0)], "ObjectDiagram": [(1, 0)]}
+
+
 def test_imported_objects_work_with_the_class_diagram_already_in_the_project(client):
     """The export holds no ids, so the imported ``classId`` and ``associationId`` are new and match nothing in the
     project. The editor does not keep ``referenceDiagramData``: with the project's own class diagram the import

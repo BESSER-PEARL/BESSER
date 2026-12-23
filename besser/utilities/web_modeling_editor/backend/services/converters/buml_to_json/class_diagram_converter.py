@@ -144,29 +144,34 @@ def _repairing_binary_association(warnings: list[str]):
     return binary_association
 
 
-def parse_buml_content(
-    content: str, warnings: list[str] | None = None, extra_names: dict | None = None,
-) -> DomainModel:
+def parse_buml_content(content: str, warnings: list[str] | None = None) -> DomainModel:
     """Parse B-UML content from a Python file and return a DomainModel and OCL constraints.
 
     Args:
         content: The BUML source.
         warnings: Receives a message for every repair made to load the model.
-        extra_names: Further names the file may use, for a model another converter reads from it.
+    """
+    if isinstance(content, DomainModel):
+        return content
+    return load_buml_content(content, warnings)[0]
+
+
+def load_buml_content(
+    content: str, warnings: list[str] | None = None, extra_names: dict | None = None,
+) -> tuple[DomainModel, dict]:
+    """``parse_buml_content`` with the variables the file set as well.
+
+    ``extra_names`` are further names the file may use, unless it takes them for its own elements.
     """
     if warnings is None:
         warnings = []
     try:
-        if isinstance(content, DomainModel):
-            return content
-
         # Allowlist of names that may appear in the BUML source. Everything
         # else is rejected by the safe AST-based loader (which also skips a
         # trailing ``if __name__ == "__main__":`` block).
         allowed_names = {
             **structural_allowed_names(),
             "BinaryAssociation": _repairing_binary_association(warnings),
-            **(extra_names or {}),
         }
 
         if not isinstance(content, str):
@@ -179,7 +184,7 @@ def parse_buml_content(
 
         # A generator run or a print at the end of the file is skipped by the
         # loader (reported in ``warnings``); only the model is loaded.
-        local_vars = safe_load_buml(content, allowed_names, warnings=warnings)
+        local_vars = safe_load_buml(content, allowed_names, shadowable_names=extra_names, warnings=warnings)
 
         domain_name = "Imported_Domain_Model"
         domain_timestamp = None
@@ -226,7 +231,7 @@ def parse_buml_content(
             elif isinstance(element, Generalization):
                 domain_model.generalizations.add(element)
 
-        return domain_model
+        return domain_model, local_vars
 
     except Exception as e:
         logger.error("Error parsing B-UML content: %s", e)

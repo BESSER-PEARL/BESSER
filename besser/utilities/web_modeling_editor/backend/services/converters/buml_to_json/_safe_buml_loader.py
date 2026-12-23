@@ -917,7 +917,7 @@ def safe_load_buml(
             statements.append(stmt)
     for stmt in statements:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            aliases.update(_import_aliases(stmt, allowed_names))
+            aliases.update(_import_aliases(stmt, {**(shadowable_names or {}), **allowed_names}))
         else:
             body.append(stmt)
     known = (set(allowed_names) | set(aliases) | set(shadowable_names or {}) | _EXCEPTION_NAMES

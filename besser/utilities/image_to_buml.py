@@ -1,10 +1,10 @@
 import base64
-import tempfile
+import warnings
 from pathlib import Path
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.llm import DEFAULT_OPENAI_MODEL, LLMUpstreamError, post_openai_chat
-from besser.BUML.notations.structuralPlantUML import plantuml_to_buml
+from besser.BUML.notations.structuralPlantUML import read_plantuml_leniently
 
 UNLIMITED_MULTIPLICITY = 9999
 
@@ -169,8 +169,10 @@ def image_to_plantuml(image_path: str, openai_token: str, existing_model: Domain
 
 
 def image_to_buml(image_path: str, openai_token: str, existing_model: DomainModel = None,
-                  openai_model: str = DEFAULT_OPENAI_MODEL):
+                  openai_model: str = DEFAULT_OPENAI_MODEL, messages: list[str] = None):
     """Transforms an image into a B-UML model.
+
+    A line of the model's answer that cannot be read is left out: the rest of the diagram is kept.
 
     Args:
         image_path (str): the path of the image to transform.
@@ -180,17 +182,21 @@ def image_to_buml(image_path: str, openai_token: str, existing_model: DomainMode
             are merged; new ones are added. When omitted, behaves like before and
             returns a fresh model from the image alone.
         openai_model (str, optional): the OpenAI model. Defaults to "gpt-4o".
+        messages (list[str], optional): receives a message for each thing of the answer that is not in
+            the model or was read as something else. Without it, each is a ``UserWarning``.
 
     Returns:
         domain (DomainModel): the B-UML model object.
 
     Raises:
         LLMUpstreamError: the request to OpenAI failed.
-        ValueError: the answer holds no complete PlantUML diagram.
+        ValueError: the answer holds no complete PlantUML diagram, or no class or enumeration of it can be read.
     """
     plant_uml_chunk = request_plantuml(image_path, openai_token, existing_model, openai_model)
-    # The PlantUML reader takes a file and writes the model's code to one: neither is the caller's.
-    with tempfile.TemporaryDirectory() as folder:
-        source = Path(folder, "image.txt")
-        source.write_text(plant_uml_chunk, encoding="utf-8")
-        return plantuml_to_buml(plantUML_model_path=str(source), buml_file_path=str(Path(folder, "model")))
+    model, found = read_plantuml_leniently(plant_uml_chunk)
+    if messages is None:
+        for message in found:
+            warnings.warn(message, UserWarning, stacklevel=2)
+    else:
+        messages.extend(found)
+    return model

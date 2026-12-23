@@ -33,7 +33,17 @@ The function ``image_to_buml()`` has as parameters the image path and the OpenAI
     By default, the ``gpt-4o`` model is used. If you wish to use another version of the GPT model, you can specify it using the ``openai_model`` 
     parameter in the ``image_to_buml()`` function; it must allow answers of 8000 tokens. More details of the function in the :doc:`API documentation <../../api/BUML/notations/image2buml/image>`
 
-The function writes no file and raises an error when the answer holds no complete diagram. To keep the model as Python code,
+The function writes no file and raises an error when the answer holds no complete diagram. A line of the answer that
+cannot be read is left out, and the rest of the diagram is kept; it is an error only when no class or enumeration is left.
+What was left out, or read as something else, is a ``UserWarning`` with its line. To get these messages instead, pass a
+list as ``messages``:
+
+.. code-block:: python
+
+    messages = []
+    library_model = image_to_buml(image_path="library_hand_draw.png", openai_token="****", messages=messages)
+
+To keep the model as Python code,
 write it with ``domain_model_to_code``:
 
 .. code-block:: python

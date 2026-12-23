@@ -26,7 +26,8 @@ Without ``--from image`` a picture is refused, so no call is made by accident:
 The language model answers with PlantUML text, which is read by the same parser as a ``.plantuml`` file. It is
 never executed. When the text is not a class diagram BESSER reads, nothing is written, the exit status is 1 and
 the answer is printed: correct it by hand and convert it as a ``.plantuml`` file. With ``--json`` the text is in
-``plantuml``.
+``plantuml``. The function ``image_to_buml`` and the web editor, which do not show the answer, leave out a line that
+cannot be read and keep the rest.
 
 One picture is read at a time, and the model is written as ``.py`` or ``.json``. ``besser mcp`` does not read
 pictures. From Python, use :doc:`image_to_buml <../buml_language/model_building/image_to_buml>`.

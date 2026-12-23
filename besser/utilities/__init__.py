@@ -19,7 +19,7 @@ _EXPORTS = {
     # image_to_buml
     "image_to_buml": "besser.utilities.image_to_buml",
     "image_to_plantuml": "besser.utilities.image_to_buml",
-    "plantuml_to_buml": "besser.utilities.image_to_buml",
+    "plantuml_to_buml": "besser.BUML.notations.structuralPlantUML",
     "post_openai_chat": "besser.utilities.image_to_buml",
     "LLMUpstreamError": "besser.utilities.image_to_buml",
     "DEFAULT_OPENAI_MODEL": "besser.utilities.image_to_buml",

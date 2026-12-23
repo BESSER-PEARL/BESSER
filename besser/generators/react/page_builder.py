@@ -57,9 +57,12 @@ _RESERVED_COMPONENT_NAMES = frozenset({
 
 
 class _PageRenderContext:
-    def __init__(self) -> None:
+    def __init__(self, record_class: Optional[str] = None) -> None:
         self.imports: Set[str] = set()
         self.needs_navigate: bool = False
+        # The class whose record the page shows, and whether something on the page leads on with that record
+        self.record_class = record_class
+        self.needs_record: bool = False
         # Named input components imported from InputComponents
         self.input_components: Set[str] = set()
         # Alert component
@@ -75,6 +78,7 @@ class PageBuilderMixin:
         components_payload, _, meta = self._serialize_gui_model()
         pages = components_payload.get("pages", [])
         self._page_path_map = self._build_page_path_map(pages)
+        self._record_pages = {page.get("route_path"): page["record_class"] for page in pages if page.get("record_class")}
         selector_style_map = self._build_selector_style_map()
         # Style of each rendered element by its id, written to src/design.css: a phone or hover rule of the
         # design could not win over an inline style.
@@ -130,7 +134,7 @@ class PageBuilderMixin:
                 component_name = f"{base_name}{counter}"
             used_names.add(component_name)
 
-            context = _PageRenderContext()
+            context = _PageRenderContext(record_class=page.get("record_class"))
             # A record page is in no menu: the mark its menu was stored with (the list it belongs to) stays
             if not page.get("record_class"):
                 mark_current_links(page.get("components") or [], page.get("route_path"))
@@ -138,7 +142,10 @@ class PageBuilderMixin:
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
-            navigate_hook = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
+            hooks = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
+            if context.needs_record:
+                imports += 'import { useRecord } from "../components/runtime/recordContext";\n'
+                hooks += "  const record = useRecord();\n"
 
             file_contents = (
                 "import React from \"react\";\n"
@@ -146,7 +153,7 @@ class PageBuilderMixin:
                 + imports
                 + "\n"
                 + f"const {component_name}: React.FC = () => {{\n"
-                + navigate_hook
+                + hooks
                 + "  return (\n"
                 + jsx
                 + "  );\n"
@@ -416,17 +423,18 @@ class PageBuilderMixin:
             for item in items:
                 label = item.get("label") or ""
                 url = self._link_url(item.get("url"), label)
+                address = self._address(url, label, context)
                 target = item.get("target")
                 rel = item.get("rel")
                 on_click = ""
-                if target != "_blank" and self._page_route(url):
+                if address and target != "_blank" and self._page_route(url):
                     context.needs_navigate = True
-                    on_click = f" onClick={{{self._router_click(url)}}}"
+                    on_click = f" onClick={{{self._router_click(address)}}}"
                 label_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
                     "<a"
-                    + (f" {self._format_prop('href', url)}" if url else "")
+                    + self._href(url, address)
                     + (' aria-current="page"' if item.get("current") else "")
                     + on_click
                     + (f" target={json.dumps(target)}" if target else "")
@@ -498,8 +506,6 @@ class PageBuilderMixin:
                 style_as_rule=True,
             )
             return f"{indent_str}<CardListBlock{props} />"
-
-            return f"{indent_str}<div{self._build_element_props(component_id, class_list, style, {}, None)} />"
 
         # Embedded content (iframe)
         if comp_type == "embedded-content":
@@ -682,22 +688,27 @@ class PageBuilderMixin:
         inside_link = "a" in self._open_tags
         tag = "span" if inside_link else "a"  # HTML has no link in a link
         link_props: Dict[str, Any] = {}
+        href = ""
         on_click_expr = None
         if not inside_link:
             target = node.get("target") or attributes.get("target")
             target_path = self._resolve_target_path(node)
             url = target_path or self._link_url(node.get("url") or attributes.get("href"),
                                                 label or str(attributes.get("aria-label") or ""))
+            address = self._address(url, label, context)
             if target != "_blank":
                 target_path = target_path or self._page_route(url)
-            if target_path:
+            if target_path and address:
                 context.needs_navigate = True
-                on_click_expr = self._router_click(target_path)
-            link_props = {"href": url, "target": target, "rel": node.get("rel") or attributes.get("rel")}
+                on_click_expr = self._router_click(address)
+            to_record = url in self._record_pages
+            href = self._href(url, address) if to_record else ""
+            link_props = {"href": None if to_record else url, "target": target,
+                          "rel": node.get("rel") or attributes.get("rel")}
         if not label and not children:
             logger.warning("Link %r has no text or image: nothing of it is visible.", component_id)
         props = self._build_element_props(component_id, class_list, style, link_attrs, on_click_expr,
-                                          extra_props=link_props)
+                                          extra_props=link_props) + href
         if children:
             inner = self._render_inside(tag, children, selector_style_map, context, indent + 2)
             return f"{indent_str}<{tag}{props}>\n{inner}\n{indent_str}</{tag}>"
@@ -1172,6 +1183,8 @@ class PageBuilderMixin:
                 "mode": "edit" if is_edit else None,
                 "kept": node.get("kept") if is_edit else None,
                 "successPath": node.get("success_path"),
+                "successRecord": node.get("success_record"),
+                "keyFields": node.get("success_key_fields"),
                 "successMessage": node.get("success_message"),
                 "submitLabel": node.get("submit_label"),
                 "submitId": node.get("submit_id"),
@@ -1266,6 +1279,9 @@ class PageBuilderMixin:
                      "default_value", "rows", "accept", "max_length", "min_length", "pattern")}},
                 control_id, control_classes, control_style, attributes, indent_str, context)
 
+        if field.get("fixed"):
+            # What a disabled control shows is sent back as it is stored
+            control = f'{indent_str}<fieldset disabled className="bsr-fixed">\n{control}\n{indent_str}</fieldset>'
         lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
         lines.append(control)
         if has_label and is_block and field.get("type") in ("Checkbox", "Toggle"):
@@ -1402,10 +1418,12 @@ class PageBuilderMixin:
             return element("MethodButton", props)
 
         target_path = self._resolve_target_path(node)
+        label = node.get("label") or node.get("name") or "Button"
+        address = self._address(target_path, label, context)
         on_click_expr = None
-        if target_path:
+        if address:
             context.needs_navigate = True
-            on_click_expr = f"navigate({json.dumps(target_path)})"
+            on_click_expr = f"navigate({address})"
         elif node.get("target_url"):
             on_click_expr = f"window.location.assign({json.dumps(node['target_url'])})"
         if on_click_expr:
@@ -1414,8 +1432,7 @@ class PageBuilderMixin:
             on_click_expr = f"() => {on_click_expr}"
 
         props = self._build_element_props(component_id, class_list, style, attributes, on_click_expr)
-        label = node.get("label") or node.get("name") or "Button"
-        if not on_click_expr:
+        if not on_click_expr and not target_path:
             logger.warning(
                 "Button %r (%s) has no action, method or target page: it is generated as a button "
                 "that does nothing.", label, component_id,
@@ -1597,13 +1614,33 @@ class PageBuilderMixin:
                     return target_path or self._path_from_name(action.get("target_screen"))
         return None
 
+    def _address(self, url: Optional[str], label: str, context: _PageRenderContext) -> Optional[str]:
+        """``url`` as a JavaScript expression. A record page is opened with the record of the current page; None
+        when that shows none of its class: without a record in the address the app opens its start page."""
+        if not url or url not in self._record_pages:
+            return json.dumps(url) if url else None
+        record_class = self._record_pages[url]
+        if record_class == context.record_class:
+            context.needs_record = True
+            return f'{json.dumps(url + "/")} + record.id + (record.query ?? "")'
+        logger.warning("%r leads to the page %r, which shows one %s, but no %s is open where it stands: it does "
+                       "nothing. Open that page with a click on a row of a table or a card list.",
+                       label, url, record_class, record_class)
+        return None
+
+    def _href(self, url: Optional[str], address: Optional[str]) -> str:
+        """The ``href`` of a link to ``url``, whose ``_address`` is given; empty when it leads nowhere."""
+        if not address:
+            return ""
+        return f" href={{{address}}}" if url in self._record_pages else f" {self._format_prop('href', url)}"
+
     @staticmethod
-    def _router_click(path: str) -> str:
-        """The click handler of an anchor that opens ``path`` through the router; a
+    def _router_click(address: str) -> str:
+        """The click handler of an anchor that opens an ``_address`` through the router; a
         modified or middle click is left to the browser (new tab or window)."""
         return (
             "(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; "
-            f"e.preventDefault(); navigate({json.dumps(path)}); }}"
+            f"e.preventDefault(); navigate({address}); }}"
         )
 
     def _page_route(self, url: Optional[str]) -> Optional[str]:

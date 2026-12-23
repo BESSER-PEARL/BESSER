@@ -56,6 +56,8 @@ interface TableColumn {
   defaultValue?: any;
   // Shown in the create/edit form but never edited or sent (e.g. a server-computed total)
   readOnly?: boolean;
+  // A saved record keeps it (its key): the edit dialog shows it only
+  fixed?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
   // The attribute's value range (an int or float attribute); either bound can be missing
@@ -106,7 +108,10 @@ interface Props {
   liveData?: boolean;
   // On a record page, how the rows relate to the open record: the end that leads back to it, its key, and for a
   // many-to-many relation the path that takes a row off the list. `single`: the open record has at most one row.
-  relation?: { end?: string; recordKey: string; removePath?: string; single?: boolean };
+  relation?: {
+    end?: string; recordKey: string; removePath?: string; single?: boolean; loading?: boolean;
+    linkAdded: (answer: any) => Promise<void>;
+  };
   // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
   extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
@@ -297,7 +302,8 @@ export const TableComponent: React.FC<Props> = ({
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
 
-  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate && !(relation?.single && tableData.length > 0);
+  const canCreate = resolvedOptions.canCreate && !(relation?.single && tableData.length > 0) && !relation?.loading;
+  const canAdd = resolvedOptions.actionButtons && canCreate;
 
   const normalizeOptionColumns = (rawColumns: any[]): TableColumn[] => {
     if (!Array.isArray(rawColumns) || rawColumns.length === 0) {
@@ -345,6 +351,7 @@ export const TableComponent: React.FC<Props> = ({
           itemType: (col as any).itemType,
           associationClass: col.column_type === "lookup" ? associationClass : undefined,
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
+          fixed: Boolean((col as any).fixed),
           nullable: Boolean((col as any).nullable),
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
@@ -826,6 +833,10 @@ export const TableComponent: React.FC<Props> = ({
   // dialog and endpoint (re-registered each render so they see current state).
   useEffect(() => registerTableActions(id, {
     create: () => {
+      if (!canCreate) {
+        setRowActionError("Nothing can be added to this list.");
+        return;
+      }
       setModalMode('add');
       setEditRowData(null);
       setShowModal(true);
@@ -1013,7 +1024,7 @@ export const TableComponent: React.FC<Props> = ({
                   const rangeErrors: string[] = [];
                   const rangeIds: string[] = [];
                   formColumns.forEach(col => {
-                    if (col.readOnly) {
+                    if (col.readOnly || (col.fixed && modalMode === 'edit')) {
                       return;
                     }
                     // A number outside the attribute's value range
@@ -1153,7 +1164,12 @@ export const TableComponent: React.FC<Props> = ({
                   if (modalMode === 'add') {
                     const url = endpoint.startsWith("/") ? backendBase + endpoint : endpoint;
                     try {
-                      await axios.post(url, processedValues);
+                      const saved = await axios.post(url, processedValues);
+                      await relation?.linkAdded(saved.data).catch((err) => {
+                        console.error("Error linking data:", err);
+                        // Saving again would add it twice
+                        setRowActionError(`It was saved, but not added to this list. ${errorText(err)}`);
+                      });
                       notifyDataChanged();
                       setShowModal(false);
                     } catch (err) {
@@ -1200,7 +1216,7 @@ export const TableComponent: React.FC<Props> = ({
                     ? (isRelation ? 'Relationships' : 'Details')
                     : (isRelation && !prevIsRelation ? 'Relationships' : null);
                   const fieldNode = (() => {
-                  if (col.readOnly) {
+                  if (col.readOnly || (col.fixed && modalMode === 'edit')) {
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>

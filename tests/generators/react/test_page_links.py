@@ -87,6 +87,18 @@ def test_other_links_stay_plain_anchors(build_app):
         assert f'href="{href}"' in page
 
 
+def test_a_page_named_with_symbols_only_takes_no_other_link(build_app):
+    """Such a name has no letters to compare, and a link without a page matched it: every link led there."""
+    hrefs = ["https://example.org", "mailto:orders@example.org", "#top", "/contact"]
+    app = build_app(CLASSES, {
+        "Home": [*(_anchor(href, href=href) for href in hrefs), _link("Go", **{"data-navigate-to": "page:page-\U0001f3e0"})],
+        "\U0001f3e0": [],
+    })
+
+    assert [link.url for link in sorted(_elements(app.gui_model, Link), key=lambda link: link.display_order)] \
+        == [*hrefs, "/page-2"]
+
+
 def test_a_page_link_that_opens_a_new_tab_is_left_to_the_browser(build_app, jsx):
     app = build_app(CLASSES, _pages(_anchor("Orders", href="/order-list", target="_blank")))
 

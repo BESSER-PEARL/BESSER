@@ -36,6 +36,12 @@ const MAX_FILLED = 1000;
 
 const isDate = (type?: string): boolean => type === "date" || type === "datetime";
 
+/** Whether the labels of a series can be put together per period. Those of an endpoint of its own have no known type. */
+const hasDates = ({ labelType }: ChartSeries): boolean => !labelType || isDate(labelType);
+
+/** A day as "2026-03-02". `Date.parse` alone also reads "Room 5" as a date. */
+const isDay = (text: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text));
+
 const isoDay = (time: number): string => new Date(time).toISOString().slice(0, 10);
 
 const mondayOf = (day: string): string => {
@@ -45,8 +51,8 @@ const mondayOf = (day: string): string => {
 
 /** The first day of the period a date falls in. Reads the text: a Date would move it to the browser's time zone. */
 const periodStart = (value: any, period: Period): string => {
-  const day = /^\d{4}-\d{2}-\d{2}/.exec(String(value))?.[0];
-  if (!day || Number.isNaN(Date.parse(day))) return String(value);
+  const day = String(value).slice(0, 10);
+  if (!isDay(day)) return String(value);
   if (period === "day") return day;
   if (period === "week") return mondayOf(day);
   return period === "month" ? `${day.slice(0, 7)}-01` : `${day.slice(0, 4)}-01-01`;
@@ -65,7 +71,7 @@ const weekName = (): string => {
 };
 
 const periodLabel = (start: string, period: Period): string => {
-  if (Number.isNaN(Date.parse(start))) return start;
+  if (!isDay(start)) return start;
   if (period === "year") return start.slice(0, 4);
   if (period === "month") {
     return new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(start));
@@ -96,7 +102,7 @@ export const contentName = (series: ChartSeries): string => {
 
 /** The period the dates of a chart are put together by; its series share the axis, so also the period. */
 const periodOf = (series: ChartSeries[]): Period | undefined => {
-  const chosen = series.find(({ groupBy }) => PERIODS.includes(groupBy ?? ""))?.groupBy;
+  const chosen = series.find((one) => hasDates(one) && PERIODS.includes(one.groupBy ?? ""))?.groupBy;
   if (chosen) return chosen as Period;
   // Counting records per timestamp would give a 1 for each of them.
   return series.some((one) => isDate(one.labelType) && reductionOf(one).aggregation === "count") ? "day" : undefined;
@@ -146,17 +152,18 @@ export const chartRows = (
   const period = periodOf(series);
   const rows = new Map<string, ChartRow>();
   series.forEach((one) => {
-    const { groups, field } = groupsOf(one, recordsOf[one.name] ?? [], period);
+    const ownPeriod = hasDates(one) ? period : undefined;
+    const { groups, field } = groupsOf(one, recordsOf[one.name] ?? [], ownPeriod);
     groups.forEach(({ raw, items }, key) => {
       if (!rows.has(key)) {
-        const text = period ? periodLabel(key, period) : formatValue(raw, one.labelType);
+        const text = ownPeriod ? periodLabel(key, ownPeriod) : formatValue(raw, one.labelType);
         rows.set(key, { name: key ? text : NO_LABEL });
       }
       rows.get(key)![one.name] = aggregate(items, reductionOf(one).aggregation, field);
     });
   });
 
-  const keys = Array.from(rows.keys()).filter((key) => key && !Number.isNaN(Date.parse(key))).sort();
+  const keys = Array.from(rows.keys()).filter(isDay).sort();
   if (options.fillPeriods && period && keys.length) {
     const all: string[] = [];
     for (let key = keys[0]; key <= keys[keys.length - 1] && all.length <= MAX_FILLED; key = nextPeriod(key, period)) {

@@ -84,6 +84,7 @@ from .utils import (
     mixed_content,
     parse_bool,
     sanitize_name,
+    without_nulls,
 )
 from besser.generators.react.routes import page_route
 from besser.utilities.gui_forms import button_actions, submit_button
@@ -246,7 +247,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             "Class-based bindings and CRUD actions will not be resolved."
         )
 
-    gui_model_json = gui_diagram or {}
+    gui_diagram = gui_model_json = without_nulls(gui_diagram or {})
 
     # Build style map from GrapesJS styles
     style_map = build_style_map(gui_model_json.get("styles", []))
@@ -928,6 +929,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     for screen in screen_list:
         for reference in (screen.route_path, screen.description, screen.name):
             screens_by_key.setdefault(_page_key(reference), screen)
+    # A page named with symbols only has an empty key, and so has a link that names no page
+    screens_by_key.pop("", None)
 
     def linked_screen(href, navigate_to=None):
         """The page a link opens: the one ``data-navigate-to`` names, else the

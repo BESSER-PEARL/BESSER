@@ -208,6 +208,14 @@ def parse_choice(attributes: Dict[str, Any], key: str, allowed, default: str) ->
                    key, attributes.get("id") or attributes.get("label"), ", ".join(allowed), value, default)
     return default
 
+def without_nulls(value: Any) -> Any:
+    """A JSON value without the keys and entries that are null: a setting that is null is one that is not set."""
+    if isinstance(value, dict):
+        return {key: without_nulls(child) for key, child in value.items() if child is not None}
+    if isinstance(value, list):
+        return [without_nulls(child) for child in value if child is not None]
+    return value
+
 def css_class_names(component: Dict[str, Any]) -> List[str]:
     """
     CSS class names of a GrapesJS component.

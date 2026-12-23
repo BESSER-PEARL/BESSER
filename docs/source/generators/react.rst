@@ -90,7 +90,9 @@ Dynamic data tables with:
 - A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
   record page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
-  open one. A record added there starts related to it, and a row of a many-to-many
+  open one. A record added there is related to it, also when only the open record knows the
+  relation (a one-way association: the app links the two after saving the new one). When it could
+  not be linked, the table has no Add button and the generator logs a warning. A row of a many-to-many
   relation is taken off the list, not deleted. A table of an association class shows the
   links of the open record with their own fields (the grade of an enrollment). A relation to
   one record (the library of a book) has an Add button only while it is empty, and the tables
@@ -132,7 +134,10 @@ Dynamic data tables with:
   not navigable is asked for when the class stores it, since the backend refuses a record without it
 - Display-only form fields: a ``formColumns`` entry with ``"readOnly": true``
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
-  required, and is left out of the POST/PUT body (the server owns the value)
+  required, and is left out of the POST/PUT body (the server owns the value). An
+  entry with ``"fixed": true`` is asked for in the Add dialog and only shown in the
+  Edit dialog: the key of a record, a password and the two records an association
+  class joins, which the backend's update never changes. An edit form shows these too
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
   filter joins conditions with ``and``, and a condition may stand in parentheses;
@@ -164,6 +169,10 @@ the record (``/order/:id``, one part per key of an association class), and
 component of the page, again after each write. ``useRecord()`` returns
 ``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
 ``loading``, ``ready``, ``missing``, ``several`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
+
+A button, a link or an entry of a menu to a record page opens it with the open record when both pages
+show the same class (an "Edit" page of an order). Anywhere else no record is known: it does nothing,
+and the generator logs a warning.
 
 ``RecordDetails`` shows the fields of the open record under a heading that names
 it (its name or title, else what labels it in a choice; a link of an association class is
@@ -238,7 +247,8 @@ sends every choice; a file input sends the name of the file, because the app sto
 Only the submit button and Enter in an input save the form, not a method button, a table or a chat
 inside it. An error names the fields by their labels. After a success the
 form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
-and starts again from its defaults.
+and starts again from its defaults. When that screen is the record page of the form's class,
+it opens the record just saved.
 
 An input is required when it says so or when its attribute is mandatory without a
 default (a yes/no field never is), and it shows the attribute's default. Its rows,
@@ -345,7 +355,8 @@ Visualization components including:
   counts the records when it has none. A path through a to-many relation
   (``products.price``) reads every related record
 - Dates and numbers are drawn in order. ``group_by`` puts date labels together
-  per ``day``, ``week``, ``month`` or ``year``; dates whose records are counted
+  per ``day``, ``week``, ``month`` or ``year`` (a label that is no date is left as it
+  is, with a warning); dates whose records are counted
   are grouped by day without it, and a line chart shows the periods in between
   (0 for a count or a sum; the line of an average, minimum... passes over them)
 - Labels are written as in a table: an enumeration literal ``in_progress`` as

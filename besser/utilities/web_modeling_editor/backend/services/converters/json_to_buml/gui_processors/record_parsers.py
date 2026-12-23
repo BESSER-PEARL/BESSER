@@ -48,7 +48,7 @@ def _parse_fields(raw: Any, domain_class: Class, class_model) -> List[Property]:
     for entry in raw if isinstance(raw, list) else []:
         name = entry.get("field") if isinstance(entry, dict) else entry
         field_id = entry.get("fieldId") if isinstance(entry, dict) else None
-        field = find_attribute(domain_class, class_model, field_id, name) or ends.get(name)
+        field = find_attribute(domain_class, class_model, field_id, name) or ends.get(str(name))
         if field is None:
             logger.warning("The details of %s name the unknown field %r; it is left out", domain_class.name, name)
         elif field not in fields:

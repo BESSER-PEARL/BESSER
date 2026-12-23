@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import builtins
 import keyword
 import logging
 import re
@@ -589,6 +591,27 @@ def path_parameters(*names: str) -> List[str]:
     return parameters
 
 
+def _quote_types(code: str) -> str:
+    """Method code with the types in its signature as text, unless they are builtins: Python reads them while it
+    defines the class, when that class and the later ones do not exist yet (``def greet(self, other: Person)``)."""
+    source = code.encode()
+    line_starts = [0]
+    for line in source.split(b"\n"):
+        line_starts.append(line_starts[-1] + len(line) + 1)
+    types = []
+    for function in ast.parse(code).body:
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = function.args
+            parameters = [*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg]
+            types += [function.returns, *(parameter.annotation for parameter in parameters if parameter)]
+    for type_ in sorted(filter(None, types), key=lambda node: (node.lineno, node.col_offset), reverse=True):
+        if any(isinstance(node, ast.Name) and not hasattr(builtins, node.id) for node in ast.walk(type_)):
+            start = line_starts[type_.lineno - 1] + type_.col_offset
+            end = line_starts[type_.end_lineno - 1] + type_.end_col_offset
+            source = source[:start] + repr(ast.unparse(type_)).encode() + source[end:]
+    return source.decode()
+
+
 def normalize_method_code(code, method_name="method"):
     """Normalize user-written method code so it can be embedded in generated files.
 
@@ -598,7 +621,7 @@ def normalize_method_code(code, method_name="method"):
     and whitespace-only lines are blanked; if the result still does not
     compile, a stub carrying the original code as comments is emitted instead,
     so one broken method body can never prevent the generated app from
-    starting.
+    starting. The types in a signature are quoted for the same reason.
     """
     if not code or not code.strip():
         return code or ""
@@ -611,7 +634,7 @@ def normalize_method_code(code, method_name="method"):
 
     try:
         compile(normalized, f"<{method_name}>", "exec")
-        return normalized
+        return _quote_types(normalized)
     except SyntaxError:
         pass
 

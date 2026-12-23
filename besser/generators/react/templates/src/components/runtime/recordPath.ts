@@ -11,6 +11,12 @@ export const recordPath = (record: any, keyFields?: string[]): string | undefine
   return present(id) ? encodeURIComponent(String(id)) : undefined;
 };
 
+// The record in the answer to a POST: under the name of its class when the answer lists its related ids too.
+export const savedRecord = (answer: any, entity = ""): any => {
+  const own = answer?.[entity.toLowerCase()];
+  return own && typeof own === "object" ? own : answer;
+};
+
 // The query that says which subclass a record of an abstract class belongs to ("?type=Student"): several subclasses
 // can have the same id. `typeField` is the parameter and the field of the record that holds it; empty without one.
 export const recordQuery = (record: any, typeField?: string): string =>

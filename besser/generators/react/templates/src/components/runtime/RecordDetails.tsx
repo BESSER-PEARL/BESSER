@@ -11,10 +11,10 @@ export interface DetailField {
   field: string;
   label?: string;
   type?: string;
-  // Of a related record: the attribute that labels it, its key, and the page that shows it
+  // Of a related record: the attribute that labels it, its key field(s), and the page that shows it
   lookup_field?: string;
   lookup_type?: string;
-  target_field?: string;
+  key_fields?: string[];
   screen_path?: string;
 }
 
@@ -31,7 +31,7 @@ export interface RecordDetailsProps {
 const EMPTY = "–";
 
 const relatedRecord = (related: any, field: DetailField): React.ReactNode => {
-  const key = recordPath(related, field.target_field ? [field.target_field] : undefined);
+  const key = recordPath(related, field.key_fields);
   const label = formatValue(related[field.lookup_field ?? ""], field.lookup_type) || key;
   return field.screen_path && key ? <Link to={`${field.screen_path}/${key}`}>{label}</Link> : label;
 };

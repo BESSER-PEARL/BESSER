@@ -4,7 +4,8 @@ import { useParams } from "react-router-dom";
 import { apiRequest } from "../../api/generated/client";
 import { extractRows } from "./bindingData";
 import { useDataVersion } from "./dataVersion";
-import { useRecord } from "./recordContext";
+import { KeptValue, keptPayload } from "./formData";
+import { OpenRecord, useRecord } from "./recordContext";
 
 /** How the records relate to the open record (`data_binding.context`). */
 export interface RecordContext {
@@ -17,17 +18,41 @@ export interface RecordContext {
   key?: string;
   // The open record has at most one of them
   single?: boolean;
+  // A new record that cannot name the open one is linked to it afterwards, by its key `added_key`:
+  // POST to this path plus the key, or an update of the `field` of the open record
+  add?: string;
+  owner?: { endpoint: string; field: string; many?: boolean; kept: KeptValue[] };
+  added_key?: string;
 }
 
-/** The key of the record a record page shows, from its address; undefined on any other page. */
-export const useOpenRecordKey = (): string | undefined => {
+/** The key of the record a record page shows: the one of its address or, for a link of an association class, which
+    has two there, the `keyField` of the loaded record. Undefined on any other page, and until that is loaded. */
+const useOpenRecordKey = (keyField = "id"): string | undefined => {
+  const { record } = useRecord();
   const parts = Object.values(useParams()).filter((part): part is string => Boolean(part));
-  return parts.length > 0 ? parts.join("/") : undefined;
+  if (parts.length < 2) return parts[0];
+  return record?.[keyField] === undefined ? undefined : String(record[keyField]);
 };
 
 /** A path of `RecordContext` for one open record: "/author/{author_id}/books/" -> "/author/7/books/". */
 export const contextPath = (template: string, recordKey: string): string =>
   template.replace(/\{[^}]+\}/, () => encodeURIComponent(recordKey));
+
+/** Links a record that was just added to the open one. */
+export const linkAdded = async (added: any, context: RecordContext, recordKey: string, open: OpenRecord): Promise<void> => {
+  const { add, owner, added_key: keyField = "id" } = context;
+  const key = added[keyField];
+  if (add) {
+    await apiRequest("POST", `${contextPath(add, recordKey)}${encodeURIComponent(key)}/`, { body: {} });
+  } else if (owner) {
+    const others = owner.many
+      ? extractRows(await apiRequest<unknown>("GET", contextPath(context.list!, recordKey))).map((row) => row[keyField])
+      : [];
+    await apiRequest("PUT", `${owner.endpoint}${open.id}/${open.query}`, {
+      body: { ...keptPayload(owner.kept, open.record), [owner.field]: owner.many ? [...others, key] : key },
+    });
+  }
+};
 
 /** Whether a record leads to the open one: through its foreign key, or through the related record(s) it carries. */
 export const isRelatedTo = (record: any, context: RecordContext, recordKey: string): boolean => {
@@ -71,16 +96,17 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const endpoint: string | undefined = dataBinding?.endpoint;
   const context: RecordContext | undefined = dataBinding?.context;
   const keyFields: string[] = dataBinding?.row_key_fields ?? ["id"];
-  const openRecord = useOpenRecordKey();
+  const openRecord = useOpenRecordKey(context?.key);
   const recordKey = context ? openRecord : undefined;
   const recordStatus = useRecord().status;
+  const waiting = Boolean(context) && recordKey === undefined && recordStatus === "loading";
   const dataVersion = useDataVersion();
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Loaded>({ source: "" });
   const source = JSON.stringify([endpoint, detailed, context, recordKey]);
 
   useEffect(() => {
-    if (!endpoint) return;
+    if (!endpoint || waiting) return;
     let current = true;
     loadRecords(endpoint, detailed, context, recordKey, keyFields)
       .then((rows) => current && setLoaded({ source, rows }))
@@ -92,7 +118,7 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, dataVersion, attempt]);
+  }, [source, waiting, dataVersion, attempt]);
 
   const own = loaded.source === source ? loaded : undefined;
   return {

@@ -98,7 +98,11 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
       <div
         id={id}
         className={className ? `bsr-runtime ${className}` : "bsr-runtime"}
-        style={{ width: "100%", minHeight: "400px", color: TEXT_COLOR, ...styles, display: "flex", flexDirection: "column" }}
+        style={{
+          width: "100%", minHeight: "400px", color: TEXT_COLOR, ...styles, display: "flex", flexDirection: "column",
+          // No chart will come here: only the message takes room
+          ...(!bound.length && { height: "auto", minHeight: 0 }),
+        }}
       >
         {title && <h3 style={{ textAlign: "center", margin: "0 0 10px", fontSize: "1.17em", lineHeight: 1.5, fontWeight: "bold" }}>{title}</h3>}
         <div style={{ margin: "auto" }}>

@@ -1455,7 +1455,7 @@ class GuiSerializationMixin:
                 "filter": str(data_filter) if data_filter else None,
                 "filter_expression": binding.filter_expression or None,
                 "context_end": binding.context_end.name if binding.context_end is not None else None,
-                "context": self._record_context(binding.context_end),
+                "context": self._record_context(binding),
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
                 "group_by": binding.group_by,
             }
@@ -1466,16 +1466,19 @@ class GuiSerializationMixin:
         """The type of an attribute as the runtime formats its values."""
         return "enum" if isinstance(attribute.type, Enumeration) else getattr(attribute.type, "name", "str")
 
-    def _record_context(self, end: Optional[Property]) -> Optional[Dict[str, Any]]:
-        """How the runtime finds the records at ``end`` of the record a page shows.
+    def _record_context(self, binding: DataBinding) -> Optional[Dict[str, Any]]:
+        """How the runtime finds the records at the ``context_end`` of the record a page shows.
 
         ``list`` and ``remove`` are the backend's routes for the end (a to-many end; ``remove`` only for a
         many-to-many one); ``end`` is the end that leads from such a record back to the open one, whose key
-        attribute is ``key``.
+        attribute is ``key``. The links of an association class have no such route, and lead to both records.
         """
+        end, shown = binding.context_end, binding.domain_concept
         if end is None:
             return None
         back = end.opposite_end()
+        if isinstance(shown, AssociationClass) and end in shown.association.ends:
+            return {"end": back.name, "key": self._row_key_fields(back.type)[0]}
         routes = self._class_routes(back.type.name).get("relations", {}).get(end.name, {})
         if not routes and not back.is_navigable:
             logger.warning("The records of %s cannot be listed by their %s: the association %r is navigable in no "

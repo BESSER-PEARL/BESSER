@@ -198,6 +198,21 @@ def test_a_record_page_knows_how_to_find_the_related_records(build_app):
     assert _record_page(build_app, "Product", "Shop", "shop") == {"end": "products", "key": "id"}
 
 
+def test_a_record_page_shows_the_links_of_an_association_class(build_app, caplog):
+    """The courses of a student were listed without the grade: only the enrollment has it."""
+    classes = {"Student": [("name", "str")], "Course": [("title", "str")], "Enrollment": [("grade", "float")]}
+    page = {"record_class": "cls-Student", "components": [{"type": "table", "attributes": {
+        "id": "t", "data-source": "cls-Enrollment", "context-end": "courses", "columns": [
+            {"columnType": "lookup", "field": "courses", "lookupField": "title", "label": "Course"},
+            {"columnType": "field", "field": "grade", "label": "Grade"}]}}]}
+    app = build_app(classes, {"One": page}, [("takes", ("Student", "students", "0..*"), ("Course", "courses", "0..*"))],
+                    link_classes={"takes": "Enrollment"})
+
+    # Of all enrollments those whose student is the open one; none can be taken off without being deleted
+    assert _context(app, "One") == {"end": "students", "key": "id"}
+    assert '"label": "Course"' in app.page("One") and not caplog.records
+
+
 def test_only_the_records_related_to_the_open_one_are_kept(build_app, run_ts):
     source = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS).file("components", "runtime", "useRecords.ts")
     functions = "\n".join(_function(source, f"export const {name} = ") for name in ("contextPath", "isRelatedTo"))

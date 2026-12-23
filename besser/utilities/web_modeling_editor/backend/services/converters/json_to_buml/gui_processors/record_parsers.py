@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from besser.BUML.metamodel.gui import DataList, RecordDetails
 from besser.BUML.metamodel.gui.graphical_ui import LIST_LAYOUTS
-from besser.BUML.metamodel.structural import Class, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, Property
 
 from .chart_parsers import _attach_chart_metadata, _build_data_binding, parse_sort
 from .utils import find_attribute, get_element_by_id, parse_choice, record_ends
@@ -76,11 +76,14 @@ def find_context_end(reference: str, record_class: Optional[Class], bound_class:
     """The association end that leads from the record class of a page to the class a component shows.
 
     ``reference`` is the end's role or, for an end without a role, the class it leads to (its name or id).
+    An end also leads to the association class of its links (from a student over ``courses`` to the enrollments).
     Returns None, with a warning, when no end fits.
     """
+    links = bound_class.association.ends if isinstance(bound_class, AssociationClass) else ()
     ends = sorted(
         (end for end in (record_class.all_association_ends() if record_class else ())
-         if end.type is bound_class or end.type in bound_class.all_parents() or bound_class in end.type.all_parents()),
+         if end in links or end.type is bound_class or end.type in bound_class.all_parents()
+         or bound_class in end.type.all_parents()),
         key=lambda end: end.name,
     )
     matches = [end for end in ends if end.name == reference]
@@ -89,8 +92,9 @@ def find_context_end(reference: str, record_class: Optional[Class], bound_class:
         class_name = (class_element or {}).get("name") or reference
         matches = [end for end in ends if end.type.name == class_name]
     if not matches:
-        logger.warning("%s has no association end %r leading to %s; all records are shown",
-                       record_class.name if record_class else "A page without a record class", reference, bound_class.name)
+        logger.warning("%s has no association end %r leading to %s; %s",
+                       record_class.name if record_class else "A page without a record class", reference, bound_class.name,
+                       "the component stays empty" if record_class else "all records are shown")
         return None
     if len(matches) > 1:
         logger.warning("%s reaches %s through several association ends; using %r. Give the ends role names "

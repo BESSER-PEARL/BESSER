@@ -985,8 +985,12 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     logger.warning("The form %r changes the open record, but its page shows no record", element.name)
             end_name = (element.custom_attributes or {}).get("context-end")
             if end_name and getattr(element, "data_binding", None) is not None:
-                element.data_binding.context_end = find_context_end(
-                    end_name, record_class, element.data_binding.domain_concept, class_model)
+                end = find_context_end(end_name, record_class, element.data_binding.domain_concept, class_model)
+                if end is not None or record_class is None:
+                    element.data_binding.context_end = end
+                else:
+                    # The end was renamed or deleted: every record would look as if it belonged to the open one
+                    element.data_binding = None
             if isinstance(element, ViewContainer):
                 resolve_record_references(element.view_elements, record_class)
 

@@ -87,7 +87,8 @@ Dynamic data tables with:
   page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
   open one. A record added there starts related to it, and a row of a many-to-many
-  relation is taken off the list, not deleted
+  relation is taken off the list, not deleted. A table of an association class shows the
+  links of the open record with their own fields (the grade of an enrollment)
 - When the records cannot be loaded, the title stays and a button tries again
 - Pagination
 - A "Download CSV" button: the rows the filters keep, on all pages and in the order

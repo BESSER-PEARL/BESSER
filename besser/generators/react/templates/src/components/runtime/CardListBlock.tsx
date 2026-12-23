@@ -4,7 +4,7 @@ import { applyFilter, parseFilterExpression } from "./bindingData";
 import { DataMessage, FAILED_TEXT, LOADING_TEXT } from "./DataMessage";
 import { Badge, formatField, imageSource } from "./FieldValue";
 import { humanize } from "./humanize";
-import { recordPath } from "./recordPath";
+import { recordPath, recordQuery } from "./recordPath";
 import { useRecords } from "./useRecords";
 import { sortRows } from "../table/tableData";
 import "./CardListBlock.css";
@@ -39,7 +39,7 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
   const navigate = useNavigate();
   const [limit, setLimit] = useState(STEP);
   const filter = useMemo(() => parseFilterExpression(dataBinding?.filter_expression), [dataBinding?.filter_expression]);
-  const { rows, failed, retry } = useRecords(dataBinding, Boolean(filter?.hasNestedFields));
+  const { rows, failed, gone, retry } = useRecords(dataBinding, Boolean(filter?.hasNestedFields));
   const types = list.fieldTypes ?? {};
   const records = useMemo(() => {
     const kept = applyFilter(rows ?? [], filter);
@@ -52,6 +52,7 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
 
   const card = (record: any, index: number) => {
     const key = recordPath(record, dataBinding?.row_key_fields);
+    const query = recordQuery(record, dataBinding?.row_type_field);
     const image = list.imageField ? imageSource(record[list.imageField]) : undefined;
     const content = (
       <>
@@ -64,10 +65,10 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
       </>
     );
     return (
-      <li key={key ?? index}>
+      <li key={key ? key + query : index}>
         {list.rowScreenPath && key ? (
           <button type="button" className="card-list-item"
-                  onClick={() => navigate(`${list.rowScreenPath!.replace(/\/$/, "")}/${key}`)}>
+                  onClick={() => navigate(`${list.rowScreenPath!.replace(/\/$/, "")}/${key}${query}`)}>
             {content}
           </button>
         ) : (
@@ -77,6 +78,7 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
     );
   };
 
+  if (gone) return null;
   const entity = humanize(dataBinding?.entity || "").toLowerCase();
   return (
     <div id={id} className={className ? `card-list bsr-runtime ${className}` : "card-list bsr-runtime"}>

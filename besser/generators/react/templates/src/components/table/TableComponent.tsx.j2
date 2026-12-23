@@ -6,10 +6,14 @@ import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useTableContext } from "../../contexts/TableContext";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
+import { errorText } from "../runtime/errorText";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
 import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
-import { recordPath } from "../runtime/recordPath";
+import { recordPath, recordQuery } from "../runtime/recordPath";
+import { SearchSelect } from "../runtime/SearchSelect";
+import { LongText } from "../runtime/LongText";
+import { SideScroll } from "../runtime/SideScroll";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import { type DataColumn, columnKey, findColumn, getCellText, getCellValue, getCellValues, matchesFilter, searchRows, sortRows, textColorOn, toCsv } from "./tableData";
@@ -40,6 +44,7 @@ interface TableColumn {
   options?: string[];
   required?: boolean;
   lookupField?: string;
+  lookupType?: string;
   targetField?: string;
   targetType?: string;
   relationshipKey?: string;
@@ -100,8 +105,8 @@ interface Props {
   // `data` is kept up to date by the caller: the table then never loads its rows itself.
   liveData?: boolean;
   // On a record page, how the rows relate to the open record: the end that leads back to it, its key, and for a
-  // many-to-many relation the path that takes a row off the list.
-  relation?: { end?: string; recordKey: string; removePath?: string };
+  // many-to-many relation the path that takes a row off the list. `single`: the open record has at most one row.
+  relation?: { end?: string; recordKey: string; removePath?: string; single?: boolean };
   // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
   extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
@@ -161,6 +166,11 @@ const getRowKey = (row: any, keyFields?: string[]): string | undefined => {
     : undefined;
 };
 
+// A cell with a longer text shows its first lines
+const LONG_TEXT = 140;
+// Values that stay on one line
+const ONE_LINE_TYPES = ["int", "float", "date", "datetime", "time", "bool"];
+
 export const TableComponent: React.FC<Props> = ({
   id,
   title,
@@ -178,7 +188,11 @@ export const TableComponent: React.FC<Props> = ({
   const { selectedRows, setSelectedRow, registerTableActions } = useTableContext();
   const selectedRow = selectedRows[id];
   const rowKeyFields: string[] | undefined = dataBinding?.row_key_fields ?? dataBinding?.rowKeyFields;
-  const selectedRowKey = getRowKey(selectedRow, rowKeyFields);
+  // Of an abstract class: the field that names the subclass of each row, as several can have the same id
+  const rowTypeField: string | undefined = dataBinding?.row_type_field;
+  const rowIdentity = useMemo(
+    () => (rowTypeField ? [...(rowKeyFields ?? ["id"]), rowTypeField] : rowKeyFields), [rowKeyFields, rowTypeField]);
+  const selectedRowKey = getRowKey(selectedRow, rowIdentity);
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>(() => ({ ...(options?.initialFilters ?? {}) }));
   // Outside a router (a component test) a row link has nothing to open; that never changes while mounted.
   const navigate = useInRouterContext() ? useNavigate() : undefined; // eslint-disable-line react-hooks/rules-of-hooks
@@ -283,7 +297,7 @@ export const TableComponent: React.FC<Props> = ({
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
 
-  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate;
+  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate && !(relation?.single && tableData.length > 0);
 
   const normalizeOptionColumns = (rawColumns: any[]): TableColumn[] => {
     if (!Array.isArray(rawColumns) || rawColumns.length === 0) {
@@ -322,6 +336,7 @@ export const TableComponent: React.FC<Props> = ({
           required: col.required ?? false,
           defaultValue: (col as any).defaultValue ?? (col as any).default_value,
           lookupField: col.column_type === "lookup" ? lookupField : undefined,
+          lookupType: (col as any).lookup_type,
           targetField: col.column_type === "lookup" ? targetField : undefined,
           targetType: col.column_type === "lookup" ? ((col as any).target_type ?? (col as any).targetType) : undefined,
           relationshipKey: relationshipKey,
@@ -357,9 +372,9 @@ export const TableComponent: React.FC<Props> = ({
     if (!selectedRow) return;
     const currentRow = normalizedRows.find((row) => selectedRowKey === undefined
       ? row === selectedRow
-      : getRowKey(row, rowKeyFields) === selectedRowKey);
+      : getRowKey(row, rowIdentity) === selectedRowKey);
     if (currentRow !== selectedRow) setSelectedRow(id, currentRow ?? null);
-  }, [normalizedRows, selectedRow, selectedRowKey, rowKeyFields, id, setSelectedRow]);
+  }, [normalizedRows, selectedRow, selectedRowKey, rowIdentity, id, setSelectedRow]);
 
   const columns: TableColumn[] = useMemo(() => {
     if (resolvedOptions.columns.length > 0) {
@@ -526,9 +541,9 @@ export const TableComponent: React.FC<Props> = ({
     if (col.columnType === 'lookup' && col.lookupField) {
       const related = editRowData?.[col.relationshipKey || col.field];
       if (Array.isArray(related)) {
-        return related.map((item: any) => item?.[col.lookupField!]).filter((v: any) => v !== null && v !== undefined).join(', ');
+        return related.map((item: any) => formatValue(item?.[col.lookupField!], col.lookupType)).filter(Boolean).join(', ');
       }
-      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.type);
+      return formatValue(related && typeof related === 'object' ? related[col.lookupField] : related, col.lookupType);
     }
     return formatValue(formValues[col.field], col.type);
   };
@@ -776,21 +791,15 @@ export const TableComponent: React.FC<Props> = ({
     const backendBase = API_BASE_URL;
     const fullUrl = relation?.removePath
       ? `${backendBase}${relation.removePath}${rowId}/`
-      : url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
+      : `${url.startsWith("/") ? backendBase : ""}${url}/${rowId}/${recordQuery(row, rowTypeField)}`;
     try {
       await axios.delete(fullUrl);
       setRowActionError("");
       notifyDataChanged();
     } catch (err) {
       console.error("Error deleting data:", err);
-      // Surface the backend's reason (e.g. a refused delete because a
-      // related entity still requires this one) instead of failing silently
-      const detail = axios.isAxiosError(err) ? err.response?.data?.detail : undefined;
-      setRowActionError(
-        typeof detail === "string" ? detail
-          : detail ? JSON.stringify(detail)
-          : "Could not delete this row."
-      );
+      // The backend's reason, e.g. a related record that requires this one
+      setRowActionError(errorText(err));
     }
   };
 
@@ -800,7 +809,7 @@ export const TableComponent: React.FC<Props> = ({
       return resolveRowLink(resolvedOptions.rowLink, row);
     }
     const key = resolvedOptions.rowScreenPath ? recordPath(row, rowKeyFields) : undefined;
-    return key && `${resolvedOptions.rowScreenPath.replace(/\/$/, "")}/${key}`;
+    return key && `${resolvedOptions.rowScreenPath.replace(/\/$/, "")}/${key}${recordQuery(row, rowTypeField)}`;
   };
 
   // The rows the filters keep, on every page of the table, in the order shown
@@ -1149,64 +1158,20 @@ export const TableComponent: React.FC<Props> = ({
                       setShowModal(false);
                     } catch (err) {
                       console.error("Error saving data:", err);
-                      if (axios.isAxiosError(err) && err.response) {
-                        console.error("Response data:", err.response.data);
-                        // Parse and display validation errors from backend (Pydantic/FastAPI)
-                        const detail = err.response.data?.detail;
-                        if (detail) {
-                          if (Array.isArray(detail)) {
-                            const errorMessages = detail.map((e: any) => {
-                              const field = e.loc ? e.loc[e.loc.length - 1] : 'field';
-                              return `${field}: ${e.msg}`;
-                            }).join('; ');
-                            setValidationError(errorMessages);
-                          } else if (typeof detail === 'string') {
-                            setValidationError(detail);
-                          } else {
-                            setValidationError(JSON.stringify(detail));
-                          }
-                        } else if (err.response.data?.message) {
-                          setValidationError(err.response.data.message);
-                        } else {
-                          setValidationError('Failed to save. Please check your input.');
-                        }
-                      } else {
-                        setValidationError('Network error. Please try again.');
-                      }
+                      setValidationError(errorText(err, Object.fromEntries(formColumns.map((col) => [col.path ?? col.field, col.label]))));
                       return; // Keep modal open on error
                     }
                   } else if (modalMode === 'edit') {
                     const rowId = getRowId(editRowData);
                     const url = endpoint.replace(/\/$/, "");
-                    const fullUrl = url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
+                    const fullUrl = `${url.startsWith("/") ? backendBase : ""}${url}/${rowId}/${recordQuery(editRowData, rowTypeField)}`;
                     try {
                       await axios.put(fullUrl, processedValues);
                       notifyDataChanged();
                       setShowModal(false);
                     } catch (err) {
                       console.error("Error updating data:", err);
-                      if (axios.isAxiosError(err) && err.response) {
-                        const detail = err.response.data?.detail;
-                        if (detail) {
-                          if (Array.isArray(detail)) {
-                            const errorMessages = detail.map((e: any) => {
-                              const field = e.loc ? e.loc[e.loc.length - 1] : 'field';
-                              return `${field}: ${e.msg}`;
-                            }).join('; ');
-                            setValidationError(errorMessages);
-                          } else if (typeof detail === 'string') {
-                            setValidationError(detail);
-                          } else {
-                            setValidationError(JSON.stringify(detail));
-                          }
-                        } else if (err.response.data?.message) {
-                          setValidationError(err.response.data.message);
-                        } else {
-                          setValidationError('Failed to update. Please check your input.');
-                        }
-                      } else {
-                        setValidationError('Network error. Please try again.');
-                      }
+                      setValidationError(errorText(err, Object.fromEntries(formColumns.map((col) => [col.path ?? col.field, col.label]))));
                       return; // Keep modal open on error
                     }
                   }
@@ -1219,9 +1184,8 @@ export const TableComponent: React.FC<Props> = ({
                   minHeight: 0,
                 }}
               >
-                <div style={{
+                <div className="bsr-modal-fields" style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                   gap: "14px 18px",
                   alignItems: "start",
                   overflowY: "auto",
@@ -1418,7 +1382,7 @@ export const TableComponent: React.FC<Props> = ({
                                               background: "var(--ds-surface, #ffffff)",
                                             }}
                                           >
-                                            <option value="">-- Select {linkField.name} --</option>
+                                            <option value="">— Select —</option>
                                             {linkField.options.map((option: string) => (
                                               <option key={option} value={option}>
                                                 {humanize(option)}
@@ -1492,34 +1456,30 @@ export const TableComponent: React.FC<Props> = ({
                       );
                     }
 
-                    // For single lookups (N:1), use regular select
+                    // For single lookups (N:1), a dropdown
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
                           {col.label}
                           {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
                         </label>
-                        <select
+                        <SearchSelect
                           id={`modal-input-${col.field}`}
                           {...controlState(`modal-input-${col.field}`, col.required)}
-                          value={formValues[col.field] ?? ""}
-                          onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
+                          value={String(formValues[col.field] ?? "")}
+                          onChange={value => setFormValues(fv => ({ ...fv, [col.field]: value }))}
+                          options={options.map((option: any) => (
+                            { value: lookupOptionValue(col, option), label: lookupOptionLabel(col, option) }
+                          ))}
                           style={{
                             padding: "8px 12px",
                             borderRadius: "6px",
                             border: "1px solid var(--ds-border, #cbd5f5)",
                             fontSize: minimumFontSize("15px"),
                             color: "var(--ds-text, #1e293b)",
-                            background: "var(--ds-background, #f8fafc)",
+                            backgroundColor: "var(--ds-background, #f8fafc)",
                           }}
-                        >
-                          <option value="">-- Select {col.label} --</option>
-                          {options.map((option: any) => (
-                            <option key={lookupOptionValue(col, option)} value={lookupOptionValue(col, option)}>
-                              {lookupOptionLabel(col, option)}
-                            </option>
-                          ))}
-                        </select>
+                        />
                       </div>
                     );
                   }
@@ -1547,7 +1507,7 @@ export const TableComponent: React.FC<Props> = ({
                             background: "var(--ds-background, #f8fafc)",
                           }}
                         >
-                          <option value="">-- Select {col.label} --</option>
+                          <option value="">— Select —</option>
                           {col.options.map((option: string) => (
                             <option key={option} value={option}>
                               {humanize(option)}
@@ -1721,7 +1681,7 @@ export const TableComponent: React.FC<Props> = ({
           {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${canAdd ? " Add the first one." : ""}`}
         </div>
       ) : (
-        <div className="table-scroll">
+        <SideScroll className="table-scroll">
           <table style={tableStyle}>
             {resolvedOptions.showHeader && (
               <thead>
@@ -1789,7 +1749,7 @@ export const TableComponent: React.FC<Props> = ({
                 </tr>
               )}
               {visibleRows.map((row, rowIndex) => {
-                const rowKey = getRowKey(row, rowKeyFields);
+                const rowKey = getRowKey(row, rowIdentity);
                 const isSelected = row === selectedRow || (rowKey !== undefined && rowKey === selectedRowKey);
                 
                 return (
@@ -1827,31 +1787,26 @@ export const TableComponent: React.FC<Props> = ({
                   )}
                   {columns.map((column) => {
                     const separator = column.format === "badge" || column.format === "image" ? " " : ", ";
+                    const values = getCellValues(row, column).map((value, index) => (
+                      <React.Fragment key={index}>
+                        {index > 0 && separator}
+                        <FieldValue value={value} type={column.itemType ?? column.type} format={column.format}
+                                    options={column.options} />
+                      </React.Fragment>
+                    ));
 
                     return (
                       <td
                         key={`${id}-row-${rowIndex}-cell-${columnKey(column)}`}
-                        style={{
-                          padding: "10px 12px",
-                          whiteSpace: "nowrap",
-                          textOverflow: "ellipsis",
-                          overflow: "hidden",
-                          maxWidth: "200px",
-                        }}
-                        title={getCellText(row, column)}
+                        className={ONE_LINE_TYPES.includes(column.type ?? "") ? "table-cell table-cell-short" : "table-cell"}
+                        data-label={column.label}
                       >
-                        {getCellValues(row, column).map((value, index) => (
-                          <React.Fragment key={index}>
-                            {index > 0 && separator}
-                            <FieldValue value={value} type={column.itemType ?? column.type} format={column.format}
-                                        options={column.options} />
-                          </React.Fragment>
-                        ))}
+                        {getCellText(row, column).length > LONG_TEXT && column.format !== "image" ? <LongText>{values}</LongText> : values}
                       </td>
                     );
                   })}
                   {(extraColumns ?? []).map((column, index) => (
-                    <td key={`${id}-extra-${index}`} style={{ padding: "10px 8px" }}>
+                    <td key={`${id}-extra-${index}`} className="table-cell" data-label={column.label}>
                       {column.render(row)}
                     </td>
                   ))}
@@ -1910,7 +1865,7 @@ export const TableComponent: React.FC<Props> = ({
               })}
             </tbody>
           </table>
-        </div>
+        </SideScroll>
       )}
 
       {resolvedOptions.showPagination && normalizedRows.length > 0 && (

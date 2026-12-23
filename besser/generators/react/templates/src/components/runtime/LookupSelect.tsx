@@ -3,6 +3,7 @@ import { MultiSelectInput } from "../InputComponents";
 import { useDataVersion } from "./dataVersion";
 import { humanize } from "./humanize";
 import { LookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "./lookup";
+import { SearchSelect } from "./SearchSelect";
 
 export interface LookupSelectProps extends LookupTarget {
   id?: string;
@@ -41,7 +42,7 @@ const useLookupOptions = (target: LookupTarget & { entity: string }) => {
 };
 
 /**
- * A form's select of the records of a related class (e.g. the customer of a
+ * A form's dropdown of the records of a related class (e.g. the customer of a
  * new order). Its value is the chosen record's identifying attribute.
  */
 export const LookupSelect: React.FC<LookupSelectProps> = ({
@@ -51,24 +52,16 @@ export const LookupSelect: React.FC<LookupSelectProps> = ({
   const [value, setValue] = useState(defaultValue);
 
   return (
-    <select
+    <SearchSelect
       id={id}
       name={name}
       required={required}
       value={value}
-      onChange={(event) => setValue(event.target.value)}
+      onChange={setValue}
+      options={options}
       className={className}
       style={style}
-    >
-      <option value="">-- Select {humanize(target.entity)} --</option>
-      {/* Until its record is loaded, a chosen value must not be submitted as none */}
-      {value && !options.some((option) => option.value === value) && <option value={value}>{value}</option>}
-      {options.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.label}
-        </option>
-      ))}
-    </select>
+    />
   );
 };
 

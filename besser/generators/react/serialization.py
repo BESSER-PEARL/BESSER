@@ -53,11 +53,11 @@ from besser.generators.structural_utils import (
     form_ends,
     get_foreign_keys,
     heading_attribute,
-    ids_repeat_between_subclasses,
     is_alternate_key,
     is_server_owned_attribute,
     key_attribute,
     needs_a_value,
+    required_hidden_ends,
     shown_attributes,
 )
 from besser.utilities import sort_by_timestamp
@@ -287,10 +287,7 @@ class GuiSerializationMixin:
         if screen.record_class is not None:
             node["record_class"] = screen.record_class.name
             node["record_key_fields"] = self._row_key_fields(screen.record_class)
-            if ids_repeat_between_subclasses(screen.record_class):
-                logger.warning("Page %r shows one %s, but its subclasses number their records separately: "
-                               "its address can name several records. Use a page per subclass.",
-                               node["name"], screen.record_class.name)
+            node["record_type_field"] = self._type_field(screen.record_class)
 
         self._register_component_style(screen_id, screen.styling, getattr(screen, "layout", None))
 
@@ -419,8 +416,14 @@ class GuiSerializationMixin:
                         attributes['instance-key-fields'] = key_fields
                     if not class_level:
                         attributes['instance-entity'] = class_name
-                        attributes['instance-display-field'] = self._select_display_field(
-                            sort_by_timestamp(list(method_class.all_attributes())))
+                        display_field = self._select_display_field(sort_by_timestamp(list(method_class.all_attributes())))
+                        attributes['instance-display-field'] = display_field
+                        attributes['instance-display-type'] = self._path_type(method_class, display_field)
+                        attributes['instance-type-field'] = self._type_field(method_class)
+                        shown = self._current_screen.record_class if on_open_record \
+                            else self._class_of_table(getattr(element, "instance_source", None))
+                        if attributes['instance-type-field'] and shown not in (None, method_class):
+                            attributes['instance-type'] = shown.name.lower()  # Its rows do not say their class
 
                     # Same default message as a CRUD button's confirmation
                     if getattr(element, "confirmation_required", False):
@@ -456,6 +459,10 @@ class GuiSerializationMixin:
                                         self._target_key(param_type, target_attrs))
                                     if lookup_field:
                                         param_data["lookup_field"] = lookup_field
+                                        param_data["lookup_type"] = self._path_type(param_type, lookup_field)
+                                    type_field = self._type_field(param_type)
+                                    if type_field:
+                                        param_data["type_field"] = type_field
                                 elif isinstance(param_type, Enumeration):
                                     param_data["input_kind"] = "enum"
                                     param_data["options"] = _enum_options(param_type)
@@ -836,8 +843,6 @@ class GuiSerializationMixin:
                 node["chart"]["formColumns"] = form_columns
             if domain_concept is not None and domain_concept.is_abstract:
                 node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
-                if ids_repeat_between_subclasses(domain_concept):
-                    node["chart"]["actionButtons"] = False  # an id alone does not say which record is meant
 
             # Remove raw GrapesJS columns from attributes - we use the processed columns in chart
             if "attributes" in node and isinstance(node["attributes"], dict) and "columns" in node["attributes"]:
@@ -952,19 +957,13 @@ class GuiSerializationMixin:
         for field in fields:
             if isinstance(field.type, Class):
                 column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
-                column = {key: column[key] for key in ("column_type", "field", "type", "lookup_field", "target_field")}
-                label = next((attr for attr in field.type.all_attributes() if attr.name == column["lookup_field"]), None)
-                if label is not None:
-                    column["lookup_type"] = self._field_type(label)
+                column = {key: column[key] for key in ("column_type", "field", "label", "type", "lookup_field",
+                                                       "lookup_type", "target_field") if key in column}
                 record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
                                       for screen in self._sorted_by_name(module.screens)
                                       if screen.record_class is field.type), None)
                 if record_screen is not None:
                     column["screen_path"] = record_screen.route_path
-                if isinstance(cls, AssociationClass) and field in cls.association.ends:
-                    # Its role names several records ("participants"), but a link joins one of them
-                    others = [end for end in cls.association.ends if end is not field and end.type is field.type]
-                    column["label"] = field.name if others else field.type.name
                 columns.append(column)
             else:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
@@ -995,8 +994,12 @@ class GuiSerializationMixin:
         domain_model = getattr(self, "model", None)
         fkeys = get_foreign_keys(domain_model) if domain_model is not None else {}
         link_associations = set(self._association_class_index())
+        required = required_hidden_ends(domain_model) if domain_model is not None else set()
         settable = []
         for end in ends:
+            if end in required:
+                settable.append(end)
+                continue
             if not is_association_row and hasattr(end, "is_navigable") and not end.is_navigable:
                 continue
             # An end the backend's Create schema has no field for (the
@@ -1076,12 +1079,17 @@ class GuiSerializationMixin:
             "path": end.name,
             "field": end.name,
             "lookup_field": lookup_field,
+            "lookup_type": self._path_type(target, lookup_field) or "str",
             "target_field": target_field,
             "target_type": target_type,
             "entity": getattr(target, "name", "") if target else "",
             "type": "list" if is_list else "str",
             "required": False,
         }
+        if is_association_row:
+            # Its role names several records ("participants"), but a link joins one of them
+            others = [other for other in end.owner.ends if other is not end and other.type is target]
+            column_dict["label"] = end.name if others else target.name
 
         multiplicity = getattr(end, "multiplicity", None)
         if is_association_row or multiplicity and getattr(multiplicity, "min", 0) > 0:
@@ -1257,12 +1265,13 @@ class GuiSerializationMixin:
         return {
             "field": column["path"],
             "field_type": column["target_type"],
-            "label": readable_name(column["path"]),
+            "label": readable_name(column.get("label") or column["path"]),
             "nullable": not column["required"] or None,
             "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
                 "lookupField": column["lookup_field"],
+                "lookupType": column["lookup_type"],
                 "targetField": column["target_field"],
                 "targetType": column["target_type"],
             },
@@ -1379,6 +1388,12 @@ class GuiSerializationMixin:
         """(screen, table) for every table of the GUI model, in page order."""
         return [(screen, table) for module in self._sorted_by_name(self.gui_model.modules)
                 for screen in self._sorted_by_name(module.screens) for table in self._elements_of(screen, Table)]
+
+    def _class_of_table(self, source: Any) -> Optional[Class]:
+        """The class a table shows, found by the table itself or its id."""
+        table = next((table for _, table in self._tables_by_screen()
+                      if source and source in (table, table.component_id, table.name)), None)
+        return table.data_binding.domain_concept if table is not None and table.data_binding is not None else None
 
     def _elements_of(self, container: Any, kind: type) -> List[Any]:
         """The elements of a kind in a screen or container, in page order."""
@@ -1508,6 +1523,7 @@ class GuiSerializationMixin:
                 "endpoint": endpoint,
                 "custom_endpoint": bool(custom_endpoint and use_endpoint) or None,
                 "row_key_fields": self._row_key_fields(domain),
+                "row_type_field": self._type_field(domain),
                 "label_field": label_field_value,
                 "label_type": self._path_type(domain, label_field_value),
                 "data_field": data_field_value,
@@ -1548,10 +1564,19 @@ class GuiSerializationMixin:
                 "list": routes.get("list", {}).get("path"),
                 # The path up to the related record's own key
                 "remove": routes["list"]["path"] if "remove" in routes else None,
-                "end": back.name if back.is_navigable else None,
+                "end": back.name if back.is_navigable or back in required_hidden_ends(self.model) else None,
+                # The open record has at most one of them: a table offers no second one
+                "single": end.multiplicity.max == 1 or None,
                 "key": self._row_key_fields(back.type)[0],
             }
         )
+
+    def _type_field(self, domain) -> Optional[str]:
+        """The field that names the subclass of each record of an abstract class whose subclasses number their
+        records themselves; the routes by id take it as a query parameter. None for any other class."""
+        routes = self._class_routes(domain.name).get("crud", {}) if domain is not None else {}
+        return next((parameter["name"] for route in routes.values() for parameter in route["query"]
+                     if parameter.get("match") == "class"), None)
 
     @staticmethod
     def _row_key_fields(domain) -> Optional[List[str]]:

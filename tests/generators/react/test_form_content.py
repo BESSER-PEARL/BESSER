@@ -217,7 +217,7 @@ def test_an_edit_form_starts_again_when_the_record_changes(build_app):
     """After the method "Cancel" the form still held the old status, and saving it undid the cancel."""
     form = build_app(CLASSES, {"Books": []}).file("components", "runtime", "FormBlock.tsx")
     assert "JSON.stringify(open.record ? initialValues(fields, open.record) : {})" in form
-    assert "const controls = editing ? `${open.id} ${stored}` : String(added);" in form
+    assert "const controls = editing ? `${open.id}${open.query} ${stored}` : String(added);" in form
     assert "<React.Fragment key={controls}>" in form
 
 

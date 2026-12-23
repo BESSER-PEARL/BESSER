@@ -10,3 +10,8 @@ export const recordPath = (record: any, keyFields?: string[]): string | undefine
   const id = record?.id ?? record?.ID ?? record?.Id;
   return present(id) ? encodeURIComponent(String(id)) : undefined;
 };
+
+// The query that says which subclass a record of an abstract class belongs to ("?type=Student"): several subclasses
+// can have the same id. `typeField` is the parameter and the field of the record that holds it; empty without one.
+export const recordQuery = (record: any, typeField?: string): string =>
+  (typeField && record?.[typeField] ? `?${new URLSearchParams({ [typeField]: record[typeField] })}` : "");

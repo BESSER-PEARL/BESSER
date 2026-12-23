@@ -4,6 +4,7 @@ import { useParams } from "react-router-dom";
 import { apiRequest } from "../../api/generated/client";
 import { extractRows } from "./bindingData";
 import { useDataVersion } from "./dataVersion";
+import { useRecord } from "./recordContext";
 
 /** How the records relate to the open record (`data_binding.context`). */
 export interface RecordContext {
@@ -14,6 +15,8 @@ export interface RecordContext {
   // The end that leads back from a record to the open one, and the key attribute of the latter
   end?: string;
   key?: string;
+  // The open record has at most one of them
+  single?: boolean;
 }
 
 /** The key of the record a record page shows, from its address; undefined on any other page. */
@@ -61,7 +64,8 @@ interface Loaded {
 
 /**
  * The records behind a data binding, loaded again after every write in the app. `rows` stay while they are
- * loaded again and are undefined until the first answer; `failed` tells that the last request got none.
+ * loaded again and are undefined until the first answer; `failed` tells that the last request got none, and
+ * `gone` that the record they belong to does not exist: the page says so once, not in each of its lists.
  */
 export const useRecords = (dataBinding: Record<string, any> | undefined, detailed: boolean) => {
   const endpoint: string | undefined = dataBinding?.endpoint;
@@ -69,6 +73,7 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const keyFields: string[] = dataBinding?.row_key_fields ?? ["id"];
   const openRecord = useOpenRecordKey();
   const recordKey = context ? openRecord : undefined;
+  const recordStatus = useRecord().status;
   const dataVersion = useDataVersion();
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<Loaded>({ source: "" });
@@ -92,7 +97,9 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const own = loaded.source === source ? loaded : undefined;
   return {
     rows: endpoint ? own?.rows : [],
-    failed: Boolean(own?.failed),
+    // The related records of an unknown record fail before the page knows that there is none
+    failed: Boolean(own?.failed) && !(context && recordStatus === "loading"),
+    gone: Boolean(context) && (recordStatus === "missing" || recordStatus === "several"),
     retry: () => setAttempt((count) => count + 1),
     recordKey,
   };

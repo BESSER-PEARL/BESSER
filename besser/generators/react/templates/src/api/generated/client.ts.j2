@@ -113,6 +113,9 @@ export async function apiRequest<R>(method: string, path: string, options: { que
 const apiSegment = (value: string | number | boolean): string => encodeURIComponent(String(value));
 {% macro key_type(type) %}[[ "T." if type in api_contract.enums ]][[ type | ts_type ]]{% endmacro %}
 {% macro params(route) %}{% for p in route.path_params %}[[ p.name ]]: [[ key_type(p.type) ]][[ ", " if not loop.last else "" ]]{% endfor %}{% endmacro %}
+{# The subclass of a record of an abstract class, which several records with one id differ in (`match: class`). #}
+{% macro kind(route) %}{% for p in route.query if p.match == "class" %}, query: { [[ p.name ]]?: string } = {}{% endfor %}{% endmacro %}
+{% macro options(route, body="") %}{% set names = [body] if body else [] %}{% for p in route.query if p.match == "class" %}{% do names.append("query") %}{% endfor %}{% if names %}, { [[ names | join(", ") ]] }{% endif %}{% endmacro %}
 {% macro record_call(route, record, method, extra="") %}{% if route.response.kind == "wrapped_record" %}(await apiRequest<{ [[ route.response.key ]]: T.[[ record ]] }>("[[ method ]]", [[ route.path | ts_path ]][[ extra ]])).[[ route.response.key ]]{% else %}apiRequest<T.[[ record ]]>("[[ method ]]", [[ route.path | ts_path ]][[ extra ]]){% endif %}{% endmacro %}
 {% for entity in api_contract.entities %}
 {% set names = type_names[entity.name] %}
@@ -147,8 +150,8 @@ export const [[ entity.name | api_name ]] = {
 {% endif %}
 {% if get_route %}
   /** GET [[ get_route.path ]] */
-  get: async ([[ params(get_route) ]]): Promise<T.[[ names.record ]]> =>
-    [[ record_call(get_route, names.record, "GET") ]],
+  get: async ([[ params(get_route) ]][[ kind(get_route) ]]): Promise<T.[[ names.record ]]> =>
+    [[ record_call(get_route, names.record, "GET", options(get_route)) ]],
 {% endif %}
 {% if crud.create %}
   /** POST [[ crud.create.path ]] */
@@ -164,18 +167,18 @@ export const [[ entity.name | api_name ]] = {
   /** PUT [[ update_route.path ]]: replaces every attribute and each to-one relation whose key the record holds,
       keeps any other relation left out{% if update_route.body.unchanged %},
       never changes {% for name in update_route.body.unchanged %}`[[ name ]]`[[ ", " if not loop.last ]]{% endfor %}{% endif %}. */
-  update: async ([[ params(update_route) ]], body: T.[[ names.create ]]): Promise<T.[[ names.record ]]> =>
-    [[ record_call(update_route, names.record, "PUT", ", { body }") ]],
+  update: async ([[ params(update_route) ]], body: T.[[ names.create ]][[ kind(update_route) ]]): Promise<T.[[ names.record ]]> =>
+    [[ record_call(update_route, names.record, "PUT", options(update_route, "body")) ]],
 {% endif %}
 {% if crud.delete %}
   /** DELETE [[ crud.delete.path ]]: returns the deleted record. */
-  delete: ([[ params(crud.delete) ]]): Promise<T.[[ names.record ]]> =>
-    apiRequest<T.[[ names.record ]]>("DELETE", [[ crud.delete.path | ts_path ]]),
+  delete: ([[ params(crud.delete) ]][[ kind(crud.delete) ]]): Promise<T.[[ names.record ]]> =>
+    apiRequest<T.[[ names.record ]]>("DELETE", [[ crud.delete.path | ts_path ]][[ options(crud.delete) ]]),
 {% endif %}
 {% if crud.bulkDelete %}
   /** DELETE [[ crud.bulkDelete.path ]] */
-  bulkDelete: (ids: [[ key_type(entity.id_type) ]][]): Promise<ApiBulkDeleteResult<[[ key_type(entity.id_type) ]]>> =>
-    apiRequest<ApiBulkDeleteResult<[[ key_type(entity.id_type) ]]>>("DELETE", "[[ crud.bulkDelete.path ]]", { body: ids }),
+  bulkDelete: (ids: [[ key_type(entity.id_type) ]][][[ kind(crud.bulkDelete) ]]): Promise<ApiBulkDeleteResult<[[ key_type(entity.id_type) ]]>> =>
+    apiRequest<ApiBulkDeleteResult<[[ key_type(entity.id_type) ]]>>("DELETE", "[[ crud.bulkDelete.path ]]"[[ options(crud.bulkDelete, "body: ids") ]]),
 {% endif %}
 {% if routes.relations %}
   relations: {
@@ -212,8 +215,8 @@ export const [[ entity.name | api_name ]] = {
 {% for method in routes.methods %}
 {% set result = "string | null" if method.response.result == "str" else "unknown" %}
     /** POST [[ method.path ]][[ "" if method.implemented else " (answers 501 until it is implemented)" ]] */
-    [[ method.op ]]: ([[ params(method) ]][[ ", " if method.path_params and method.parameters else "" ]]{% if method.parameters %}args: { {% for p in method.parameters %}[[ p.name ]]?: [[ ("T." ~ p.type) if p.enum else (p.type | ts_type) ]][[ "; " if not loop.last else "" ]]{% endfor %} } = {}{% endif %}): Promise<ApiMethodResult<[[ result ]]>> =>
-      apiRequest<ApiMethodResult<[[ result ]]>>("POST", [[ method.path | ts_path ]][[ ", { body: { params: args } }" if method.parameters else "" ]]),
+    [[ method.op ]]: ([[ params(method) ]][[ ", " if method.path_params and method.parameters else "" ]]{% if method.parameters %}args: { {% for p in method.parameters %}[[ p.name ]]?: [[ ("T." ~ p.type) if p.enum else (p.type | ts_type) ]][[ "; " if not loop.last else "" ]]{% endfor %} } = {}{% endif %}[[ kind(method) ]]): Promise<ApiMethodResult<[[ result ]]>> =>
+      apiRequest<ApiMethodResult<[[ result ]]>>("POST", [[ method.path | ts_path ]][[ options(method, "body: { params: args }" if method.parameters else "") ]]),
 {% endfor %}
   },
 {% endif %}

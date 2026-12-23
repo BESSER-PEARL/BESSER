@@ -72,6 +72,9 @@ Dynamic data tables with:
   table says so and offers to clear them
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
+- A text wraps, and one longer than three lines ends with "Show more". A table that is still too
+  wide scrolls sideways under a line that says so, with the row buttons in view. On a phone
+  (up to 640 px) each row is a card with every value beside the name of its column
 - Values shown by their attribute's type (``formatValue`` in
   ``runtime/humanize.ts``): a date, datetime or time in the browser's locale,
   a boolean as Yes/No (empty when not set), an enumeration literal as words
@@ -89,7 +92,9 @@ Dynamic data tables with:
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
   open one. A record added there starts related to it, and a row of a many-to-many
   relation is taken off the list, not deleted. A table of an association class shows the
-  links of the open record with their own fields (the grade of an enrollment)
+  links of the open record with their own fields (the grade of an enrollment). A relation to
+  one record (the library of a book) has an Add button only while it is empty, and the tables
+  of a record that does not exist are left out
 - When the records cannot be loaded, the title stays and a button tries again
 - Pagination
 - Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
@@ -121,7 +126,10 @@ Dynamic data tables with:
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
   as the Pydantic generator), so the non-owning side of a 1:1 association
   has no field whose value the backend would drop. A related record is named by
-  the attribute of the table's first column of that relation
+  the attribute of the table's first column of that relation, a date as a person reads it.
+  One record is chosen in a dropdown, which with more than ten choices is searched by typing
+  (``runtime/SearchSelect.tsx``); several are ticked in a list. A mandatory end that is
+  not navigable is asked for when the class stores it, since the backend refuses a record without it
 - Display-only form fields: a ``formColumns`` entry with ``"readOnly": true``
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
   required, and is left out of the POST/PUT body (the server owns the value)
@@ -139,8 +147,9 @@ Dynamic data tables with:
 - A click on a row opens the page of its record when the table has a
   ``row_screen`` whose ``record_class`` is set
 - What the backend cannot store is not offered. The table of an abstract class
-  has no Add button (its records are made as one of its subclasses), and no Edit
-  or Remove when the ids of its subclasses can repeat. A related record that
+  has no Add button (its records are made as one of its subclasses). When the ids of its
+  subclasses can repeat, every request and address names the subclass too
+  (``PUT /person/1/?type=staff``, ``recordQuery`` in ``runtime/recordPath.ts``). A related record that
   already belongs to exactly one other record (the lines of an order) is not in
   the form of the other side, where choosing it would take it away from its owner
 - An optional field left empty, also one of an association class, is sent as
@@ -154,7 +163,7 @@ the record (``/order/:id``, one part per key of an association class), and
 ``RecordProvider`` (``runtime/recordContext.tsx``) loads that record for every
 component of the page, again after each write. ``useRecord()`` returns
 ``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
-``loading``, ``ready``, ``missing`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
+``loading``, ``ready``, ``missing``, ``several`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
 
 ``RecordDetails`` shows the fields of the open record under a heading that names
 it (its name or title, else what labels it in a choice; a link of an association class is
@@ -163,6 +172,8 @@ all of them but passwords: names and the email first; pictures, links, creation 
 update time and ``id`` last. A related record is a link when a record page shows its class.
 Each record page loads the detailed list of its class to find its record, because the
 answer for one id has no related records: with thousands of records that takes longer.
+When several subclasses have the id in the address and it names none (``/person/1`` without
+``?type=staff``), the page says so and ``status`` is ``several``.
 
 Card list
 ^^^^^^^^^
@@ -186,8 +197,8 @@ method's name made readable: ``decrease_stock`` shows as "Decrease stock". It ha
   shows, or asks for the record in the dialog; a parameter typed by a
   class is chosen from that class's records and sent as their key. A method
   without ``self`` needs no row
-- Detailed error display for 500 errors; a method modeled without an
-  implementation (the backend answers 501) shows "This action is not
+- A refused request in a plain sentence (``runtime/errorText.ts``, as in tables and forms); a
+  method modeled without an implementation (the backend answers 501) shows "This action is not
   available yet."
 - Modal stays open on error for retry
 - A reload of the data shown on the page after execution (see `Data refresh`_)
@@ -244,8 +255,8 @@ always show what is stored (a file, a slider without a value, a choice that is n
 
 A new record often needs related records (an order line must reference its order, a book
 needs an author). For each such association end that no input of the form supplies, a new
-record's form gets a ``LookupSelect``: a select of the related class's records that sends
-the chosen record's key, or a ``LookupMultiSelect`` for an end to many records. An input
+record's form gets a ``LookupSelect``: the dropdown of the related class's records that sends
+the chosen record's key (the one of the dialog, with its search), or a ``LookupMultiSelect`` for an end to many records. An input
 or select named after an association end (its ``name`` or ``data-field-name``) is rendered
 the same way. They read their options the way the table's Add/Edit dialog does
 (``runtime/lookup.ts``). The links of an association class are left to that dialog.

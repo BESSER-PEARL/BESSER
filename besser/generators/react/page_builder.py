@@ -167,6 +167,7 @@ class PageBuilderMixin:
                     "page_id": page.get("id"),
                     "record_class": page.get("record_class"),
                     "record_key_fields": page.get("record_key_fields") or ["id"],
+                    "record_type_field": page.get("record_type_field"),
                 }
             )
 
@@ -1341,6 +1342,9 @@ class PageBuilderMixin:
                             parameter["entity"] = str(param_meta.get("entity"))
                         if param_meta.get("lookup_field"):
                             parameter["lookupField"] = str(param_meta.get("lookup_field"))
+                            parameter["lookupType"] = param_meta.get("lookup_type")
+                        if param_meta.get("type_field"):
+                            parameter["typeField"] = param_meta.get("type_field")
                         if param_meta.get("target_field"):
                             parameter["targetField"] = str(param_meta.get("target_field"))
                             parameter["targetType"] = str(param_meta.get("target_type"))
@@ -1388,6 +1392,9 @@ class PageBuilderMixin:
                     "instanceKeyFields": attributes.get("instance-key-fields"),
                     "instanceEntity": attributes.get("instance-entity"),
                     "instanceDisplayField": attributes.get("instance-display-field") or None,
+                    "instanceDisplayType": attributes.get("instance-display-type"),
+                    "instanceTypeField": attributes.get("instance-type-field"),
+                    "instanceType": attributes.get("instance-type"),
                     "confirmMessage": attributes.get("confirm-message"),
                 },
                 style_as_rule=True,
@@ -1718,8 +1725,10 @@ class PageBuilderMixin:
         element = f"<{page['component_name']} />"
         if not page["record_class"]:
             return element
+        type_field = f" {self._format_prop('typeField', page['record_type_field'])}" if page["record_type_field"] else ""
         return (f"<RecordProvider {self._format_prop('cls', page['record_class'])} "
-                f"keyFields={{{json.dumps(page['record_key_fields'], ensure_ascii=False)}}}>{element}</RecordProvider>")
+                f"keyFields={{{json.dumps(page['record_key_fields'], ensure_ascii=False)}}}{type_field}>"
+                f"{element}</RecordProvider>")
 
     def _write_app_tsx(self, page_infos: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
         if not page_infos:

@@ -1,7 +1,7 @@
 """A method's button and its parameter dialog read like a person wrote them.
 
 The dialog labelled a parameter with its identifier and its type
-("min_pages (int)"), and its selects said "-- Select min_pages --".
+("min_pages (int)").
 A button of an older project is labelled with the method's code name, "+ decrease_stock".
 """
 import pytest
@@ -20,14 +20,12 @@ def test_parameters_are_shown_by_a_readable_label_without_their_type(build_app):
     label = label[label.index("<label"):label.index("</label>")]
     assert "{humanize(param.name)}" in label
     assert "param.type" not in label and "{param.name}" not in label
-    assert "-- Select {param.name} --" not in button
-    assert button.count("-- Select {humanize(param.name)} --") == 2
 
     # One label rule for the table dialog and the method dialog.
     shared = app.file("components", "runtime", "humanize.ts")
     table = app.file("components", "table", "TableComponent.tsx")
     assert "export const humanize = (value: string): string =>" in shared
-    assert 'import { humanize } from "./runtime/humanize";' in button
+    assert 'import { formatValue, humanize } from "./runtime/humanize";' in button
     assert 'import { formatValue, humanize } from "../runtime/humanize";' in table
     assert "const humanize = (" not in table
 

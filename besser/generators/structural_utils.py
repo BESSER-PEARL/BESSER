@@ -4,7 +4,7 @@ import keyword
 import logging
 import re
 import unicodedata
-from typing import Collection, Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Set, Tuple
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.utilities import sort_by_timestamp
@@ -133,16 +133,6 @@ def external_id_key(cls: Class, foreign_key_ends: Collection[str] = ()) -> List[
             return []
         members.append(end)
     return members
-
-
-def ids_repeat_between_subclasses(cls: Class) -> bool:
-    """Whether one id can belong to records of several subclasses of ``cls``.
-
-    An abstract root without associations has no table: each direct subclass numbers its own records, so
-    ``/person/1/`` could be a student or a teacher. A key the model declares is kept unique by the backend.
-    """
-    return (is_tableless(cls) and len(cls.specializations()) > 1
-            and not any(attribute.is_id for attribute in cls.attributes))
 
 
 def is_shadowed_by_association_end(attribute: Property) -> bool:
@@ -282,20 +272,32 @@ def heading_attribute(attributes: List[Property]) -> Optional[Property]:
     return display_attribute(shown)
 
 
+def required_hidden_ends(model: DomainModel) -> Set[Property]:
+    """The ends that are not navigable, but that a new record has to name: a class that holds the foreign key of a
+    mandatory end cannot be created without it, whatever the direction the model gives the association. The key left
+    nullable to break a cycle is not demanded: neither class could then be stored first."""
+    fkeys, deferred = get_foreign_keys(model), get_deferred_fk_associations(model)
+    return {end for association in model.associations for end in association.ends
+            if not end.is_navigable and end.multiplicity.min > 0 and association.name not in deferred
+            and fkeys.get(association.name, ["", ""])[1] == end.name}
+
+
 def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     """The ends through which a new record of ``domain_class`` references exactly
     one record (an order line's order), oldest first: each navigable to-one
-    end the ``<Class>Create`` schema has a field for, and both ends of the
-    association an association class materializes."""
+    end the ``<Class>Create`` schema has a field for, those it has to name
+    although they are not navigable, and both ends of the association an
+    association class materializes."""
     linked = set(domain_class.association.ends) if isinstance(domain_class, AssociationClass) else set()
     fkeys = get_foreign_keys(model)
     link_associations = frozenset(
         type_.association.name for type_ in model.types if isinstance(type_, AssociationClass)
     )
+    required = required_hidden_ends(model)
     return sort_by_timestamp(linked | {
         end for end in domain_class.all_association_ends()
-        if end.is_navigable and end.multiplicity.max == 1
-        and create_schema_accepts_end(end, fkeys, link_associations)
+        if end in required or (end.is_navigable and end.multiplicity.max == 1
+                               and create_schema_accepts_end(end, fkeys, link_associations))
     })
 
 

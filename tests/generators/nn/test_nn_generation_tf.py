@@ -125,5 +125,21 @@ def test_nn_sequential(tmpdir):
     assert f"{nn_model.name} = Sequential([" in content, "Missing NN sequential module in the generated file."
 
 
+@pytest.mark.parametrize("pooling_type, layer", [
+    ("adaptive_average", "AdaptiveAveragePooling2D"), ("adaptive_max", "AdaptiveMaxPooling2D")])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_adaptive_pooling_is_a_layer_of_keras(pooling_type, layer, generation_type, tmp_path):
+    """AlexNet and VGG16 imported ``tensorflow_addons``, which has no package for Python 3.12."""
+    model = NN(name="my_model")
+    model.add_layer(PoolingLayer(name="p1", pooling_type=pooling_type, dimension="2D", output_dim=[6, 6]))
+    model.add_layer(FlattenLayer(name="f1"))
+    TFGenerator(model=model, output_dir=str(tmp_path), generation_type=generation_type).generate()
+
+    code = (tmp_path / f"tf_nn_{generation_type}.py").read_text(encoding="utf-8")
+    compile(code, "tf_nn.py", "exec")
+    assert f"layers.{layer}(output_size=(6, 6))" in code
+    assert "tfa" not in code and "tensorflow_addons" not in code
+
+
 if __name__ == "__main__":
     run_tests()

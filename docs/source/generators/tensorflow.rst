@@ -32,6 +32,8 @@ The filename embeds the generation type, so a ``TFGenerator`` invoked with
 ``generation_type="subclassing"`` produces ``tf_nn_subclassing.py``, and
 ``generation_type="sequential"`` produces ``tf_nn_sequential.py``.
 
+A network with adaptive pooling, such as AlexNet, needs Keras 3.13 or later.
+
 Web Modeling Editor Support
 ---------------------------
 

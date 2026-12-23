@@ -379,7 +379,7 @@ class SetupLayerSyntax:
             else "AdaptiveMaxPooling"
         )
         size = utils.format_value(self.layer.output_dim)
-        return f"self.{lyr_name} = tfa.layers.{pl}{dim}D(output_size={size})"
+        return f"self.{lyr_name} = layers.{pl}{dim}D(output_size={size})"
 
     def setup_pooling(self, lyr_name: str):
         """

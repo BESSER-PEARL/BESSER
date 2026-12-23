@@ -292,8 +292,9 @@ class Box {
   closest(selector: string): Box | null { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
   querySelector(selector: string) { return this.all().find((e) => e.matches(selector)) ?? null; }
   removeAttribute(name: string) { delete this.dataset[name.slice("data-".length)]; }
-  get childElementCount() { return this.childNodes.filter((n) => n instanceof Box).length; }
-  all(): Box[] { return this.childNodes.filter((n) => n instanceof Box).flatMap((n: Box) => [n, ...n.all()]); }
+  get children(): Box[] { return this.childNodes.filter((n) => n instanceof Box); }
+  get childElementCount() { return this.children.length; }
+  all(): Box[] { return this.children.flatMap((n) => [n, ...n.all()]); }
 }
 let body = new Box();
 let isDark = true, onChange = () => {}, finished = 0;
@@ -309,8 +310,9 @@ const document: any = {
              getImageData: () => { const [r, g, b, a = 1] = (style.match(/[\\d.]+/g) ?? [0, 0, 0, 0]).map(Number);
                                    return { data: [r, g, b, a * 255] }; } };
   } }),
-  querySelectorAll: (selector: string) => selector.startsWith("[data-surface]")
-    ? [body, ...body.all()].filter((e) => "surface" in e.dataset || "lightened" in e.dataset) : body.all().filter((e) => !e.runtime),
+  querySelectorAll: (selector: string) => selector.startsWith("[data-")
+    ? [body, ...body.all()].filter((e) => Object.keys(e.dataset).some((mark) => selector.includes(`[data-${mark}]`)))
+    : body.all().filter((e) => !e.runtime),
   getAnimations: () => [new CSSTransition("color"), new CSSTransition("transform"), {}],
 };
 const colourOf = (element: Box) =>
@@ -440,6 +442,93 @@ console.log(JSON.stringify(looks));
     assert shown[0] == [[["surface"], "rgb(180, 180, 180)"], [[], none], [["surface"], half],
                         [["surface", "paper"], "rgb(217.5, 217.5, 217.5)"]]
     assert shown[1] == [[[], "rgb(180, 180, 180)"], [[], none], [[], half], [[], half]]
+
+
+NAVY, BLUE = "rgba(15, 23, 42, 0.9)", "rgba(59, 130, 246, 0.6)"
+
+
+@pytest.mark.parametrize("section", [
+    "{}",  # directly on the page
+    f'{{ backgroundColor: "{NAVY}" }}',
+    '{ backgroundImage: "linear-gradient(135deg, rgba(30, 41, 59, 0.95), rgba(15, 23, 42, 0.95))" }',
+])
+@pytest.mark.parametrize("panel", [
+    f'{{ backgroundColor: "{BLUE}" }}',
+    '{ backgroundColor: "rgba(59, 130, 246, 0.8)" }',
+    '{ backgroundColor: "rgba(148, 163, 184, 0.5)" }',
+    '{ backgroundImage: "linear-gradient(rgba(59, 130, 246, 0.6), rgba(99, 102, 241, 0.6))" }',
+])
+def test_light_text_on_a_see_through_panel_reads_in_the_dark(surfaces, section, panel):
+    """The panel got the colour it has on white, under the white text of the design: 1.54 to 2.78:1."""
+    contrasts = surfaces(SEEN + f"const SECTION = {section}, PANEL = {panel};" + """
+const WHITE_TEXT = { color: "rgb(255, 255, 255)" };
+const itself = new Box({ ...PANEL, ...WHITE_TEXT }, "Shop now");
+const mixed = new Box(PANEL, "", [new Box({}, "", [new Box(WHITE_TEXT, "Title")]), new Box({}, "Text"), new Box({ color: "rgb(30, 58, 138)" }, "Navy")]);
+const inherits = new Box({ ...SECTION, ...WHITE_TEXT }, "", [new Box(PANEL, "Card")]);
+open(new Box(SECTION, "", [itself, mixed]), inherits);
+console.log(JSON.stringify(body.all().filter(showsText as any).map(reads)));
+""")
+    assert len(contrasts) == 5 and min(contrasts) >= READABLE
+
+
+def test_light_text_on_a_see_through_panel_that_is_light_in_the_dark_too_gets_no_paler(surfaces):
+    """White on half white reads badly in the light already; white on white is gone."""
+    marks, before, after = surfaces(SEEN + """
+const panel = new Box({ backgroundColor: "rgba(255, 255, 255, 0.5)" }, "Card");
+const section = new Box({ backgroundColor: "rgba(15, 23, 42, 0.8)", color: "rgb(255, 255, 255)" }, "", [panel]);
+isDark = false; open(section); body.styles.backgroundColor = PAGE; const before = reads(panel);
+isDark = true; onChange();
+console.log(JSON.stringify([Object.keys(panel.dataset), before, reads(panel)]));
+""")
+    assert marks == ["surface"] and after == before > 3
+
+
+def test_a_see_through_card_with_dark_text_has_its_colour_of_the_light(surfaces):
+    """What lies between the card and the page counts: over plain white it is another colour."""
+    card, picture = surfaces("""
+const card = new Box({ backgroundColor: "rgba(255, 255, 255, 0.5)", color: "rgb(17, 24, 39)" }, "Card");
+const picture = new Box({ backgroundImage: 'url("harbour.jpg")', color: "rgb(17, 24, 39)" }, "Over a picture");
+open(new Box({ backgroundColor: "rgba(0, 0, 0, 0.8)" }, "", [card, picture]));
+console.log(JSON.stringify([card, picture].map((e) => [Object.keys(e.dataset), getComputedStyle(e).backgroundColor])));
+""")
+    assert [card[0], picture[0]] == [["surface", "paper"]] * 2
+    assert [round(float(n)) for n in re.findall(r"[\d.]+", card[1])] == [153] * 3
+    assert [round(float(n)) for n in re.findall(r"[\d.]+", picture[1])] == [51] * 3
+
+
+def test_white_text_reads_where_a_picture_in_a_see_through_dark_section_is_missing(surfaces):
+    assert surfaces(SEEN + f"""
+const picture = new Box({{ backgroundImage: 'url("harbour.jpg")' }}, "White on it");
+open(new Box({{ backgroundColor: "{NAVY}", color: "rgb(255, 255, 255)" }}, "", [picture]));
+console.log(JSON.stringify(contrast(1, luminance(over(toRgba(getComputedStyle(picture).backgroundColor), seen(picture.parentElement))))));
+""") >= READABLE
+
+
+def test_a_see_through_button_with_light_text_reads_on_a_light_panel(surfaces):
+    """The panel gets the colour of the light, and the button in it would get paler with it."""
+    shown = surfaces(SEEN + f"""
+const white = {{ color: "rgb(255, 255, 255)" }}, button = new Box({{ backgroundColor: "{BLUE}", ...white }}, "Shop now");
+""" + """
+const tag = new Box({ backgroundColor: "rgba(0, 0, 0, 0.1)" }, "Tag"), solid = new Box({ backgroundColor: "rgb(37, 99, 235)", ...white }, "Solid");
+const panel = new Box({ backgroundColor: "rgba(180, 180, 180, 0.5)" }, "Text", [button, tag, solid]);
+const look = () => [panel, button, tag, solid].map((e) => [Object.keys(e.dataset), reads(e)]);
+open(panel); const looks: any[] = [look()];
+isDark = false; onChange(); looks.push(look().map(([marks]) => marks));
+console.log(JSON.stringify(looks));
+""")
+    assert [marks for marks, _ in shown[0]] == [["surface", "paper"], ["paper"], [], []]
+    assert min(contrast for _, contrast in shown[0]) >= READABLE
+    assert shown[1] == [[], [], [], []]
+
+
+def test_the_grey_text_of_a_component_is_no_light_text_of_the_design(surfaces):
+    """A table on a see-through blue of its own writes its row count in the grey of the dark, and changes it itself."""
+    assert surfaces("""
+const count = new Box({ color: "rgb(180, 180, 180)" }, "2 rows"); count.runtime = true;
+const table = new Box({ backgroundColor: "rgba(59, 130, 246, 0.6)" }, "", [count]); table.tag = ".bsr-runtime";
+open(table);
+console.log(JSON.stringify(Object.keys(table.dataset)));
+""") == ["surface", "paper"]
 
 
 def test_a_page_on_a_picture_is_light_as_a_whole(surfaces):

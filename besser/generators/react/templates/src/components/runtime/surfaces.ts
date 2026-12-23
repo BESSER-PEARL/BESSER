@@ -2,8 +2,8 @@
 // its colours. A design is made in the light, so its text has to stay readable where the two meet:
 //  - an element with a light background or a picture of its own keeps the light look, with all that lies on it
 //    (data-surface); when the whole page lies on it, so does what is around the page: the footer, and what a wide part
-//    uncovers. A picture or a see-through background lies on white, as it did in the light, where the dark page would
-//    show through it (data-paper);
+//    uncovers. Where the dark page would show through a picture or a see-through background, it gets the colour it has
+//    in the light (data-paper). Not when a text on it is light: that reads better the darker it is beneath;
 //  - a text too dark for the dark page or card it lies on is lightened, no more than it needs (data-lightened).
 // index.css reads the marks. The runtime components choose their colours themselves, but what a hand-written column of
 // src/extensions.tsx shows in a table (.bsr-extension) is part of the design.
@@ -63,6 +63,9 @@ const over = (top: Rgba, bottom: Rgba): Rgba => {
   return [r, g, b, 1];
 };
 
+/** What is seen of `layers`, the first on top, on an opaque `ground`. */
+const allOver = (layers: Rgba[], ground: Rgba): Rgba => layers.reduceRight((below, layer) => over(layer, below), ground);
+
 const toCss = (color: Rgba): string => `rgb(${color.slice(0, 3).join(", ")})`;
 
 /** The backgrounds a text of `element` lies on, from its own to the first opaque one. The row of a table changes its
@@ -80,6 +83,14 @@ const layersUnder = (element: HTMLElement, selected: Rgba): Rgba[] => {
 const showsText = (element: HTMLElement): boolean =>
   element.matches("input, select, textarea, .bsr-runtime") ||
   Array.from(element.childNodes).some((node) => node.nodeType === Node.TEXT_NODE && node.textContent!.trim() !== "");
+
+/** Whether a text of the design, of `element` or in it with no other background between, is lighter than `background`. */
+const hasLighterText = (element: HTMLElement, background: Rgba, pageText: string): boolean => {
+  const { color } = getComputedStyle(element);
+  if (showsText(element) && color !== pageText && luminance(toRgba(color)) > luminance(background)) return true;
+  return !element.matches(".bsr-runtime") && Array.from(element.children as HTMLCollectionOf<HTMLElement>).some((child) =>
+    backgroundOf(getComputedStyle(child))[3] === 0 && hasLighterText(child, background, pageText));
+};
 
 /** `color` mixed with white until it reads on a dark `background` as well as it does on white. */
 const lighten = (color: Rgba, background: Rgba): string => {
@@ -106,7 +117,7 @@ const holdsThePage = (element: HTMLElement): boolean => {
 };
 
 const markDesign = (): void => {
-  document.querySelectorAll<HTMLElement>("[data-surface], [data-lightened]").forEach((element) => {
+  document.querySelectorAll<HTMLElement>("[data-surface], [data-paper], [data-lightened]").forEach((element) => {
     ["data-surface", "data-paper", "data-lightened"].forEach((mark) => element.removeAttribute(mark));
     ["--design-text", "--design-paper"].forEach((colour) => element.style.removeProperty(colour));
   });
@@ -120,17 +131,32 @@ const markDesign = (): void => {
   const selected = colourOf(SELECTED);
   const design = document.querySelectorAll<HTMLElement>(`.app-container *:not(.bsr-runtime *), ${EXTENSION} *`);
   let surface: HTMLElement | null = null;
+  let surfaceOnPaper = false;
   let marks: Array<[HTMLElement, "surface" | "paper" | "lightened", string]> = [];
   for (const element of [document.body, ...Array.from(design)]) {
-    if (surface?.contains(element)) continue; // light with it
+    const inLight = surface?.contains(element) ?? false;
+    if (inLight && !surfaceOnPaper) continue; // light with it
     const style = getComputedStyle(element);
     const own = backgroundOf(style);
     const picture = style.backgroundImage.includes("url(");
-    if (!picture && own[3] === 0 && !showsText(element)) continue; // nothing of it is seen
+    const painted = picture || own[3] > 0;
+    if (!painted && (inLight || !showsText(element))) continue; // nothing of it is seen
     const layers = layersUnder(element, selected);
-    const background = layers.reduceRight((below, layer) => over(layer, below));
-    // Light by its own colour, or as it is seen: a thin white veil, or several, over the dark page.
-    const light = (own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND) || luminance(background) > LIGHT_BACKGROUND;
+    const page = layers[layers.length - 1];
+    const background = allOver(layers.slice(0, -1), page);
+    const colour = toRgba(style.backgroundColor);
+    const seeThrough = painted && colour[3] < 1 && onDark(layers);
+    const between = layers.slice(1, -1);
+    const paper = allOver([colour, ...between], WHITE); // its colour in the light
+    const lightText = seeThrough && hasLighterText(element, picture ? paper : allOver([own, ...between], WHITE), pageText);
+    if (inLight) {
+      // The dark page no longer shows through it: it gets the colour it has there.
+      if (lightText) marks.push([element, "paper", toCss(allOver([colour, ...between], page))]);
+      continue;
+    }
+    // Light as it is seen, also as a thin white veil, or several, over the dark page; or by its own colour.
+    const light = luminance(background) > LIGHT_BACKGROUND
+      || (!lightText && own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND);
     if (picture || light) {
       if (holdsThePage(element)) {
         marks = [[document.body, "surface", "#000"]];
@@ -141,8 +167,8 @@ const markDesign = (): void => {
       marks.push([element, "surface", text]);
       if (element === document.body) break;
       surface = element;
-      const colour = toRgba(style.backgroundColor);
-      if (colour[3] < 1 && onDark(layers)) marks.push([element, "paper", toCss(over(colour, WHITE))]);
+      surfaceOnPaper = seeThrough && !lightText;
+      if (surfaceOnPaper) marks.push([element, "paper", toCss(paper)]);
     } else if (showsText(element)) {
       // On a background of the design's own, the text stays as the design has it.
       if (!onDark(layers)) continue;

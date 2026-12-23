@@ -729,6 +729,8 @@ def run_summary_markdown(
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
             lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
+        lines += [f"- Left out: {warning}" for warning in run.get("warnings") or ()
+                  if run_record.is_not_read_warning(warning)]
         if unchecked:
             lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")
@@ -2173,6 +2175,8 @@ class SmartGenerationRunner:
             yield self._sse(PhaseEvent(phase="select", message="Selecting generator"))
         if getattr(assembled, "gui_left_out", None):
             yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.GUI_LEFT_OUT_MESSAGE))
+        if getattr(assembled, "types_not_read", None):
+            yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.not_read_message(assembled.types_not_read)))
         for note in self._ignored_overrides(assembled):
             yield self._sse(ErrorEvent(code="INCOMPLETE", message=note))
         if assembly_issues:

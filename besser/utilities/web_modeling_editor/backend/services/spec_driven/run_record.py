@@ -167,6 +167,18 @@ NO_CHANGE_MESSAGE = "The run changed no file: the app is as it was when the run 
 GUI_LEFT_OUT_MESSAGE = ("The GUI diagram was left out of this run: its screens are bound to another class diagram "
                         "than the one the run builds from. Set the GUI diagram's class diagram to include it.")
 GUI_LEFT_OUT_WARNING = "The GUI was left out: its screens are bound to another class diagram than the run's."
+# The project's diagrams of a type no run reads, on the run card, in the record and in the preview.
+_NOT_READ = "Diagrams this run does not read: "
+
+
+def not_read_message(types: list) -> str:
+    """What the user is told of the diagram ``types`` (names) no run reads."""
+    return (f"{_NOT_READ}{', '.join(types)}. The app is built from the project's other diagrams and your "
+            "request, so describe in the request what it should take from them.")
+
+
+def is_not_read_warning(warning: str) -> bool:
+    return warning.startswith(_NOT_READ)
 
 
 def as_gap(gap) -> tuple[str, str, bool]:
@@ -261,6 +273,8 @@ def payer(provider: str, cost_usd: float) -> str:
 def _fixed_warning(message: str) -> Optional[str]:
     if _ASSEMBLY_WARNING in message:
         return "A diagram of the project could not be converted, so the result is not verified complete."
+    if is_not_read_warning(message):
+        return message  # names diagram types only
     return next((sentence for start, sentence in _WARNINGS if message.startswith(start)), None)
 
 

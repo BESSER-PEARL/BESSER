@@ -265,7 +265,7 @@ def test_before_a_validation_sweep_the_processes_stop_but_the_shell_state_stays(
 
     run.stop_shell_processes()
 
-    assert _get(port) == 0
+    assert _wait_for(lambda: _get(port) == 0)  # a killed process takes a moment to go
     after = _sh(run, "pwd; echo $MODE")
     assert after["stdout"].split() == [run.workspace, "x"]
     assert any("re-checked the workspace" in note for note in after["notes"])

@@ -87,9 +87,11 @@ What B-UML cannot hold is left out or read as something close, and a warning say
 
    $ besser convert shop.puml -o shop.py
    warning: only about how the diagram is drawn, left out: skinparam (line 2)
+   warning: read as classes: entity Order (line 3)
    warning: stereotypes were left out: <<entity>> of Order (line 3)
-   warning: aggregations were read as plain associations: Order and Customer (line 4)
-   warning: declared nowhere, added as classes with no attribute: Customer (line 4)
+   warning: aggregations were read as plain associations: Order and Customer (line 5)
+   warning: declared nowhere, added as classes with no attribute: Customer (line 5)
+   warning: associations without a name were named: Order_Customer (line 5)
    Converted shop.puml (1 model) to shop.py
 
 The type parameters of a class (``class Page<T>``) are left out so too, and a member of the type ``T`` is read as

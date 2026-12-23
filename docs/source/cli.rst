@@ -1671,7 +1671,7 @@ all (``besser schema config`` prints this example):
 
    $ besser build
    [api] backend: model.py -> generated/api: ok
-     Generated 15 files in generated/api with the 'backend' generator:
+     Generated 12 files in generated/api with the 'backend' generator:
        ...
    [db] sqlalchemy: model.py -> generated/db: ok
      Generated 1 file in generated/db with the 'sqlalchemy' generator:
@@ -2422,8 +2422,8 @@ and what ``besser guide`` prints:
 4. **``besser model`` to change the model**: one command per change (or one
    ``batch``), one line back, never a read of ``model.py`` nor a patch script.
 5. **Then one command: ``besser apply``.** It validates, builds every output
-   of ``besser.toml`` and runs its ``test`` command, and prints one line when
-   all of it passes, only the failing tests otherwise. No separate
+   of ``besser.toml`` and runs its ``test`` command, and, off a terminal,
+   prints one line when all of it passes, only the failing tests otherwise. No separate
    ``validate``, no ``--json``; output is :ref:`terse <cli-terse>` off a
    terminal anyway.
 6. **Hand-written code never goes into a generated file**: the backend's goes

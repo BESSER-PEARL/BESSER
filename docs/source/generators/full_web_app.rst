@@ -178,6 +178,9 @@ How It Works
    - ``/backend`` (FastAPI + SQLAlchemy)
    - ``/frontend`` (React)
    - ``docker-compose.yml``, ``backend/Dockerfile``, ``frontend/Dockerfile``
+   - ``.gitignore``, and a ``.dockerignore`` beside each Dockerfile: the local database,
+     ``node_modules``, virtual environments and ``.env`` files stay out of git and, except the
+     frontend's ``.env`` files, which its build reads, out of the images
    - ``README.md``: how to run the app with Docker Compose or without it
 
 4. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
@@ -220,6 +223,7 @@ Generated Output Structure
    │       ├── config.yaml
    │       ├── readme.txt
    │       └── Dockerfile
+   ├── .gitignore
    ├── docker-compose.yml       # Container orchestration
    └── README.md                # How to run the app
 

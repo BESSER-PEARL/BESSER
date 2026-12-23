@@ -494,6 +494,9 @@ async def deploy_webapp_to_github(
                 except Exception:
                     logger.debug("Non-critical: failed to update repository metadata", exc_info=True)
 
+            if reused_repo:
+                await _keep_ignore_files_of_repo(github, username, repo_name, default_branch, temp_dir)
+
             repo_url = f"https://github.com/{username}/{repo_name}"
 
             # Export raw B-UML models so the project can be maintained without the web editor
@@ -978,6 +981,17 @@ _RENDER_CHATBOT_NAME_RE = re.compile(
 
 
 _fit_service_name = render_blueprint.fit_service_name
+
+
+async def _keep_ignore_files_of_repo(github, owner: str, repo_name: str, branch: str, workdir: str) -> None:
+    """Leave a ``.gitignore`` or ``.dockerignore`` the repo already has out of the push: people add their own rules."""
+    head_sha = await github.get_branch_head(owner, repo_name, branch)
+    tracked = await github.get_tree_entries(owner, repo_name, head_sha) if head_sha else {}
+    for folder, _dirs, names in os.walk(workdir):
+        for name in {".gitignore", ".dockerignore"}.intersection(names):
+            path = os.path.join(folder, name)
+            if os.path.relpath(path, workdir).replace(os.sep, "/") in tracked:
+                os.remove(path)
 
 
 async def _read_existing_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:

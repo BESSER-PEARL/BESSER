@@ -94,6 +94,25 @@ def test_a_first_web_app_deploy_returns_the_frontend_and_backend_urls(github, mo
     assert data["deployment_urls"]["live_frontend"] == f"https://{frontend}.onrender.com"
 
 
+def test_a_web_app_deploy_keeps_the_ignore_files_of_the_repo(github, monkeypatch):  # noqa: F811
+    """The generated app came to hold a .gitignore, so deploying again to a repo replaced the one its owner
+    keeps there, with rules such as "*.pem". A file the repo lacks is still added."""
+    generate = _WebAppGenerator.generate
+
+    def generate_with_ignore_files(self):
+        generate(self)
+        for path in (".gitignore", "backend/.dockerignore", "frontend/.dockerignore"):
+            _write(self.output_dir, path, "# generated\n")
+
+    monkeypatch.setattr(_WebAppGenerator, "generate", generate_with_ignore_files)
+    repo = github.create_repo("library", files={".gitignore": "*.pem\n", "backend/.dockerignore": "secrets/\n"})
+    _deploy(github, monkeypatch, "library", "webapp", use_existing=True)
+
+    files = {path: content.decode() for path, (_, content) in github.files(repo).items() if path.endswith("ignore")}
+    assert files == {".gitignore": "*.pem\n", "backend/.dockerignore": "secrets/\n",
+                     "frontend/.dockerignore": "# generated\n"}
+
+
 def test_a_long_named_web_app_redeploy_points_at_its_real_frontend(github, monkeypatch):  # noqa: F811
     # 25 characters: "<name>-frontend-<suffix>" passes Render's 40-character limit and is
     # shortened in render.yaml, so a hand-built URL named a host that does not exist.

@@ -3,9 +3,11 @@
 The route was the page name in lower case with spaces as hyphens, so a name
 with ``&``, ``/``, ``?`` or ``#`` gave a route the router reads differently.
 """
+import inspect
 import json
 import re
 
+from besser.generators.react import page_builder
 from besser.generators.react.routes import page_route
 
 CLASSES = {"Order": [("reference", "str")]}
@@ -84,3 +86,24 @@ def test_pages_with_one_slug_keep_their_routes_when_reordered(build_app):
     second = _screen_routes(build_app(CLASSES, dict(reversed(list(pages.items())))))
 
     assert first == second == {"page-1": "/a-b", "page-2": "/a-b-2"}
+
+
+def test_a_page_named_like_an_import_does_not_replace_it(build_app):
+    """A page "Routes" gave ``import Routes from "./pages/Routes"`` beside react-router's ``Routes``:
+    the build passed, and every URL of the app showed that page."""
+    app = build_app(CLASSES, {"Drivers": [], "Routes": [], "Routes Page": [], "Table Block": []})
+
+    assert sorted(_routes(app)) == [("/drivers", "Drivers"), ("/routes", "RoutesPage"),
+                                    ("/routes-page", "RoutesPage2"), ("/table-block", "TableBlockPage")]
+    assert "const RoutesPage: React.FC = () => {" in app.page("RoutesPage")
+
+
+def test_every_component_a_generated_file_imports_is_a_reserved_page_name():
+    """The list of reserved names follows the imports the page builder can write."""
+    source = inspect.getsource(page_builder).replace('\\"', '"')
+    imported = {name for line in re.findall(r"import \{ ([\w, ]+) \}|import (\w+) from", source)
+                for part in line for name in part.split(", ") if name[:1].isupper()}
+    imported |= set(re.findall(r'input_components\.add\("(\w+)"\)', source))
+
+    assert {"Routes", "TableBlock", "SliderInput"} <= imported
+    assert imported - page_builder._RESERVED_COMPONENT_NAMES <= {"DictLoader"}

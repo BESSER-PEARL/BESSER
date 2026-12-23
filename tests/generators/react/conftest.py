@@ -1,6 +1,7 @@
 """Build a React app from editor-shaped GUI JSON (class diagram + GrapesJS pages)."""
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -146,6 +147,17 @@ def function_source(source, start):
     (indented two spaces, ending at the first ``  };`` line)."""
     begin = source.index(start)
     return source[begin:source.index("\n  };\n", begin) + 5]
+
+
+def module_source(app, *paths):
+    """The generated TypeScript modules ``paths`` (relative to ``src``) as one script: their
+    imports of each other removed, their declarations in one scope."""
+    return "\n".join(re.sub(r"^import\b[^;]*;$", "", app.file(*path.split("/")), flags=re.M) for path in paths)
+
+
+@pytest.fixture
+def ts_modules():
+    return module_source
 
 
 @pytest.fixture

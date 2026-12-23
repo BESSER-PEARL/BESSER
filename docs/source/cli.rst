@@ -941,8 +941,8 @@ name one of each).
        screen has, and ``remove-page`` of the main page, name this command.
    * - ``set-enum NAME LITERAL...``
      - Creates the enumeration, or makes these its literals. A literal that
-       is an attribute's default, or that a
-       constraint compares to, is not removed.
+       is an attribute's default, or that a constraint or the filter of a
+       card, chart or table compares to, is not removed.
    * - ``rename PATH NEW_NAME [--keep-pages]``
      - Renames the domain model or the GUI model itself by its name, when no
        element has that name (``rename Library Shop``: the API's title and
@@ -971,8 +971,8 @@ name one of each).
        but for case keeps all of its titles (heading, tables, buttons too), and a warning
        says so. The route of such a screen follows too when it was derived
        from its name, as does its link in a menu. With ``--keep-pages`` the
-       pages keep their titles, column labels and routes. The ``--where``
-       filter of a card or a chart names its attributes and literals as
+       pages keep their titles, column labels and routes. The filter
+       of a card, a chart (its series too) or a table names its attributes and literals as
        text: a renamed attribute or literal is renamed there too, with or
        without ``--keep-pages`` (the line says "filter of card 'Paid'
        follows"), and only where it is the attribute of a condition on its
@@ -985,9 +985,9 @@ name one of each).
      - Removes the element. A class goes with its associations,
        generalizations and constraints; an association end with its
        association. An attribute or end a constraint navigates, or a literal
-       an attribute's default is or a constraint
+       an attribute's default is or a constraint or a filter
        compares to, is not removed: the message names the
-       constraint or the attribute. An attribute's columns go with it (in
+       constraint, the attribute or what has the filter. An attribute's columns go with it (in
        its subclasses' tables too); a
        class's tables go with it, with the screens that show nothing else and
        the buttons that open them. When the main screen goes, the first screen

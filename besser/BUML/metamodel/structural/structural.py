@@ -2793,7 +2793,6 @@ class DomainModel(Model):
         self._validate_abstract_classes_without_concrete_subclass(warnings)
         self._validate_shared_composite_parts(warnings)
         self._validate_composite_whole_multiplicity(warnings)
-        self._validate_constraint_names(warnings)
 
         result = {"success": len(errors) == 0, "errors": errors, "warnings": warnings}
         if errors and raise_exception:
@@ -3470,35 +3469,6 @@ class DomainModel(Model):
                     _check(pre, f"Precondition on {cls.name}::{method.name}")
                 for post in method.post:
                     _check(post, f"Postcondition on {cls.name}::{method.name}")
-
-    def _validate_constraint_names(self, warnings: list[str]):
-        """Warn about an OCL invariant that names a property or literal the model does not have.
-
-        No generator can enforce it. An ``OCLConstraint`` holds a parsed tree, whose names were
-        resolved when it was parsed; the text of any other constraint is parsed here. Preconditions and
-        postconditions are left out: the parser does not know the types of their parameters and ``result``.
-        """
-        # Deferred: the OCL notation is built on this module.
-        from besser.BUML.metamodel.ocl.ocl import OCLConstraint
-        from besser.BUML.notations.ocl.api import blank_comments, parse_ocl, split_invariants
-        from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
-
-        for constraint in sorted(self.__constraints, key=lambda c: c.name):
-            if isinstance(constraint, OCLConstraint) or (constraint.language or "").upper() != "OCL":
-                continue
-            text = blank_comments(constraint.expression)
-            if not text.lstrip().startswith("context"):
-                text = f"context {constraint.context.name} inv: {text}"
-            for rule in split_invariants(text):
-                try:
-                    parse_ocl(rule, self, context_class=constraint.context)
-                except BOCLSyntaxError as error:
-                    if error.missing_element is not None:
-                        warnings.append(ValidationIssue(
-                            f"Constraint '{constraint.name}' of class '{constraint.context.name}' cannot be "
-                            f"enforced by generated code: {error}.",
-                            constraint, constraint.context,
-                        ))
 
     def _validate_circular_inheritance(self, errors: list[str]):
         """Detect circular inheritance in the class hierarchy.

@@ -527,8 +527,11 @@ Limits
   ``Novel`` and ``Library`` to ``Book``), the files cannot be told apart, so
   regeneration is skipped and the agent applies the change.
 - Only what the model comparison sees starts a regeneration: classes,
-  attributes, enumerations and associations. A change to methods, ``is_id`` or
-  OCL constraints alone does not.
+  attributes (default and read-only included), enumerations and associations
+  (composition and navigability included). A change to methods, ``is_id`` or
+  OCL constraints alone does not. An app whose last run did not record
+  defaults, read-only, composition and navigability yet is compared without
+  them once.
 - The fallback trusts the line attribution the way the merge checks its base:
   one a command edits during a run is detected (the records are sealed), one
   edited in the repository between runs is not.

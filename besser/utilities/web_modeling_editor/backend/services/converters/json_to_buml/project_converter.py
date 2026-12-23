@@ -5,7 +5,6 @@ Processes ALL diagrams of each type (up to 5 per type) in a project,
 not just the active one.
 """
 
-import logging
 import re
 from typing import Optional
 
@@ -22,7 +21,7 @@ from .a2a_tags import annotate_agent_with_a2a
 from .kg_diagram_processor import process_kg_diagram
 from .method_nn_linker import link_method_neural_networks
 from besser.BUML.metamodel.project import Project
-from besser.BUML.metamodel.structural.structural import Metadata
+from besser.BUML.metamodel.structural.structural import DomainModel, Metadata
 from besser.BUML.metamodel.uml_component import ComponentModel
 from besser.BUML.metamodel.uml_deployment import DeploymentModel
 from besser.BUML.metamodel.bpmn import AgenticTask, BPMNModel
@@ -30,8 +29,7 @@ from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
     domain_model as user_reference_domain_model,
 )
-
-logger = logging.getLogger(__name__)
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 
 def _validate_cross_diagram_references(
@@ -280,9 +278,9 @@ def json_to_buml_project(project):
             if obj_class_diag.id:
                 diagram_references[id(object_model)] = {"ClassDiagram": obj_class_diag.id}
         else:
-            logger.warning(
-                "ObjectDiagram '%s' skipped: no ClassDiagram reference found.",
-                getattr(obj_diag, "title", "unknown"),
+            raise ConversionError(
+                f"The object diagram '{obj_diag.title or 'Object Diagram'}' cannot be exported without the class "
+                "diagram its objects come from. Export the class diagram with it."
             )
 
     # ── Process ALL UserDiagrams ──────────────────────────────────────
@@ -326,31 +324,16 @@ def json_to_buml_project(project):
 
         if gui_ref_class:
             gui_domain_model = _get_or_process_class_diagram(gui_ref_class)
-
-            class_diagram_json = gui_ref_class.model_dump()
-            gui_diagram_data = gui_diag.model_dump()
-
-            # Extract the actual model data (not the whole diagram wrapper)
-            if isinstance(gui_diagram_data, dict) and "model" in gui_diagram_data:
-                gui_json = gui_diagram_data["model"]
-            else:
-                gui_json = gui_diagram_data
-
-            # Extract class diagram model data
-            if isinstance(class_diagram_json, dict) and "model" in class_diagram_json:
-                class_json = class_diagram_json["model"]
-            else:
-                class_json = class_diagram_json
-
-            # The diagram's title names the model, as it does for every other kind.
-            gui_model = process_gui_diagram(gui_json, class_json, gui_domain_model, title=gui_diag.title)
-            model_list.append(gui_model)
-            _remember(gui_model, "GUINoCodeDiagram", gui_diag)
+            class_json = gui_ref_class.model_dump()["model"]
         else:
-            logger.warning(
-                "GUINoCodeDiagram '%s' skipped: no ClassDiagram reference found.",
-                getattr(gui_diag, "title", "unknown"),
-            )
+            # A GUI is a model of its own: without classes only its data bindings stay unresolved.
+            gui_domain_model = DomainModel("Empty")
+            class_json = {}
+
+        # The diagram's title names the model, as it does for every other kind.
+        gui_model = process_gui_diagram(gui_diag.model_dump()["model"], class_json, gui_domain_model, title=gui_diag.title)
+        model_list.append(gui_model)
+        _remember(gui_model, "GUINoCodeDiagram", gui_diag)
 
     # ── Process ALL QuantumCircuitDiagrams ────────────────────────────
     from .quantum_diagram_processor import process_quantum_diagram

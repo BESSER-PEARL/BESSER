@@ -46,10 +46,11 @@ def _import(client, endpoint, source):
     if endpoint == "get-json-model":
         return {body["diagramType"]: [body["model"]]}, body["warnings"]
     found = {}
-    for entries in body["project"]["diagrams"].values():
+    for key, entries in body["project"]["diagrams"].items():
         for model in (entry["model"] for entry in entries):
             if model.get("nodes") or model.get("pages"):
-                found.setdefault(model["type"], []).append(model)
+                # The type of the model, "BPMNDiagram" in the bucket "BPMN"; a GUI model names none.
+                found.setdefault(model.get("type", key), []).append(model)
     return found, body["warnings"]
 
 
@@ -265,3 +266,31 @@ def test_a_grouping_box_that_holds_something_stays():
     assert fold_hidden_containers([nodes[0], named, nodes[2]], edges)[0][1] is named
     # Not linked to a user: nothing to link its children to.
     assert fold_hidden_containers(nodes, edges[1:]) == (nodes, edges[1:])
+
+
+_GUI = {"type": "GUINoCodeDiagram", "styles": [], "pages": [
+    {"id": f"page-{name}", "name": name, "frames": [{"component": {"type": "wrapper", "components": [
+        {"tagName": "h1", "attributes": {"id": f"title-{name}"}, "components": [
+            {"type": "textnode", "content": f"Welcome to {name}"}]},
+    ]}}]} for name in ("Home", "Orders")
+]}
+
+
+@pytest.mark.parametrize("endpoint", IMPORTS)
+def test_a_gui_is_exported_without_a_class_diagram(client, endpoint):
+    """The export left the screens out and answered 200 with ``models=[]``: a backup without them."""
+    source = _export(client, _project(GUINoCodeDiagram=[_GUI, _GUI]), "export-project-as-buml")
+    found, _ = _import(client, endpoint, source)
+    # One diagram, or both with their ids; and no class diagram made up for them.
+    assert list(found) == ["GUINoCodeDiagram"]
+    assert len(found["GUINoCodeDiagram"]) == (1 if endpoint == "get-json-model" else 2)
+    for gui in found["GUINoCodeDiagram"]:
+        assert [page["name"] for page in gui["pages"]] == ["Home", "Orders"]
+        assert "Welcome to Orders" in str(gui["pages"][1])
+
+
+def test_objects_without_their_class_diagram_are_not_left_out_silently(client):
+    """They cannot be written without their classes; the export dropped them and answered 200."""
+    response = client.post("/besser_api/export-project-as-buml", json=_project(ObjectDiagram=[_OBJECTS]))
+    assert response.status_code == 400
+    assert "The object diagram 'ObjectDiagram 0' cannot be exported without the class diagram" in response.text

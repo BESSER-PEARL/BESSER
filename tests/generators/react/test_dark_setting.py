@@ -281,8 +281,11 @@ let rows = 0;
 class Box {
   row = rows++; // each stands below the one before it, unless a test puts two in one row
   dataset: Record<string, string> = {}; childNodes: any[] = []; parentElement: Box | null = null; runtime = false;
-  styles: Styles; tag = "div"; text = ""; offsetWidth = 390; clientWidth = 390;
-  style = { setProperty: (_: string, value: string) => { this.text = value; }, removeProperty: () => { this.text = ""; } };
+  styles: Styles; tag = "div"; text = ""; moved = ""; offsetWidth = 390; clientWidth = 390;
+  style = { removeProperty: () => { this.text = this.moved = ""; }, setProperty: (name: string, value: string) => {
+    if (name === "--design-text") this.text = value;
+    if (name === "--moved-text") this.moved = value;
+  } };
   constructor(styles: Styles = {}, text = "", children: Box[] = []) {
     this.styles = styles;
     if (text) this.childNodes.push({ nodeType: 3, textContent: text, getClientRects: () => this.getClientRects() });
@@ -303,9 +306,9 @@ class CSSTransition { transitionProperty: string; constructor(property: string) 
                       finish() { finished += 1; } }
 let main: Box | null = null;
 const document: any = {
-  get body() { return body; },
+  get body() { return body; }, head: { appendChild: (element: any) => element }, styleSheets: [],
   querySelector: () => main,
-  addEventListener: (_: string, run: (event: any) => void) => { onPictureLoaded = run; },
+  addEventListener: (type: string, run: (event: any) => void) => { if (type === "load") onPictureLoaded = run; },
   createRange: () => {
     let node: any;
     return { selectNodeContents: (chosen: any) => { node = chosen; }, getClientRects: () => node.getClientRects() };
@@ -317,10 +320,10 @@ const document: any = {
                                    return { data: [r, g, b, a * 255] }; } };
   } }),
   querySelectorAll: (selector: string) => selector.startsWith("[data-surface]")
-    ? [body, ...body.all()].filter((e) => "surface" in e.dataset || "lightened" in e.dataset) : body.all().filter((e) => !e.runtime),
+    ? [body, ...body.all()].filter((e) => ["surface", "lightened", "moved"].some((mark) => mark in e.dataset)) : body.all().filter((e) => !e.runtime),
   getAnimations: () => [new CSSTransition("color"), new CSSTransition("transform"), {}],
 };
-const colourOf = (element: Box) =>
+const colourOf = (element: Box) => "moved" in element.dataset ? element.moved :
   "lightened" in element.dataset ? element.text : element.styles.color ?? ("surface" in element.dataset ? element.text : undefined);
 // In a light part, what has a dark colour of index.css has the light one instead.
 const backgroundIn = (element: Box): string => {
@@ -483,7 +486,7 @@ const before = marks(text);
 photo.row = text.row; onPictureLoaded({{ target: photo, type: "load" }});
 console.log(JSON.stringify([before, marks(text), [marks(layer).includes("paper"), getComputedStyle(layer).backgroundColor]]));
 """)
-    assert before == ["lightened"] and after == []
+    assert before == ["moved"] and after == []
     assert layer == [False, "rgba(255, 255, 255, 0.55)"]
 
 
@@ -516,6 +519,122 @@ def test_a_see_through_button_still_changes_its_background_on_hover(app):
     rules = re.findall(r"(\[data-[\w-]+\]) \{([^}]*)\}", _dark(app))
     assert {mark for mark, rule in rules if "background" in rule} == {"[data-paper]"}
     assert {mark for mark, _ in rules} == {"[data-surface]", "[data-lightened]", "[data-paper]"}
+
+
+# Colours a design changes while a part is pointed at. The first four are what a phone showed after a tap: a pale blue
+# button without its label (1.67:1), and 1.25 to 2.22:1 on the others.
+PALE = "background-color: rgba(219, 234, 254, 0.7); color: #1d4ed8"
+INVERTED = "background-color: #1d4ed8; color: #fff"
+PANEL = ".p { background: rgba(180, 180, 180, 0.5) }"
+BUTTON = '<a class="b">Book</a>'
+POINTED_AT = {
+    "inverted": (".b { %s } .b:hover { %s }" % (PALE, INVERTED), BUTTON),
+    "inverted glass": (".b { background: rgba(255, 255, 255, 0.6); color: #1e40af } .b:hover { background: #1e40af; color: #fff }", BUTTON),
+    "white": (".b { background: rgba(180, 180, 180, 0.5) } .b:hover { background: #fff }", BUTTON),
+    "denser": (".b { background: rgba(148, 163, 184, 0.5); color: #0f172a } .b:hover { background: rgba(148, 163, 184, 0.9) }", BUTTON),
+    "variables": (".b { --b: rgba(219, 234, 254, 0.7); --c: #1d4ed8; background: var(--b); color: var(--c) }"
+                  " .b:hover { --b: #1d4ed8; --c: #fff }", BUTTON),
+    "nested, as Tailwind writes it": (".b { %s; &:hover { @media (min-width: 1px) { %s } } }" % (PALE, INVERTED), BUTTON),
+    "a layer of its own": (".b { %s; position: relative } .b:hover { color: #fff }"
+                           " .b:hover::before { content: ''; background: #1d4ed8; position: absolute; inset: 0; z-index: -1 }" % PALE, BUTTON),
+    "a card and the texts in it": (".b { %s } .b:hover { %s } .grey { color: #475569 }" % (PALE, INVERTED),
+                                   '<div class="b">Card <p>Text</p> <p class="grey">Grey</p></div>'),
+    "the text of a card": (".b { background-color: rgba(219, 234, 254, 0.7) } .t { color: #1d4ed8 }"
+                           " .b:hover { background-color: #1d4ed8 } .b:hover .t { color: #fff }", '<div class="b"><p class="t">Text</p></div>'),
+    # What inherits the colour of a panel must not take the moved one of its text.
+    "a row in a panel": (PANEL + " .b:hover { background: #fff }", '<div class="p">Panel <div class="b"><span>Row</span></div></div>'),
+    "a white button in a panel": (PANEL + " .b { background: #fff } .b:hover { %s }" % INVERTED,
+                                  '<div class="p">Panel <button class="b">Open</button></div>'),
+    "an inherited colour": (PANEL + " .b { background: rgba(180, 180, 180, 0.3); color: inherit } .b:hover { background: #fff }",
+                            '<div class="p">Panel <a class="b">Open</a></div>'),
+}
+
+
+@pytest.fixture
+def dark_page(app, run_ts, ts_modules, lay_out):
+    """Open a design in a browser on a dark device and return the value of ``measure``. No script can move the pointer:
+    ``pointAt(element)`` gives an element what the style sheets have for :hover."""
+    module = ts_modules(app, "components/runtime/surfaces.ts").replace("export const", "const")
+    # A function shows its source without the types, which Node.js takes out.
+    start = run_ts(f"const start = () => {{ {module} {SEEN} followDeviceTheme(); return reads; }};\n"
+                   "console.log(JSON.stringify(start.toString()));")
+    css = app.file("index.css").replace('@import "tailwindcss";', "").replace("@media (prefers-color-scheme: dark)", "@media all")
+
+    def run(design, body, measure):
+        return lay_out(css + design, f"""<div class="app-container"><main class="app-main">{body}<hr></main></div><script>
+const asked = window.matchMedia.bind(window);
+window.matchMedia = (query) => query.includes("prefers-color-scheme") ? {{ matches: true, addEventListener() {{}} }} : asked(query);
+const reads = ({start})();
+const texts = [...document.querySelectorAll(".app-main *")].filter((e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim()));
+const colours = () => texts.map((e) => getComputedStyle(e).color);
+const pointAt = (element) => {{
+  document.querySelectorAll("style").forEach((style) => {{ style.textContent = style.textContent.replaceAll(":hover", ".pointed-at"); }});
+  element.classList.add("pointed-at");
+}};
+</script>""", measure)
+
+    return run
+
+
+@pytest.mark.parametrize("design, body", POINTED_AT.values(), ids=POINTED_AT)
+def test_a_moved_text_has_the_colours_of_the_design_while_the_design_changes_them(dark_page, design, body):
+    at_rest, moved, pointed_at, of_the_design = dark_page(design, body, """(() => {
+  const b = document.querySelector(".b"), inIt = (list) => list.filter((_, i) => b.contains(texts[i]));
+  const atRest = texts.map(reads), moved = document.querySelectorAll("[data-moved]");
+  pointAt(b); const pointedAt = inIt(colours());
+  moved.forEach((e) => e.removeAttribute("data-moved"));
+  return [atRest, moved.length, pointedAt, inIt(colours())];
+})()""")
+    assert min(at_rest) >= READABLE and moved > 0
+    assert pointed_at == of_the_design
+
+
+@pytest.mark.parametrize("design", [
+    ".b:hover { box-shadow: 0 0 4px #000; --tw-shadow: 0 0 4px #000 }",
+    "::-webkit-scrollbar-thumb:hover { background: #888; color: #111 }",
+    "@media (min-width: 5000px) { .b:hover { background: #fff; color: #000 } }",
+])
+def test_a_moved_text_stays_moved_where_the_design_does_not_change_its_colours(dark_page, design):
+    at_rest, pointed_at = dark_page(".b { %s } %s" % (PALE, design), BUTTON, """(() => {
+  const atRest = colours(); pointAt(document.querySelector(".b")); return [atRest, colours()];
+})()""")
+    assert pointed_at == at_rest != ["rgb(29, 78, 216)"]
+
+
+@pytest.mark.parametrize("state, body, enter, leave", [
+    (".b:focus", '<button class="b" id="e">Book</button>', "e.focus()", "e.blur()"),
+    (".b:disabled", '<button class="b" id="e">Book</button>', "e.disabled = true", "e.disabled = false"),
+    (":checked + .b", '<input type="checkbox" id="e"><span class="b">Book</span>', "e.checked = true", "e.checked = false"),
+    ("[open] > .b", '<details id="e"><summary class="b">Book</summary></details>', "e.open = true", "e.open = false"),
+])
+def test_the_same_holds_for_what_is_in_focus_chosen_or_open(dark_page, state, body, enter, leave):
+    contrasts, colour = dark_page(".b { %s } %s { %s }" % (PALE, state, INVERTED), body, f"""(() => {{
+  const e = document.getElementById("e"), b = document.querySelector(".b"), contrasts = [reads(b)];
+  {enter}; const colour = getComputedStyle(b).color; contrasts.push(reads(b)); {leave}; contrasts.push(reads(b));
+  return [contrasts, colour];
+}})()""")
+    assert min(contrasts) >= READABLE
+    assert colour == "rgb(255, 255, 255)"
+
+
+def test_what_was_in_focus_while_the_page_changed_is_looked_at_again_after_it(dark_page):
+    """Its colours at rest are not seen then: a white button took the white of the text around it, 1.25:1."""
+    white, pale = dark_page(
+        PANEL + " .white { background: #fff } .pale { %s } button:focus { %s }" % (PALE, INVERTED),
+        '<div class="p">Panel <button class="white">Open</button></div><button class="pale">Book</button>', """
+[...document.querySelectorAll("button")].map((button) => {
+  button.focus(); document.querySelector(".p").dispatchEvent(new Event("load")); const inFocus = reads(button);
+  button.blur(); return [inFocus, reads(button)];
+})""")
+    assert min(white + pale) >= READABLE
+
+
+def test_a_text_gets_no_colour_for_what_is_seen_only_in_such_a_state(dark_page):
+    """Light on the darker grey of a chosen part, it would stay light on the pale blue after it."""
+    assert dark_page(".b { %s } :checked + .b { background: rgba(148, 163, 184, 0.5) }" % PALE,
+                     '<input type="checkbox" checked><span class="b">Book</span>', """(() => {
+  document.querySelector("input").checked = false; return colours();
+})()""") == ["rgb(29, 78, 216)"]
 
 
 @pytest.mark.parametrize("panel", [

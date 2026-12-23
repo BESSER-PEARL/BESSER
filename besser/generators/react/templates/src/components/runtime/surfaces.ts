@@ -5,9 +5,10 @@
 //    uncovers. A picture lies on white, as it did in the light, where the dark page would show through it (data-paper);
 //  - a text too dark for the dark page or card it lies on is lightened, no more than it needs (data-lightened);
 //  - where the dark page shows through a background, a text that does not read on what is seen there is lightened or
-//    darkened, whichever changes it less (data-lightened too). The background stays as the design has it.
-// index.css reads the marks. The runtime components choose their colours themselves, but what a hand-written column of
-// src/extensions.tsx shows in a table (.bsr-extension) is part of the design.
+//    darkened, whichever changes it less (data-moved). The background stays as the design has it. While the design
+//    changes the colours itself, as in a button that is pointed at, the text has the colour of the design (showMoved).
+// index.css reads the other marks. The runtime components choose their colours themselves, but what a hand-written
+// column of src/extensions.tsx shows in a table (.bsr-extension) is part of the design.
 
 type Rgba = [number, number, number, number];
 
@@ -34,10 +35,16 @@ const STEP = 0.05;
 const SELECTED = "--bsr-selected";
 const DARK_BACKGROUNDS = ["--bsr-page", "--bsr-surface", "--bsr-raised", SELECTED];
 const EXTENSION = ".bsr-extension";
+// How a design changes a colour without a change of the page: in what is pointed at, pressed, in focus, chosen or open.
+const STATE = /:(hover|active|focus|checked|disabled)|\[open\]/;
 
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
+const movedStyle = document.head.appendChild(document.createElement("style"));
 const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 const parsed = new Map<string, Rgba>();
+// What is in a STATE the design has colours for: its selector, and what it selected when the page was looked at.
+let inState = "";
+let held: HTMLElement[] = [];
 
 /** A CSS colour in any notation (rgb, oklch, a name) as red, green, blue (0-255) and alpha (0-1). */
 const toRgba = (color: string): Rgba => {
@@ -143,7 +150,41 @@ const linesOf = (element: HTMLElement): DOMRect[] => {
   });
 };
 
-/** The texts that do not read where the dark page shows through a background, each with a colour that does. */
+/** The rules for a STATE among `rules`: what each selects, and the properties it sets. */
+const stateRules = (rules: CSSRuleList, around = ""): Array<[string, string[]]> =>
+  Array.from(rules).flatMap((rule) => {
+    const { cssRules, media, selectorText, style } = rule as Partial<CSSStyleRule & CSSMediaRule>;
+    if (media && !window.matchMedia(media.mediaText).matches) return [];
+    // Tailwind writes hover:bg-white as a rule in the rule of the class.
+    const nested = selectorText?.includes("&") ? selectorText.replace(/&/g, `:is(${around})`) : `:is(${around}) :is(${selectorText})`;
+    const selector = !selectorText ? around : around ? nested : selectorText;
+    const own: Array<[string, string[]]> = style && STATE.test(selector)
+      ? [[selector.replace(/::(before|after)/g, ""), Array.from(style)]] : [];
+    return cssRules ? [...own, ...stateRules(cssRules, selector)] : own;
+  });
+
+/** Shows the moved texts in their new colour, which is chosen for what is seen at rest. In a STATE that changes the
+ *  background a text has its own colour, and in one that changes the text the rules of the design decide. Returns the
+ *  selector of what is in such a STATE. */
+const showMoved = (): string => {
+  const rules = Array.from(document.styleSheets)
+    // The style sheet of another site, a web font, cannot be read.
+    .filter(({ href, ownerNode }) => ownerNode !== movedStyle && (!href || href.startsWith(`${window.location.origin}/`)))
+    .flatMap((sheet) => stateRules(sheet.cssRules));
+  const setting = (property: RegExp): string =>
+    `:is(${rules.filter(([, set]) => set.some((name) => property.test(name))).map(([selector]) => selector).join(", ")})`;
+  const text = setting(/^(color$|--(?!tw-))/);
+  const background = setting(/^background/);
+  const atRest = `[data-moved][data-moved]:not(${text}, ${text} *)`;
+  const css = `@layer base {
+    ${atRest} { color: var(--moved-text) !important; }
+    ${atRest}:is(${background}, ${background} *) { color: var(--own-text) !important; }
+  }`;
+  if (movedStyle.textContent !== css) movedStyle.textContent = css;
+  return `${text}, ${background}`;
+};
+
+/** The texts that do not read where the dark page shows through a background, each with a colour that does and its own. */
 const moveTexts = (design: HTMLElement[], onDark: (layers: Rgba[]) => boolean): Array<[HTMLElement, string, string]> => {
   // What is painted under a text without being around it, like the photo under a caption, hides the colour there too.
   const painted = design
@@ -159,8 +200,9 @@ const moveTexts = (design: HTMLElement[], onDark: (layers: Rgba[]) => boolean): 
   for (const element of design) {
     const style = getComputedStyle(element);
     const shows = showsText(element);
-    // A runtime component chooses the colours of what is in it itself.
-    const background = shows && !element.closest(".bsr-runtime") ? seenUnder(element, onDark) : undefined;
+    // A runtime component chooses the colours of what is in it itself, and a STATE shows others than those at rest.
+    const judged = shows && !element.closest(".bsr-runtime") && !held.some((part) => part.contains(element));
+    const background = judged ? seenUnder(element, onDark) : undefined;
     const text = background && over(toRgba(style.color), background);
     if (text && contrast(luminance(text), luminance(background)) < READABLE && isClear(element)) {
       texts.push([element, readable(text, background), style.color]);
@@ -173,11 +215,13 @@ const moveTexts = (design: HTMLElement[], onDark: (layers: Rgba[]) => boolean): 
 };
 
 const markDesign = (): void => {
-  document.querySelectorAll<HTMLElement>("[data-surface], [data-lightened]").forEach((element) => {
-    ["data-surface", "data-paper", "data-lightened"].forEach((mark) => element.removeAttribute(mark));
-    element.style.removeProperty("--design-text");
+  document.querySelectorAll<HTMLElement>("[data-surface], [data-lightened], [data-moved]").forEach((element) => {
+    ["data-surface", "data-paper", "data-lightened", "data-moved"].forEach((mark) => element.removeAttribute(mark));
+    ["--design-text", "--moved-text", "--own-text"].forEach((color) => element.style.removeProperty(color));
   });
+  held = [];
   if (!dark.matches) return;
+  inState = showMoved();
   finishFades();
   const body = getComputedStyle(document.body);
   const pageText = body.color;
@@ -187,6 +231,7 @@ const markDesign = (): void => {
   const selected = colourOf(SELECTED);
   const design = Array.from(
     document.querySelectorAll<HTMLElement>(`.app-container *:not(.bsr-runtime *), ${EXTENSION} *`));
+  held = design.filter((element) => element.matches(inState));
   let surface: HTMLElement | null = null;
   let marks: Array<[HTMLElement, "surface" | "paper" | "lightened", string]> = [];
   for (const element of [document.body, ...design]) {
@@ -225,9 +270,10 @@ const markDesign = (): void => {
   finishFades(); // what was unmarked for a moment does not fade back
   // The marks above decide what a text looks like, so whether it reads on a see-through background is seen only now.
   const texts = moveTexts(design, onDark);
-  texts.forEach(([element, text]) => {
-    element.dataset.lightened = "";
-    element.style.setProperty("--design-text", text);
+  texts.forEach(([element, text, own]) => {
+    element.dataset.moved = "";
+    element.style.setProperty("--moved-text", text);
+    element.style.setProperty("--own-text", own);
   });
   if (texts.length > 0) finishFades();
 };
@@ -252,5 +298,9 @@ export const followDeviceTheme = (): void => {
   dark.addEventListener("change", update);
   // Only a loaded picture has its size, so what lies on it is known now.
   document.addEventListener("load", (event) => { if (isDesign(event)) update(); }, true);
+  // What was in a STATE when the page was looked at is seen at rest only now.
+  ["mouseout", "focusout"].forEach((end) => document.addEventListener(end, () => {
+    if (held.some((element) => !element.matches(inState))) update();
+  }));
   update();
 };

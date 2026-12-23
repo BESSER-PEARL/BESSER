@@ -759,8 +759,11 @@ export const TableComponent: React.FC<Props> = ({
     }
   };
 
+  // A table without saved columns shows the fields as the API sends them, in any order and without their types: there
+  // the form's columns tell a name from a status, a date or the key of a related record.
+  const namingColumns = resolvedOptions.columns.length > 0 ? columns : formColumns;
   const shownValues = (row: any): ShownValue[] =>
-    columns.map((column) => ({
+    namingColumns.map((column) => ({
       value: getCellValue(row, column),
       label: column.label,
       type: column.type,
@@ -772,11 +775,11 @@ export const TableComponent: React.FC<Props> = ({
     const values = shownValues(row);
     const name = recordName(values);
     const entity = entityLabel.toLowerCase() || "row";
-    if (!name) return `this ${entity}`;
+    const called = name ? `${entity} "${name}"` : `this ${entity}`;
     const namesakes = normalizedRows.filter((other) => other !== row).map(shownValues)
       .filter((other) => recordName(other) === name);
     const details = namesakes.length > 0 ? recordDetails(values, namesakes) : "";
-    return details ? `${entity} "${name}" (${details})` : `${entity} "${name}"`;
+    return details ? `${called} (${details})` : called;
   };
 
   // The names of a row and of the records it is related to, by what the API calls them ("PurchaseOrder 1")

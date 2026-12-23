@@ -1,5 +1,8 @@
 """A question or a refusal about a record names it as a reader would, not by its class and key."""
 import json
+import re
+
+import pytest
 
 CLASSES = {
     "Customer": [("name", "str"), ("email", "str")],
@@ -38,6 +41,18 @@ console.log(JSON.stringify([
     assert names == ["Nov 1, 2026", "12.5", ""]
 
 
+def test_a_record_is_not_called_by_its_status(build_app, run_ts, ts_modules):
+    names = run_ts(ts_modules(build_app(CLASSES, PAGES, ASSOCIATIONS), *MODULES) + """
+const status = { value: "OPEN", type: "enum" };
+console.log(JSON.stringify([
+  recordName([status, { value: "PT2H", type: "timedelta" }, { value: "Mill Lane 1", type: "str" }]),
+  recordName([status, { value: 12.5, type: "float" }]),
+  recordName([status]),
+]));
+""")
+    assert names == ["Mill Lane 1", "12.5", ""]
+
+
 def test_namesakes_are_told_apart_by_what_differs(build_app, run_ts, ts_modules):
     """The details repeated the name and listed every column."""
     details = run_ts(ts_modules(build_app(CLASSES, PAGES, ASSOCIATIONS), *MODULES) + """
@@ -72,24 +87,33 @@ console.log(JSON.stringify([
     ]
 
 
-def test_the_delete_question_names_the_record(build_app, run_ts, ts_modules, ts_function):
+@pytest.fixture
+def ask(build_app, run_ts, ts_modules, ts_function):
+    """What the table of a PurchaseOrder calls each of its rows in the delete question."""
     app = build_app(CLASSES, PAGES, ASSOCIATIONS)
     table = app.file("components", "table", "TableComponent.tsx")
     assert "window.confirm(`Delete ${describeRow(row)}? This cannot be undone.`)" in table
     assert "describe: describeRow," in table  # for a delete button elsewhere on the page
-    begin = table.index("  const shownValues = (")
+    begin = table.index("  const namingColumns = ")
     shown_values = table[begin:table.index("}));\n", begin) + 5]
+    code = (ts_modules(app, *MODULES, "components/runtime/bindingData.ts", "components/table/tableData.ts")
+            + 'const entityLabel = humanize("PurchaseOrder");\n')
+    return lambda columns_and_rows: run_ts(
+        code + columns_and_rows + shown_values + ts_function(table, "  const describeRow = (")
+        + "\nconsole.log(JSON.stringify(normalizedRows.map(describeRow)));\n")
 
-    questions = run_ts(ts_modules(app, *MODULES, "components/runtime/bindingData.ts", "components/table/tableData.ts") + """
-const entityLabel = humanize("PurchaseOrder");
+
+def test_the_delete_question_names_the_record(ask):
+    questions = ask("""
 const columns: any[] = [
   { field: "customer", label: "Customer", columnType: "lookup", lookupField: "name", type: "str" },
   { field: "address", label: "Address", type: "str" }, { field: "total", label: "Total", type: "float" }];
+const resolvedOptions = { columns }, formColumns: any[] = [];
 const customer = { name: "Ada Lovelace" };
 const normalizedRows: any[] = [
   { customer, address: "Mill Lane", total: 1 }, { customer, address: "Mill Lane", total: 2 }, { customer, address: "Quay 4" },
   { customer, address: null, total: 12.5 }, { customer }];
-""" + shown_values + ts_function(table, "  const describeRow = (") + "\nconsole.log(JSON.stringify(normalizedRows.map(describeRow)));\n")
+""")
     assert questions == [
         'purchase order "Mill Lane" (Total: 1)',  # two rows share the name: say which
         'purchase order "Mill Lane" (Total: 2)',
@@ -97,6 +121,47 @@ const normalizedRows: any[] = [
         'purchase order "12.5"',  # not "Ada Lovelace", its customer
         "this purchase order",
     ]
+
+
+# A table without saved columns shows the API's fields, each typed "string"; its form knows what they are.
+BARE_TABLE = """
+const resolvedOptions = { columns: [] }, columns = ["status", "customer_id", "placed_on", "id", "address"].map(
+  (field) => ({ field, label: humanize(field), type: "string" }));
+const formColumns: any[] = [
+  { field: "placed_on", label: "Placed on", type: "date" }, { field: "address", label: "Address", type: "str" },
+  { field: "status", label: "Status", type: "enum" },
+  { field: "customer", label: "Customer", columnType: "lookup", lookupField: "email", type: "str" }];
+const order = (id: number, status: string, placed_on: string | null, address: string | null, email: string) =>
+  ({ status, customer_id: id, placed_on, id, address, customer: { email } });
+"""
+
+
+def test_the_delete_question_names_the_record_of_a_table_without_saved_columns(ask):
+    """It asked for "OPEN" (Customer id: 1): the status came first, and every field passed for a text."""
+    questions = ask(BARE_TABLE + """
+const normalizedRows: any[] = [
+  order(1, "OPEN", "2026-11-01", "Mill Lane", "ada@x.example"), order(2, "OPEN", "2026-11-01", "Quay 4", "ada@x.example"),
+  order(3, "PAID", "2026-11-01", "Quay 4", "bo@x.example"), order(4, "OPEN", "2026-11-04", null, "ada@x.example")];
+""")
+    assert questions == ['purchase order "Mill Lane"', 'purchase order "Quay 4" (Status: OPEN)',
+                         'purchase order "Quay 4" (Status: PAID)', 'purchase order "Nov 4, 2026"']
+
+
+def test_the_delete_question_tells_records_without_a_name_apart(ask):
+    questions = ask(BARE_TABLE + """
+const normalizedRows: any[] = [
+  order(1, "OPEN", null, null, "ada@x.example"), order(2, "OPEN", null, null, "bo@x.example")];
+""")
+    assert questions == ["this purchase order (Customer: ada@x.example)", "this purchase order (Customer: bo@x.example)"]
+
+
+def test_the_form_of_a_table_without_saved_columns_knows_the_types(build_app):
+    page = build_app(CLASSES, PAGES, ASSOCIATIONS).page("Orders")
+
+    assert '"columns":' not in page  # none are saved
+    form = page[page.index('"formColumns":'):]
+    assert re.search(r'"field": "placed_on",\s*"label": "placed_on",\s*"type": "date"', form)
+    assert re.search(r'"column_type": "lookup",\s*"path": "customer"', form)
 
 
 def test_a_refused_delete_goes_through_the_names(build_app):

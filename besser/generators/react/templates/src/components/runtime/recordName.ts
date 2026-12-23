@@ -12,7 +12,7 @@ export interface ShownValue {
 
 const LONGEST_NAME = 60;
 // Text to the API, but not what a person calls a record by
-const NOT_A_NAME = ["date", "datetime", "time", "enum"];
+const NOT_A_NAME = ["date", "datetime", "time", "timedelta", "enum"];
 
 const isName = ({ value, type }: ShownValue): boolean =>
   typeof value === "string" && value.trim() !== "" && !NOT_A_NAME.includes((type || "").toLowerCase());
@@ -22,10 +22,13 @@ const textOf = ({ value, type }: ShownValue): string => {
   return text.length > LONGEST_NAME ? `${text.slice(0, LONGEST_NAME - 1).trimEnd()}…` : text;
 };
 
-/** The first text of its own a record shows, else its first own value ("Yes" names nothing); "" when it shows none. */
+// "Yes" or "Open" is true of many records
+const isState = ({ value, type }: ShownValue): boolean => typeof value === "boolean" || (type || "").toLowerCase() === "enum";
+
+/** The first text of its own a record shows, else its first own date or number; "" when it shows none. */
 export const recordName = (values: ShownValue[]): string => {
   const own = values.filter(({ related }) => !related);
-  const shown = own.find(isName) ?? own.find((value) => typeof value.value !== "boolean" && textOf(value) !== "");
+  const shown = own.find(isName) ?? own.find((value) => !isState(value) && textOf(value) !== "");
   return shown ? textOf(shown) : "";
 };
 

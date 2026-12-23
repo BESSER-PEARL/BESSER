@@ -2272,6 +2272,22 @@ def _follow_conftest(config_path: Path, changed: list[str], warnings: list[str])
                         f"take it from {'/'.join(parts)}/")
 
 
+def _test_clash(config_path: str, outputs: Sequence[OutputConfig]) -> list[str]:
+    """What to do when two outputs generate API tests that the test command of ``besser.toml`` runs together:
+    their modules (``main_api``, ``test_generated_api``) have the same names, and Python imports a name once."""
+    tested = [output for output in outputs
+              if output.generator in _INIT_TEST_FIXTURES and output.options.get("tests") is True]
+    if len(tested) < 2 or "pytest" not in (load_test_config(config_path).command or ""):
+        return []
+    backend = next((output for output in tested if output.generator == "backend"), None)
+    app = next((output for output in tested if output.generator == "web_app"), None)
+    replaced = f"[output.{app.name}] has a backend in it: when it replaces the other one, remove " \
+        f"[output.{backend.name}] and its folder. " if backend and app else ""
+    return [f"the API tests of {' and '.join(output.name for output in tested)} cannot run in one pytest run, as "
+            f"their modules have the same names, so 'besser apply' fails. {replaced}To keep both, set tests = false "
+            "in the options of one"]
+
+
 def build(names: Sequence[str] = (), config_path: str = CONFIG_FILENAME, dry_run: bool = False,
           rerun: str = "besser build") -> Result:
     """Generate the outputs the configuration file lists, or those of ``names``.
@@ -2296,6 +2312,7 @@ def build(names: Sequence[str] = (), config_path: str = CONFIG_FILENAME, dry_run
     lines: list[str] = []
     briefs: list[str] = []
     traceback = ""
+    result.warnings.extend(_test_clash(config_path, outputs))
     try:
         moved = _follow_backend(Path(config_path).parent, outputs, dry_run, result.warnings)
         if not dry_run:

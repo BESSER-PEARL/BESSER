@@ -1781,7 +1781,10 @@ collect, about 600 bytes, when a test module does not import, so the cause and
 its file are shown), else the lines that
 name a failure (``FAILED``, ``ERROR``, ``FAIL:``, ``not ok``; under unittest's
 ``FAIL:`` and ``ERROR:``, the exception line of its traceback) and the last line,
-else the last 40 lines of the output. Colour codes are removed first. A
+else the last 40 lines of the output. Colour codes are removed first. Two outputs with
+``tests = true`` cannot share a pytest run (their modules have the same names; with
+``--import-mode=importlib`` the second suite would test the first backend): ``build`` warns, with what
+to change in ``besser.toml``. A
 conflict left by the build says to resolve the markers, then run ``besser apply``
 again.
 

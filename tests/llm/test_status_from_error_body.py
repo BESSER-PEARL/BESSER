@@ -36,8 +36,12 @@ def _in_stream(body):
     ({"code": "invalid_api_key", "type": "invalid_request_error", "message": "x"}, 401),
     ({"code": "rate_limit_exceeded", "type": "tokens", "message": "x"}, 429),
     ({"code": "context_length_exceeded", "type": "invalid_request_error", "message": "too long"}, 400),
+    ({"code": "context_length_exceeded", "type": "server_error", "message": "too long"}, 400),
+    ({"code": "context_length_exceeded", "message": "too long"}, 400),
+    # A code we do not know leaves the type to decide.
+    ({"code": "vendor_word", "type": "server_error", "message": "x"}, 500),
     # Not an HTTP status: an unknown word, a spent quota, a vendor's own number, no code, no body.
-    ({"code": "context_length_exceeded", "message": "too long"}, None),
+    ({"code": "vendor_word", "message": "x"}, None),
     ({"code": "insufficient_quota", "type": "insufficient_quota", "message": "x"}, None),
     ({"code": 1113, "message": "Insufficient balance"}, None),
     ({"message": "no code"}, None),

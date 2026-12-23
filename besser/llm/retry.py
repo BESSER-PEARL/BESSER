@@ -42,7 +42,7 @@ _STATUS_IN_TEXT_RE = re.compile(
 # The HTTP status each provider documents for the word its error body carries as ``code`` or
 # ``type``. ``insufficient_quota`` is left out: ``is_quota_exhausted`` reads it from the text.
 _STATUS_OF_ERROR_WORD = {
-    "invalid_request_error": 400,
+    "invalid_request_error": 400, "context_length_exceeded": 400,
     "authentication_error": 401, "invalid_api_key": 401,
     "permission_error": 403,
     "not_found_error": 404, "model_not_found": 404,

@@ -131,11 +131,13 @@ def test_an_error_named_by_a_word_is_retried_then_moves_to_the_fallback(gateway,
     assert seen == [PRIMARY, PRIMARY, FALLBACK]
 
 
+@pytest.mark.parametrize("error", [OVERFLOW, {**OVERFLOW, "type": "server_error"}], ids=["no type", "server_error"])
 @pytest.mark.parametrize("how", ["chat", "chat_stream"])
-def test_a_context_length_error_in_the_stream_is_a_context_overflow(gateway, how):
-    """``_infer_with_recovery`` shrinks the history on ``ContextWindowExceeded`` only."""
+def test_a_context_length_error_in_the_stream_is_a_context_overflow(gateway, how, error):
+    """``_infer_with_recovery`` shrinks the history on ``ContextWindowExceeded`` only. With a generic
+    ``type`` beside the code it counted as a 500: retried, then sent as is to the fallback."""
     url, answers, seen = gateway
-    answers[PRIMARY] = [_failing(OVERFLOW)]
+    answers[PRIMARY] = [_failing(error)]
     answers[FALLBACK] = [OK]
     client = OpenAIProvider(api_key="local", model=PRIMARY, base_url=url, max_retries=2,
                             fallback=[(url, "local", FALLBACK)])

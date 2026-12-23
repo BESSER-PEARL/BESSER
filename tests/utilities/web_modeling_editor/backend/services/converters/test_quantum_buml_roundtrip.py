@@ -10,6 +10,7 @@ import pytest
 
 from besser.BUML.metamodel.quantum.quantum import (
     CNOT,
+    ClassicalRegister,
     ControlState,
     FunctionGate,
     GateDefinition,
@@ -86,6 +87,19 @@ def test_a_builder_emitted_circuit_reimports_to_the_same_editor_json():
     assert _without_ids(out) == _without_ids(expected)
     assert len(out["cols"]) == 8
     assert out["title"] == "Bell's"
+
+
+def test_the_classical_bits_reach_the_editor():
+    """The count the editor draws the classical wires from was left out, so the register was lost."""
+    qc = QuantumCircuit(name="bell", qubits=2)
+    qc.add_creg(ClassicalRegister("c", 2))
+    qc.add_operation(Measurement(target_qubit=1, output_bit=1))
+
+    out = quantum_buml_to_json(_export(qc))
+    back = process_quantum_diagram({"title": "bell", "model": out})
+
+    assert out["classicalBitCount"] == 2
+    assert [(register.name, register.size) for register in back.cregs] == [("c", 2)]
 
 
 def test_a_rotation_gate_reimports():

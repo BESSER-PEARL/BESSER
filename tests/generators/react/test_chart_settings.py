@@ -235,3 +235,8 @@ def test_a_chosen_colour_is_stronger_than_the_theme(app):
 def test_a_line_joins_the_known_averages_over_empty_periods(app):
     """A period without records has no average, which cut the line into loose dots."""
     assert "connectNulls" in app(chart("line-chart")).file("components", "charts", "LineChartComponent.tsx")
+
+
+def test_the_legend_of_a_map_stays_readable_on_a_dark_page(app):
+    source = app(map_component()).file("components", "runtime", "MapBlock.tsx")
+    assert '"background:white;color:' in source  # it would inherit the light text of the theme

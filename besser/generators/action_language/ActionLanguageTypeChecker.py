@@ -238,6 +238,9 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         return BoolType()
 
     def visit_Equal(self, node: Equal, context: TypeCheckingContext) -> Type:
+        # Values of any two types can be compared, but each side has to be valid itself.
+        node.left.accept(self, context)
+        node.right.accept(self, context)
         return BoolType()
 
     def visit_Greater(self, node: Greater, context: TypeCheckingContext) -> Type:
@@ -263,6 +266,9 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         return BoolType()
 
     def visit_Unequal(self, node: Unequal, context: TypeCheckingContext) -> Type:
+        # Values of any two types can be compared, but each side has to be valid itself.
+        node.left.accept(self, context)
+        node.right.accept(self, context)
         return BoolType()
 
     def visit_GreaterEq(self, node: GreaterEq, context: TypeCheckingContext) -> Type:

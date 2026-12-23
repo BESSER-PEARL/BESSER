@@ -11,7 +11,7 @@ validation models. Here's a snippet from the generated files:
 
 .. code-block:: python
 
-   app = FastAPI(title="Library model API", ...)
+   app = FastAPI(title="Library_model API", ...)
 
    ############################################
    #   Routers
@@ -35,12 +35,12 @@ validation models. Here's a snippet from the generated files:
        return book_list
 
 ``database.py``: The shared engine and session setup (the SQLite file defaults to
-``data/Library model.db`` and can be overridden with the ``DATABASE_URL`` environment variable):
+``data/Library_model.db`` and can be overridden with the ``DATABASE_URL`` environment variable):
 
 .. code-block:: python
 
    def init_db():
-       SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/Library model.db")
+       SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/Library_model.db")
        ...
        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
        Base.metadata.create_all(bind=engine)

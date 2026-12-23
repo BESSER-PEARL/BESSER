@@ -1,0 +1,29 @@
+"""The complete Python samples the documentation includes.
+
+Nothing ran them, so renamed arguments and the naming rules of the metamodel broke the
+quantum, GUI, map, object, JSON Schema and mobile app samples with CI green. A sample that
+stands on its own goes in ``examples/documentation/``, included with ``literalinclude``.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+STRUCTURAL = ROOT / "tests/BUML/metamodel/structural/library"
+SAMPLES = [
+    *sorted((ROOT / "examples/documentation").glob("*.py")),
+    STRUCTURAL / "library.py",
+    ROOT / "tests/BUML/metamodel/object/library_object.py",
+]
+
+
+@pytest.mark.parametrize("sample", SAMPLES, ids=lambda path: path.name)
+def test_a_documented_sample_runs(sample, tmp_path):
+    """Each raised a TypeError, NameError or ValueError when copied from its page."""
+    # library_gui.py imports the model of library.py, as the mobile application page tells.
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(STRUCTURAL)])}
+    run = subprocess.run([sys.executable, str(sample)], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr

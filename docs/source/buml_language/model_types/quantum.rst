@@ -55,19 +55,5 @@ Advanced Operations
 Example Usage
 -------------
 
-.. code-block:: python
-
-    from besser.BUML.metamodel.quantum import QuantumCircuit, QuantumRegister, ClassicalRegister, HadamardGate, CNOT
-
-    # Create a quantum circuit with 2 qubits and 2 classical bits
-    qreg = QuantumRegister(name="q", size=2)
-    creg = ClassicalRegister(name="c", size=2)
-    circuit = QuantumCircuit(name="BellState", quantum_registers=[qreg], classical_registers=[creg])
-
-    # Add gates
-    circuit.add_gate(HadamardGate(target=qreg.qubits[0]))
-    circuit.add_gate(CNOT(control=qreg.qubits[0], target=qreg.qubits[1]))
-
-    # Measure
-    circuit.measure(qreg.qubits[0], creg.bits[0])
-    circuit.measure(qreg.qubits[1], creg.bits[1])
+.. literalinclude:: ../../../../examples/documentation/quantum_circuit.py
+   :language: python

@@ -49,6 +49,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.model_merg
     merge_documents,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+    is_legacy_v3_model,
     project_holds_legacy_diagrams,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
@@ -283,6 +284,10 @@ def holds_changes(before: dict, theirs: dict, ours: dict) -> bool:
         return False
 
 
+# v3 elements the v4 editor keeps as fields of another element, or drops: their ids are gone after an upgrade.
+_FOLDED_IN_V4 = re.compile(r"Attribute[A-Z]|NNSectionTitle|AgentIntentDescription|AgentStateTransition$")
+
+
 def missing_elements(theirs: dict, ours: dict) -> list[str]:
     """The names of what the diagrams of ``theirs`` hold and those of ``ours`` do not, compared by id.
 
@@ -301,9 +306,10 @@ def missing_elements(theirs: dict, ours: dict) -> list[str]:
         if not isinstance(diagram.get("id"), str) or diagram["id"] not in known:
             missing[title] = None
             continue
+        is_v3 = is_legacy_v3_model(diagram.get("model"), diagram_type)
         names = {item["id"]: _own_name(item) for item, _ in elements}
         for item, holder in elements:
-            if item["id"] in known:
+            if item["id"] in known or (is_v3 and _FOLDED_IN_V4.search(str(item.get("type")))):
                 continue
             ends = [names.get(end) for end in (item.get("source"), item.get("target")) if isinstance(end, str)]
             name = names[item["id"]] or (" - ".join(ends) if len(ends) == 2 and all(ends) else "")

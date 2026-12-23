@@ -628,6 +628,19 @@ def test_the_elements_a_model_lacks_are_named(theirs, ours, names):
     assert repo_model.missing_elements(_model_with(theirs), _model_with(ours)) == names
 
 
+def test_what_the_v4_editor_folds_into_other_elements_is_not_missing():
+    """An agent or neural network deployed by a v3 editor: its upgrade turns these elements into fields of others."""
+    v3 = {"version": "3.0.0", "elements": {
+        "layer": {"id": "layer", "type": "LinearLayer", "name": "fc"},
+        "size": {"id": "size", "type": "OutFeaturesAttributeLinear", "name": "size", "owner": "layer"},
+        "title": {"id": "title", "type": "NNSectionTitle", "name": "Layers"},
+        "about": {"id": "about", "type": "AgentIntentDescription", "name": "Says hello", "owner": "greeting"},
+        "gone": {"id": "gone", "type": "AgentState", "name": "Goodbye"},
+    }, "relationships": {"next": {"id": "next", "type": "AgentStateTransition", "name": "onGreet"}}}
+    upgraded = {"version": "4.0.0", "nodes": [{"id": "layer", "type": "LinearLayer", "data": {"name": "fc"}}], "edges": []}
+    assert repo_model.missing_elements(_model_with(v3), _model_with(upgraded)) == ["Goodbye"]
+
+
 @pytest.mark.parametrize("diagrams", [
     [{"id": ["d1"], "model": {}}], [{"id": "d1", "model": {"nodes": [{"id": []}]}}], {"id": 5}, "x"])
 def test_a_malformed_model_holds_no_known_changes(diagrams):

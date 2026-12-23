@@ -265,15 +265,24 @@ def _serialize_gui_model(gui_model: GUIModel) -> Dict[str, Any]:
     """Serialize a GUIModel instance into GrapesJS JSON structure."""
     pages: List[Dict[str, Any]] = []
     seen_screen_ids: set[str] = set()
+    menu_ids: set[str] = set()
     modules = sorted(gui_model.modules or [], key=lambda m: getattr(m, "name", ""))
-    for module in modules:
-        for screen in _sorted_screens(module.screens):
-            page = _serialize_screen(screen)
-            page_id = page.get("id")
-            if page_id and page_id in seen_screen_ids:
-                continue
-            seen_screen_ids.add(page_id)
-            pages.append(page)
+    screens = [screen for module in modules for screen in _sorted_screens(module.screens)]
+    # The editor's first page is the main one: that is how json_to_buml reads it back.
+    for screen in sorted(screens, key=lambda scr: not scr.is_main_page):
+        page = _serialize_screen(screen)
+        page_id = page.get("id")
+        if page_id and page_id in seen_screen_ids:
+            continue
+        seen_screen_ids.add(page_id)
+        for menu in page["frames"][0]["component"].get("components", []):
+            # One menu shown on every screen: each page has a component of its own, with an id of its own.
+            if menu.get("type") == "menu":
+                attributes = menu["attributes"]
+                if attributes["id"] in menu_ids:
+                    attributes["id"] = f"{attributes['id']}-{page_id}"
+                menu_ids.add(attributes["id"])
+        pages.append(page)
     if not pages:
         return _empty_gui_project()
     styles = _denormalize_styles(getattr(gui_model, "style_entries", None) or [])

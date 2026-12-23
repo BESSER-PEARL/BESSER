@@ -4,6 +4,7 @@ Each change is checked where it shows: the file loads and validates, and the Rea
 generator writes from it hold the new page or column, and no longer the removed one.
 """
 
+import json
 import os
 import re
 
@@ -1251,3 +1252,34 @@ def test_batch_accepts_set_main(starter, change, app):
         "is the main page already (no change)")
     _, routes, _ = app()
     assert '<Route path="/" element={<Navigate to="/sales" replace />} />' in routes
+
+
+def test_the_main_page_and_the_menu_survive_the_editor_and_back(starter, change, besser):
+    """The editor opens a project on its first page. Before: that was the first screen by name, and each page's
+    menu took the id of another ("left without one"), so a page added later got a button in place of a link."""
+    change("add-menu")
+    change("add-page", "Overview", "--route", "/home", "--main")
+    for source, target in (("model.py", "model.json"), ("model.json", "back.py"), ("back.py", "again.json")):
+        converted = besser("convert", source, "-o", target)
+        assert converted.returncode == 0 and "editor id" not in converted.stderr, converted.stderr
+        assert "screen Overview (main page), /home" in besser("info", target).stdout, target
+    pages = json.loads((starter.parent / "model.json").read_text(encoding="utf-8"))[
+        "project"]["diagrams"]["GUINoCodeDiagram"][0]["model"]["pages"]
+    assert [page["name"] for page in pages] == ["Overview", "Authors", "Books"]
+
+    line = change("-f", "back.py", "add-class", "Item", "sku:str", "--screen")
+    assert line.endswith("added screen Items at /items (table of Item: sku; in menu menu)")
+    assert (starter.parent / "back.py").read_text(encoding="utf-8").count('MenuItem(label="Items", url="/items")') == 3
+    assert "links the screens of LibraryApp already (no change)" in change("-f", "back.py", "add-menu")
+
+
+def test_a_rename_is_followed_by_a_gui_converted_from_the_editor(starter, change, besser):
+    """Such a file binds its tables to the classes by name. Before: the renamed class's table showed nothing
+    ("unbound table"), and its page kept the route /Books that the answer said had changed."""
+    change("add-menu")
+    for source, target in (("model.py", "model.json"), ("model.json", "back.py")):
+        assert besser("convert", source, "-o", target).returncode == 0
+    change("-f", "back.py", "batch", "-", stdin="rename Book Tome\nrename Tome.title heading\n")
+    info = besser("info", "back.py").stdout
+    assert "screen Tomes, /Tomes: Tome table book_table (heading, pages); menu" in info
+    assert 'MenuItem(label="Tomes", url="/Tomes")' in (starter.parent / "back.py").read_text(encoding="utf-8")

@@ -344,6 +344,13 @@ def test_dry_run_lists_what_it_would_write_and_writes_nothing(besser, model, tmp
     assert not (tmp_path / "out").exists()
 
 
+def test_dry_run_of_terraform_makes_no_folder(besser, tmp_path):
+    """Its generator made the output folder when it was created."""
+    besser("new", "cloud.py", "--kind", "deployment")
+    assert besser("generate", "terraform", "cloud.py", "-o", "tf", "--dry-run").returncode == 0
+    assert not (tmp_path / "tf").exists()
+
+
 def test_dry_run_says_so_first(besser, model):
     run = besser("generate", "python", model, "-o", "out", "--dry-run")
 

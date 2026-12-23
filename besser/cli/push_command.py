@@ -407,6 +407,7 @@ def _read_model(package: _Package, model_path: str) -> None:
         package.models = load_models(model_path)
     except ModelLoadError as exc:
         raise _Refused(str(exc)) from exc
+    package.warnings += package.models.warnings
     if Path(model_path).suffix.lower() == ".json":
         project = json.loads(Path(model_path).read_text(encoding="utf-8-sig"))
         if is_besser_project(project):  # as it is: it holds the layout of the diagrams

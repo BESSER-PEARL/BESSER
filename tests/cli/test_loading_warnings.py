@@ -29,6 +29,16 @@ def test_view_and_open(untranslated_agent, command, capsys):
     assert (status, json.loads(capsys.readouterr().out)["warnings"]) == (0, [WARNING])
 
 
+def test_push(untranslated_agent, tmp_path, capsys):
+    pytest.importorskip("pygit2", reason='push needs pip install "besser[github]"')
+    (tmp_path / "bot").mkdir()
+    (tmp_path / "bot" / "agent.py").write_text("print()\n", encoding="utf-8")
+
+    status = main(["push", "ana/bot", "bot", "--model", untranslated_agent, "--dry-run", "--json"])
+
+    assert (status, json.loads(capsys.readouterr().out)["warnings"]) == (0, [WARNING])
+
+
 def test_a_spec_driven_run(untranslated_agent):
     """The run is paid for: the agent in the wrong language is no surprise at its end."""
     from besser.cli.spec_driven_command import _models

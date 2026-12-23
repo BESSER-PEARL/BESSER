@@ -25,7 +25,6 @@ class TerraformGenerator(GeneratorInterface):
     def __init__(self, deployment_model: DeploymentModel, output_dir: str = None):
         super().__init__(deployment_model, output_dir)
         self.deployment_model = deployment_model
-        os.makedirs(self.output_dir, exist_ok=True)
         self.env = self.setup_environment()
 
     def setup_environment(self):

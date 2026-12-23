@@ -117,7 +117,8 @@ def _abstract_parent_model():
 
 def _concrete_root_model():
     """An abstract Shape with no association, so mapped without a table of its own."""
-    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)})
+    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)},
+                  methods={Method(name="scale", code="def scale(self):\n    pass")})
     circle = Class(name="Circle", attributes={Property(name="radius", type=FloatType)})
     square = Class(name="Square", attributes={Property(name="side", type=FloatType)})
     return DomainModel(name="Shapes", types={shape, circle, square},

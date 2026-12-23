@@ -459,7 +459,11 @@ async def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', 
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
     return db_{{ class.name | lower}}
 {% else %}
+{# Each subclass numbers its own records, so an id does not say which one is meant: no route reads or
+   changes a record by id. The function stays for the methods that load one. #}
+{% if not ids_repeat %}
 @router.get("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+{% endif %}
 async def get_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1028,6 +1032,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
     }
 {% endif %}
 
+{% if not ids_repeat %}
 
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}], database: Session = Depends(get_db)) -> dict:
@@ -1060,9 +1065,10 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.na
         "message": f"Successfully deleted {deleted_count} {{ class.name }} entities"
     }
 {% endif %}
+{% endif %}
 
 {% if class.is_read_only == False %}
-{% if "PUT" in http_methods %}
+{% if "PUT" in http_methods and not ids_repeat %}
 {% if put_password_fields %}
 class {{ class.name }}Update({{ class.name }}Create):
     """The PUT body. Unlike {{ class.name }}Create, a password field may be left out, and the value it
@@ -1359,7 +1365,7 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
 {% endif %}
 
 
-{% if "DELETE" in http_methods %}
+{% if "DELETE" in http_methods and not ids_repeat %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 {% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}

@@ -71,7 +71,7 @@ router = APIRouter()
 {% set is_class_method = method_code is class_level %}
 
 
-{% if "POST" in http_methods %}
+{% if "POST" in http_methods and (is_class_method or not ids_repeat) %}
 {% if is_class_method %}
 {# Class-level method - no entity ID required #}
 @router.post("/{{ class.name | lower }}/methods/{{ clean_name }}/", response_model=None, tags=["{{ class.name }} Methods"])

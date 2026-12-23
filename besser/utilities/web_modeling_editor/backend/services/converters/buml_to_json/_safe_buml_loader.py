@@ -64,6 +64,10 @@ class SafeBumlLoaderError(ValueError):
     """Raised when the BUML content contains disallowed constructs."""
 
 
+class BumlLimitError(SafeBumlLoaderError):
+    """Raised when running the content takes more time or memory than a load may use."""
+
+
 # Resource limits against accidentally-huge or maliciously-crafted uploads. The source cap is
 # the upload's own, and the node cap admits a file of that size as the exporters write it (a
 # class diagram takes about 4.6 characters per AST node).
@@ -157,7 +161,8 @@ _CONTAINER_TYPES = (list, tuple, set, frozenset, dict)
 
 # CPU seconds the statements of a file may take, per load. Some metamodel methods copy their whole
 # collection on each call (``DomainModel.add_type``), so the time is not bounded by the file size.
-# A large file as the exporters write it runs in under a second.
+# An exported file near the size cap runs in under a second, or in about five when thousands of
+# associations end at one class.
 _MAX_RUN_SECONDS = 10
 
 # The methods a file may call on a built-in value. Others, such as ``str.ljust``, can return a
@@ -547,7 +552,7 @@ def _make_growth_guards():
         nonlocal built
         built += size
         if built > _MAX_BUILT_SIZE:
-            raise SafeBumlLoaderError(
+            raise BumlLimitError(
                 "The B-UML file builds values that are too large (text or collections that grow line by line)"
             )
 
@@ -555,7 +560,7 @@ def _make_growth_guards():
         """Count ``value`` and return it. A nested container counts every time it occurs, as its text would."""
         # Every call and attribute write passes here. The thread's CPU time: a busy server does not count.
         if time.thread_time() > deadline:
-            raise SafeBumlLoaderError(
+            raise BumlLimitError(
                 f"The B-UML file takes more than {_MAX_RUN_SECONDS} seconds to build its model. "
                 "Split it into several diagrams"
             )

@@ -15,6 +15,7 @@ from besser.utilities.buml_code_builder.domain_model_builder import object_model
 from besser.utilities.buml_code_builder.project_builder import is_user_reference_domain_model
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
+from ._safe_buml_loader import BumlLimitError
 from .agent_diagram_converter import agent_buml_to_json
 from .bpmn_diagram_converter import bpmn_buml_to_json
 from .class_diagram_converter import class_buml_to_json, load_buml_content, parse_buml_content
@@ -204,6 +205,8 @@ def _objects_to_json(content: str, repairs: List[str], unread: List[str]) -> Tup
         repairs += loaded
         return result
     except (ValueError, TypeError, AttributeError) as error:
+        if isinstance(error.__cause__, BumlLimitError):
+            raise  # A second load would cost as much again.
         loaded = []
         try:
             domain_model = parse_buml_content(content, loaded)

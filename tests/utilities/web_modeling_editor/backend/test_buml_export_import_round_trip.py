@@ -2,7 +2,12 @@
 
 import pytest
 
-from besser.utilities.web_modeling_editor.backend.services.converters import detect_diagram_type
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    detect_diagram_type, single_diagram_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json import (
+    _safe_buml_loader, class_diagram_converter,
+)
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_utils import fold_hidden_containers
 
@@ -290,6 +295,21 @@ def test_a_file_without_readable_objects_gives_its_class_diagram(client, endpoin
     found, warnings = _import(client, endpoint, _PERSON_AND_DOG + code)
     assert {t: [_size(m) for m in models] for t, models in found.items()} == {"ClassDiagram": [(2, 1)]}
     assert message in warnings[-1]["message"]
+
+
+def test_a_file_that_takes_too_long_is_not_loaded_a_second_time(monkeypatch):
+    loads = []
+
+    def load(*args, **kwargs):
+        loads.append(args)
+        return safe_load_buml(*args, **kwargs)
+
+    safe_load_buml = class_diagram_converter.safe_load_buml
+    monkeypatch.setattr(class_diagram_converter, "safe_load_buml", load)
+    monkeypatch.setattr(_safe_buml_loader, "_MAX_RUN_SECONDS", -1)
+    with pytest.raises(ValueError, match="seconds to build its model"):
+        single_diagram_to_json(_PERSON_AND_DOG + 'object_model = ObjectModel(name="M")\n', "ObjectDiagram")
+    assert len(loads) == 1
 
 
 def test_a_class_may_have_the_name_of_an_object_metaclass(client):

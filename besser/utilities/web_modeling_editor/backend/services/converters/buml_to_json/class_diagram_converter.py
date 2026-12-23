@@ -235,7 +235,7 @@ def load_buml_content(
 
     except Exception as e:
         logger.error("Error parsing B-UML content: %s", e)
-        raise ValueError(f"Failed to parse B-UML content: {str(e)}")
+        raise ValueError(f"Failed to parse B-UML content: {str(e)}") from e
 
 
 def _multiplicity_str(prop: Property) -> str:

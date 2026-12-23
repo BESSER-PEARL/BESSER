@@ -11,6 +11,8 @@ The loader must:
 """
 
 import datetime as _real_datetime
+import itertools
+import types
 
 import pytest
 
@@ -631,9 +633,11 @@ def test_a_small_file_cannot_build_a_huge_value(allowed_names, source):
 def test_a_small_file_cannot_keep_the_server_busy(allowed_names, monkeypatch, line):
     """``add_type`` copies all types on each call: a 0.5 MB file of 12,000 such lines took 20 s of CPU,
     and one of 40,000 lines did not finish in 8 minutes."""
-    monkeypatch.setattr(_safe_buml_loader, "_MAX_RUN_SECONDS", 0.001, raising=False)
+    # A clock that moves one second each time it is read.
+    monkeypatch.setattr(_safe_buml_loader, "time", types.SimpleNamespace(thread_time=itertools.count().__next__),
+                        raising=False)
     source = "model = DomainModel(name='D')\nbook = Class(name='Book')\nnames = ['a']\n" + "".join(
-        line.format(i=i) + "\n" for i in range(3000))
+        line.format(i=i) + "\n" for i in range(20))
     with pytest.raises(SafeBumlLoaderError, match="seconds to build its model"):
         safe_load_buml(source, allowed_names)
 

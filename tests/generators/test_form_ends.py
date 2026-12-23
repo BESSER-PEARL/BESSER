@@ -20,7 +20,8 @@ def _multiplicity(text):
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
 def test_the_relations_a_form_can_set(case):
     classes = {name: Class(name=name) for name in case["fields"]}
-    ends = {Property(name=role, type=classes[name], multiplicity=_multiplicity(multiplicity))
+    ends = {Property(name=role, type=classes[name], multiplicity=_multiplicity(multiplicity),
+                     is_navigable=role != case.get("hidden"))
             for name, role, multiplicity in case["ends"]}
     model = DomainModel(name="M", types=set(classes.values()), associations={BinaryAssociation(name="linked", ends=ends)})
 

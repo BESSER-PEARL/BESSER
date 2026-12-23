@@ -148,7 +148,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
         style={{
           background: filterValue ? "#2563eb" : "transparent",
           border: "none",
-          color: filterValue ? "#fff" : "#94a3b8",
+          color: filterValue ? "#fff" : "var(--bsr-muted, #94a3b8)",
           cursor: "pointer",
           padding: "4px",
           borderRadius: "4px",
@@ -156,6 +156,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
           transition: "all 0.2s",
           display: "inline-flex",
           alignItems: "center",
+          justifyContent: "center",
         }}
         title="Filter column"
       >
@@ -192,27 +193,27 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
               top: "50%",
               left: "50%",
               transform: "translate(-50%, -50%)",
-              backgroundColor: "white",
-              border: "1px solid #e2e8f0",
+              backgroundColor: "var(--bsr-surface, white)",
+              border: "1px solid var(--bsr-border, #e2e8f0)",
               borderRadius: "8px",
               boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)",
               padding: "16px",
-              minWidth: "280px",
+              minWidth: "min(280px, 92vw)",
               zIndex: 1000,
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+            <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "var(--bsr-text, #334155)" }}>
               Filter {column.label}
               {dataType !== "enum" && (
-                <span style={{ fontSize: "11px", fontWeight: 400, color: "#64748b", marginLeft: "4px" }}>
+                <span style={{ fontSize: "11px", fontWeight: 400, color: "var(--bsr-muted, #64748b)", marginLeft: "4px" }}>
                   ({dataType})
                 </span>
               )}
             </div>
 
             <div style={{ marginBottom: "8px" }}>
-              <label style={{ fontSize: "11px", color: "#64748b", display: "block", marginBottom: "4px" }}>
+              <label style={{ fontSize: "11px", color: "var(--bsr-muted, #64748b)", display: "block", marginBottom: "4px" }}>
                 Operator
               </label>
               <select
@@ -221,11 +222,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                 style={{
                   width: "100%",
                   padding: "6px 8px",
-                  border: "1px solid #cbd5e1",
+                  border: "1px solid var(--bsr-border, #cbd5e1)",
                   borderRadius: "4px",
-                  fontSize: "13px",
+                  fontSize: "max(13px, var(--bsr-control-text, 0px))",
                   boxSizing: "border-box",
-                  backgroundColor: "white",
+                  backgroundColor: "var(--bsr-surface, white)",
                 }}
               >
                 {operators.map((op) => (
@@ -238,7 +239,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
 
             {needsValueInput && (
               <div style={{ marginBottom: "8px" }}>
-                <label style={{ fontSize: "11px", color: "#64748b", display: "block", marginBottom: "4px" }}>
+                <label style={{ fontSize: "11px", color: "var(--bsr-muted, #64748b)", display: "block", marginBottom: "4px" }}>
                   Value
                 </label>
                 {dataType === "boolean" ? (
@@ -248,11 +249,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid #cbd5e1",
+                      border: "1px solid var(--bsr-border, #cbd5e1)",
                       borderRadius: "4px",
-                      fontSize: "13px",
+                      fontSize: "max(13px, var(--bsr-control-text, 0px))",
                       boxSizing: "border-box",
-                      backgroundColor: "white",
+                      backgroundColor: "var(--bsr-surface, white)",
                     }}
                     autoFocus
                   >
@@ -267,11 +268,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid #cbd5e1",
+                      border: "1px solid var(--bsr-border, #cbd5e1)",
                       borderRadius: "4px",
-                      fontSize: "13px",
+                      fontSize: "max(13px, var(--bsr-control-text, 0px))",
                       boxSizing: "border-box",
-                      backgroundColor: "white",
+                      backgroundColor: "var(--bsr-surface, white)",
                     }}
                     autoFocus
                   >
@@ -291,9 +292,9 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid #cbd5e1",
+                      border: "1px solid var(--bsr-border, #cbd5e1)",
                       borderRadius: "4px",
-                      fontSize: "13px",
+                      fontSize: "max(13px, var(--bsr-control-text, 0px))",
                       boxSizing: "border-box",
                     }}
                     autoFocus
@@ -310,11 +311,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                   flex: 1,
                   padding: "6px 12px",
                   fontSize: "12px",
-                  background: "#f1f5f9",
-                  border: "1px solid #cbd5e1",
+                  background: "var(--bsr-raised, #f1f5f9)",
+                  border: "1px solid var(--bsr-border, #cbd5e1)",
                   borderRadius: "4px",
                   cursor: "pointer",
-                  color: "#475569",
+                  color: "var(--bsr-muted, #475569)",
                   fontWeight: 500,
                 }}
               >

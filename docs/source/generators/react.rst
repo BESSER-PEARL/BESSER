@@ -92,7 +92,7 @@ Dynamic data tables with:
   becomes ``min`` and ``max`` on the number input, and a value outside it is
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
-- A confirmation prompt before a row's delete icon removes the record
+- A confirmation prompt that names the record before a row's delete icon removes it
 - Backend validation error display (keeps modal open on error)
 - The dialog can be used with the keyboard and a screen reader: it takes the
   focus and gives it back, Tab stays inside it, and a refused save marks the
@@ -144,7 +144,7 @@ endpoint and selected row:
 
 - **Create** opens the table's Add dialog (POST ``/<entity>/``).
 - **Update** opens the Edit dialog on the table's selected row (PUT).
-- **Delete** deletes the selected row (DELETE), after a confirmation prompt
+- **Delete** deletes the selected row (DELETE), after a confirmation prompt that names it
   when ``confirmation_required`` is set.
 
 The table is the button's ``instance_source`` or, failing that, the table
@@ -208,6 +208,39 @@ held a character other than a letter, digit, ``_`` or ``-`` (``My.Page`` was
 (a name with repeated, leading or trailing spaces), or when the page has a URL-safe
 route of its own in the editor. Links written with an old route still open their
 page; a bookmark of an old route opens the main page.
+
+Phones and dark mode
+^^^^^^^^^^^^^^^^^^^^
+
+On a screen 640 px wide or narrower, a table shows each record as a card with a
+label and a value per line and its Edit and Delete buttons on a line below them, one
+under the other in a card too narrow for both; "Sort and filter" opens the column
+headers. The Add/Edit dialog has one column. There, and on any touch screen, buttons,
+icons and fields are at least 44 x 44 px, and so are the links in tables, forms,
+navigation bars and the footer. Any other link keeps the height of its text. The rules
+that size a design's own elements are in the ``base`` layer, so the design's own rules
+win.
+
+A table wider than its card scrolls sideways; on a touch screen each row's Edit and
+Delete stay in view at its end.
+
+The app follows the light or dark setting of the device. ``src/index.css`` holds the
+dark colours, one variable per role (``--bsr-page``, ``--bsr-surface``,
+``--bsr-text``, ...); a component names a role with its light colour as the fallback,
+and the variables are set only while the device is dark. The colours the web editor
+gives its own blocks and default screens are written the same way, until they are
+changed (``besser/generators/react/editor_colors.py``). The main colours of the design
+system stay, but where the text of a block does not read on them, like the white text on
+the gradient of the Hero and Call to Action blocks, the block gets a darker shade of
+them while the device is dark.
+
+Colours set in the GUI model win (``src/components/runtime/surfaces.ts``): an element
+with a light background or a background picture of its own keeps the light look with all
+it contains. A page whose whole design lies on such an element, like the bundled Museum
+project, therefore stays light on a dark device, with its footer and its dialogs. Only a
+text colour too dark to read on the dark page is lightened, in its own hue, to a contrast
+of at least 4.5:1. The same holds for what a hand-written column of ``src/extensions.tsx``
+shows in a table.
 
 Data refresh
 ^^^^^^^^^^^^

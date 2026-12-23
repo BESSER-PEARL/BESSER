@@ -133,6 +133,9 @@ schemas, so its POST and PUT endpoints answer 422 for a value outside the range.
 
 A validator of one attribute, written as an invariant or derived from a range, lets ``None`` through:
 an optional attribute left empty has no value to check.
+In a rule over several attributes, an ordering comparison, a calculation or a ``matches`` that meets an
+empty value leaves the rule undefined, so it is not applied; ``=`` and ``<>`` treat an empty value as
+``null``.
 
 OCL constraint support details
 ------------------------------

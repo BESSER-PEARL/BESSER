@@ -407,8 +407,22 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
     @model_validator(mode='after')
     def validate_{{ constraint.validator_name }}(self):
         """OCL Constraint: {{ constraint.constraint_name }}"""
+        {% set optional = class.all_attributes() | selectattr('is_optional') | rejectattr('is_id') | map(attribute='name') | list %}
+        {% set can_be_empty = constraint.properties | select('in', optional) | list %}
+        {% if can_be_empty %}
+        try:
+            holds = {{ constraint.model_expression }}
+        except TypeError:
+            # The rule is undefined, and not applied, when it orders or computes with an empty value.
+            if {% for name in can_be_empty %}self.{{ name }} is None{{ " or " if not loop.last }}{% endfor %}:
+                return self
+            raise
+        if not holds:
+            raise ValueError({{ constraint.message_repr }})
+        {% else %}
         if not ({{ constraint.model_expression }}):
             raise ValueError({{ constraint.message_repr }})
+        {% endif %}
         return self
     {%- else %}
 

@@ -101,13 +101,27 @@ def blank_comments(text: str) -> str:
         lambda match: " " * len(match.group()) if match.group().startswith("--") else match.group(), text)
 
 
+def with_comment_lines_above(text: str, start: int) -> int:
+    """``start``, or the start of the ``--`` comment lines right above it when it begins its line."""
+    line = text.rfind("\n", 0, start) + 1
+    if text[line:start].strip():
+        return start
+    while line > 0:
+        above = text.rfind("\n", 0, line - 1) + 1
+        content = text[above:line].strip()
+        if content and not content.startswith("--"):
+            break
+        line = above
+    return line
+
+
 def split_invariants(text: str) -> list[str]:
     """Write a ``context`` block with several invariants as one block per invariant.
 
     ``context Account inv a: self.n > 0 inv b: self.n < 100`` gives
     ``context Account inv a: self.n > 0`` and ``context Account inv b: self.n < 100``.
-    A ``--`` comment stays with the invariant it follows. Any other text, also one that
-    does not parse, is returned as it is, in a list of one.
+    A ``--`` comment goes with the invariant on its line, or below it when it has a line of
+    its own. Any other text, also one that does not parse, is returned as it is, in a list of one.
     """
     if len(_INV_RE.findall(text)) < 2:
         return [text]
@@ -118,10 +132,10 @@ def split_invariants(text: str) -> list[str]:
     invariants = _invariants(tree)
     if len(invariants) < 2:
         return [text]
-    starts = [invariant.start.start for invariant in invariants]
+    starts = [with_comment_lines_above(text, invariant.start.start) for invariant in invariants]
     header = f"context {tree.contextDeclaration().ID().getText()} "
     return [text[:starts[1]].rstrip()] + [
-        header + text[start:end].rstrip() for start, end in zip(starts[1:], [*starts[2:], len(text)])
+        header + text[start:end].strip() for start, end in zip(starts[1:], [*starts[2:], len(text)])
     ]
 
 

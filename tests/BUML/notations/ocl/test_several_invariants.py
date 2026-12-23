@@ -51,3 +51,22 @@ def test_a_comment_stays_with_its_invariant():
 ])
 def test_any_other_text_is_left_alone(text):
     assert split_invariants(text) == [text]
+
+
+def test_a_comment_line_above_an_invariant_goes_with_it(model):
+    """It went with the invariant before, although a rule is explained above it."""
+    text = "context Account\n-- why a\ninv a: self.n > 0 -- more on a\n-- why b\n\n-- also b\n inv b: self.n < 100"
+
+    rules = split_invariants(text)
+
+    assert rules == [
+        "context Account\n-- why a\ninv a: self.n > 0 -- more on a",
+        "context Account -- why b\n\n-- also b\n inv b: self.n < 100",
+    ]
+    assert [parse_ocl(rule, model).expression for rule in rules] == ["self.n > 0", "self.n < 100"]
+
+
+def test_a_double_minus_in_a_string_does_not_stop_the_split():
+    rules = split_invariants("context Account inv a: self.name <> 'x--y' inv b: self.n < 100")
+
+    assert rules == ["context Account inv a: self.name <> 'x--y'", "context Account inv b: self.n < 100"]

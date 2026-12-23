@@ -217,4 +217,9 @@ def test_a_list_is_refused_as_the_type_it_is():
         x.books = [a]
     with pytest.raises(TypeError, match="'books': expected Object or set of Objects, but received list"):
         writer("y").link([a], "books").build()
+    for wrong in (None, {a}):
+        with pytest.raises(TypeError, match="expected Object"):
+            x.add_link(wrong, "books")
+    with pytest.raises(TypeError, match="expected Object"):
+        writer("y").link(None, "books").build()
     assert a.links == set()

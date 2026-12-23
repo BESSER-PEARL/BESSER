@@ -308,7 +308,9 @@ object_model: ObjectModel = ObjectModel(name="O", objects={b0_obj, b1_obj, b2_ob
     ("b1_obj.author = y_obj\nb2_obj.author = x_obj\nx_obj.books = {b0_obj, b1_obj}", "b0x b1x b1y b2x"),
     ('x_obj.add_link(b0_obj, "books")\nx_obj.add_link(b1_obj, "books")\ny_obj.add_link(b0_obj, "books")',
      "b0x b0y b1x"),
-], ids=["set at both ends", "added"])
+    # A script that moves b0 reads the same as such an export: b0 keeps both authors.
+    ("x_obj.books = {b0_obj, b1_obj}\nb0_obj.author = y_obj", "b0x b0y b1x"),
+], ids=["set at both ends", "added", "moved"])
 def test_every_link_of_an_exported_file_is_imported_once(client, endpoint, statements, expected):
     found, _ = _import(client, endpoint, _AUTHORS_AND_BOOKS % statements)
     [objects] = found["ObjectDiagram"]

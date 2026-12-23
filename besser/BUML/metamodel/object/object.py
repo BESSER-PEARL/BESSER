@@ -255,19 +255,22 @@ class Object(Instance):
         tgt_end = next((end for end in self.classifier.all_association_ends() if end.name == end_name), None)
         if tgt_end is None:
             raise ValueError(f"Association end '{end_name}' not found in class '{self.classifier.name}'")
-        [target] = self._objects_for(end_name, {target} if isinstance(target, Object) else target)
+        self._check_objects(end_name, [target], target)
         self._create_link(next(end for end in tgt_end.owner.ends if end is not tgt_end), tgt_end, target, tgt_end.owner)
 
+    def _objects_for(self, key: str, value) -> set:
+        """The objects of ``value``, an object or a set of objects, for the association end ``key``."""
+        objects = value if isinstance(value, set) else [value]
+        self._check_objects(key, objects, value)
+        return set(objects)
+
     @staticmethod
-    def _objects_for(key: str, value) -> set:
-        """The objects ``value`` (an object, a set of objects, or None) gives the association end ``key``."""
-        objects = set() if value is None else {value} if isinstance(value, Object) else value
-        if not isinstance(objects, set) or not all(isinstance(target, Object) for target in objects):
+    def _check_objects(key: str, objects, value):
+        if not all(isinstance(target, Object) for target in objects):
             raise TypeError(
                 f"Invalid value type for association end '{key}': expected Object or set of Objects, "
                 f"but received {type(value).__name__} with value '{value}'."
             )
-        return objects
 
     def _handle_association_end(self, key: str, value) -> bool:
         """Handle the case where the key matches an association end: link this object to ``value`` (an object, a set
@@ -278,7 +281,7 @@ class Object(Instance):
 
             association = tgt_end.owner
             src_end = next((end for end in association.ends if end != tgt_end), None)
-            targets = self._objects_for(key, value)
+            targets = set() if value is None else self._objects_for(key, value)
             for target, link in self._linked_at(tgt_end):
                 if target not in targets:
                     link._remove()

@@ -477,7 +477,8 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     hint = _starter_hint(model_path, loaded)
     if hint:
         lines.append(hint)
-    runnable = [spec.id for spec in all_generators() if all(loaded.of_kind(kind) for kind in spec.models)]
+    runnable = [spec.id for spec in all_generators() if all(loaded.of_kind(kind) for kind in spec.models)
+                and _can_generate(spec, loaded)]
     generators_line = (f"Generators that read {'these models' if len(models) > 1 else 'this model'}: "
                        f"{', '.join(runnable) or 'none'}")
     return Result(
@@ -485,6 +486,19 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
         # A coding agent reads the model, not the list of generators besser.toml already chose from.
         text="\n".join([*lines, generators_line]), brief="\n".join(lines), text_is_result=True,
     )
+
+
+def _can_generate(spec: GeneratorSpec, loaded: LoadedModels) -> bool:
+    """Whether the generator takes the file's models (``GeneratorInterface.check_model``): the forecaster reads
+    a neural network, but not every one. Yes when it cannot be asked, and without asking where that takes
+    long: the generators of a class diagram (their imports) and of an agent (it writes the agent)."""
+    if {"domain", "agent"} & set(spec.models) or spec.category == _PROJECT:
+        return True
+    try:
+        models, _ = _models_for(spec, loaded)
+        return not spec.load_class().check_model(*(models[kind].model for kind in spec.models))
+    except Exception:  # generate reports it
+        return True
 
 
 def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own: Sequence[_OwnGenerator] = (),

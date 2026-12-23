@@ -70,16 +70,23 @@ from enum import Enum as _Enum
 _UNSET = object()
 
 
-def link_target(link):
+def link_target(link, key_type=None):
     """Return the id of the entity a relationship link payload points to.
 
-    A payload is either a plain id, a mapping, or a model exposing a ``target`` field.
+    A payload is either a plain id, a mapping, or a model exposing a ``target`` field. ``key_type``: what to
+    read a ``target`` as that can also be the id of the other entity, which may have text ids.
     """
     if link is None or isinstance(link, (int, str)):
         return link
     if isinstance(link, dict):
         return link.get("target")
-    return getattr(link, "target", link)
+    target = getattr(link, "target", link)
+    if key_type is None or isinstance(target, key_type):
+        return target
+    try:
+        return _TypeAdapter(key_type).validate_python(target)
+    except _ValidationError as error:
+        raise _HTTPException(status_code=422, detail=f"target: {error.errors()[0]['msg']}") from None
 
 
 def link_attrs(link, names):
@@ -88,7 +95,7 @@ def link_attrs(link, names):
     Attributes the payload does not provide are left out, so they are neither
     inserted as NULL nor used to overwrite an existing link's stored values.
     """
-    if link is None or isinstance(link, (int, str)):
+    if not isinstance(link, dict) and not hasattr(link, "target"):  # a plain id
         return {}
     values = {}
     for name in names:

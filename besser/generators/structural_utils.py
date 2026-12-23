@@ -6,7 +6,7 @@ import re
 import unicodedata
 from typing import Collection, Dict, List, Optional
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.utilities import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -383,7 +383,9 @@ def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
 # that reference them. Anything not listed keeps the historical integer
 # surrogate. Shared by the SQLAlchemy and backend generators so a ForeignKey
 # annotation and its path parameter can never disagree about the PK's type.
-_PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float"}
+_PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
+                "bool": "bool", "boolean": "bool", "date": "date", "datetime": "datetime", "time": "time",
+                "timedelta": "timedelta"}
 
 
 def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
@@ -392,7 +394,7 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
     The PK selection mirrors the SQLAlchemy generator: the ``is_id``
     attribute, else one literally named ``id``. Classes with neither get the
     integer surrogate and are simply absent from the mapping (callers use
-    ``.get(name, 'int')``).
+    ``.get(name, 'int')``). An enumeration keeps its own name.
     """
     def _own_pk(cls):
         """The PK declared on this class itself, if any."""
@@ -416,6 +418,8 @@ def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
         seen.add(cls.name)
         own = _own_pk(cls)
         if own is not None:
+            if isinstance(own.type, Enumeration):
+                return own.type.name
             type_name = (getattr(own.type, "name", "") or "").lower()
             return _PK_PY_TYPES.get(type_name, "int")
         for parent in cls.parents():

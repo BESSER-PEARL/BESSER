@@ -47,7 +47,7 @@ def _model_name(field: str) -> str:
 
 {# Handle enums first #}
 {% for enum in domain.get_enumerations()|sort(attribute='name') -%}{% trace enum, "enumeration" %}
-class {{ enum.name }}(Enum):
+class {{ enum.name }}({% if backend and enum.name in pk_types.values() %}str, {% endif %}Enum):
 {% for literal in sort_by_timestamp(enum.literals) | locals_last %}
     {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
 {% else %}

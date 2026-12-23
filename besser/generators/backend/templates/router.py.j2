@@ -22,6 +22,9 @@
 {#- A path parameter in the route, and as the argument `name` of the handler (see path_parameters) #}
 {%- macro path_segment(param, converter='') -%}{{ '{' }}{{ param }}{{ converter }}{{ '}' }}{%- endmacro -%}
 {%- macro path_argument(name, param, type) -%}{{ name }}: {% if param == name %}{{ type }}{% else %}Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
+{#- The key type of the class a link of `x` (see ns.assoc_links) points to, where text or a number of the
+    payload's `target` can also be a key of the other end. #}
+{%- macro target_type(x) -%}{% set type = pk_types.get(x[1], 'int') %}{% if type in ('date', 'datetime', 'time', 'timedelta') and type != pk_types.get(x[0], 'int') %}, {{ type }}{% endif %}{%- endmacro -%}
 {#- `name`, a link attribute in the code, as the client names it #}
 {% macro link_attr_shown(assoc_class_name) %}{% set shown = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | model_name) != attribute.name %}{% do shown.update({attribute.name: attribute.name | model_name}) %}{% endfor %}{% if shown %}{{ shown }}.get(name, name){% else %}name{% endif %}{% endmacro %}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
@@ -622,7 +625,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endif %}
     if {{x[3]}}_payload:
         for link in {{x[3]}}_payload:
-            {{x[3]}}_target = link_target(link)
+            {{x[3]}}_target = link_target(link{{ target_type(x) }})
             related_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
             if not related_{{x[1] | lower}}:
                 raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {% raw %}{{% endraw %}{{x[3]}}_target{% raw %}}{% endraw %} not found")
@@ -637,7 +640,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
        association-class endpoint), otherwise neither entity could be created
        first. #}
     if {{x[3]}}_payload is not None:
-        {{x[3]}}_target = link_target({{x[3]}}_payload)
+        {{x[3]}}_target = link_target({{x[3]}}_payload{{ target_type(x) }})
         related_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
         if not related_{{x[1] | lower}}:
             raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {% raw %}{{% endraw %}{{x[3]}}_target{% raw %}}{% endraw %} not found")
@@ -770,7 +773,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         for link in {{x[3]}}_payload:
             database.add({{x[4]}}(
                 {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
-                {{x[3]}}_id=link_target(link),
+                {{x[3]}}_id=link_target(link{{ target_type(x) }}),
                 **{{ link_record_values(x[4], ('link_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4]) ~ ')') }}
             ))
         database.flush()
@@ -778,7 +781,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     if {{x[3]}}_payload is not None:
         database.add({{x[4]}}(
             {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
-            {{x[3]}}_id=link_target({{x[3]}}_payload),
+            {{x[3]}}_id=link_target({{x[3]}}_payload{{ target_type(x) }}),
             **{{ link_record_values(x[4], ('link_attrs' | own) ~ '(' ~ x[3] ~ '_payload, ' ~ link_attr_names(x[4]) ~ ')') }}
         ))
         database.flush()
@@ -1206,7 +1209,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
             {{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower }}.{{ pk }}).all()}
         incoming_{{x[3]}}_links = {}
         for link in {% if x[6] > 1 %}{{x[3]}}_payload{% else %}[{{x[3]}}_payload]{% endif %}:
-            {{x[3]}}_target = link_target(link)
+            {{x[3]}}_target = link_target(link{{ target_type(x) }})
             related_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
             if related_{{x[1]|lower}} is None:
                 raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {% raw %}{{% endraw %}{{x[3]}}_target{% raw %}}{% endraw %} not found")

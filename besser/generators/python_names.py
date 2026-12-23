@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
-from besser.generators.structural_utils import get_foreign_keys
+from besser.generators.structural_utils import get_foreign_keys, get_pk_py_types
 
 logger = logging.getLogger(__name__)
 
@@ -191,11 +191,12 @@ def _member_renames(model: DomainModel, api: bool) -> dict[str, str]:
     unusable = {member.name for member in [*attributes, *ends] if _is_unusable(member.name, api)}
     # sql_alchemy.py uses these in the body of a class, after its columns.
     unusable |= {attribute.name for attribute in attributes} & (SQLAlchemyGenerator.RESERVED_NAMES | {"mapped_column"})
-    unusable |= {name for cls in classes for name in _hiding_a_type(cls)}
+    key_types = _KEY_TYPES | set(get_pk_py_types(model).values())
+    unusable |= {name for cls in classes for name in _hiding_a_type(cls, key_types)}
     if api:
         unusable |= {attribute.name for attribute in attributes if _breaks_its_schema_or_route(attribute)}
         # Their fields have a default too, and follow each other in the body of the schema.
-        unusable |= {end.name for end in ends} & (_SCHEMA_NAMES | _KEY_TYPES)
+        unusable |= {end.name for end in ends} & (_SCHEMA_NAMES | key_types)
         # .insert().values(self=...) writes the row of a many-to-many association.
         unusable |= {end.name for end in ends if end.name == "self"
                      and all(other.multiplicity.max > 1 for other in end.owner.ends)}
@@ -218,8 +219,9 @@ def _is_unusable(name: str, api: bool) -> bool:
     return api and (name.startswith("_") or name in PYDANTIC_RESERVED_NAMES)
 
 
-def _hiding_a_type(cls: Class) -> set[str]:
-    """Attributes of ``cls`` named like a type the class still needs once they are defined.
+def _hiding_a_type(cls: Class, key_types: Iterable[str]) -> set[str]:
+    """Attributes of ``cls`` named like a type the class still needs once they are defined, ``key_types``
+    among them: the keys of its association ends follow its attributes.
 
     In a class body ``date: Optional[date] = None`` leaves ``date`` set to None for the annotations after
     it, and Python binds the default before it reads the annotation of the attribute itself.
@@ -231,7 +233,7 @@ def _hiding_a_type(cls: Class) -> set[str]:
         if any(isinstance(other.type, Enumeration) for other in typed):
             hides = others or has_schema_default(attribute)
         elif has_schema_default(attribute):
-            hides = typed or attribute.name in _KEY_TYPES
+            hides = typed or attribute.name in key_types
         else:
             hides = attribute.name in _BUILTIN_TYPES and any(other.is_optional for other in others)
         if hides:

@@ -7,6 +7,7 @@ from typing import Optional
 
 from jinja2 import Environment
 import json
+import keyword
 import re
 
 from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
@@ -14,7 +15,7 @@ from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
 from besser.generators import GeneratorInterface
-from besser.generators.generator_interface import path_inside
+from besser.generators.generator_interface import InvalidIdentifierError, path_inside
 
 from besser.generators.agents.agent_personalization import (
     DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
@@ -346,6 +347,31 @@ def collect_gui_modules(agent: Agent) -> dict[str, GUIReplyAction]:
     return modules
 
 
+def profile_slug(name: str) -> str:
+    """The suffix that keeps the states and intents of personalization profile *name* apart."""
+    return re.sub(r'\W', '_', name)
+
+
+def require_agent_identifiers(agent: Agent) -> None:
+    """Refuse an agent whose states, intents or entities could not be Python variables.
+
+    The generated agent uses these names as written, so ``ask?`` does not parse
+    and ``f();x`` would run as code.
+
+    Raises:
+        InvalidIdentifierError: With every offending name, one per line.
+    """
+    named = [("State", agent.states), ("Intent", agent.intents), ("Entity", agent.entities)]
+    errors = [
+        f"{label} name {element.name!r} cannot be used in the generated Python code. Use letters, "
+        f"digits and '_' only, not starting with a digit, and no Python keyword."
+        for label, elements in named for element in elements
+        if not element.name.isidentifier() or keyword.iskeyword(element.name)
+    ]
+    if errors:
+        raise InvalidIdentifierError("Cannot generate the agent:\n" + "\n".join(errors))
+
+
 class GenerationMode(Enum):
     FULL = "full"
     PERSONALIZED_ONLY = "personalized_only"
@@ -563,8 +589,10 @@ class BAFGenerator(GeneratorInterface):
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
+        env.filters['profile_slug'] = profile_slug
         register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
+        require_agent_identifiers(self.model)
         gui_modules = collect_gui_modules(self.model)
         agent_file = f"{self.model.name}.py"
         personalized_agent_path = self.build_generation_path(file_name="personalized_agent_model.py")

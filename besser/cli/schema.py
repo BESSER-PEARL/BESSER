@@ -280,6 +280,23 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "dry_run": {"type": "boolean"}, "would_write": _WOULD_WRITE,
         "models": {"type": "array", "description": "per model written: name, kind, type"},
     },
+    "view": {
+        "model": {"type": "string"},
+        "output": {"type": ["string", "null"], "description": "the file written; null when none was asked for and "
+                                                              "the command failed"},
+        "models": {"type": "array", "description": "per model drawn: name, kind, type"},
+        "opened": {"type": "boolean", "description": "whether the browser was opened"},
+        "renderer": {"type": "string", "description": "of an .svg: editor (its render server) or mmdc"},
+    },
+    "open": {
+        "model": {"type": "string"},
+        "url": {"type": ["string", "null"], "description": "the address to open: one that opens the model, or the "
+                                                           "editor's when import_file is set"},
+        "import_file": {"type": ["string", "null"], "description": "the .json file to import in the editor; null "
+                                                                   "when the url opens the model"},
+        "no_link": {"type": ["string", "null"], "description": "why the editor cannot read the .py file by a link"},
+        "opened": {"type": "boolean", "description": "whether the browser was opened"},
+    },
     "completion": {"shell": {"type": "string"}, "script": {"type": "string"}},
 }
 

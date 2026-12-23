@@ -132,7 +132,9 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     if root_w is None or root_h is None:
         return svg  # nothing reliable to anchor the current viewport to
 
-    boxes = [(0.0, 0.0, root_w, root_h)]
+    view_box = [_to_float(number, 0.0) for number in (root.get("viewBox") or "").split()]
+    left, top, width, height = view_box if len(view_box) == 4 else (0.0, 0.0, root_w, root_h)
+    boxes = [(left, top, left + width, top + height)]
     for child in root:
         _collect_bounds(child, 0.0, 0.0, boxes)
 
@@ -142,10 +144,10 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     max_y = max(b[3] for b in boxes)
 
     overflow = (
-        min_x < -_TOLERANCE
-        or min_y < -_TOLERANCE
-        or max_x > root_w + _TOLERANCE
-        or max_y > root_h + _TOLERANCE
+        min_x < left - _TOLERANCE
+        or min_y < top - _TOLERANCE
+        or max_x > left + width + _TOLERANCE
+        or max_y > top + height + _TOLERANCE
     )
     if not overflow:
         return svg
@@ -158,8 +160,8 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     new_h = round(max_y - min_y, 2)
     view_box = f"{round(min_x, 2)} {round(min_y, 2)} {new_w} {new_h}"
 
-    # Rewrite only the root opening tag; leave the body byte-for-byte intact.
-    end = svg.index(">") + 1
+    # Rewrite only the root opening tag (an XML declaration may stand before it); leave the body byte-for-byte intact.
+    end = svg.index(">", svg.index("<svg")) + 1
     head, body = svg[:end], svg[end:]
     head = re.sub(r'\swidth="[^"]*"', f' width="{new_w}"', head, count=1)
     head = re.sub(r'\sheight="[^"]*"', f' height="{new_h}"', head, count=1)

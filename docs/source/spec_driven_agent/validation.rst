@@ -366,39 +366,45 @@ hard limit there: the stop from outside had still not come 7 seconds after its
 time when the process ended by itself, and ending the processes and deleting
 the scratch folder follow the report.
 
-Once the screens were opened, the check tries clearly identified create forms
-(``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total,
-shared between the frontends. Before filling or clicking, it requires an
-explicit create label: ``Create``, ``Add``, ``New`` or ``Save new`` at the start
-of the submit button's text or accessible label, or the form's accessible
-label. It skips search, login, filter, edit and destructive controls. Unclear
-controls, including unlabelled ``+``, ``OK`` and ``Save`` buttons, are left
-alone and reported as ``not checked:``; labels in other languages may also be
-left out. A form's non-submit buttons and buttons or same-page query links
-that open a form are used only when their labels clearly say they add or
-create something. The check fills standard fields with sample values and
-tries at most three visible create forms and four openers per screen.
+Nothing is clicked or typed on those visits. Once they are over, the check fills
+in and submits the create forms of the screens that showed something
+(``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total, shared
+between the frontends. What happens there does not change what was said about
+the screens.
 
-A save is confirmed only by a ``POST`` whose origin belongs to the backend
-started for this check and whose path exactly matches a collection declaring
-both ``POST`` and ``GET``. Same-origin API paths are mapped through the
-app's delivered proxy rules, including a removed prefix. A separate local
-backend port works when the check successfully bound that port; an occupied
-port is never trusted merely because the bundle names it. Browser resolution
-of local names is pinned to IPv4 loopback, where the scratch servers bind, so
-``localhost`` cannot select another service on IPv6 at the same port. Browser writes are
-intercepted before they leave the page: screen loads, field changes and
-openers allow no writes, and submission allows only those collection POSTs.
-A blocked request is reported as not checked. Downloads are disabled.
+A form is tried when its submit button's text or label, or the form's
+``aria-label``, starts with ``Create``, ``Add``, ``New`` or ``Save new`` (a sign
+may come first: ``+ Add book``) and nothing on it says search, login, filter,
+edit or delete. A button of the page, or a link that only changes the page's
+query, is pressed when its label says the same, to open such a form; so is a
+non-submit button of the form (``Add line``) after a refusal. No other control is
+touched. A form whose labels do not tell what it does (``OK``, ``Save``, another
+language) is reported as ``not checked:``; a button that does not say it creates
+something, such as a lone ``+``, is left alone without a note. At most three
+visible forms and four openers are tried per screen, each in a fresh tab.
 
-Each form has its own result, even when two forms on one screen save to the
-same collection. A backend refusal for missing fields and a saved record
-visible only after reload remain warnings and start no repair. Inputs outside
-a ``<form>``, authentication and edit flows are not exercised. A form with a
-field the check cannot fill (a file, a read-only date, a select with no option)
-is not judged. Pages that never go quiet, forms beyond the count limits and
-forms whose turn did not come are reported as not checked. These checks cover
-standard labelled forms, not every custom control or multi-step workflow.
+The forms are tried in a browser context of their own, whose every request goes
+through a proxy of the check. It passes what is addressed to the web app or to
+the backend started for this check, on the ports the check itself bound, and
+drops everything else, whichever tab, new window or worker sends it: another
+program on this machine receives nothing. Service workers cannot be installed
+there, and downloads are refused. When the browser does not use that proxy,
+nothing is filled in or clicked.
+
+A form is judged by the ``POST`` requests its submit button caused: those whose
+call stack leads back to that click, and the page load of a form without a
+script. Requests the screen sends by itself, while loading, on a timer or while
+a field is typed in, do not count. A form that is refused is submitted once more
+in a fresh tab with digits in its fields, because the first values can be what
+was wrong (a number an existing record has, letters where digits belong). It is
+reported as ``not checked:``, never passed over, when no such request was
+answered, when some were accepted and others refused, when it was refused and
+has a field the check cannot fill (a file, a read-only date, a select with no
+option, a custom picker), or when the page did not go quiet; so are forms beyond
+the limits above and forms whose turn did not come. A save that a script starts
+only after its framework re-rendered (an effect) cannot be traced back to the
+click and is ``not checked:`` too. Inputs outside a ``<form>``, edit forms and
+pages behind a login are not exercised.
 
 The delivered server is read from the output
 (``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
@@ -492,11 +498,11 @@ and, when the router names it, the page's source file:
   screen, naming the screens that load its list route, or saying that none
   does. The create probe's own text samples (``p3-order-title``) are the markers
   looked for; a value drawn on a canvas or shown only as an image is not seen;
-- a create form the backend answered with 422 because the request lacks a field
-  it requires, after the check filled in what it could and tried the form's other
-  buttons (one can add a line). It does not block, because the check cannot tell
-  a forgotten field from a value it cannot supply: a suggestion to click, a
-  custom picker, a button outside the form, the signed-in user, an earlier step;
+- a create form whose save was answered with a 4xx or 5xx, with the status and,
+  for a FastAPI 422, the required fields the request does not have. It does not
+  block and starts no repair, because the check cannot tell a form that is broken
+  from a value it cannot supply: a suggestion to click, a format only the backend
+  knows, a button outside the form, the signed-in user, an earlier step;
 - a create form that saved a record the page showed only once it was loaded
   again. A page that does not show the record after that either is not judged.
 

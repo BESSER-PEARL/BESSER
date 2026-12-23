@@ -229,7 +229,7 @@ Feature flags
 - ``BESSER_LLM_SCREEN_CHECK`` (**on**) -- After a frontend's build has passed,
   create records through its API, open its screens in a headless browser, submit
   their create forms and warn about screens that throw, show nothing or get a 5xx
-  from the backend, records no screen shows, forms that lack a required field and
+  from the backend, records no screen shows, create forms the backend refuses and
   lists that do not show a saved record (:doc:`validation`); a blocker only when
   no data request of any screen reaches the backend (``screen api route:``) or
   every screen crashes (``screen crash:``). Needs a

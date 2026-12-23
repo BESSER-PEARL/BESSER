@@ -7,7 +7,7 @@
 // the backend, nginx's way, and index.html for any other path the build does not hold; when the
 // delivery is unknown, index.html for page navigations and the backend for any other path), opens
 // every screen in a fresh tab and prints the report so far, prefixed with MARKER, after each screen.
-// Then it submits the screens' create forms (ui_probe_forms.mjs).
+// Then it submits the screens' create forms (ui_probe_forms.mjs), in a browser context of their own.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -15,7 +15,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 
-import { guardRequests, tryForms } from "./ui_probe_forms.mjs";
+import { tryForms } from "./ui_probe_forms.mjs";
 
 const MARKER = "BESSER_SCREEN_REPORT:";
 const QUIET_MS = 500;
@@ -163,9 +163,9 @@ async function declaredRoutes(backend) {
 }
 
 // The bundle may name several local API addresses (a build-time one and a fallback): each
-// free one forwards to the backend.
+// free one forwards to the backend. Returns the ports that lead to it: a busy one is another program's.
 async function forward(ports, backendPort) {
-  const owned = new Set([backendPort]);
+  const bound = [backendPort];
   for (const port of ports) {
     if (port === backendPort || !(await portFree(port))) continue;
     const server = net.createServer((socket) => {
@@ -176,10 +176,10 @@ async function forward(ports, backendPort) {
     });
     await new Promise((resolve) => {
       server.once("error", resolve);
-      server.listen(port, "127.0.0.1", () => { owned.add(port); resolve(); });
+      server.listen(port, "127.0.0.1", () => { bound.push(port); resolve(); });
     });
   }
-  return owned;
+  return bound;
 }
 
 // Whether the API lists each record created before the backend started: its list route,
@@ -296,6 +296,23 @@ function staticServer(site, base, backendPort, serving) {
   });
 }
 
+// The proxy every request of the forms' browser context goes through, whichever tab, window or worker sends
+// it: one to ``ports`` on this machine passes, any other is dropped. So is a service worker's script.
+async function formGate(ports) {
+  const gate = { passed: 0 };
+  const server = http.createServer((request, response) => {
+    const url = URL.canParse(request.url) ? new URL(request.url) : null;
+    if (!url || !isLocal(url) || !ports.includes(Number(url.port)) || request.headers["service-worker"]) {
+      request.socket.destroy();
+      return;
+    }
+    gate.passed += 1;
+    proxy(request, response, Number(url.port), url.pathname + url.search, url.host);
+  });
+  gate.address = `http://127.0.0.1:${await listen(server)}`;
+  return gate;
+}
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -314,8 +331,7 @@ async function launchBrowser() {
     // The deployed frontend and API origins are unknown here, so CORS is not judged.
     "--disable-web-security",
     // Same result with or without a network: nothing outside this machine is reached.
-    // The scratch servers bind IPv4 only: localhost must not select an unrelated IPv6 service.
-    "--host-resolver-rules=MAP localhost 127.0.0.1, MAP *.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1",
     "--window-size=1280,800", ...cfg.browser_args, "about:blank",
   ];
   const child = spawn(cfg.browser, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -514,7 +530,6 @@ async function visit(cdp, url, ownPorts) {
   };
   cdp.listeners.add(listener);
   let targetId = null;
-  let unguard;
   const end = Math.min(started + cfg.screen_ms, deadline - 1000);
   const look = async () => {
     const evaluated = await cdp.send("Runtime.evaluate",
@@ -529,7 +544,6 @@ async function visit(cdp, url, ownPorts) {
     ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank" }));
     ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
     for (const domain of ["Runtime", "Network", "Page", "Log"]) await cdp.send(`${domain}.enable`, {}, sessionId);
-    unguard = await guardRequests(cdp, sessionId);
     const navigation = await cdp.send("Page.navigate", { url }, sessionId);
     if (navigation.errorText) screen.error = cut(navigation.errorText);
     while (Date.now() < end) {
@@ -550,7 +564,6 @@ async function visit(cdp, url, ownPorts) {
   } catch (error) {
     screen.error = cut(error.message);
   } finally {
-    unguard?.();
     cdp.listeners.delete(listener);
     if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
     screen.ms = Date.now() - started;
@@ -580,13 +593,13 @@ async function main() {
   if (typeof WebSocket === "undefined") throw new Error("this Node.js has no WebSocket client (Node 22 or later is needed)");
   if (left <= 0) throw new Error(`no time was left: ${startedLate}`);
   let backendPort = null;
-  let boundPorts = new Set();
+  let backendPorts = [];
   if (cfg.backend) {
     report.backend = await startBackend(cfg.backend);
     if (report.backend.status === "port_in_use") return;
     if (report.backend.status === "up") {
       backendPort = cfg.backend.port;
-      boundPorts = await forward(cfg.own_ports, backendPort);
+      backendPorts = await forward(cfg.own_ports, backendPort);
       report.backend.routes = await declaredRoutes(cfg.backend);
       report.backend.seeded = {};
       for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
@@ -602,9 +615,8 @@ async function main() {
   const port = await listen(server);
   // The name a user opens the app under: code can tell its own machine by it.
   const origin = `http://localhost:${port}`;
-  const ownPorts = new Set([...boundPorts].map(String));
+  const ownPorts = new Set(cfg.own_ports.map(String));
   const cdp = new Cdp(await connect(await launchBrowser()));
-  await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" });
   const patterns = cfg.route_patterns.map((source) => new RegExp(source));
   const queue = [...cfg.routes];
   const seen = new Set(queue);
@@ -630,33 +642,15 @@ async function main() {
     emit(); // what was observed so far survives the run being stopped
   }
   report.unvisited = queue;
-  // Last, because it adds records: what the screens showed was read before.
-  const routes = report.backend?.routes || [];
-  const collections = routes.filter((entry) => entry.startsWith("POST ") && !entry.includes("{"))
-    .map((entry) => entry.slice(5)).filter((route) => routes.includes(`GET ${route}`));
-  // Only successfully bound ports belong to the scratch backend: a busy alias can be another app.
-  const backendOrigins = new Set([...boundPorts].flatMap((port) =>
-    [`http://localhost:${port}`, `http://127.0.0.1:${port}`]));
-  const trim = (pathname) => pathname.replace(/\/+$/, "") || "/";
-  const collectionAt = (requestUrl) => {
-    const target = new URL(requestUrl);
-    let pathname = target.pathname;
-    if (target.origin === origin) {
-      if (cfg.serving.known) {
-        const location = forwardedBy(pathname, cfg.serving.locations);
-        if (!location) return null;
-        if (location.uri !== null) pathname = location.uri + pathname.slice(location.path.length);
-      }
-    } else if (!backendOrigins.has(target.origin)) return null;
-    return collections.find((route) => trim(route) === trim(pathname)) || null;
-  };
-  if (collections.length && !report.timed_out) {
+  if (backendPort) {
+    // Last, because it adds records. Whatever happens here leaves what the screens showed as it is.
     submitting = true;
-    report.forms_cut = await tryForms({
-      cdp, collectionAt, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
-      screens: report.screens.filter((screen) => screen.rendered).map(({ route, url }) => ({ route, url })),
+    const formPorts = [port, ...backendPorts];
+    report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
+      cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
+      screens: report.screens.filter((screen) => screen.rendered),
       record: (form) => { report.forms.push(form); emit(); },
-    });
+    })).catch(() => true);
   }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});
   // Let it release its profile before the parent deletes it.

@@ -10,8 +10,8 @@ output under its base path the way the delivered app's server does
 (``scaffold_repair.delivered_api_routes``: the paths it forwards to the backend,
 index.html for any other path the build does not hold) and opens each screen in
 a fresh tab of a headless Chromium (``ui_probe_driver.mjs``, the DevTools
-protocol over Node's own WebSocket). Then it fills in and submits the create
-forms of those screens (``ui_probe_forms.mjs``).
+protocol over Node's own WebSocket). Then, in a browser context of its own, it
+fills in and submits the create forms of those screens (``ui_probe_forms.mjs``).
 
 Screens are the router's paths read from the source (nested routes resolved),
 ``/`` first, plus same-origin links found on the opened pages that match a
@@ -27,10 +27,10 @@ at. A screen that throws
 and shows nothing, for a reason of the app's own (not a backend or a script the
 check could not reach), is also returned as a blocker candidate for the trace.
 
-So are a create form whose request the backend refused because it lacks a
-required field, and a page that shows a record it just saved only once it is
-loaded again. Neither blocks: a value the check cannot supply (a date picker, a
-suggestion to click, the signed-in user) looks like a field the form forgot.
+A create form whose save is answered with a 4xx or 5xx, and a page that shows a
+record it just saved only once it is loaded again, are warnings too. Neither
+blocks: a value the check cannot supply (a date picker, a suggestion to click,
+the signed-in user) looks like a field the form forgot.
 
 Two findings block. ``screen api route:``, when none of the screens' data
 requests reached the backend because the delivered server answered them with
@@ -651,13 +651,14 @@ def _form_findings(label: str, routes: _Routes, rel: str, forms: list[dict]) -> 
         if key in told:  # one page serving two routes ("/x" and "/x/new")
             continue
         where = f"{label} route {route}" + (f" ({file})" if file else "")
-        if form.get("missing") and not form.get("unfilled"):
+        if form["status"] >= 400:
             fields = _listed([f"'{name}'" for name in form["missing"]], 5)
             told.add(key)
             issues.append(
                 f"{WARNING_PREFIX} {where}: the create form may be unable to save: with the fields the check could fill "
-                f"in, POST {path} answered 422 because the request has no {fields}, which the backend requires. If the "
-                "page has no way to enter it, add one")
+                f"in, POST {path} answered {form['status']}"
+                + (f" because the request has no {fields}, which the backend requires. If the page has no way to "
+                   "enter it, add one" if fields else ""))
         elif form.get("shown_after_reload"):
             told.add(key)
             issues.append(
@@ -830,8 +831,8 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     issues.extend(_form_findings(label, routes, rel, report.get("forms") or []))
     result["forms"] = report.get("forms") or []
     if report.get("forms_cut"):
-        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, or the page "
-                      "never went quiet, a control was unclear, or a request was outside the check’s create routes)")
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, the page never went "
+                      "quiet, a label was unclear, a field could not be filled in, or no save reached the app's backend)")
     left = report.get("unvisited") or []
     stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if screens and not (left or stop) and len(result["candidates"]) == len(screens):

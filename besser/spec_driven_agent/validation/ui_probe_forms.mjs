@@ -1,12 +1,14 @@
 // Fills in and submits the create forms of the screens ui_probe_driver.mjs opened, and records what
 // the backend answered and whether the page then showed the new record.
 //
-// Only clearly labelled create controls are touched. A matching backend POST then confirms creation;
-// an uncertain control is left alone and reported as not checked.
+// Only controls labelled as creating something are touched. All of it happens in one browser context
+// whose requests reach the check's own servers or nothing (the driver's formGate). A form is judged by
+// the POSTs its submit caused; when they do not settle whether it saved, it counts as left out.
 
 const QUIET_MS = 400;
-const MAX_OPENERS = 4;
 const MAX_FORMS = 3;
+const MAX_OPENERS = 4;
+const MAX_EXTRAS = 4;
 // How long a page gets to show a record after the save's own requests ended.
 const SHOW_MS = 2500;
 const FORM_MS = 12000;
@@ -15,42 +17,44 @@ const FORM_MS = 12000;
 // with input/change events, which is what a controlled React or Vue field listens to.
 const PAGE_JS = String.raw`(() => {
   const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-  const label = (el) => [el?.getAttribute("aria-label"), el?.getAttribute("title"), el?.textContent,
-    el?.tagName === "INPUT" ? el.value : ""].filter(Boolean).join(" ").trim();
-  const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)\b/i.test(text);
-  const creates = (text) => !excluded(text) && /^(create|add|new)\b|^save\s+new\b/i.test(text.trim());
-  const candidates = () => Array.from(document.forms).filter((f) => seen(f) && submitOf(f) && fieldsOf(f).length);
-  const clearCreate = (f) => {
-    const context = [f.id, f.name, f.getAttribute("aria-label"), f.getAttribute("role")].filter(Boolean).join(" ");
-    return !excluded(context) && !excluded(label(submitOf(f))) && !f.querySelector('input[type="password"], input[type="search"]')
-      && (creates(label(submitOf(f))) || creates(f.getAttribute("aria-label") || ""));
-  };
-  const forms = () => candidates().filter(clearCreate);
+  const label = (el) => [el.getAttribute("aria-label"), el.getAttribute("title"), el.textContent,
+    el.tagName === "INPUT" ? el.value : ""].filter(Boolean).join(" ").trim();
+  // An id is read as words too: "searchForm", "search_form".
+  const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)\b/i
+    .test(text.replace(/([a-z])(?=[A-Z])|_/g, "$1 "));
+  // A sign or an icon may come first: "+ Add book".
+  const creates = (text) => !excluded(text) && /^\W*(create|add|new|save\s+new)\b/i.test(text);
   const submitOf = (f) => Array.from(f.elements).find((el) => el.type === "submit" && seen(el) && !el.disabled);
   const fieldsOf = (f) => Array.from(f.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)
     && !["submit", "button", "reset", "hidden", "image"].includes(el.type) && !el.disabled && !el.readOnly && seen(el));
+  // "create", "other" (a search, a login), or "unclear": its labels say neither, or both.
+  const kind = (f) => {
+    const name = f.getAttribute("aria-label") || "", submit = label(submitOf(f));
+    const create = creates(submit) || creates(name);
+    const other = excluded([...["id", "name", "role"].map((key) => f.getAttribute(key)), name, submit].join(" "))
+      || f.querySelector('input[type="password"], input[type="search"]') !== null;
+    return create === other ? "unclear" : create ? "create" : "other";
+  };
+  const visible = () => Array.from(document.forms).filter((f) => seen(f) && submitOf(f) && fieldsOf(f).length);
+  const forms = () => visible().filter((f) => kind(f) === "create");
   // Buttons, and links that only change the query of this page ("?edit=new"): other links lead to other screens.
-  const buttons = () => Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
-    .filter((el) => seen(el) && !el.disabled && !el.closest("form, table, nav, li")
+  const openers = () => Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
+    .filter((el) => seen(el) && !el.disabled && !el.closest("form, table, nav, li") && creates(label(el))
       && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
-  const openers = () => buttons().filter((el) => creates(label(el)));
-  const otherButtons = (f) => Array.from(f?.elements || [])
-    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled);
-  const extras = (f) => otherButtons(f).filter((el) => creates(label(el)));
+  // Buttons of the form that do not submit it: one can add the part of the record that is missing.
+  const extras = (f) => Array.from(f?.elements || [])
+    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled && creates(label(el)));
   const set = (el, value) => {
     const owner = { INPUT: HTMLInputElement, SELECT: HTMLSelectElement, TEXTAREA: HTMLTextAreaElement }[el.tagName];
     Object.getOwnPropertyDescriptor(owner.prototype, "value").set.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const number = (el) => {
-    const low = el.min === "" ? null : Number(el.min), high = el.max === "" ? null : Number(el.max);
-    if (low !== null) return String(Math.max(low, Math.min(1, high ?? 1)));
-    return String(high === null ? 1 : Math.min(1, high));
-  };
+  const number = (el, wanted) => String(Math.max(el.min === "" ? -Infinity : Number(el.min),
+    Math.min(wanted, el.max === "" ? Infinity : Number(el.max))));
   const valueFor = (el, marker) => {
     switch (el.type) {
-      case "number": case "range": return number(el);
+      case "number": case "range": return number(el, Number(marker) || 1);
       case "date": return el.min || "2030-01-15";
       case "datetime-local": return el.min || "2030-01-15T10:00";
       case "time": return "10:00";
@@ -58,16 +62,15 @@ const PAGE_JS = String.raw`(() => {
       case "week": return "2030-W03";
       case "email": return marker + "@example.com";
       case "url": return "https://example.com/" + marker;
-      case "tel": return "+352000000";
+      case "tel": return "+352" + marker.replace(/\D/g, "").padStart(6, "0");
       case "color": return "#336699";
-      default: return el.maxLength > 0 ? marker.slice(0, el.maxLength) : marker;
+      default: return el.maxLength > 0 ? marker.slice(-el.maxLength) : marker;
     }
   };
   return {
     counts: () => ({ forms: forms().length, openers: openers().length,
-      uncertain: candidates().some((f) => !clearCreate(f) || otherButtons(f).some((el) =>
-        !creates(label(el)) && !excluded(label(el)))) || buttons().some((el) => !creates(label(el))) }),
-    open: (index) => { const el = openers()[index]; if (el) el.click(); return Boolean(el); },
+      unclear: visible().some((f) => kind(f) === "unclear") }),
+    open: (index) => openers()[index]?.click(),
     // The number of fields still without a value; a field kind it cannot fill counts as one.
     fill: (index, marker) => {
       const form = forms()[index];
@@ -93,7 +96,6 @@ const PAGE_JS = String.raw`(() => {
       return empty + form.querySelectorAll(
         "[role=combobox], [role=listbox], [contenteditable=true], [aria-haspopup=listbox], [aria-haspopup=dialog]").length;
     },
-    // Buttons of the form that do not submit it: one of them can add the part of the record that is missing.
     extras: (index) => extras(forms()[index]).length,
     extra: (index, at) => extras(forms()[index])[at]?.click(),
     submit: (index) => {
@@ -108,54 +110,46 @@ const PAGE_JS = String.raw`(() => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Intercept before navigation, field events or clicks can send a request. Screen reads allow no
-// writes; a submit allows only POSTs to an exact collection of a server this check owns.
-export async function guardRequests(cdp, sessionId, permits = () => false, blocked = () => {}) {
-  const listener = (message) => {
-    if (message.sessionId !== sessionId || message.method !== "Fetch.requestPaused") return;
-    const { requestId, request } = message.params;
-    const allowed = ["GET", "HEAD", "OPTIONS"].includes(request.method) || permits(request);
-    if (!allowed) blocked();
-    cdp.send(allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
-      allowed ? { requestId } : { requestId, errorReason: "BlockedByClient" }, sessionId).catch(() => {});
-  };
-  cdp.listeners.add(listener);
-  try {
-    await cdp.send("Network.setBypassServiceWorker", { bypass: true }, sessionId);
-    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId);
-  } catch (error) {
-    cdp.listeners.delete(listener);
-    throw error;
-  }
-  return () => cdp.listeners.delete(listener);
-}
+// Whether a request's stack, followed back through promises and timers, starts at Tab.run("submit(...)").
+const fromSubmit = (stack) => Boolean(stack)
+  && (stack.callFrames.some((frame) => frame.url === "besser-submit") || fromSubmit(stack.parent));
 
-// One tab: evaluates in the page, waits for its network to go quiet and keeps the POSTs it sent.
+// One tab of the forms' context: evaluates in the page, waits for its network to go quiet and keeps
+// the POSTs a submit caused.
 class Tab {
-  static async open(cdp, url, end, collectionAt) {
-    const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
-    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-    const tab = new Tab();
-    Object.assign(tab, { cdp, targetId, sessionId, end, posts: [], inflight: new Set(), last: Date.now(), loaded: false });
-    tab.listener = (message) => { if (message.sessionId === sessionId) tab.on(message.method, message.params || {}); };
+  static async open(cdp, gate, browserContextId, url, end) {
+    const tab = Object.assign(new Tab(), { cdp, browserContextId, end, posts: new Map(), inflight: new Set(),
+      last: Date.now(), loaded: false });
+    tab.listener = (message) => {
+      if (tab.sessionId && message.sessionId === tab.sessionId) tab.on(message.method, message.params || {});
+    };
     cdp.listeners.add(tab.listener);
-    for (const domain of ["Runtime", "Network", "Page"]) await tab.send(`${domain}.enable`);
-    tab.unguard = await guardRequests(cdp, sessionId,
-      (request) => tab.submitting && request.method === "POST" && Boolean(collectionAt(request.url)),
-      () => { tab.blocked = true; });
-    await tab.send("Page.navigate", { url });
-    tab.quiet = await tab.settle();
-    return tab;
+    try {
+      const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId });
+      ({ sessionId: tab.sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
+      for (const domain of ["Runtime", "Network", "Page"]) await tab.send(`${domain}.enable`);
+      await tab.send("Runtime.setAsyncCallStackDepth", { maxDepth: 64 });
+      const passed = gate.passed;
+      await tab.send("Page.navigate", { url });
+      tab.quiet = await tab.settle();
+      if (gate.passed === passed) throw new Error("the page was not loaded through the gate");
+      return tab;
+    } catch (error) {
+      await tab.close();
+      throw error;
+    }
   }
 
   on(method, p) {
     if (method === "Network.requestWillBeSent") {
       this.last = Date.now();
       if (p.type !== "EventSource") this.inflight.add(p.requestId);
-      if (p.request.method === "POST") this.posts.push({ id: p.requestId, url: p.request.url });
+      // A form without a handler of its own posts by loading a page.
+      if (p.request.method === "POST" && (p.type === "Document" || fromSubmit(p.initiator.stack))) {
+        this.posts.set(p.requestId, { id: p.requestId, url: p.request.url });
+      }
     } else if (method === "Network.responseReceived") {
-      const post = this.posts.find((item) => item.id === p.requestId);
-      if (post) post.status = p.response.status;
+      if (this.posts.has(p.requestId)) this.posts.get(p.requestId).status = p.response.status;
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
       this.last = Date.now();
       this.inflight.delete(p.requestId);
@@ -168,11 +162,16 @@ class Tab {
     }
   }
 
-  send(method, params = {}) { return this.cdp.send(method, params, this.sessionId); }
+  // A page that hangs does not hold the check past this tab's end.
+  send(method, params = {}) {
+    return this.cdp.send(method, params, this.sessionId, Math.max(1000, this.end - Date.now()));
+  }
 
+  // The quiet time starts over: what this does to the page can take a moment to reach the network.
   async run(call) {
-    const answer = await this.send("Runtime.evaluate", { expression: `${PAGE_JS}.${call}`, returnByValue: true });
-    return answer.result?.value;
+    this.last = Date.now();
+    const expression = `${PAGE_JS}.${call}\n//# sourceURL=besser-${call.split("(")[0]}`;
+    return (await this.send("Runtime.evaluate", { expression, returnByValue: true })).result?.value;
   }
 
   async settle() {
@@ -189,120 +188,102 @@ class Tab {
     return this.settle();
   }
 
+  // With every other tab and window the page opened.
   async close() {
-    this.unguard?.();
     this.cdp.listeners.delete(this.listener);
-    await this.cdp.send("Target.closeTarget", { targetId: this.targetId }).catch(() => {});
+    const { targetInfos = [] } = await this.cdp.send("Target.getTargets").catch(() => ({}));
+    await Promise.all(targetInfos
+      .filter((target) => target.type === "page" && target.browserContextId === this.browserContextId)
+      .map(({ targetId }) => this.cdp.send("Target.closeTarget", { targetId }).catch(() => {})));
   }
 }
 
 // Top-level body fields the backend answered it did not get at all (FastAPI's 422 "missing").
 function missingFields(body) {
   try {
-    const detail = JSON.parse(body).detail;
-    return Array.isArray(detail) ? detail.filter((e) => e.type === "missing" && e.loc?.length === 2 && e.loc[0] === "body")
-      .map((e) => String(e.loc[1])) : [];
+    return JSON.parse(body).detail.filter((e) => e.type === "missing" && e.loc.length === 2 && e.loc[0] === "body")
+      .map((e) => String(e.loc[1]));
   } catch {
     return [];
   }
 }
 
-// Fill in and submit form ``index``; what its create request came to, or null when it sent none.
-async function submitForm(tab, index, marker, collectionAt) {
-  const fill = async () => {
-    await tab.run(`fill(${index}, ${JSON.stringify(marker)})`);
-    await sleep(100); // a field can depend on another one's value
-    return tab.run(`fill(${index}, ${JSON.stringify(marker)})`);
-  };
-  const send = async () => {
-    const from = tab.posts.length;
-    tab.submitting = true;
-    try {
-      if (!(await tab.run(`submit(${index})`))) return null;
-      await sleep(100);
-      if (!(await tab.settle())) throw new Error("the page did not go quiet after the submit");
-      const post = tab.posts.slice(from).find((item) => item.status && collectionAt(item.url));
-      if (!post) return null;
-      const body = post.status === 422
-        ? (await tab.send("Network.getResponseBody", { requestId: post.id }).catch(() => ({}))).body : "";
-      return { path: collectionAt(post.url), status: post.status, missing: missingFields(body) };
-    } finally {
-      tab.submitting = false;
-    }
-  };
-  let unfilled = await fill();
-  if (unfilled === null || unfilled === undefined) return null;
-  let sent = await send();
-  // A missing part can sit behind a button of the form ("add a line"): try each before saying so.
-  const extras = sent?.missing.length ? await tab.run(`extras(${index})`) : 0;
-  for (let at = 0; at < Math.min(extras, MAX_OPENERS) && sent?.missing.length; at += 1) {
-    await tab.run(`extra(${index}, ${at})`);
-    await sleep(100);
-    const left = await fill();
-    if (left === null || left === undefined) { // that button closed the form
-      if (at < extras - 1) return null; // and one of the others may add the part
-      break;
-    }
-    unfilled = left;
-    sent = (await send()) || { ...sent, missing: [] };
-  }
-  return sent && { ...sent, unfilled };
+// Fill in and submit form ``index`` once; what its save came to, or null when that is not certain.
+async function submitForm(tab, index, marker) {
+  const fill = () => tab.run(`fill(${index}, "${marker}")`);
+  await fill();
+  await sleep(100); // a field can depend on another one's value
+  const unfilled = await fill();
+  tab.posts.clear();
+  if (!(await tab.run(`submit(${index})`)) || !(await tab.settle())) return null;
+  const answered = [...tab.posts.values()].filter((post) => post.status);
+  const refused = answered.filter((post) => post.status >= 400);
+  if (!answered.length || (refused.length && (unfilled || refused.length < answered.length))) return null;
+  const [{ id, url, status }] = answered;
+  const { body } = status === 422 ? await tab.send("Network.getResponseBody", { requestId: id }).catch(() => ({})) : {};
+  return { path: new URL(url).pathname, status, missing: missingFields(body) };
 }
 
-async function tryForm(cdp, url, opener, index, marker, collectionAt, deadline) {
-  const tab = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline), collectionAt);
-  try {
-    if (opener !== null) {
-      await tab.run(`open(${opener})`);
-      await sleep(100);
-      await tab.settle();
-    }
-    const { forms } = (await tab.run("counts()")) || {};
-    if (!(index < forms)) return { forms: forms || 0, result: null, blocked: tab.blocked };
-    const result = await submitForm(tab, index, marker, collectionAt);
-    if (!result || result.status < 200 || result.status >= 300) return { forms, result, blocked: tab.blocked };
-    const until = Math.min(Date.now() + SHOW_MS, tab.end);
-    while (!(result.shown = await tab.run(`shows(${JSON.stringify(marker)})`)) && Date.now() < until) await sleep(100);
-    // Only a page that shows the record once loaded again was out of date; any other one may not list it.
-    if (!result.shown) result.shown_after_reload = (await tab.reload()) && await tab.run(`shows(${JSON.stringify(marker)})`);
-    return { forms, result, blocked: tab.blocked };
-  } finally {
-    await tab.close();
+// Try form ``index`` of the page, after pressing ``opener`` when it is given; null when it could not be judged.
+async function tryForm(tab, opener, index, marker) {
+  if (opener !== null) {
+    await tab.run(`open(${opener})`);
+    await tab.settle();
   }
+  let result = await submitForm(tab, index, marker);
+  // A missing part can sit behind a button of the form ("add a line").
+  const extras = result?.status >= 400 ? Math.min(await tab.run(`extras(${index})`), MAX_EXTRAS) : 0;
+  for (let at = 0; at < extras && result.status >= 400; at += 1) {
+    await tab.run(`extra(${index}, ${at})`);
+    result = (await submitForm(tab, index, marker)) || result;
+  }
+  if (!result || result.status >= 400) return result;
+  const shows = () => tab.run(`shows("${marker}")`);
+  const until = Math.min(Date.now() + SHOW_MS, tab.end);
+  while (!(result.shown = await shows()) && Date.now() < until) await sleep(100);
+  if (!result.shown) {
+    if (!(await tab.reload())) return null;
+    // Only a page that shows the record once loaded again was out of date; any other one may not list it.
+    result.shown_after_reload = await shows();
+  }
+  return result;
 }
 
 // ``screens``: [{route, url}]. Each result goes to ``record`` as it is known; true when some form was left out.
-export async function tryForms({ cdp, screens, collectionAt, deadline, record }) {
-  let count = 0;
+export async function tryForms({ cdp, gate, screens, deadline, record }) {
+  const { browserContextId } = await cdp.send("Target.createBrowserContext",
+    { proxyServer: gate.address, proxyBypassList: "<-loopback>" }); // loopback too, which a browser leaves out itself
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
+  // ``use`` on a fresh tab of the screen; null when the page cannot be driven, which says nothing about the app.
+  const onTab = async (url, use) => {
+    let tab;
+    try {
+      tab = await Tab.open(cdp, gate, browserContextId, url, Math.min(Date.now() + FORM_MS, deadline));
+      return tab.quiet ? await use(tab) : null;
+    } catch {
+      return null;
+    } finally {
+      await tab?.close();
+    }
+  };
+  let number = 0;
   let left = false;
   for (const { route, url } of screens) {
-    let probe;
-    const attempt = async (opener, index) => {
-      count += 1;
-      const { forms, result, blocked } = await tryForm(cdp, url, opener, index, `formcheck${count}`, collectionAt, deadline);
-      if (blocked || !result) left = true;
-      if (result) record({ route, form_id: `${opener ?? "visible"}:${index}`, ...result });
-      return forms;
-    };
-    try {
+    if (Date.now() + FORM_MS > deadline) return true;
+    const counts = await onTab(url, (tab) => tab.run("counts()"));
+    if (!counts || counts.unclear || counts.forms > MAX_FORMS || counts.openers > MAX_OPENERS) left = true;
+    const { forms = 0, openers = 0 } = counts || {};
+    const tries = [...Array(Math.min(forms, MAX_FORMS)).keys()].map((index) => [null, index])
+      .concat([...Array(Math.min(openers, MAX_OPENERS)).keys()].map((opener) => [opener, forms]));
+    for (const [opener, index] of tries) {
       if (Date.now() + FORM_MS > deadline) return true;
-      probe = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline), collectionAt);
-      const { forms = 0, openers = 0, uncertain = false } = (await probe.run("counts()")) || {};
-      await probe.close();
-      if (probe.blocked || uncertain || forms > MAX_FORMS || openers > MAX_OPENERS) left = true;
-      if (!probe.quiet) { left = true; continue; }
-      for (let index = 0; index < Math.min(forms, MAX_FORMS); index += 1) {
-        if (Date.now() + FORM_MS > deadline) return true;
-        await attempt(null, index);
-      }
-      for (let opener = 0; opener < Math.min(openers, MAX_OPENERS); opener += 1) {
-        if (Date.now() + FORM_MS > deadline) return true;
-        await attempt(opener, forms);
-      }
-    } catch {
-      // This screen's forms stay unjudged: a page the check cannot drive says nothing about the app.
-      left = true;
-      await probe?.close().catch(() => {});
+      number += 1;
+      const submit = (marker) => onTab(url, (tab) => tryForm(tab, opener, index, marker));
+      let result = await submit(`formcheck${number}`);
+      // It can be the values that were refused (a number already taken, text for digits): once more, with digits.
+      if (result?.status >= 400) result = (await submit(String(7310000 + number))) || result;
+      if (result) record({ route, form_id: `${opener ?? "visible"}:${index}`, ...result });
+      else left = true;
     }
   }
   return left;

@@ -96,6 +96,12 @@ different file is refused. The record is of the last push alone: after ``--branc
 default branch has none until ``next`` is merged. ``--pull-request`` proposes the change instead: it pushes
 to a new branch (``--branch`` names it) and opens a pull request to the default branch.
 
+A repository holds the application of one folder. When another folder of the project was pushed to it
+(the project first, then its ``app`` output, or the output first), the push is refused, as it would add
+the application a second time beside the first; ``--dry-run`` warns of it. Push the first folder again, or
+move its ``.besser_github_source.json`` into the new one: the next push then puts the new folder in the
+place of the first.
+
 A file that has the name of a folder of the repository, or the reverse, is refused, with
 ``--pull-request`` too, unless your last push sent what is there: the push would delete it.
 

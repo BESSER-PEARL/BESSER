@@ -889,3 +889,50 @@ def test_the_command_line_starts_without_the_editor_backend():
             "sys.exit(any(name in sys.modules for name in ('asyncio', 'httpx', 'fastapi', "
             "'besser.utilities.web_modeling_editor.backend')))")
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+# ── another folder of the project ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("first, second, twice, dropped", [
+    (".", "app", "main.py", "app/main.py"), ("app", ".", "app/main.py", "main.py")])
+def test_another_folder_of_the_project_does_not_add_the_application_again(
+        github, project, push, first, second, twice, dropped):
+    """Before: the repository then held app/main.py and main.py, and nothing said so."""
+    assert push("ana/shop", first, "--create").status == 0
+    repo = github.repos["ana/shop"]
+    head = github.ref(repo, "main")
+    (project / "app" / "main.py").write_text("print('changed since')\n", encoding="utf-8")
+
+    dry = push("ana/shop", second, "--dry-run")
+    refused = [push("ana/shop", second, *arguments) for arguments in ((), ("--pull-request",))]
+
+    assert dry.status == 0 and "a second time" in dry.warnings
+    for result in refused:
+        assert result.status == 1 and "was pushed to ana/shop before" in result.error
+        assert f"besser push ana/shop {first}" in result.error
+    assert github.ref(repo, "main") == head and not repo.pulls
+
+    # What the message says puts the folder in the place of the other one.
+    os.replace(project / first / ".besser_github_source.json", project / second / ".besser_github_source.json")
+    assert push("ana/shop", second).status == 0
+    files = texts(github, repo)
+    assert twice in files and dropped not in files
+
+
+def test_the_web_app_of_a_project_is_not_added_beside_its_backend(github, project, push):
+    (project / "besser.toml").write_text(
+        'model = "library.py"\n\n[output.api]\ngenerator = "backend"\ndir = "api"\n', encoding="utf-8")
+    for folder in ("api", "web/backend"):
+        assert push("backend", "library.py", "-o", folder, command="generate").status == 0
+    (project / "docs").mkdir()
+    (project / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    assert push("ana/shop", "api", "--create").status == 0
+
+    result = push("ana/shop", "web", "--model", "library.py")
+    assert result.status == 1 and "besser push ana/shop api" in result.error
+    # Other code is added beside it, and the same application can go to a repository or a branch of its own.
+    assert push("ana/shop", "docs", "--model", "library.py").status == 0
+    assert push("ana/web", "web", "--model", "library.py", "--create").status == 0
+    github.create_repo("other", files={"notes.md": "mine\n"})
+    assert push("ana/other", "web", "--model", "library.py").status == 0

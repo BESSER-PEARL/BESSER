@@ -30,6 +30,7 @@ from besser.cli.config import CONFIG_FILENAME, ConfigError, load_config, load_de
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, announce, failure, plural, stdout_to_stderr
 
 if TYPE_CHECKING:
+    from besser.cli.config import OutputConfig
     from besser.cli.loading import LoadedModels
     from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
 
@@ -381,17 +382,59 @@ def _default_model(folder: Path) -> str | None:
                            "choose it with --model")
         return models.pop()
     resolved = folder.resolve()
-    config = next((parent / CONFIG_FILENAME for parent in resolved.parents if (parent / CONFIG_FILENAME).is_file()), None)
-    if config:
-        try:
-            outputs = load_config(str(config))
-        except ConfigError:  # not this folder's own file: 'besser build' reports it
-            outputs = []
-        for output in outputs:
-            if Path(output.output_dir).resolve() == resolved:
-                return output.model
+    for output in _outputs_around(resolved.parents):
+        if Path(output.output_dir).resolve() == resolved:
+            return output.model
     saved = folder / MODEL_FILE
     return str(saved) if saved.is_file() else None
+
+
+def _outputs_around(folders: Iterable[Path]) -> list[OutputConfig]:
+    """The outputs of the first besser.toml in ``folders``; none for one 'besser build' would refuse."""
+    config = next((folder / CONFIG_FILENAME for folder in folders if (folder / CONFIG_FILENAME).is_file()), None)
+    try:
+        return load_config(str(config)) if config else []
+    except ConfigError:
+        return []
+
+
+def _pushed_from(package: _Package, owner: str, repo: str) -> list[tuple[str, str]]:
+    """The other folders of the project whose last push to ``owner/repo`` sent files of this push to another path
+    there, and the commit of that push: this one would add them a second time."""
+    from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import content_hash
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import run_seed
+
+    folder = package.folder.resolve()
+    inside = {Path(folder, parent) for path in package.files for parent in _folders_of(path)}
+    outputs = {Path(output.output_dir).resolve() for output in _outputs_around([folder, *folder.parents])}
+    hashes = {}
+    for path in package.files:
+        content = Path(package.path(path)).read_bytes()
+        if content:
+            hashes[path] = content_hash(content)
+
+    found = []
+    for other in sorted({*folder.parents, *inside, *outputs} - {folder}):
+        commit, held = run_seed(str(other), owner, repo)
+        if not commit or not held:
+            continue
+        if other in folder.parents:
+            again = any(path.startswith(f"{folder.relative_to(other).as_posix()}/") for path in held)
+        else:
+            sent = set(held.values())
+            again = other in inside or any(digest in sent and path not in held for path, digest in hashes.items())
+        if again:
+            found.append((os.path.relpath(other), commit))
+    return found
+
+
+def _second_time(package: _Package, repository: str, other: str) -> str:
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import GITHUB_SOURCE_FILENAME
+
+    return (f"{other if other != '.' else 'this folder'} was pushed to {repository} before, and {package.name} holds "
+            "the same application: this push would add it a second time, beside the first. Push that folder again "
+            f"(besser push {repository} {other}), or put {package.name} in its place: move "
+            f"{Path(other, GITHUB_SOURCE_FILENAME)} into {package.name} and push again")
 
 
 def _read_model(package: _Package, model_path: str) -> None:
@@ -624,7 +667,11 @@ def _dry_run(args: argparse.Namespace, owner: str, repo: str, package: _Package,
         _add_readme(package, owner, repo, args.branch or _NEW_BRANCH, new=True)
     files = package.all_files()
     branch = args.branch
-    gone = sorted(package.gone(run_seed(str(package.folder), owner, repo)[1] or {}))
+    base, held = run_seed(str(package.folder), owner, repo)
+    gone = sorted(package.gone(held or {}))
+    if not base and not args.create:
+        package.warnings += [_second_time(package, args.repository, other)
+                             for other, _ in _pushed_from(package, owner, repo)[:1]]
     data.update(branch=branch, would_send=files, would_delete=gone)
     if args.pull_request:
         where = f"a new branch{f' {branch}' if branch else ''}, with a pull request"
@@ -722,6 +769,9 @@ class _Push:
         if not (base and start and await self._holds(start, base)):
             base = held = None
         held = held or {}
+        for other, commit in _pushed_from(package, self.owner, self.repo) if start and not base else ():
+            if await self._holds(start, commit):
+                raise _Refused(f"nothing was sent: {_second_time(package, args.repository, other)}", EXIT_FAILED)
 
         if args.render:
             current = await github.get_file_content(self.owner, self.repo, "render.yaml", ref=start) if start else None

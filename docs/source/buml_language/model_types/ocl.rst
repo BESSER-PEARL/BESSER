@@ -71,6 +71,10 @@ without a role name is named after its class **in lower case**: the end towards
 ``ScheduleSlot`` is ``scheduleslot``, so ``s.scheduleSlot`` only resolves once
 that role is named ``scheduleSlot``. When a name differs only in case, the
 editor's warning suggests the existing one.
+Each name is looked up on the class it is navigated from: ``self.dept.age``
+needs an ``age`` in the class of ``dept``, whatever the class of ``self`` has.
+To reach an attribute of a subclass, cast first:
+``self.oclAsType(Manager).bonus > 0``.
 
 Both ``Session::allInstances()`` and ``Session.allInstances()`` are accepted.
 An enumeration value is written ``Enumeration::LITERAL``, with the names of the

@@ -11,6 +11,12 @@ from .BOCLVisitor import BOCLVisitor
 from .BOCLParser import BOCLParser
 
 
+#: Collection operations whose result holds elements of the source collection's type.
+_KEEP_ELEMENT_TYPE = {
+    "ASSET", "First", "Last", "INTERSECTION", "SUBSEQUENCE", "SUBORDEREDSET", "APPEND", "PREPEND",
+}
+
+
 class BOCLVisitorImpl(BOCLVisitor):
     """Visitor that builds an OCL AST from the ANTLR4 parse tree.
 
@@ -54,7 +60,11 @@ class BOCLVisitorImpl(BOCLVisitor):
         return None
 
     def _receiver_type(self, receiver):
-        """Return the static type of `receiver`, or None if it can't be inferred."""
+        """Static type of ``receiver``, or None if it can't be inferred.
+
+        The type of a collection is the type of its elements: ``self.books``,
+        ``Book.allInstances()`` and ``self.books->select(...)`` are all ``Book``.
+        """
         if isinstance(receiver, VariableExp):
             if receiver.name == "self":
                 return self.context_class
@@ -63,23 +73,47 @@ class BOCLVisitorImpl(BOCLVisitor):
             return receiver.type
         if isinstance(receiver, PropertyCallExpression):
             return receiver.property.type
+        if isinstance(receiver, LoopExp):
+            if receiver.name in ("select", "reject", "closure"):
+                return self._receiver_type(receiver.source)
+            if receiver.name == "collect":
+                body = receiver.body[0]
+                if isinstance(body, VariableExp) and body.name in {it.name for it in receiver.iterator}:
+                    return self._receiver_type(receiver.source)
+                return self._receiver_type(body)
+            return None
+        if isinstance(receiver, OperationCallExpression):
+            if receiver.operation == "ALLInstances":
+                return self._get_class_by_name(getattr(receiver.source, "name", None))
+            if receiver.operation == "OCLASTYPE":
+                return self._get_class_by_name(receiver.arguments[0].name)
+            if receiver.operation in _KEEP_ELEMENT_TYPE:
+                return self._receiver_type(receiver.source)
         return None
 
-    def _element_type(self, source):
-        """Element type of the collection a loop iterates over, or None if unknown.
+    def _navigated_property(self, receiver, name):
+        """The property ``receiver.name`` refers to.
 
-        ``self.books`` → ``Book``; ``Book.allInstances()`` → ``Book``;
-        ``select`` / ``reject`` keep their source's element type.
+        It is looked up on the receiver's type. Only when that type is unknown
+        do the context class and the enclosing iterators stand in for it.
+
+        Raises:
+            BOCLSyntaxError: if there is no such property.
         """
-        if isinstance(source, Property):
-            return source.type
-        if isinstance(source, PropertyCallExpression):
-            return source.property.type
-        if isinstance(source, OperationCallExpression) and source.name == "ALLInstances":
-            return self._get_class_by_name(getattr(source.source, "name", None))
-        if isinstance(source, LoopExp) and source.name in ("select", "reject"):
-            return self._element_type(source.source)
-        return None
+        target_type = self._receiver_type(receiver)
+        if target_type is not None:
+            prop = self._resolve_property(name, target_type)
+        else:
+            prop = self._resolve_property(name) or self._resolve_property_in_iterators(name)
+        if prop is not None:
+            return prop
+        context_name = self.context_class.name if self.context_class is not None else "?"
+        owner = target_type if target_type is not None else self.context_class
+        owner_name = getattr(owner, "name", owner)
+        message = f"Property '{name}' not found in context '{context_name}'"
+        if owner is not self.context_class:
+            message += f": it is navigated from '{owner_name}', which has no such property"
+        raise BOCLSyntaxError([message], missing_element=f"{owner_name}.{name}" if owner is not None else name)
 
     def _get_class_by_name(self, name):
         for t in self.dm.types:
@@ -124,21 +158,7 @@ class BOCLVisitorImpl(BOCLVisitor):
     # --- Dot postfix ---
     def visitDotNavigation(self, ctx: BOCLParser.DotNavigationContext):
         receiver = self.visit(ctx.expression())
-        name = ctx.ID().getText()
-        # Resolve against the receiver's actual type so chained navigation
-        # like `self.dept.maxsalary` looks up `maxsalary` on Dept (the type
-        # of `self.dept`), not on the constraint's context class.
-        prop = None
-        target_type = self._receiver_type(receiver)
-        if target_type is not None:
-            prop = self._resolve_property(name, target_type)
-        if prop is None:
-            prop = self._resolve_property(name)
-        if prop is None:
-            prop = self._resolve_property_in_iterators(name)
-        if prop is None:
-            ctx_name = self.context_class.name if self.context_class else "?"
-            raise Exception(f"Property '{name}' not found in context '{ctx_name}'")
+        prop = self._navigated_property(receiver, ctx.ID().getText())
         # Top-level access (`self.x`, `iter.x`) keeps the legacy bare-Property
         # AST so existing evaluator paths still work. Chained navigation
         # (`self.x.y`) wraps in a PropertyCallExpression so the evaluator can
@@ -187,23 +207,9 @@ class BOCLVisitorImpl(BOCLVisitor):
 
         Shared by :meth:`visitDotSizeNavigation` and :meth:`visitDotDateNavigation`,
         which differ only in which keyword token they were reached through.
-        Resolution order: the receiver's own type, then the context class, then
-        the enclosing iterators.
         """
         receiver = self.visit(ctx.expression())
-        prop = None
-        target_type = self._receiver_type(receiver)
-        if target_type is not None:
-            prop = self._resolve_property(name, target_type)
-        if prop is None:
-            prop = self._resolve_property(name)
-        if prop is None:
-            prop = self._resolve_property_in_iterators(name)
-        if prop is None:
-            raise Exception(
-                f"Property '{name}' not found in context "
-                f"'{self.context_class.name if self.context_class else '?'}'"
-            )
+        prop = self._navigated_property(receiver, name)
         if isinstance(receiver, VariableExp):
             return prop
         pce = PropertyCallExpression(prop.name, prop)
@@ -276,6 +282,8 @@ class BOCLVisitorImpl(BOCLVisitor):
         loop = LoopExp(op_name, None)
         loop.source = source
 
+        # The variables are visible in the body only, where they may hide outer ones.
+        outer_iterators = dict(self.iterators_context)
         # Parse iterator variable declarations
         var_decl = ctx.iteratorVarDecl()
         ids = var_decl.ID()
@@ -297,18 +305,14 @@ class BOCLVisitorImpl(BOCLVisitor):
             # No type annotation: the variable ranges over the source's elements.
             it = IteratorExp(var_name, "NotMentioned")
             loop.addIterator(it)
-            self.iterators_context[var_name] = self._element_type(source) or self.context_class
+            self.iterators_context[var_name] = self._receiver_type(source)
             i += 1
 
         # Visit the body expression
         body = self.visit(ctx.expression(1))
         loop.add_body(body)
 
-        # Clean up iterator context
-        for it in loop.get_iterator:
-            if it.name in self.iterators_context:
-                del self.iterators_context[it.name]
-
+        self.iterators_context = outer_iterators
         return loop
 
     def visitArrowIteratorShort(self, ctx: BOCLParser.ArrowIteratorShortContext):

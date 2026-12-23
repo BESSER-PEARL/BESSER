@@ -1339,6 +1339,8 @@ class InputField(ViewComponent):
         disabled (bool): Whether the field is visible but non-interactive.
         readonly (bool): Whether the field value is shown but cannot be edited.
         multiple (bool): Whether multiple values can be selected (File / MultiSelect).
+        rows (int | None): Number of text lines a TextArea shows.
+        accept (str | None): File types a File field offers, as in HTML (``"image/*,.pdf"``).
         validationRules (str): Free-text validation rules (legacy).
         timestamp (int | None): Creation timestamp.
         visibility (str): Visibility scope.
@@ -1366,6 +1368,8 @@ class InputField(ViewComponent):
         validationRules: str = None,
         visibility: str = "public",
         styling: Styling = None,
+        rows: int | None = None,
+        accept: str | None = None,
         **kwargs,
     ):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
@@ -1382,6 +1386,8 @@ class InputField(ViewComponent):
         self.disabled: bool = disabled
         self.readonly: bool = readonly
         self.multiple: bool = multiple
+        self.rows: int | None = rows
+        self.accept: str | None = accept
         self.validationRules: str = validationRules
 
     @property
@@ -1502,6 +1508,24 @@ class InputField(ViewComponent):
         self.__multiple = bool(multiple)
 
     @property
+    def rows(self) -> int | None:
+        """int | None: Number of text lines a TextArea shows."""
+        return self.__rows
+
+    @rows.setter
+    def rows(self, rows: int | None):
+        self.__rows = rows
+
+    @property
+    def accept(self) -> str | None:
+        """str | None: File types a File field offers."""
+        return self.__accept
+
+    @accept.setter
+    def accept(self, accept: str | None):
+        self.__accept = accept
+
+    @property
     def validationRules(self) -> str:
         """str: Validation rules for the input field."""
         return self.__validationRules
@@ -1517,14 +1541,18 @@ class InputField(ViewComponent):
             f'{self.timestamp}, {self.validationRules}, {self.visibility}, {self.styling})'
         )
 
-# Form is a type of ViewComponent
-class Form(ViewComponent):
+# Form is a ViewComponent that also contains other elements
+class Form(ViewComponent, ViewContainer):
     """Represents a form component.
+
+    ``view_elements`` is the content of the form as it is drawn: headings, layout containers, its
+    input fields in their places and its buttons. A form without content shows its ``inputFields``
+    one below the other, then the submit button.
 
     Args:
         name (str): The name of the form.
         description (str): The description of the form.
-        inputFields (set[InputField]): The set of input fields contained in the form.
+        inputFields (set[InputField]): The set of input fields contained in the form, at any depth.
         title (str | None): Optional heading displayed above the form fields.
         submit_label (str): Text shown on the primary submit button (default: "Submit").
         show_cancel (bool): Whether to render a secondary cancel button (default: False).
@@ -1533,6 +1561,7 @@ class Form(ViewComponent):
         mode (str): ``"create"`` adds a record, ``"edit"`` changes the open record of the page (default: ``"create"``).
         success_screen (Screen | None): The screen opened after a successful submit.
         success_message (str | None): The text shown after a successful submit.
+        view_elements (set[ViewElement]): The content of the form (default: none).
         visibility (str): Visibility scope.
         timestamp (int | None): Creation timestamp.
         styling (Styling | None): Visual styling configuration.
@@ -1547,6 +1576,7 @@ class Form(ViewComponent):
         mode (str): ``"create"`` or ``"edit"``.
         success_screen (Screen | None): The screen opened after a successful submit.
         success_message (str | None): The text shown after a successful submit.
+        view_elements (set[ViewElement]): The content of the form.
     """
 
     def __init__(
@@ -1565,9 +1595,11 @@ class Form(ViewComponent):
         mode: str = "create",
         success_screen: Screen | None = None,
         success_message: str | None = None,
+        view_elements: "set[ViewElement] | None" = None,
         **kwargs,
     ):
-        super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
+        super().__init__(name, description, visibility, timestamp, styling=styling,
+                         view_elements=view_elements or set(), **kwargs)
         self.inputFields: set = inputFields
         self.title: str | None = title
         self.submit_label: str = submit_label

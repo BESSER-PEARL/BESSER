@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
+from besser.utilities.gui_forms import elements_in_order, field_labels, form_inputs, submit_button
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -373,7 +374,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     if style:
         node["style"] = style
     children: List[Dict[str, Any]] = []
-    if isinstance(element, ViewContainer):
+    if isinstance(element, ViewContainer) and not isinstance(element, Form):
         for child in _sorted_elements(getattr(element, "view_elements", [])):
             serialized_child = _serialize_component(child)
             if serialized_child:
@@ -398,48 +399,76 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         node["components"] = children
     return _clean_dict(node)
 def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
-    """A form's inputs, each after its ``<label>``, then its submit button.
+    """The content of a form as the editor's canvas shows it: its own elements with the inputs, their
+    labels and the submit button in their places, or, for a form without content, one input below the
+    other. An input whose label no element shows gets a ``<label>`` of its own; the editor's
+    ``gui-input-*`` blocks draw theirs themselves."""
+    submit = submit_button(form)
+    shown = {field for _, field in field_labels(form.view_elements)}
 
-    ``parse_form`` folds the labels into ``InputField.label`` and the button
-    into ``Form.submit_label``; rebuilding them keeps the form visible as
-    authored. Editor ``gui-input-*`` inputs render their own label; any other
-    radio group is written as its caption and one labelled radio per option.
-    """
-    children: List[Dict[str, Any]] = []
-    for field in _sorted_elements(getattr(form, "inputFields", None) or []):
-        serialized = _serialize_component(field)
-        if not serialized:
-            continue
-        label = getattr(field, "label", None)
-        attrs = serialized.get("attributes") or {}
-        self_labelled = any(
-            str(kind or "").startswith("gui-input-")
-            for kind in (serialized.get("type"), attrs.get("data-gui-component"))
-        )
-        # The editor's radio block keeps its shape (its data-gui-type is its own attribute)
-        editor_block = self_labelled or "data-gui-type" in (field.custom_attributes or {})
-        if field.field_type == InputFieldType.RadioGroup and field.options and not editor_block:
-            if label:
-                children.append({"tagName": "label", "components": [{"type": "textnode", "content": label}]})
-            children.extend(_radio_buttons(field, attrs))
-            continue
-        if label and not self_labelled:
-            label_node: Dict[str, Any] = {"tagName": "label", "components": [{"type": "textnode", "content": label}]}
-            field_id = attrs.get("id")
-            if field_id:
-                label_node["attributes"] = {"for": field_id}
-            children.append(label_node)
-        children.append(serialized)
-    submit_attributes = {"type": "submit"}
+    def write(element, inside_label=False) -> List[Dict[str, Any]]:
+        if element is submit:
+            return [_submit_node(form, submit)]
+        if isinstance(element, InputField):
+            return _serialize_form_input(element, with_label=element not in shown and not inside_label)
+        node = _serialize_component(element)
+        if isinstance(element, ViewContainer) and not isinstance(element, Form):
+            is_label = inside_label or (element.tag_name or "").lower() in ("label", "p", "span")
+            children = [child for item in _sorted_elements(element.view_elements) for child in write(item, is_label)]
+            fields = [item for item in element.view_elements if isinstance(item, InputField)]
+            if is_label and len(fields) == 1 and fields[0].label and len(element.view_elements) == 1:
+                # The text beside the input is kept as its label only
+                children.append({"type": "textnode", "content": f" {fields[0].label}"})
+            if children:
+                node["components"] = children
+        return [node] if node else []
+
+    placed = set(elements_in_order(form.view_elements))
+    children = [node for element in _sorted_elements(form.view_elements) for node in write(element)]
+    for field in form_inputs(form):
+        if field not in placed:
+            children.extend(_serialize_form_input(field, with_label=True))
+    if submit is None:
+        children.append(_submit_node(form))
+    return children
+
+
+def _submit_node(form: Form, button: Optional[Button] = None) -> Dict[str, Any]:
+    """The submit button of a form: as it was drawn, else a plain one with the form's text."""
+    node = _serialize_component(button) if button is not None else {"tagName": "button"}
+    editor_block = node.get("type") == "action-button" and getattr(button, "component_type", None)
+    kept = node.get("attributes", {}) if editor_block else dict(getattr(button, "custom_attributes", None) or {})
+    attributes = {**kept, "type": "submit"}
     submit_classes = (form.custom_attributes or {}).get("data-submit-class")
     if submit_classes:
-        submit_attributes["class"] = submit_classes
-    children.append({
-        "tagName": "button",
-        "attributes": submit_attributes,
-        "components": [{"type": "textnode", "content": getattr(form, "submit_label", None) or "Submit"}],
-    })
-    return children
+        attributes.setdefault("class", submit_classes)
+    if not editor_block:
+        for key in ("type", "name", "classes"):
+            node.pop(key, None)
+    return {**node, "tagName": "button", "attributes": attributes,
+            "components": [{"type": "textnode", "content": form.submit_label or "Submit"}]}
+
+
+def _serialize_form_input(field: InputField, with_label: bool) -> List[Dict[str, Any]]:
+    """One input of a form, after its ``<label>`` when it needs one; a radio group is written as its
+    caption and one labelled radio button per option."""
+    serialized = _serialize_component(field)
+    label = field.label if with_label else None
+    attrs = serialized.get("attributes") or {}
+    self_labelled = any(
+        str(kind or "").startswith("gui-input-")
+        for kind in (serialized.get("type"), attrs.get("data-gui-component"))
+    )
+    # The editor's radio block keeps its shape (its data-gui-type is its own attribute)
+    editor_block = self_labelled or "data-gui-type" in (field.custom_attributes or {})
+    label_node: Dict[str, Any] = {"tagName": "label", "components": [{"type": "textnode", "content": label}]}
+    if field.field_type == InputFieldType.RadioGroup and field.options and not editor_block:
+        return ([label_node] if label else []) + _radio_buttons(field, attrs)
+    if attrs.get("id"):
+        label_node["attributes"] = {"for": attrs["id"]}
+    return [label_node, serialized] if label and not self_labelled else [serialized]
+
+
 def _radio_buttons(field: InputField, attrs: Dict[str, Any]) -> List[Dict[str, Any]]:
     """A RadioGroup as the editor canvas shows it: a ``<label>`` around a radio
     per option, all sharing the group's name (read back as one group)."""
@@ -913,7 +942,7 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
     ``json_to_buml/gui_processors/component_parsers.parse_input_field`` (data-gui-type,
     data-label, data-placeholder, data-required, data-default-checked, data-options
     (the option values), data-option-labels (when they differ), data-min, data-max,
-    data-step, data-multiple). Only non-empty values are emitted.
+    data-step, data-multiple, data-rows, data-accept, data-default-value). Only non-empty values are emitted.
     """
     attrs.setdefault("placeholder", field.description or "")
     field_type = getattr(field, "field_type", None)
@@ -931,8 +960,8 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
         attrs.setdefault("data-required", "true")
     default_value = getattr(field, "default_value", None)
     if default_value is not None:
-        # parse_input_field reads the boolean default from data-default-checked.
-        attrs.setdefault("data-default-checked", default_value)
+        is_yes_or_no = field_type in (InputFieldType.Checkbox, InputFieldType.Toggle)
+        _set_attribute(attrs, "data-default-checked" if is_yes_or_no else "data-default-value", str(default_value))
     options = [
         (str(getattr(opt, "value", None) or getattr(opt, "label", "")), str(getattr(opt, "label", None) or ""))
         for opt in (getattr(field, "options", None) or [])
@@ -950,6 +979,10 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
         attrs.setdefault("data-step", field.step)
     if getattr(field, "multiple", False):
         attrs.setdefault("data-multiple", "true")
+    if field.rows is not None:
+        attrs.setdefault("data-rows", field.rows)
+    if field.accept:
+        attrs.setdefault("data-accept", field.accept)
     bound_attribute = getattr(getattr(field, "data_binding", None), "data_field", None)
     if bound_attribute is not None:
         attrs.setdefault("data-field-name", bound_attribute.name)

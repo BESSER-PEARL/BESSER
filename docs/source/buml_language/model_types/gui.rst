@@ -83,7 +83,8 @@ data category: text (``Text``, ``TextArea``, ``RichText``, ``Password``, ``Searc
 
 ``InputField`` also exposes optional form-metadata attributes: ``label``, ``placeholder``,
 ``required``, ``default_value``, ``options`` (``list[SelectOption]``), ``min_value``,
-``max_value``, ``step``, ``help_text``, ``disabled``, ``readonly``, and ``multiple``.
+``max_value``, ``step``, ``help_text``, ``disabled``, ``readonly``, ``multiple``, ``rows``
+(the height of a ``TextArea``), and ``accept`` (the file types a ``File`` input takes).
 All default to ``None`` / ``False`` / ``""`` so existing code is unaffected.
 
 ``SelectOption`` (``label: str``, ``value: str``) provides the individual choices for
@@ -97,14 +98,23 @@ Forms
 ``show_cancel`` / ``cancel_label`` (optional cancel button), and ``columns`` (1–4
 uniform grid layout, default ``1``). All have backward-compatible defaults.
 
+A ``Form`` is a ``ViewContainer``: ``view_elements`` is its content as it is drawn (headings,
+columns, buttons and the inputs in their places), and ``inputFields`` is every input of the
+form, however deep. A form without ``view_elements`` shows its inputs one below the other.
+The button that submits the form has the ``actionType`` ``ButtonActionType.SubmitForm``.
+
 A form that creates records of a class carries a ``data_binding``
 (``DataBinding(domain_concept=<Class>)``), and each of its ``InputField``\ s a
 ``DataBinding`` whose ``data_field`` is the attribute it edits. When the
 editor's form is processed, the class comes from the form's ``data-source``
 (class id or name) or, without one, from the input names when they are all
 attributes of exactly one class and supply every attribute a new record of it
-requires (so a lookup form is not bound); a ``<label>`` becomes its input's ``label``
-and the first submit button's text the ``submit_label``. An input inside a
+requires (so a lookup form is not bound); a ``<label>`` becomes its input's ``label``.
+The submit button is the button of type ``submit``, else the first one that does nothing
+else (a *Cancel* that opens a page does not submit); its text is the ``submit_label``.
+In a form with a class, an input edits the attribute or the related records it is named
+after, else those its label names; the converter warns about an input that matches
+neither, because its value is not saved. An input inside a
 ``<label>`` (or another text element) is kept and labelled with that text. When
 the inputs do not name one class together, the class is inferred from the
 inputs outside labels, so a consent checkbox or a "remember me" switch does not
@@ -120,8 +130,8 @@ captioned by the label before the group. A ``<select>`` without
 not a choice. When a radio group or dropdown is bound to an enumeration
 attribute, its option values are the enumeration's literals (matched by name,
 ignoring case, else by the label); options matching no literal are dropped,
-and a field left without options offers every literal. A pre-selected choice
-(``checked`` / ``selected``) is not kept as the field's default, and a
+and a field left without options offers every literal. The checked radio button is
+the group's ``default_value``; a pre-selected ``<option>`` is not kept, and a
 ``<select multiple>`` stays a ``Dropdown``. Exported back to the editor, a
 radio group is written as its caption and one labelled radio per option (the
 editor's own radio block keeps its shape), and ``data-options`` /
@@ -134,7 +144,7 @@ changes the open record of its page, see `Record Pages`_). After a successful su
 both are optional.
 
 The React generator
-renders a bound form as a ``FormBlock`` that POSTs to ``/<class>/`` (see
+renders a bound form as a ``FormBlock`` that saves to ``/<class>/`` (see
 :doc:`../../generators/react`).
 
 Record Pages

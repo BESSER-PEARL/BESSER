@@ -82,6 +82,7 @@ from .utils import (
     sanitize_name,
 )
 from besser.generators.react.routes import page_route
+from besser.utilities.gui_forms import button_actions, submit_button
 
 def _is_not_a_page_href(href: str) -> bool:
     """Whether an href cannot name a page of the app: a URL with a scheme
@@ -933,13 +934,21 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                            key, element.name, reference)
         return target
 
+    def transition_target(button):
+        """The page a button opens, or None."""
+        actions = button_actions(button) if button is not None else []
+        return next((action.target_screen for action in actions if isinstance(action, Transition)), None)
+
     def resolve_record_references(elements, record_class):
         """Resolve what a component of a page says about other pages and about the open record."""
         for element in elements:
             if isinstance(element, RecordCollection):
                 element.row_screen = referenced_screen(element, "row-screen")
             elif isinstance(element, Form):
-                element.success_screen = referenced_screen(element, "data-success-screen")
+                element.success_screen = (referenced_screen(element, "data-success-screen")
+                                          or transition_target(submit_button(element)))
+                if element.mode == "edit" and element.data_binding is not None and record_class is None:
+                    logger.warning("The form %r changes the open record, but its page shows no record", element.name)
             end_name = (element.custom_attributes or {}).get("context-end")
             if end_name and getattr(element, "data_binding", None) is not None:
                 element.data_binding.context_end = find_context_end(

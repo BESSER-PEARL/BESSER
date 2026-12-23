@@ -118,3 +118,24 @@ def test_a_class_given_to_the_submit_button_after_an_export_wins():
     _form(exported)["components"][-1]["attributes"]["class"] = "btn btn-danger"
 
     assert _parsed_form(exported).custom_attributes["data-submit-class"] == "btn btn-danger"
+
+
+def test_the_content_of_a_form_comes_back_in_its_place():
+    """Everything in a form but its inputs and the submit button was dropped on export."""
+    form = {"type": "gui-form", "tagName": "form", "attributes": {"id": "f3", "data-gui-type": "Form"}, "components": [
+        {"tagName": "h2", "type": "text", "components": [{"type": "textnode", "content": "Your details"}]},
+        {"tagName": "div", "attributes": {"id": "row"}, "components": [
+            {"tagName": "textarea", "attributes": {"id": "in-note", "name": "note", "rows": "6"}},
+            {"tagName": "input", "attributes": {"id": "in-size", "name": "size", "type": "text", "value": "M"}}]},
+        {"tagName": "button", "attributes": {"type": "submit"}, "components": [{"type": "textnode", "content": "Go"}]},
+        {"tagName": "p", "type": "text", "components": [{"type": "textnode", "content": "Thank you"}]},
+    ]}
+
+    children = _form(_roundtrip(_page(form)))["components"]
+
+    assert [c.get("tagName") for c in children] == ["h2", "div", "button", "p"]
+    note, size = children[1]["components"]
+    assert note["attributes"]["data-rows"] == 6 and size["attributes"]["data-default-value"] == "M"
+    again = _parsed_form(_roundtrip(_roundtrip(_page(form))))
+    assert {(i.rows, i.default_value) for i in again.inputFields} == {(6, None), (None, "M")}
+    assert again.submit_label == "Go"

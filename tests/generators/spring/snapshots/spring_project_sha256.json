@@ -9,7 +9,7 @@
  "src/main/java/com/example/library/entity/Author.java": "c1a55875c442060e2019091f958907ea85907d2ae9bbb5c5dd0c1acb0c7ee10a",
  "src/main/java/com/example/library/entity/Book.java": "dda6d9715f5e51580d7c5bc7a919c56ecf19fd5cf445d18b8f5d062c790c0dd8",
  "src/main/java/com/example/library/entity/Genre.java": "7ffaccd599ba7ec0febf17c07ba5bbe76097f2bc1696a6001fc01434279e7f7c",
- "src/main/java/com/example/library/entity/Library.java": "a3d8f7ab38f4751d66d63acd1547d3cb80f520a94b606f5e15dd79ad5cf5393a",
+ "src/main/java/com/example/library/entity/Library.java": "9991194255cafd17017eaf2c9002c8cd8a3f1ed4d4ac9eb23264634a33144946",
  "src/main/java/com/example/library/entity/Person.java": "a29ddd6ef4b0779a3be08e7e980666d2e1a9e244f213ba1ee50e5647190a55a6",
  "src/main/java/com/example/library/repository/IAuthorRepository.java": "849a703a2a69572868f15b24172f93682cf72d9122d92efb9d86f36364f95de2",
  "src/main/java/com/example/library/repository/IBookRepository.java": "8c4fae02e1bc040841544d6dd215a72287d6177fa65a4ace845cf5ddf2bcddae",

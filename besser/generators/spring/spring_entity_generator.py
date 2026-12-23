@@ -2,26 +2,23 @@
 
 import re
 from collections import defaultdict
-from typing import Any, List, Tuple
+from typing import List, Tuple
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation,
     Class,
-    DateTimeType,
-    DateType,
     DomainModel,
     Enumeration,
     Method,
     MethodImplementationType,
     Property,
-    StringType,
-    TimeDeltaType,
-    TimeType,
 )
+from besser.generators.attribute_defaults import has_default
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
 from besser.generators.spring.state_machine_method import prepare_state_machine
 from besser.generators.spring.java_types import (
+    java_default,
     java_type_for,
     java_type_import,
     java_visibility,
@@ -264,35 +261,10 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "type": attr_type,
                 "name": to_java_field_name(attr.name),
                 "accessor": to_java_accessor_suffix(attr.name),
-                "default_value": self._prepare_default_value(attr, is_enum),
+                "default_value": java_default(attr) if has_default(attr) else "",
             })
 
         return attributes
-
-    @staticmethod
-    def _prepare_default_value(attr: Property, is_enum: bool) -> Any:
-        if not attr.default_value:
-            return ""
-
-        type_name = attr.type.name
-        if type_name == DateType.name:
-            return (f"LocalDate.of({attr.default_value['year']}, {attr.default_value['month']}, "
-                    f"{attr.default_value['day']})")
-        if type_name == DateTimeType.name:
-            return (f"LocalDateTime.of({attr.default_value['year']}, {attr.default_value['month']}, "
-                    f"{attr.default_value['day']}, {attr.default_value['hour']}, "
-                    f"{attr.default_value['minute']}, {attr.default_value['second']})")
-        if type_name == TimeType.name:
-            return (f"LocalTime.of({attr.default_value['hour']}, {attr.default_value['minute']}, "
-                    f"{attr.default_value['second']})")
-        if type_name == TimeDeltaType.name:
-            return f"Duration.ofSeconds({attr.default_value})"
-        if type_name == StringType.name:
-            escaped = str(attr.default_value).replace("\\", "\\\\").replace('"', '\\"')
-            return f'"{escaped}"'
-        if is_enum:
-            return f"{to_java_class_name(attr.type.name)}.{to_java_field_name(attr.default_value)}"
-        return attr.default_value
 
     def _prepare_methods(self, cls: Class) -> List[dict]:
         methods: List[dict] = []
@@ -406,7 +378,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             if is_many(attr.multiplicity):
                 imports.add("java.util.List")
                 imports.add("java.util.ArrayList")
-                if attr.default_value:
+                if has_default(attr):
                     imports.add("java.util.Arrays")
 
         for method in cls.methods:

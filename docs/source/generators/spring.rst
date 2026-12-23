@@ -63,6 +63,10 @@ What is Generated
   attribute named ``id`` is promoted instead). The input model is not modified.
   An abstract class becomes a ``@MappedSuperclass``
   instead, and generalizations are emitted as Java ``extends``.
+- **Default values**: the default of an attribute initialises its field, written as Java: ``9.99f``,
+  ``LocalDate.of(2024, 1, 31)``, ``Duration.ofSeconds(5400)``. Dates and times are read from their ISO text
+  (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``), a duration from ``1:30:00``, ``PT1H30M`` or a number of
+  seconds. A default that is no value of the attribute's type stops the generation with a message.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
   it are annotated ``@Enumerated(EnumType.STRING)``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —

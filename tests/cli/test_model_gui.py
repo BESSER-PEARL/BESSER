@@ -168,7 +168,7 @@ def test_batch_adds_a_class_its_association_and_its_screen(starter, change, app)
 def test_a_button_to_a_page_looks_like_one(starter, change, app):
     # Without classes, Tailwind shows a button as plain text: two of them read "AuthorsBooks".
     change("add-page", "Home", "--main")
-    pages, _ = app()
+    pages = app()[0]
     buttons = [line for page in pages.values() for line in page.splitlines() if "<button id=" in line]
     assert len(buttons) == 3 and all("bg-blue-700" in line and "px-4" in line for line in buttons)
 

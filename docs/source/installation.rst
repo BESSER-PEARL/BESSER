@@ -63,7 +63,8 @@ Optional dependencies
 .. code-block:: console
 
    # OpenAI and Anthropic clients, tiktoken, Pygments and pygit2 (the merge of a
-   # model change into edited generated files), for the Spec-Driven Agent
+   # model change into edited generated files), for the Spec-Driven Agent;
+   # deep-translator, for an agent whose configuration names a language
    python -m pip install "besser[agents]"
 
    # Neural-network dependencies

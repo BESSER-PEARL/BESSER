@@ -675,7 +675,8 @@ def _init_generator(kind: str) -> str | None:
 
 def _init_config(kind: str, can_test: bool = True) -> str | None:
     """The ``besser.toml`` of a new project whose model is of ``kind``; None when no generator reads it.
-    An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false."""
+    An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false.
+    An output whose generator cannot merge is overwritten, or every build but the first would refuse it."""
     generator = _init_generator(kind)
     if generator is None:
         return None
@@ -686,7 +687,9 @@ def _init_config(kind: str, can_test: bool = True) -> str | None:
             f"[output.{generator}]\n"
             f'generator = "{generator}"\n'
             f'dir = "{generator}"\n'
-            + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else ""))
+            + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else "")
+            + ("" if get_generator(generator).supports_regenerate else
+               "overwrite = true   # a build replaces the files it generates: edits made in them are lost\n"))
 
 
 def _fixture_import(config_path: Path) -> tuple[OutputConfig, tuple[str, ...]] | None:

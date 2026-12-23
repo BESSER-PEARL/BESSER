@@ -181,13 +181,19 @@ def test_cluster_settings_in_place_are_kept_unless_forced(besser, write, tmp_pat
     assert "cluster.conf" in forced.json["files"] and "my-gcp-project" in (tmp_path / "cluster.conf").read_text()
 
 
-def test_init_of_a_deployment_builds(besser, tmp_path):
+def test_init_of_a_deployment_builds_again_after_its_settings_change(besser, write, tmp_path):
     init = besser("init", "infra", "--kind", "deployment", "--json")
     built = besser("build", "-c", "infra/besser.toml", "--json")
+    write("infra/terraform/google_library/terraform.tfstate", "{}")  # what Terraform keeps there
+    write("infra/cluster.conf", 'project = "ours"\n')
+    # The terraform generator cannot merge: without 'overwrite' the second build refused the folder.
+    again = besser("build", "-c", "infra/besser.toml", "--json")
 
     assert init.json["files"][:3] == ["infra/model.py", "infra/besser.toml", "infra/cluster.conf"]
-    assert built.returncode == 0, built.stdout
-    assert (tmp_path / "infra" / "terraform" / "google_library" / "app.tf").is_file()
+    assert built.returncode == again.returncode == 0, built.stdout + again.stdout
+    output = tmp_path / "infra" / "terraform" / "google_library"
+    assert 'project = "ours"' in (output / "cluster.tf").read_text()
+    assert (output / "terraform.tfstate").is_file()
 
 
 def test_missing_cluster_settings_are_an_error_that_says_where_they_are_looked_for(besser, tmp_path):

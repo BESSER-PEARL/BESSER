@@ -70,7 +70,10 @@ A deployment model and its settings
 writes ``cluster.conf``, the provider settings the
 :doc:`Terraform generator <../generators/terraform>` copies into its files. Put
 your Google Cloud project ID in it. A ``cluster.conf`` that exists is kept
-unless ``new`` is given ``--force``.
+unless ``new`` is given ``--force``. The ``besser.toml`` that ``init`` writes
+sets ``overwrite = true``, since the generator cannot merge: each build
+replaces the files it generates and leaves the others, such as Terraform's
+state.
 
 .. code-block:: console
 

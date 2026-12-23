@@ -5,8 +5,13 @@ import os
 import textwrap
 
 import httpx
+import pytest
 from httpx._transports.asgi import ASGITransport
 
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, Enumeration, EnumerationLiteral, Property, StringType,
+)
+from besser.generators.registry import get_generator
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
@@ -647,3 +652,82 @@ def test_edits_a_rollback_discarded_are_not_counted():
         ],
     }
     assert run_changes(recipe)["changedFiles"] == ["app/main.py"]
+
+
+def _lengths(tmp_path, source):
+    _, model = analyze_repository(_repo(tmp_path, {"app/models.py": textwrap.dedent(source)}))
+    return {attribute.name: attribute.max_length for cls in model.get_classes() for attribute in cls.attributes}
+
+
+def test_sqlalchemy_text_lengths_are_kept(tmp_path):
+    assert _lengths(tmp_path, '''
+        class Book(db.Model):
+            __tablename__ = "books"
+            isbn = Column(String(255), primary_key=True)
+            shelfmark = Column(String(255), unique=True)
+            title = Column(String(80), nullable=False)
+            note = Column(db.String(length=300))
+            code: Mapped[str] = mapped_column(String(255))
+            body: Mapped[str] = mapped_column(Text().with_variant(String(4000), "oracle"))
+            long: Mapped[str] = mapped_column(String(9000).with_variant(Text(), "mysql").with_variant(Text(), "mssql"))
+            free = Column(String)
+            price = Column(Numeric(10, 2))
+    ''') == {"isbn": None, "shelfmark": None, "title": 80, "note": 300, "code": 255, "body": None, "long": 9000,
+             "free": None, "price": None}
+
+
+def test_django_text_lengths_are_kept_but_not_the_default_of_a_text_without_one(tmp_path):
+    assert _lengths(tmp_path, '''
+        from django.db import models
+
+        class Genre(models.TextChoices):
+            NOVEL = "NOVEL"
+
+        class Book(models.Model):
+            title = models.CharField(max_length=80)
+            contact = models.EmailField("Contact", max_length=120)
+            name = models.CharField(max_length=255)
+            body = models.TextField(max_length=500)
+            genre = models.CharField(max_length=20, choices=Genre.choices)
+            cover = models.ImageField(max_length=90)
+    ''') == {"title": 80, "contact": 120, "name": None, "body": None, "genre": None, "cover": None}
+
+
+def test_pydantic_text_lengths_are_kept(tmp_path):
+    assert _lengths(tmp_path, '''
+        from typing import Annotated, List, Optional
+        from pydantic import BaseModel, Field, constr
+
+        class Book(BaseModel):
+            title: str = Field(..., min_length=1, max_length=80)
+            code: constr(max_length=12)
+            note: Optional[constr(strip_whitespace=True, max_length=300)] = None
+            label: Optional[Annotated[str, Field(max_length=7)]] = None
+            name: Annotated[str, Field(max_length=255)]
+            tags: List[str] = Field(max_length=5)
+            words: List[constr(max_length=9)]
+            free: str = Field(default="x")
+    ''') == {"title": 80, "code": 12, "note": 300, "label": 7, "name": 255, "tags": None, "words": None, "free": None}
+
+
+@pytest.mark.parametrize("generator, options, kept", [
+    ("sqlalchemy", {}, {"isbn": None, "title": 80, "note": None, "code": 255, "long": 9000}),
+    ("pydantic", {}, {"isbn": None, "title": 80, "note": None, "code": 255, "long": 9000}),
+    # A CharField needs a length: 255 stands for none, and generating again writes it again.
+    ("django", {"project_name": "shop", "app_name": "books"},
+     {"isbn": None, "title": 80, "note": None, "code": None, "long": 9000}),
+])
+def test_the_code_besser_generates_gives_the_lengths_back(tmp_path, generator, options, kept):
+    genre = Enumeration(name="Genre", literals={EnumerationLiteral(name="NOVEL")})
+    book = Class(name="Book", attributes={
+        Property(name="isbn", type=StringType, is_id=True), Property(name="note", type=StringType),
+        Property(name="title", type=StringType, max_length=80, is_optional=True),
+        Property(name="code", type=StringType, max_length=255),
+        Property(name="long", type=StringType, max_length=9000), Property(name="genre", type=genre)})
+    model = DomainModel(name="Library", types={book, genre})
+    get_generator(generator).load_class()(model, output_dir=str(tmp_path), **options).generate()
+
+    _, read = analyze_repository(str(tmp_path))
+
+    lengths = {attribute.name: attribute.max_length for attribute in read.get_class_by_name("Book").attributes}
+    assert lengths == {**kept, "genre": None}

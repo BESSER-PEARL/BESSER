@@ -16,7 +16,9 @@ named after the code's own relationships; ``enum.Enum`` classes become
 enumerations. Import aliases (``Integer as Integer_``) are resolved first, since
 BESSER's own generators write them. A class counts as a model when its bases
 lead to a model base anywhere in the repo, and the fields of abstract bases and
-mixins move into the classes that extend them. Stacks other than Python are
+mixins move into the classes that extend them. A text's maximum length is kept
+(``String(80)``, ``CharField(max_length=80)``, ``Field(max_length=80)``), but not
+the 255 that BESSER's generators write for a text without one. Stacks other than Python are
 reported but contribute no model.
 """
 
@@ -68,6 +70,13 @@ _TYPE_BY_NAME = {
     "time": TimeType, "timefield": TimeType,
 }
 
+# The column and field types whose length is that of a text (a Django TextField's is only its form's).
+_ORM_TEXT_TYPES = {"String", "Unicode", "VARCHAR", "NVARCHAR", "CHAR", "NCHAR"}
+_DJANGO_TEXT_FIELDS = {"CharField", "SlugField", "EmailField", "URLField"}
+_SCHEMA_LENGTH_CALLS = {"Field", "constr", "StringConstraints"}
+# What BESSER's Django fields and SQLAlchemy keys get, as they need a length, when the model has none.
+_DEFAULT_LENGTH = 255
+
 _ORM_FIELD_CALLS = {"Column", "mapped_column"}
 _ENUM_BASES = {"Enum", "IntEnum", "StrEnum", "enum.Enum", "enum.IntEnum", "enum.StrEnum",
                "TextChoices", "IntegerChoices", "models.TextChoices", "models.IntegerChoices"}
@@ -116,6 +125,7 @@ class _Field:
     many: bool = False
     one: bool = False  # one-to-one: at most one object on the other end
     back: Optional[str] = None  # the code's name for the other end (Django ``related_name``)
+    max_length: Optional[int] = None  # of a text
 
 
 @dataclass
@@ -326,6 +336,12 @@ def _const_str(node) -> Optional[str]:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
+def _length(node) -> Optional[int]:
+    """A length written as a number."""
+    value = node.value if isinstance(node, ast.Constant) else None
+    return value if type(value) is int and value > 0 else None
+
+
 def _import_aliases(tree: ast.Module) -> dict[str, str]:
     """``from sqlalchemy import Integer as Integer_`` -> {"Integer_": "Integer"}."""
     aliases = {}
@@ -459,7 +475,7 @@ def _read_class(node: ast.ClassDef, source: str, module: _Module) -> tuple[str, 
                 # SQLAlchemy 2.0: a bare ``year: Mapped[int]`` is a column too.
                 orm_fields.append(_annotated_field(name, statement.annotation))
             else:
-                annotated.append(_annotated_field(name, statement.annotation))
+                annotated.append(_annotated_field(name, statement.annotation, statement.value))
 
     own_bases = _simple_base_names(node)
     orm_fields = [f for f in orm_fields if f.name != discriminator]
@@ -490,8 +506,11 @@ def _is_relationship(value) -> bool:
 
 
 def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
-    type_name, target = "str", None
+    type_name, target, max_length = "str", None, None
+    is_key = _is_true(_kw(call, "primary_key")) or _is_true(_kw(call, "unique"))
     for arg in call.args:
+        while _call_name(arg) == "with_variant" and isinstance(arg.func, ast.Attribute):
+            arg = arg.func.value  # String(80).with_variant(Text(), "mysql")
         if _call_name(arg) == "ForeignKey" and arg.args:
             ref = _const_str(arg.args[0]) or ""
             target = ref.split(".")[0] or None
@@ -501,6 +520,10 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
             type_name = arg.args[0].id  # Enum(Priority)
         elif isinstance(arg, ast.Call) and _type_name(arg.func):
             type_name = _type_name(arg.func)  # String(80), db.String(80)
+            if type_name in _ORM_TEXT_TYPES:
+                max_length = _length(arg.args[0] if arg.args else _kw(arg, "length"))
+                if is_key and max_length == _DEFAULT_LENGTH:
+                    max_length = None
     is_id = _is_true(_kw(call, "primary_key"))
     nullable = _kw(call, "nullable")
     if annotation is not None:
@@ -514,7 +537,8 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
         optional = not is_id
     if isinstance(nullable, ast.Constant) and isinstance(nullable.value, bool):
         optional = nullable.value
-    return _Field(name=name, type_name=type_name, is_id=is_id, optional=optional and not is_id, target=target)
+    return _Field(name=name, type_name=type_name, is_id=is_id, optional=optional and not is_id, target=target,
+                  max_length=max_length)
 
 
 def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
@@ -528,10 +552,12 @@ def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
         return _Field(name=name, type_name=kind, optional=optional, target=owner if target == "self" else target,
                       many=kind == "ManyToManyField", one=kind == "OneToOneField",
                       back=_const_str(_kw(call, "related_name")))
+    max_length = _length(_kw(call, "max_length")) if kind in _DJANGO_TEXT_FIELDS else None
     choices = _kw(call, "choices")
     if isinstance(choices, ast.Attribute) and choices.attr == "choices" and isinstance(choices.value, ast.Name):
         kind = choices.value.id  # choices=Genre.choices: the field holds a Genre
-    return _Field(name=name, type_name=kind, is_id=_is_true(_kw(call, "primary_key")), optional=optional)
+    return _Field(name=name, type_name=kind, is_id=_is_true(_kw(call, "primary_key")), optional=optional,
+                  max_length=None if max_length == _DEFAULT_LENGTH else max_length)
 
 
 def _unwrap_annotation(annotation) -> tuple[Optional[str], bool]:
@@ -557,13 +583,18 @@ def _unwrap_annotation(annotation) -> tuple[Optional[str], bool]:
     return None, optional
 
 
-def _annotated_field(name: str, annotation) -> _Field:
+def _annotated_field(name: str, annotation, value=None) -> _Field:
     node, many = annotation, False
     while isinstance(node, ast.Subscript) and not many:  # List[X] inside Optional[...]
         many = getattr(node.value, "id", "") in {"List", "list", "Set", "set"}
         node = node.slice.elts[0] if isinstance(node.slice, ast.Tuple) and node.slice.elts else node.slice
     type_name, optional = _unwrap_annotation(annotation)
-    return _Field(name=name, type_name=type_name or "str", optional=optional, many=many)
+    # ``= Field(max_length=80)``, ``Annotated[str, Field(max_length=80)]``, ``constr(max_length=80)``: of a
+    # list, it is how many items it holds.
+    lengths = [_length(_kw(call, "max_length")) for part in (value, annotation) if part is not None and not many
+               for call in ast.walk(part) if _call_name(call) in _SCHEMA_LENGTH_CALLS]
+    return _Field(name=name, type_name=type_name or "str", optional=optional, many=many,
+                  max_length=next(filter(None, lengths), None))
 
 
 def _dedupe(entities: list[_Entity]) -> list[_Entity]:
@@ -679,6 +710,7 @@ def _build_model(entities: list[_Entity], module: _Module) -> DomainModel:
                 name=f.name, type=kind, owner=owner, is_id=f.is_id and not composite,
                 is_external_id=f.is_id and composite,
                 multiplicity=Multiplicity(0 if f.optional else 1, 1),
+                max_length=f.max_length if kind is StringType else None,
             ))
 
     def multiplicity(f: _Field) -> Multiplicity:

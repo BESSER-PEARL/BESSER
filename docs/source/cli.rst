@@ -1903,6 +1903,10 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
      - (name it; a directory)
      - Python code: its SQLAlchemy models, Django models, Pydantic models and
        dataclasses, as a domain model. The sources are parsed, not run.
+       The length of a text is kept (``String(80)``, ``CharField(max_length=80)``,
+       ``Field(max_length=80)``), except 255 on a Django field and on a SQLAlchemy
+       primary key or unique column: BESSER writes it there for a text without a
+       maximum length.
 
 .. code-block:: console
 

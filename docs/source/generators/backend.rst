@@ -66,6 +66,10 @@ This method will generate a modular project (rather than one large file) so each
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
+   + ``README.md``: How to run the backend and create a first record, as commands to copy. BESSER updates it as long
+     as its last line is the BESSER comment; any other ``README.md`` is yours, and neither ``generate()`` nor
+     ``regenerate()`` changes it. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do:
+     their README is at the root of the app.
 
 Install the dependencies in the application's own environment, then start it from the output folder:
 

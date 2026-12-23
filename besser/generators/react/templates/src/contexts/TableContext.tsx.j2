@@ -9,6 +9,8 @@ export interface TableActions {
   create: () => void;
   edit: (row: any) => void;
   remove: (row: any) => void | Promise<void>;
+  /** The record as a question names it: customer "Ada Lovelace". */
+  describe: (row: any) => string;
 }
 
 interface TableContextValue {
@@ -23,9 +25,9 @@ interface TableContextValue {
   // Runs the action on the table (update/delete on its selected row) and
   // returns why it could not, or null. With `whenMounted` a table that is not
   // on screen yet runs it once it mounts (a create button on another page).
-  // `confirm` is asked only once the action can run; false cancels it.
+  // `confirm` is asked only once the action can run, about the row it runs on; false cancels it.
   runTableAction: (
-    tableId: string, action: TableActionName, whenMounted?: boolean, confirm?: () => boolean,
+    tableId: string, action: TableActionName, whenMounted?: boolean, confirm?: (record: string) => boolean,
   ) => string | null;
 }
 
@@ -71,7 +73,7 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const runTableAction = (
-    tableId: string, action: TableActionName, whenMounted = false, confirm?: () => boolean,
+    tableId: string, action: TableActionName, whenMounted = false, confirm?: (record: string) => boolean,
   ): string | null => {
     const actions = tableActions.current[tableId];
     if (!actions) {
@@ -85,7 +87,7 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (action !== "create" && !row) {
       return "Select a row in the table first.";
     }
-    if (confirm && !confirm()) {
+    if (confirm && !confirm(row ? actions.describe(row) : "")) {
       return null;
     }
     if (action === "create") {

@@ -106,7 +106,7 @@ def test_the_dialog_names_the_class_as_a_reader_would(build_app, run_ts):
     assert not [literal for literal in re.findall(r"`[^`]*`", table) if "${dataBinding?.entity" in literal]
     assert 'const entityLabel = humanize(dataBinding?.entity || "");' in table
     for text in ("`Add ${entityLabel || 'Register'}`", "`Edit ${entityLabel || 'Register'}`",
-                 '`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`'):
+                 "`Delete ${describeRow(row)}? This cannot be undone.`"):
         assert text in table
 
     humanize = app.file("components", "runtime", "humanize.ts")

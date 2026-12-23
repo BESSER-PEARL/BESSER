@@ -204,7 +204,7 @@ class WebAppGenerator(GeneratorInterface):
         # Without a project name the backend keeps its default title, "<model name> API".
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
-                                       uniform_responses=self.uniform_responses, tests=self.tests)
+                                       uniform_responses=self.uniform_responses, tests=self.tests, readme=False)
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 

@@ -346,7 +346,7 @@ def test_without_the_option_nothing_changes(tmp_path, library_book_author_model)
     tested = {p.relative_to(tmp_path / "tested") for p in (tmp_path / "tested").rglob("*") if p.is_file()}
     assert not (tmp_path / "plain" / "tests").exists()
     assert tested - plain == {Path("tests/conftest.py"), Path("tests/samples.py"), Path("tests/test_generated_api.py")}
-    for rel in plain:
+    for rel in plain - {Path("README.md")}:  # the README says how to run the tests that are there
         assert (tmp_path / "plain" / rel).read_bytes() == (tmp_path / "tested" / rel).read_bytes(), rel
 
 

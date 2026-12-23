@@ -124,7 +124,7 @@ def test_render_files_follow_the_layout_and_skip_model_only_saves(tmp_path):
 
 def test_the_classic_deploy_writes_exactly_what_it_wrote_before(tmp_path):
     # Byte-for-byte output of _add_deployment_configs before it moved onto
-    # the shared service writer.
+    # the shared service writer, but for a comment that gave localhost addresses.
     os.makedirs(tmp_path / "frontend")
     _add_deployment_configs(str(tmp_path), "library_app", service_suffix="a1b2c3")
 

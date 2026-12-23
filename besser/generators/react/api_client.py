@@ -74,7 +74,7 @@ def type_names(contract: dict) -> dict:
 
 
 def api_client_context(model: DomainModel) -> dict:
-    """Template context of the client: the contract, and each class's routes grouped by kind."""
+    """Template context of the client: the contract, the backend's port, and each class's routes grouped by kind."""
     contract = build_api_contract(model)
     by_entity = {entity["name"]: {"crud": {}, "relations": {}, "methods": []} for entity in contract["entities"]}
     for route in contract["routes"]:
@@ -87,7 +87,8 @@ def api_client_context(model: DomainModel) -> dict:
             routes["relations"].setdefault(route["end"], {})[route["op"]] = route
         else:
             routes["methods"].append(route)
-    return {"api_contract": contract, "api_routes": by_entity, "type_names": type_names(contract)}
+    return {"api_contract": contract, "api_port": contract["base_url"]["port"],
+            "api_routes": by_entity, "type_names": type_names(contract)}
 
 
 # Client functions that call the same route as another one.

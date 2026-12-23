@@ -227,7 +227,10 @@ dark colours, one variable per role (``--bsr-page``, ``--bsr-surface``,
 ``--bsr-text``, ...); a component names a role with its light colour as the fallback,
 and the variables are set only while the device is dark. The colours the web editor
 gives its own blocks and default screens are written the same way, until they are
-changed (``besser/generators/react/editor_colors.py``).
+changed (``besser/generators/react/editor_colors.py``). The main colours of the design
+system stay, but where the text of a block does not read on them, like the white text on
+the gradient of the Hero and Call to Action blocks, the block gets a darker shade of
+them while the device is dark.
 
 Colours set in the GUI model win (``src/components/runtime/surfaces.ts``): an element
 with a light background of its own keeps the light look with all it contains. A page

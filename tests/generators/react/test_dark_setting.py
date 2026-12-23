@@ -141,9 +141,10 @@ def test_a_colour_the_user_chose_stays(build_app, tmp_path):
 EDITOR_BLOCKS = (
     "*{box-sizing:border-box}\n"
     ":root{--ds-primary:#2563eb;--ds-surface:#ffffff;--ds-background:#f8fafc;--ds-text:#0f172a;--ds-muted:#64748b;"
-    "--ds-border:#e2e8f0;--ds-radius:8px}\n"
+    "--ds-border:#e2e8f0;--ds-radius:8px;--ds-secondary:#475569;--ds-accent:#0ea5e9}\n"
     ".ds-page{background-color:rgb(248, 250, 252);color:rgb(15, 23, 42)}\n"
     ".ds-heading{font-size:1.875rem;color:rgb(15, 23, 42)}\n"
+    ".ds-hero{background:linear-gradient(135deg, rgb(37, 99, 235) 0%, rgb(14, 165, 233) 100%);color:rgb(255, 255, 255)}\n"
     ".ds-hero .ds-heading{color:rgb(255, 255, 255)}\n"
     ".ds-card{background-color:rgb(255, 255, 255);border-top-color:rgb(226, 232, 240)}\n"
     "@media (max-width: 768px){.ds-grid-2{grid-template-columns:1fr}.ds-table th{background-color:rgb(248, 250, 252)}}\n"
@@ -162,12 +163,53 @@ def test_the_editors_blocks_go_dark(build_app, tmp_path):
             "border-top-color:var(--bsr-border, rgb(226, 232, 240))}") in css
     assert ".ds-table th{background-color:var(--bsr-raised, rgb(248, 250, 252))}}" in css
     assert ".ds-kpi-label{color:var(--bsr-muted, rgb(100, 116, 139))}" in css
-    # Its brand colours, and the white text on them, are as readable in the dark.
+    # Its own colours stay where the text on them reads.
     assert ".ds-hero .ds-heading{color:rgb(255, 255, 255)}" in css
     assert ".ds-btn-primary{background-color:rgb(37, 99, 235);color:rgb(255, 255, 255)}" in css
+    assert ".ds-btn-primary" not in " ".join(re.findall(r"prefers-color-scheme: dark\)\{([^{]*)", css))
     # An inline var(--ds-border) follows too, also on a part that keeps the light look.
     assert ":root, [data-surface]{--ds-primary:#2563eb;--ds-surface:var(--bsr-surface, #ffffff);" in css
-    assert "--ds-radius:8px}" in css
+    assert "--ds-radius:8px;" in css
+
+
+DARK_RULE = r"@media \(prefers-color-scheme: dark\)\{%s\{([^}]*)\}\}"
+
+
+def test_the_text_of_the_hero_and_call_to_action_blocks_reads_in_the_dark(build_app, tmp_path, contrast):
+    """Both are a .ds-hero: white text on a gradient from the main colour to the accent, where it read at 2.77:1."""
+    css = _design_css(build_app, tmp_path, EDITOR_BLOCKS)
+
+    # In the light, and as the rule a user's own one wins over, it is as the editor wrote it.
+    assert (".ds-hero{background:linear-gradient(135deg, rgb(37, 99, 235) 0%, rgb(14, 165, 233) 100%);"
+            "color:rgb(255, 255, 255)}@media (prefers-color-scheme: dark){.ds-hero{") in css
+    background = re.search(DARK_RULE % r"\.ds-hero", css).group(1)
+    stops = re.findall(r"rgb\([^)]*\)", background)
+    assert background == f"background:linear-gradient(135deg, {stops[0]} 0%, {stops[1]} 100%)"
+    assert stops[0] == "rgb(37, 99, 235)"  # dark enough already
+    assert READABLE <= contrast("#ffffff", _numbers(stops[1])) < 5  # and no darker than it needs
+
+
+@pytest.mark.parametrize("primary, accent, text", [
+    ("#6d28d9", "#ec4899", "#fff"),  # a theme of the modeling agent, in hex and in one shorthand for hero and button
+    ("#facc15", "#92400e", "#0f172a"),  # dark text on a light main colour: the accent gets lighter
+])
+def test_the_hero_of_a_generated_theme_reads_in_the_dark(build_app, tmp_path, contrast, primary, accent, text):
+    css = _design_css(build_app, tmp_path, (
+        f"*{{box-sizing:border-box}}\n:root{{--ds-primary:{primary};--ds-accent:{accent}}}\n"
+        f".ds-hero{{background:linear-gradient(135deg, {primary} 0%, {accent} 100%);color:{text}}}\n"
+        f".ds-btn-primary{{background:{accent};color:{text}}}\n"))
+
+    for selector in (r"\.ds-hero", r"\.ds-btn-primary"):
+        for stop in re.findall(r"rgb\([^)]*\)", re.search(DARK_RULE % selector, css).group(1)):
+            assert contrast("#ffffff" if text == "#fff" else text, _numbers(stop)) >= READABLE, (selector, stop)
+
+
+def test_a_hero_the_user_coloured_stays(build_app, tmp_path):
+    recoloured = EDITOR_BLOCKS.replace("rgb(37, 99, 235) 0%, rgb(14, 165, 233) 100%", "rgb(250, 204, 21) 0%, rgb(251, 146, 60) 100%")
+    css = _design_css(build_app, tmp_path, recoloured)
+
+    assert "rgb(250, 204, 21) 0%, rgb(251, 146, 60) 100%" in css
+    assert "prefers-color-scheme" not in css
 
 
 def test_a_generated_theme_goes_dark_by_its_own_colours(build_app, tmp_path):

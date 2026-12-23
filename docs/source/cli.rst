@@ -154,7 +154,7 @@ complete.
 .. code-block:: console
 
    $ besser build | cat
-   OK: 1 output, 0 failed: [backend] Generated 15 files in backend with the 'backend' generator
+   OK: 1 output, 0 failed: [backend] Generated 16 files in backend with the 'backend' generator
 
 What a pipe or a file receives, and what is read from one, is UTF-8 with ``\n`` line
 ends on every system, Windows included.
@@ -352,7 +352,7 @@ first ``besser apply`` reports the generated tests passing:
 .. code-block:: console
 
    $ besser apply
-   OK: 1 output, 0 failed: [backend] Generated 15 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
+   OK: 1 output, 0 failed: [backend] Generated 16 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
 
 In a project that has a ``backend/`` folder of its own (files BESSER did not
 generate), the output goes to ``generated/backend`` instead, and the report says
@@ -1670,7 +1670,7 @@ all (``besser schema config`` prints this example):
 
    $ besser build
    [api] backend: model.py -> generated/api: ok
-     Generated 12 files in generated/api with the 'backend' generator:
+     Generated 13 files in generated/api with the 'backend' generator:
        ...
    [db] sqlalchemy: model.py -> generated/db: ok
      Generated 1 file in generated/db with the 'sqlalchemy' generator:
@@ -1700,7 +1700,7 @@ app by changing its ``generator`` and its ``dir`` to ``web_app``:
 .. code-block:: console
 
    $ besser build
-   OK: 1 output, 0 failed: [backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app' generator (62 written)
+   OK: 1 output, 0 failed: [backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app' generator (64 written, 1 deleted)
 
 The old folder is the one the ``.ignore`` block lists from the last build; one
 that cannot be moved, as the new one has a backend already, is named in a warning.
@@ -2437,7 +2437,7 @@ and what ``besser guide`` prints:
    $ besser init                    # model.py, besser.toml, conftest.py, AGENTS.md, CLAUDE.md, .ignore
    $ # edit model.py
    $ besser apply
-   OK: 1 output, 0 failed: [backend] Generated 15 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
+   OK: 1 output, 0 failed: [backend] Generated 16 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
    $ besser info model.py           # the model and its routes, when the agent needs them
    $ # write extensions.py and its tests; for each model change, one shell call:
    $ besser model add-attribute Contact source:str? && besser apply

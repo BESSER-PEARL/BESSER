@@ -1,21 +1,19 @@
 """What loading a model file left undone is said by the commands that read it, not only by validate and info."""
 
 import json
-import sys
 
 import pytest
 
 from besser.cli.main import main
 
-WARNING = ("the agent's texts are not translated to french: deep-translator is not installed; "
-           'install it with: pip install "besser[agents]"')
+WARNING = ("the agent's texts are not translated to french: that would send them to a translation service, which "
+           "only the web editor does, when it generates the agent")
 
 
 @pytest.fixture
 def untranslated_agent(tmp_path, monkeypatch, capsys):
-    """agent.json, whose agent is to be translated to French, where deep-translator is not installed."""
+    """agent.json, whose agent is to be translated to French."""
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(sys.modules, "deep_translator", None)
     main(["new", "agent.json", "--kind", "agent"])
     export = json.loads((tmp_path / "agent.json").read_text(encoding="utf-8"))
     export["project"]["diagrams"]["AgentDiagram"][0]["config"] = {"language": "French"}

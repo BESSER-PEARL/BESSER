@@ -25,8 +25,8 @@ def test_on_windows_the_test_process_is_killed_even_when_taskkill_fails(monkeypa
     def taskkill(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(commands.os, "name", "nt")
-    monkeypatch.setattr(commands.subprocess, "run", taskkill)
+    monkeypatch.setattr(processes.os, "name", "nt")
+    monkeypatch.setattr(processes.subprocess, "run", taskkill)
     process = _Process()
 
     processes.stop_process_tree(process)

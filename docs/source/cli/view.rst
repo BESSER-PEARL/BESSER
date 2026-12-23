@@ -61,6 +61,6 @@ that ``besser convert`` imports, such as a PlantUML ``.puml`` one. A ``.json`` e
 
    $ besser open library.py
    note: no link to the file: it has changes that are not committed
-   Opened https://editor.besser-pearl.org; import library.editor.json there: File > Import > Project file (.json / .py)
+   Opened https://editor.besser-pearl.org; import library.editor.json there (in a project, a new one if you have none): File > Import > Project file (.json / .py)
 
 ``--editor URL`` opens another editor, such as one that runs on ``http://localhost:8080``.

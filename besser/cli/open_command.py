@@ -102,7 +102,7 @@ def run(args: argparse.Namespace) -> Result:
             result.notes.append(f"no link to the file: {data['no_link']}")
         data["import_file"] = target.as_posix()
     data["url"] = editor
-    return _opened(result, f"; import {data['import_file']} there: {_IMPORT_MENU}", data, args)
+    return _opened(result, f"; import {data['import_file']} there (in a project, a new one if you have none): {_IMPORT_MENU}", data, args)
 
 
 def _opened(result: Result, todo: str, data: dict[str, Any], args: argparse.Namespace) -> Result:

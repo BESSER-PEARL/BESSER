@@ -139,7 +139,7 @@ def test_a_file_outside_git(tmp_path, capsys, monkeypatch):
     shutil.copyfile(STARTERS / "agent.py", tmp_path / "bot.py")
     assert besser.cli.main(["open", str(tmp_path / "bot.py")]) == 0
     out, notes = capsys.readouterr()
-    assert "bot.editor.json there: File > Import > Project file (.json / .py)" in out
+    assert "bot.editor.json there (in a project, a new one if you have none): File > Import > Project file (.json / .py)" in out
     assert "not in a git repository" in notes
 
 

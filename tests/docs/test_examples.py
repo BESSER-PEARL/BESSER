@@ -27,3 +27,14 @@ def test_a_documented_sample_runs(sample, tmp_path):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(STRUCTURAL)])}
     run = subprocess.run([sys.executable, str(sample)], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+def test_the_generator_skeleton_generates(library_book_author_model, tmp_path, monkeypatch):
+    """The guide's skeleton called ``render_template`` and ``write_file``, which no generator has."""
+    monkeypatch.syspath_prepend(str(ROOT / "examples/documentation"))
+    from my_generator import MyGenerator
+
+    MyGenerator(library_book_author_model, output_dir=str(tmp_path)).generate()
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["Author.py", "Book.py", "Library.py"]
+    assert "class Book:" in (tmp_path / "Book.py").read_text()

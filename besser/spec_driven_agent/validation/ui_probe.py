@@ -823,7 +823,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     result["forms"] = report.get("forms") or []
     if report.get("forms_cut"):
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, or the page "
-                      "never went quiet)")
+                      "never went quiet, a control was unclear, or a request was outside the check’s create routes)")
     left = report.get("unvisited") or []
     stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if screens and not (left or stop) and len(result["candidates"]) == len(screens):

@@ -239,3 +239,69 @@ document.querySelector('#create').onsubmit = async e => {
     assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True
     assert any('not checked: some create forms' in issue for issue in report['issues'])
     assert not report['candidates']
+
+
+def _create_page(endpoint):
+    return '''<h1>Books</h1><form><input name="title" required><input name="pages" type="number" required>
+<button>Create book</button></form><div id="rows"></div><script>
+async function load() { document.querySelector('#rows').textContent = JSON.stringify(await fetch('/book/').then(r=>r.json())); }
+load(); document.querySelector('form').onsubmit = async e => {
+ e.preventDefault(); const f=e.target;
+ await fetch(ENDPOINT, {method:'POST', headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({title:f.elements.title.value, pages:Number(f.elements.pages.value)})}); await load();
+};</script>'''.replace('ENDPOINT', repr(endpoint))
+
+
+@needs_browser
+def test_a_second_local_app_receives_no_write(tmp_path, monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from tests.spec_driven_agent.test_ui_screen_check import _free_port
+
+    writes = []
+
+    class OtherApp(BaseHTTPRequestHandler):
+        def do_POST(self):
+            writes.append(self.path)
+            self.send_response(201)
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), OtherApp)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        report, audit = _safety_app(tmp_path, _create_page(f'http://127.0.0.1:{server.server_port}/book/'),
+                                    monkeypatch, [_free_port(), server.server_port])
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    assert writes == []
+    assert not [r for r in audit if r['method'] != 'GET']
+    assert report['forms'] == []
+    assert any('not checked: some create forms' in issue for issue in report['issues'])
+
+
+@needs_browser
+def test_a_separate_port_owned_by_the_check_can_save(tmp_path, monkeypatch):
+    from tests.spec_driven_agent.test_ui_screen_check import _free_port
+
+    backend, alias = _free_port(), _free_port()
+    report, audit = _safety_app(tmp_path, _create_page(f'http://localhost:{alias}/book/'),
+                                monkeypatch, [backend, alias])
+    assert [(r['method'], r['path']) for r in audit if r['method'] != 'GET'] == [('POST', '/book/')]
+    assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True
+    assert _about(report, '/') == []
+
+
+@needs_browser
+def test_a_path_suffix_does_not_authorize_a_write(tmp_path, monkeypatch):
+    report, audit = _safety_app(tmp_path, _create_page('/foreign/book/'), monkeypatch)
+    assert not [r for r in audit if r['method'] != 'GET']
+    assert report['forms'] == []
+    assert any('not checked: some create forms' in issue for issue in report['issues'])

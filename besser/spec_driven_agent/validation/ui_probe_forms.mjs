@@ -106,9 +106,31 @@ const PAGE_JS = String.raw`(() => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Intercept before navigation, field events or clicks can send a request. Screen reads allow no
+// writes; a submit allows only POSTs to an exact collection of a server this check owns.
+export async function guardRequests(cdp, sessionId, permits = () => false, blocked = () => {}) {
+  const listener = (message) => {
+    if (message.sessionId !== sessionId || message.method !== "Fetch.requestPaused") return;
+    const { requestId, request } = message.params;
+    const allowed = ["GET", "HEAD", "OPTIONS"].includes(request.method) || permits(request);
+    if (!allowed) blocked();
+    cdp.send(allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
+      allowed ? { requestId } : { requestId, errorReason: "BlockedByClient" }, sessionId).catch(() => {});
+  };
+  cdp.listeners.add(listener);
+  try {
+    await cdp.send("Network.setBypassServiceWorker", { bypass: true }, sessionId);
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] }, sessionId);
+  } catch (error) {
+    cdp.listeners.delete(listener);
+    throw error;
+  }
+  return () => cdp.listeners.delete(listener);
+}
+
 // One tab: evaluates in the page, waits for its network to go quiet and keeps the POSTs it sent.
 class Tab {
-  static async open(cdp, url, end) {
+  static async open(cdp, url, end, collectionAt) {
     const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const tab = new Tab();
@@ -116,6 +138,9 @@ class Tab {
     tab.listener = (message) => { if (message.sessionId === sessionId) tab.on(message.method, message.params || {}); };
     cdp.listeners.add(tab.listener);
     for (const domain of ["Runtime", "Network", "Page"]) await tab.send(`${domain}.enable`);
+    tab.unguard = await guardRequests(cdp, sessionId,
+      (request) => tab.submitting && request.method === "POST" && Boolean(collectionAt(request.url)),
+      () => { tab.blocked = true; });
     await tab.send("Page.navigate", { url });
     tab.quiet = await tab.settle();
     return tab;
@@ -163,6 +188,7 @@ class Tab {
   }
 
   async close() {
+    this.unguard?.();
     this.cdp.listeners.delete(this.listener);
     await this.cdp.send("Target.closeTarget", { targetId: this.targetId }).catch(() => {});
   }
@@ -179,16 +205,8 @@ function missingFields(body) {
   }
 }
 
-const trimmed = (path) => path.replace(/\/+$/, "") || "/";
-
-function collectionOf(url, collections) {
-  const path = trimmed(new URL(url).pathname);
-  // The delivered server may forward under a prefix it removes ("/api/order" to "/order").
-  return collections.find((route) => path === trimmed(route) || path.endsWith(trimmed(route))) || null;
-}
-
 // Fill in and submit form ``index``; what its create request came to, or null when it sent none.
-async function submitForm(tab, index, marker, collections) {
+async function submitForm(tab, index, marker, collectionAt) {
   const fill = async () => {
     await tab.run(`fill(${index}, ${JSON.stringify(marker)})`);
     await sleep(100); // a field can depend on another one's value
@@ -196,14 +214,19 @@ async function submitForm(tab, index, marker, collections) {
   };
   const send = async () => {
     const from = tab.posts.length;
-    if (!(await tab.run(`submit(${index})`))) return null;
-    await sleep(100);
-    if (!(await tab.settle())) throw new Error("the page did not go quiet after the submit");
-    const post = tab.posts.slice(from).find((item) => item.status && collectionOf(item.url, collections));
-    if (!post) return null;
-    const body = post.status === 422
-      ? (await tab.send("Network.getResponseBody", { requestId: post.id }).catch(() => ({}))).body : "";
-    return { path: collectionOf(post.url, collections), status: post.status, missing: missingFields(body) };
+    tab.submitting = true;
+    try {
+      if (!(await tab.run(`submit(${index})`))) return null;
+      await sleep(100);
+      if (!(await tab.settle())) throw new Error("the page did not go quiet after the submit");
+      const post = tab.posts.slice(from).find((item) => item.status && collectionAt(item.url));
+      if (!post) return null;
+      const body = post.status === 422
+        ? (await tab.send("Network.getResponseBody", { requestId: post.id }).catch(() => ({}))).body : "";
+      return { path: collectionAt(post.url), status: post.status, missing: missingFields(body) };
+    } finally {
+      tab.submitting = false;
+    }
   };
   let unfilled = await fill();
   if (unfilled === null || unfilled === undefined) return null;
@@ -224,8 +247,8 @@ async function submitForm(tab, index, marker, collections) {
   return sent && { ...sent, unfilled };
 }
 
-async function tryForm(cdp, url, opener, index, marker, collections, deadline) {
-  const tab = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline));
+async function tryForm(cdp, url, opener, index, marker, collectionAt, deadline) {
+  const tab = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline), collectionAt);
   try {
     if (opener !== null) {
       await tab.run(`open(${opener})`);
@@ -233,37 +256,38 @@ async function tryForm(cdp, url, opener, index, marker, collections, deadline) {
       await tab.settle();
     }
     const { forms } = (await tab.run("counts()")) || {};
-    if (!(index < forms)) return { forms: forms || 0, result: null };
-    const result = await submitForm(tab, index, marker, collections);
-    if (!result || result.status < 200 || result.status >= 300) return { forms, result };
+    if (!(index < forms)) return { forms: forms || 0, result: null, blocked: tab.blocked };
+    const result = await submitForm(tab, index, marker, collectionAt);
+    if (!result || result.status < 200 || result.status >= 300) return { forms, result, blocked: tab.blocked };
     const until = Math.min(Date.now() + SHOW_MS, tab.end);
     while (!(result.shown = await tab.run(`shows(${JSON.stringify(marker)})`)) && Date.now() < until) await sleep(100);
     // Only a page that shows the record once loaded again was out of date; any other one may not list it.
     if (!result.shown) result.shown_after_reload = (await tab.reload()) && await tab.run(`shows(${JSON.stringify(marker)})`);
-    return { forms, result };
+    return { forms, result, blocked: tab.blocked };
   } finally {
     await tab.close();
   }
 }
 
 // ``screens``: [{route, url}]. Each result goes to ``record`` as it is known; true when some form was left out.
-export async function tryForms({ cdp, screens, collections, deadline, record }) {
+export async function tryForms({ cdp, screens, collectionAt, deadline, record }) {
   let count = 0;
   let left = false;
   for (const { route, url } of screens) {
     let probe;
     const attempt = async (opener, index) => {
       count += 1;
-      const { forms, result } = await tryForm(cdp, url, opener, index, `formcheck${count}`, collections, deadline);
+      const { forms, result, blocked } = await tryForm(cdp, url, opener, index, `formcheck${count}`, collectionAt, deadline);
+      if (blocked || !result) left = true;
       if (result) record({ route, form_id: `${opener ?? "visible"}:${index}`, ...result });
       return forms;
     };
     try {
       if (Date.now() + FORM_MS > deadline) return true;
-      probe = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline));
+      probe = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline), collectionAt);
       const { forms = 0, openers = 0, uncertain = false } = (await probe.run("counts()")) || {};
       await probe.close();
-      if (uncertain || forms > MAX_FORMS || openers > MAX_OPENERS) left = true;
+      if (probe.blocked || uncertain || forms > MAX_FORMS || openers > MAX_OPENERS) left = true;
       if (!probe.quiet) { left = true; continue; }
       for (let index = 0; index < Math.min(forms, MAX_FORMS); index += 1) {
         if (Date.now() + FORM_MS > deadline) return true;

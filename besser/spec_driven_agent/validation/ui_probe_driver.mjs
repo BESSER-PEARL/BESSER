@@ -15,7 +15,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 
-import { tryForms } from "./ui_probe_forms.mjs";
+import { guardRequests, tryForms } from "./ui_probe_forms.mjs";
 
 const MARKER = "BESSER_SCREEN_REPORT:";
 const QUIET_MS = 500;
@@ -165,6 +165,7 @@ async function declaredRoutes(backend) {
 // The bundle may name several local API addresses (a build-time one and a fallback): each
 // free one forwards to the backend.
 async function forward(ports, backendPort) {
+  const owned = new Set([backendPort]);
   for (const port of ports) {
     if (port === backendPort || !(await portFree(port))) continue;
     const server = net.createServer((socket) => {
@@ -175,9 +176,10 @@ async function forward(ports, backendPort) {
     });
     await new Promise((resolve) => {
       server.once("error", resolve);
-      server.listen(port, "127.0.0.1", resolve);
+      server.listen(port, "127.0.0.1", () => { owned.add(port); resolve(); });
     });
   }
+  return owned;
 }
 
 // Whether the API lists each record created before the backend started: its list route,
@@ -511,6 +513,7 @@ async function visit(cdp, url, ownPorts) {
   };
   cdp.listeners.add(listener);
   let targetId = null;
+  let unguard;
   const end = Math.min(started + cfg.screen_ms, deadline - 1000);
   const look = async () => {
     const evaluated = await cdp.send("Runtime.evaluate",
@@ -525,6 +528,7 @@ async function visit(cdp, url, ownPorts) {
     ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank" }));
     ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
     for (const domain of ["Runtime", "Network", "Page", "Log"]) await cdp.send(`${domain}.enable`, {}, sessionId);
+    unguard = await guardRequests(cdp, sessionId);
     const navigation = await cdp.send("Page.navigate", { url }, sessionId);
     if (navigation.errorText) screen.error = cut(navigation.errorText);
     while (Date.now() < end) {
@@ -545,6 +549,7 @@ async function visit(cdp, url, ownPorts) {
   } catch (error) {
     screen.error = cut(error.message);
   } finally {
+    unguard?.();
     cdp.listeners.delete(listener);
     if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
     screen.ms = Date.now() - started;
@@ -574,12 +579,13 @@ async function main() {
   if (typeof WebSocket === "undefined") throw new Error("this Node.js has no WebSocket client (Node 22 or later is needed)");
   if (left <= 0) throw new Error(`no time was left: ${startedLate}`);
   let backendPort = null;
+  let boundPorts = new Set();
   if (cfg.backend) {
     report.backend = await startBackend(cfg.backend);
     if (report.backend.status === "port_in_use") return;
     if (report.backend.status === "up") {
       backendPort = cfg.backend.port;
-      await forward(cfg.own_ports, backendPort);
+      boundPorts = await forward(cfg.own_ports, backendPort);
       report.backend.routes = await declaredRoutes(cfg.backend);
       report.backend.seeded = {};
       for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
@@ -595,8 +601,9 @@ async function main() {
   const port = await listen(server);
   // The name a user opens the app under: code can tell its own machine by it.
   const origin = `http://localhost:${port}`;
-  const ownPorts = new Set(cfg.own_ports.map(String));
+  const ownPorts = new Set([...boundPorts].map(String));
   const cdp = new Cdp(await connect(await launchBrowser()));
+  await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" });
   const patterns = cfg.route_patterns.map((source) => new RegExp(source));
   const queue = [...cfg.routes];
   const seen = new Set(queue);
@@ -626,10 +633,26 @@ async function main() {
   const routes = report.backend?.routes || [];
   const collections = routes.filter((entry) => entry.startsWith("POST ") && !entry.includes("{"))
     .map((entry) => entry.slice(5)).filter((route) => routes.includes(`GET ${route}`));
+  // Only successfully bound ports belong to the scratch backend: a busy alias can be another app.
+  const backendOrigins = new Set([...boundPorts].flatMap((port) =>
+    [`http://localhost:${port}`, `http://127.0.0.1:${port}`]));
+  const trim = (pathname) => pathname.replace(/\/+$/, "") || "/";
+  const collectionAt = (requestUrl) => {
+    const target = new URL(requestUrl);
+    let pathname = target.pathname;
+    if (target.origin === origin) {
+      if (cfg.serving.known) {
+        const location = forwardedBy(pathname, cfg.serving.locations);
+        if (!location) return null;
+        if (location.uri !== null) pathname = location.uri + pathname.slice(location.path.length);
+      }
+    } else if (!backendOrigins.has(target.origin)) return null;
+    return collections.find((route) => trim(route) === trim(pathname)) || null;
+  };
   if (collections.length && !report.timed_out) {
     submitting = true;
     report.forms_cut = await tryForms({
-      cdp, collections, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
+      cdp, collectionAt, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
       screens: report.screens.filter((screen) => screen.rendered).map(({ route, url }) => ({ route, url })),
       record: (form) => { report.forms.push(form); emit(); },
     });

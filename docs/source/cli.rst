@@ -946,7 +946,8 @@ name one of each).
    * - ``rename PATH NEW_NAME [--keep-pages]``
      - Renames the domain model or the GUI model itself by its name, when no
        element has that name (``rename Library Shop``: the API's title and
-       the database file follow the domain model's name). Otherwise it
+       the database file follow the domain model's name; the GUI model keeps
+       its own, which only a Flutter app takes). Otherwise it
        renames a class, enumeration, association or constraint (``Name``), an
        attribute, method or association end (``Class.member``; an end also
        as ``association.end``) or a literal (``Enumeration.LITERAL``). A
@@ -965,7 +966,8 @@ name one of each).
        columns are written (one list, ``.append(...)``, ``[...] + [...]``); a
        column not written with the attribute's variable keeps its label, and a
        warning names its table. So do the titles of
-       a class's screen, table, heading and the button that opens it, when they
+       a class's screen, table, heading and the button or link that opens it,
+       and of its cards and charts, when they
        are derived from its name (``Authors``, ``Author``): another title is kept.
        A screen whose new name would be another screen's route or page file
        but for case keeps all of its titles (heading, tables, buttons too), and a warning

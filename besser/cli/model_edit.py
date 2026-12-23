@@ -1548,7 +1548,8 @@ def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str
 
     An attribute's column label derived from its name follows it. A class's screens and tables keep
     their titles unless derived from its name (``Authors``, ``Author``): those follow it, as do the
-    heading of the screen and the label of a button that opens it.
+    heading of the screen, the label of a button or link that opens it, and the title of a card or chart
+    of the class.
     """
     if isinstance(element, Property) and isinstance(element.owner, Class):
         return _relabel_columns(editor, element, old, new)
@@ -1591,6 +1592,10 @@ def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str
                 for _, item in _menu_items_to(editor, items, screen.route_path):
                     changes += _replace_strings(editor, item, ("label",), renamed)
                     _replace_strings(editor, item, ("url",), {screen.route_path: new_route})
+            for link in (item for other in screens for item in _contents(other) if isinstance(item, Link)):
+                if link.url == screen.route_path:
+                    changes += _replace_strings(editor, editor.call_of(link), ("label", "description"), renamed)
+                    _replace_strings(editor, editor.call_of(link), ("url",), {screen.route_path: new_route})
             for heading in contents:
                 if isinstance(heading, Text):
                     changes += _replace_strings(editor, editor.call_of(heading), ("content",), renamed)
@@ -1601,6 +1606,9 @@ def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str
     for table in tables:
         if table not in kept:
             changes += _replace_strings(editor, editor.call_of(table), ("title",), renamed)
+    for _, metric in _metrics(editor):
+        if getattr(getattr(metric, "data_binding", None), "domain_concept", None) is element:
+            changes += _replace_strings(editor, editor.call_of(metric), ("metric_title", "title"), renamed)
     titles = sorted({f"{old_title} -> {new_title}" for old_title, new_title in changes
                      if old_title in _derived_titles(old)})
     moved = f", route {', '.join(f'{old_route} -> {new_route}' for old_route, new_route in routes)}" if routes else ""

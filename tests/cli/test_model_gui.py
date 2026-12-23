@@ -707,6 +707,24 @@ def test_a_member_with_a_common_name_lists_the_lines_that_name_its_class_and_cou
         "something else: jobs.py (30)\n")
 
 
+def test_a_card_a_chart_and_a_link_named_after_a_class_follow_its_rename(starter, change, besser):
+    """Before: the page kept a card 'Books' of Volume, though the line said "GUI titles Books -> Volumes", and the
+    link went to /Books, which no page had any more."""
+    change("add-page", "Overview")
+    change("add-card", "Overview", "Books", "count:Book")
+    change("add-card", "Overview", "Pages to read", "sum:Book.pages")
+    change("add-card", "Overview", "Book", "count:Author")  # of another class: not derived from this one
+    change("add-chart", "Overview", "Books", "count:Book", "--by", "title")
+    change("add-link", "Overview", "Books", "/Books")
+    change("rename", "Book", "Volume")
+    shown = besser("info", "model.py").stdout
+    assert ("screen Overview, /overview: card 'Volumes' (count:Volume); card 'Pages to read' (sum:Volume.pages); "
+            "card 'Book' (count:Author); bar chart 'Volumes' (count:Volume by title); link 'Volumes' (/Volumes)") in shown
+    # With --keep-pages they stay, as the page's own titles do.
+    change("rename", "Volume", "Tome", "--keep-pages")
+    assert "card 'Volumes' (count:Tome)" in besser("info", "model.py").stdout
+
+
 def test_another_model_file_is_no_hand_written_code(starter, besser, write):
     """The guide says to change every line the warning prints: an agent would edit an unrelated model."""
     assert besser("new", "other.py").returncode == 0

@@ -17,8 +17,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from besser.BUML.notations.kg_to_buml import kg_to_class_diagram
-from besser.BUML.notations.kg_rdf import owl_file_to_knowledge_graph
+from besser.BUML.notations.kg_rdf import owl_file_to_knowledge_graph, serialize_knowledge_graph
 
 
 def _write_ttl(tmp_path: Path, content: str) -> str:
@@ -276,3 +278,85 @@ def test_restriction_on_unknown_property_does_not_crash(tmp_path: Path):
     # No crash; "ghost" is not a property of the domain model.
     cls = next(c for c in result.domain_model.types if getattr(c, "name", None) == "Thing")
     assert cls is not None
+
+
+_ORDER_TTL = """
+    @prefix : <http://ex.org/> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+    :Order a owl:Class ; rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :p ; %s ] .
+    :p a owl:DatatypeProperty ; rdfs:domain :Order %s .
+"""
+
+
+def _restricted_order(tmp_path: Path, restriction: str, xsd_range: str | None):
+    """The restriction class of an ``Order`` whose data property ``p`` is restricted, and its invariants."""
+    declared = f"; rdfs:range xsd:{xsd_range}" if xsd_range else ""
+    ttl = _ORDER_TTL % (restriction, declared)
+    model = kg_to_class_diagram(owl_file_to_knowledge_graph(_write_ttl(tmp_path, ttl))).domain_model
+    (aux,) = _class(model, "Order").parents()
+    return aux, [c.expression for c in model.constraints if c.context is aux]
+
+
+@pytest.mark.parametrize("predicate", ["minCardinality", "maxCardinality", "cardinality"])
+@pytest.mark.parametrize("xsd_range, expected", [
+    ("decimal", "float"), ("dateTime", "datetime"), ("integer", "int"), ("string", "str"), (None, "str"),
+])
+def test_unqualified_data_cardinality_keeps_the_declared_range(tmp_path, predicate, xsd_range, expected):
+    """An ``owl:maxCardinality 1`` without ``owl:onDataRange`` ignored the
+    property's ``rdfs:range``: a decimal or dateTime property became text."""
+    aux, bodies = _restricted_order(tmp_path, f"owl:{predicate} 1", xsd_range)
+    (attr,) = aux.attributes
+    assert attr.type.name == expected
+    assert aux.name.endswith(f"_1_p_{expected}")
+    assert any(f"v.oclIsKindOf({expected})" in body for body in bodies)
+
+
+@pytest.mark.parametrize("value, xsd_range, expected, literal", [
+    ("3", "integer", "int", "3"),
+    ('"3"', "integer", "int", "3"),
+    ("3", "decimal", "float", "3"),
+    ("2.50", "decimal", "float", "2.50"),
+    ("true", "boolean", "bool", "true"),
+    ("3", None, "int", "3"),
+    ('"US"', "string", "str", "'US'"),
+    ('"US"', None, "str", "'US'"),
+])
+def test_has_value_keeps_the_declared_range(tmp_path, value, xsd_range, expected, literal):
+    """``owl:hasValue 3`` on an integer property typed it ``str``, the import dropped
+    the literal's datatype, and a decimal value was quoted, so the invariant
+    compared a number with a string."""
+    aux, bodies = _restricted_order(tmp_path, f"owl:hasValue {value}", xsd_range)
+    (attr,) = aux.attributes
+    assert attr.type.name == expected
+    assert any(f"->includes({literal})" in body for body in bodies)
+
+
+def test_decimal_facet_is_a_number_in_ocl(tmp_path: Path):
+    """``xsd:minInclusive 0.5`` (a decimal in Turtle) came out as ``v >= '0.5'``."""
+    ttl = """
+    @prefix : <http://ex.org/> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+    :Order a owl:Class .
+    :total a owl:DatatypeProperty ; rdfs:domain :Order ; rdfs:range
+        [ a rdfs:Datatype ; owl:onDatatype xsd:decimal ; owl:withRestrictions ( [ xsd:minInclusive 0.5 ] ) ] .
+    """
+    model = kg_to_class_diagram(owl_file_to_knowledge_graph(_write_ttl(tmp_path, ttl))).domain_model
+    assert any("v >= 0.5)" in c.expression for c in model.constraints)
+
+
+@pytest.mark.parametrize("vocab", ["owl", "shacl", "both"])
+def test_exported_cardinality_keeps_the_attribute_type_on_reimport(tmp_path: Path, vocab):
+    """Exporting a graph with a cardinality and importing it again turned the decimal into text."""
+    ttl = _ORDER_TTL % ("owl:maxCardinality 1", "; rdfs:range xsd:decimal")
+    kg = owl_file_to_knowledge_graph(_write_ttl(tmp_path, ttl))
+    exported = tmp_path / "exported.ttl"
+    exported.write_text(serialize_knowledge_graph(kg, fmt="turtle", vocab=vocab), encoding="utf-8")
+    model = kg_to_class_diagram(owl_file_to_knowledge_graph(str(exported))).domain_model
+    types = {a.type.name for c in model.get_classes() for a in c.attributes if a.name == "p"}
+    assert types == {"float"}

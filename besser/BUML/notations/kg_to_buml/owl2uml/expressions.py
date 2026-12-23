@@ -20,7 +20,7 @@ class generalises to.
 from __future__ import annotations
 
 from rdflib import URIRef, BNode, Literal
-from rdflib.namespace import OWL, RDF, RDFS
+from rdflib.namespace import OWL, RDF, RDFS, XSD
 from rdflib.collection import Collection as RDFList
 
 from . import naming
@@ -34,6 +34,8 @@ _CARD_MULT = {"min": lambda k: (k, "*"), "max": lambda k: (0, k), "exact": lambd
 _CARD_OP = {"min": ">=", "max": "<=", "exact": "="}
 _CARD_OBJ_RULE = {"min": "D23", "max": "D24", "exact": "D25"}
 _CARD_DATA_RULE = {"min": "O13", "max": "O14", "exact": "O15"}
+#: Primitives whose B-OCL literals are written without quotes.
+_BARE_LITERAL_TYPES = frozenset({"int", "float", "bool"})
 
 
 class ExpressionResolver:
@@ -216,7 +218,7 @@ class ExpressionResolver:
             return self._all(p, val, is_obj)
         val = self.g.value(node, OWL.hasValue)
         if val is not None:
-            return self._has_value(p, val, is_obj)
+            return self._has_value(p, val, is_obj, ranges)
         if self.g.value(node, OWL.hasSelf) is not None:
             return self._has_self(p)
         for kind, preds in _CARD.items():
@@ -292,7 +294,7 @@ class ExpressionResolver:
                 self.m.add_ocl(name, f"self.{p}->asSet()->forAll(v | {self.m.satisfies(dr, 'v')})", origin="O11")
         return name
 
-    def _has_value(self, p, val, is_obj) -> str:       # O08 / O12
+    def _has_value(self, p, val, is_obj, ranges) -> str:       # O08 / O12
         if is_obj and isinstance(val, (URIRef, BNode)):
             a = self.m.ensure_instance(val)
             ta = self.m.classifier_name(val)
@@ -301,11 +303,17 @@ class ExpressionResolver:
                 self.m.add_association(name, ta, p, (0, "*"), (1, "*"))
                 self.m.add_ocl(name, f"self.{p}->includes({a})", origin="O08")
         else:
+            declared = None if is_obj else self._data_filler(ranges)
+            if (declared in _BARE_LITERAL_TYPES and isinstance(val, Literal)
+                    and val.datatype in (None, XSD.string)):
+                # `hasValue "3"` on an integer property means the number 3.
+                val = Literal(str(val), datatype=ranges[0])
+            dr = declared or self.m.resolve_data_range(getattr(val, "datatype", None))
             lit = self.m.ocl_literal(val)
             name, new = self._aux(("hasValue", p, str(val), False),
                                   naming.restriction_name("hasValue", p, naming.sanitize(str(val))))
             if new:
-                self.m.add_attribute(name, p, self.m.resolve_data_range(None), (1, "*"))
+                self.m.add_attribute(name, p, dr, (1, "*"))
                 self.m.add_ocl(name, f"self.{p}->asSet()->includes({lit})", origin="O12")
         return name
 
@@ -336,11 +344,9 @@ class ExpressionResolver:
                     )
         else:
             filler = self.g.value(node, OWL.onDataRange)
-            # No onDataRange: fall back to the widest primitive. Resolved through
-            # the mapper so the name is a real BUML type, not the literal
-            # "String" the reference hardcodes here.
+            # No onDataRange: the property's own range, else the widest primitive.
             dr = (self.m.resolve_data_range(filler) if filler is not None
-                  else self.m.resolve_data_range(None))
+                  else self._data_filler(ranges) or self.m.resolve_data_range(None))
             name, new = self._aux((kind, p, dr, k, False), naming.restriction_name(kind, p, dr, n=k))
             if new:
                 self.m.add_attribute(name, p, dr, _CARD_MULT[kind](k))
@@ -353,6 +359,10 @@ class ExpressionResolver:
 
     def _range_filler(self, ranges) -> str:
         return self.resolve_class(ranges[0]) if ranges else self.m.ensure_class(OWL.Thing)
+
+    def _data_filler(self, ranges) -> str | None:
+        """Type of a data property's declared range (the first, as for its own attribute), ``None`` without one."""
+        return self.m.resolve_data_range(ranges[0]) if ranges else None
 
     def _is_relational(self, ind) -> bool:
         return any(p in self.ax.object_props for p, _ in self.g.predicate_objects(ind))

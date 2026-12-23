@@ -14,6 +14,7 @@ from openpyxl import Workbook
 
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import conversion_router
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import csv_to_domain_model
 
 BASE_URL = "http://testserver"
 
@@ -80,6 +81,83 @@ def test_xlsx_with_bad_magic_bytes_is_rejected():
     resp = _run(_post_files("/besser_api/csv-to-domain-model", files))
     assert resp.status_code == 400
     assert "XLSX" in resp.text or "Excel" in resp.text
+
+
+def _import(*files):
+    """Import ``(name, content)`` files and return ``{class: {attribute: (type, is_id)}}`` and the association count."""
+    uploads = [("files", (name, content, "application/octet-stream")) for name, content in files]
+    resp = _run(_post_files("/besser_api/csv-to-domain-model", uploads))
+    assert resp.status_code == 200, resp.text
+    model = resp.json()["model"]
+    classes = {
+        node["data"]["name"]: {
+            a["name"]: (a["attributeType"], a.get("isId", False)) for a in node["data"]["attributes"]
+        }
+        for node in model["nodes"]
+    }
+    return classes, len(model["edges"])
+
+
+def test_excel_semicolon_file_with_decimal_commas():
+    """Excel in most European locales writes ``;`` and ``2,5``: the comma reader
+    met a row longer than its header and the import answered 500."""
+    classes, _ = _import(("Product.csv", b"id;title;price\r\n1;A;2,5\r\n2;B;3\r\n"))
+    assert classes == {"Product": {"id": ("int", True), "title": ("str", False), "price": ("float", False)}}
+
+
+def test_semicolon_file_without_commas_has_one_attribute_per_column():
+    """It became one attribute called ``id;title;price``."""
+    classes, _ = _import(("Product.csv", b"id;title;price\n1;A;2\n"))
+    assert list(classes["Product"]) == ["id", "title", "price"]
+
+
+def test_semicolon_inside_a_comma_header_does_not_change_the_separator():
+    classes, _ = _import(("Note.csv", b'id,"text; long",price\n1,"a; b",2.5\n'))
+    assert classes["Note"] == {"id": ("int", True), "text_long": ("str", False), "price": ("float", False)}
+
+
+def test_byte_order_mark_is_not_part_of_the_first_header():
+    """Excel's "CSV UTF-8" starts with a BOM: the id column was named ``\\ufeffid`` and was no identifier."""
+    classes, _ = _import(("User.csv", "\ufeffid,title\n1,A\n".encode("utf-8")))
+    assert classes["User"] == {"id": ("int", True), "title": ("str", False)}
+
+
+def test_cells_beyond_the_header_are_ignored():
+    """A trailing comma in a row gave ``DictReader`` the key ``None`` and the import answered 500."""
+    classes, _ = _import(("User.csv", b"id,title\n1,A,\n"))
+    assert list(classes["User"]) == ["id", "title"]
+
+
+def test_blank_xlsx_header_is_ignored():
+    """A blank header cell answered 400 ``Name cannot be empty``."""
+    wb = Workbook()
+    wb.active.append(["id", None, "name"])
+    wb.active.append([1, "x", "Alice"])
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    classes, _ = _import(("User.xlsx", buffer.getvalue()))
+    assert list(classes["User"]) == ["id", "name"]
+
+
+def test_headers_and_file_names_become_identifiers():
+    """``first name`` and ``my data 2024.csv`` answered 400 ``Name cannot contain spaces.``;
+    names that become equal are numbered, so no column is lost."""
+    classes, _ = _import(("my data 2024.csv", b"id,first name,first-name,2024\n1,a,b,c\n"))
+    assert list(classes["my_data_2024"]) == ["id", "first_name", "first_name_2", "_2024"]
+
+
+def test_foreign_keys_are_matched_on_the_renamed_columns():
+    classes, associations = _import(
+        ("Customer.csv", b"id;name\n1;A\n"), ("Order.csv", b"id;customer id;total\n1;1;2,5\n"),
+    )
+    assert associations == 1
+    assert list(classes["Order"]) == ["id", "total"]
+
+
+def test_open_text_files_are_read():
+    """The file was read twice, so an open file was empty the second time and gave no class."""
+    model = csv_to_domain_model([io.StringIO("id,name\n1,Alice\n")])
+    assert [cls.name for cls in model.get_classes()] == ["CSVTable"]
 
 
 if __name__ == "__main__":

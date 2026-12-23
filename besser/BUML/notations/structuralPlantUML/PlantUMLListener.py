@@ -1,4 +1,4 @@
-# Generated from PlantUML.g4 by ANTLR 4.13.2
+# Generated from PlantUML.g4 by ANTLR 4.13.1
 from antlr4 import *
 if "." in __name__:
     from .PlantUMLParser import PlantUMLParser
@@ -17,12 +17,21 @@ class PlantUMLListener(ParseTreeListener):
         pass
 
 
-    # Enter a parse tree produced by PlantUMLParser#element.
-    def enterElement(self, ctx:PlantUMLParser.ElementContext):
+    # Enter a parse tree produced by PlantUMLParser#stop.
+    def enterStop(self, ctx:PlantUMLParser.StopContext):
         pass
 
-    # Exit a parse tree produced by PlantUMLParser#element.
-    def exitElement(self, ctx:PlantUMLParser.ElementContext):
+    # Exit a parse tree produced by PlantUMLParser#stop.
+    def exitStop(self, ctx:PlantUMLParser.StopContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#statement.
+    def enterStatement(self, ctx:PlantUMLParser.StatementContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#statement.
+    def exitStatement(self, ctx:PlantUMLParser.StatementContext):
         pass
 
 
@@ -41,6 +50,42 @@ class PlantUMLListener(ParseTreeListener):
 
     # Exit a parse tree produced by PlantUMLParser#class.
     def exitClass(self, ctx:PlantUMLParser.ClassContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#classHeader.
+    def enterClassHeader(self, ctx:PlantUMLParser.ClassHeaderContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#classHeader.
+    def exitClassHeader(self, ctx:PlantUMLParser.ClassHeaderContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unclosed.
+    def enterUnclosed(self, ctx:PlantUMLParser.UnclosedContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unclosed.
+    def exitUnclosed(self, ctx:PlantUMLParser.UnclosedContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#typeName.
+    def enterTypeName(self, ctx:PlantUMLParser.TypeNameContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#typeName.
+    def exitTypeName(self, ctx:PlantUMLParser.TypeNameContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#classMember.
+    def enterClassMember(self, ctx:PlantUMLParser.ClassMemberContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#classMember.
+    def exitClassMember(self, ctx:PlantUMLParser.ClassMemberContext):
         pass
 
 
@@ -68,6 +113,15 @@ class PlantUMLListener(ParseTreeListener):
 
     # Exit a parse tree produced by PlantUMLParser#association.
     def exitAssociation(self, ctx:PlantUMLParser.AssociationContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#label.
+    def enterLabel(self, ctx:PlantUMLParser.LabelContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#label.
+    def exitLabel(self, ctx:PlantUMLParser.LabelContext):
         pass
 
 
@@ -134,15 +188,6 @@ class PlantUMLListener(ParseTreeListener):
         pass
 
 
-    # Enter a parse tree produced by PlantUMLParser#cardinalityVal.
-    def enterCardinalityVal(self, ctx:PlantUMLParser.CardinalityValContext):
-        pass
-
-    # Exit a parse tree produced by PlantUMLParser#cardinalityVal.
-    def exitCardinalityVal(self, ctx:PlantUMLParser.CardinalityValContext):
-        pass
-
-
     # Enter a parse tree produced by PlantUMLParser#attribute.
     def enterAttribute(self, ctx:PlantUMLParser.AttributeContext):
         pass
@@ -158,6 +203,24 @@ class PlantUMLListener(ParseTreeListener):
 
     # Exit a parse tree produced by PlantUMLParser#method.
     def exitMethod(self, ctx:PlantUMLParser.MethodContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#otherMark.
+    def enterOtherMark(self, ctx:PlantUMLParser.OtherMarkContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#otherMark.
+    def exitOtherMark(self, ctx:PlantUMLParser.OtherMarkContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#codeBlock.
+    def enterCodeBlock(self, ctx:PlantUMLParser.CodeBlockContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#codeBlock.
+    def exitCodeBlock(self, ctx:PlantUMLParser.CodeBlockContext):
         pass
 
 
@@ -179,6 +242,105 @@ class PlantUMLListener(ParseTreeListener):
         pass
 
 
+    # Enter a parse tree produced by PlantUMLParser#memberName.
+    def enterMemberName(self, ctx:PlantUMLParser.MemberNameContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#memberName.
+    def exitMemberName(self, ctx:PlantUMLParser.MemberNameContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#plainName.
+    def enterPlainName(self, ctx:PlantUMLParser.PlainNameContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#plainName.
+    def exitPlainName(self, ctx:PlantUMLParser.PlainNameContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#elementKeyword.
+    def enterElementKeyword(self, ctx:PlantUMLParser.ElementKeywordContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#elementKeyword.
+    def exitElementKeyword(self, ctx:PlantUMLParser.ElementKeywordContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadText.
+    def enterUnreadText(self, ctx:PlantUMLParser.UnreadTextContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadText.
+    def exitUnreadText(self, ctx:PlantUMLParser.UnreadTextContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadPart.
+    def enterUnreadPart(self, ctx:PlantUMLParser.UnreadPartContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadPart.
+    def exitUnreadPart(self, ctx:PlantUMLParser.UnreadPartContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadGroup.
+    def enterUnreadGroup(self, ctx:PlantUMLParser.UnreadGroupContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadGroup.
+    def exitUnreadGroup(self, ctx:PlantUMLParser.UnreadGroupContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadTail.
+    def enterUnreadTail(self, ctx:PlantUMLParser.UnreadTailContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadTail.
+    def exitUnreadTail(self, ctx:PlantUMLParser.UnreadTailContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadHeader.
+    def enterUnreadHeader(self, ctx:PlantUMLParser.UnreadHeaderContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadHeader.
+    def exitUnreadHeader(self, ctx:PlantUMLParser.UnreadHeaderContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadWord.
+    def enterUnreadWord(self, ctx:PlantUMLParser.UnreadWordContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadWord.
+    def exitUnreadWord(self, ctx:PlantUMLParser.UnreadWordContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#unreadLine.
+    def enterUnreadLine(self, ctx:PlantUMLParser.UnreadLineContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#unreadLine.
+    def exitUnreadLine(self, ctx:PlantUMLParser.UnreadLineContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#braceLine.
+    def enterBraceLine(self, ctx:PlantUMLParser.BraceLineContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#braceLine.
+    def exitBraceLine(self, ctx:PlantUMLParser.BraceLineContext):
+        pass
+
+
     # Enter a parse tree produced by PlantUMLParser#dType.
     def enterDType(self, ctx:PlantUMLParser.DTypeContext):
         pass
@@ -197,12 +359,57 @@ class PlantUMLListener(ParseTreeListener):
         pass
 
 
+    # Enter a parse tree produced by PlantUMLParser#enumHeader.
+    def enterEnumHeader(self, ctx:PlantUMLParser.EnumHeaderContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#enumHeader.
+    def exitEnumHeader(self, ctx:PlantUMLParser.EnumHeaderContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#enumPart.
+    def enterEnumPart(self, ctx:PlantUMLParser.EnumPartContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#enumPart.
+    def exitEnumPart(self, ctx:PlantUMLParser.EnumPartContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#enumSeparator.
+    def enterEnumSeparator(self, ctx:PlantUMLParser.EnumSeparatorContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#enumSeparator.
+    def exitEnumSeparator(self, ctx:PlantUMLParser.EnumSeparatorContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#enumMark.
+    def enterEnumMark(self, ctx:PlantUMLParser.EnumMarkContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#enumMark.
+    def exitEnumMark(self, ctx:PlantUMLParser.EnumMarkContext):
+        pass
+
+
     # Enter a parse tree produced by PlantUMLParser#enumLiteral.
     def enterEnumLiteral(self, ctx:PlantUMLParser.EnumLiteralContext):
         pass
 
     # Exit a parse tree produced by PlantUMLParser#enumLiteral.
     def exitEnumLiteral(self, ctx:PlantUMLParser.EnumLiteralContext):
+        pass
+
+
+    # Enter a parse tree produced by PlantUMLParser#enumKeyword.
+    def enterEnumKeyword(self, ctx:PlantUMLParser.EnumKeywordContext):
+        pass
+
+    # Exit a parse tree produced by PlantUMLParser#enumKeyword.
+    def exitEnumKeyword(self, ctx:PlantUMLParser.EnumKeywordContext):
         pass
 
 

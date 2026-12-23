@@ -32,6 +32,8 @@ Some commands need an extra:
      - ``pip install "besser[regen]"``
    * - generate a Django project (``generate django``)
      - ``pip install "besser[django]"``
+   * - keep the rows of a database after a model change (``besser migrate``)
+     - ``pip install "besser[migrate]"``
    * - serve the commands to an AI agent (``besser mcp``)
      - ``pip install "besser[mcp]"``
 

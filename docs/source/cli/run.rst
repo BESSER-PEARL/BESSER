@@ -157,14 +157,15 @@ After a model change
 --------------------
 
 ``besser run`` starts on the database of the earlier runs, and the generated applications never alter a table of
-it by themselves. While developing, delete what the message names, and the next run makes an empty database:
+it by themselves. :doc:`migrate` changes the SQLite database of a ``backend`` and keeps its rows. Or delete what
+the message names, and the next run makes an empty database:
 
 - ``backend``: the application starts, and requests on a class that changed can answer 500. A warning names the
   file:
 
   .. code-block:: text
 
-     warning: backend/data/Library.db was made from an earlier version of the model, so requests can fail (500): stop the application and delete that file to start with an empty database (its data is lost)
+     warning: backend/data/Library.db was made from an earlier version of the model, so requests can fail (500): stop the application, then 'besser migrate' keeps the rows, or delete that file to start with an empty database (its data is lost)
 
 - ``django``: ``makemigrations`` migrates most changes. A new column without a value for the existing rows (a new
   or a renamed attribute) stops the run with exit status 1; the error names ``db.sqlite3`` and the migrations to

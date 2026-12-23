@@ -1,0 +1,575 @@
+"""``besser migrate``: the rows of a generated backend's database survive a model change, or nothing changes."""
+
+import contextlib
+import hashlib
+import json
+import sqlite3
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization,
+    IntegerType, Multiplicity, Property, StringType,
+)
+from besser.cli import migrate_command
+from besser.cli.main import main
+from besser.cli.schema import COMMAND_KEYS
+from besser.generators.sql_alchemy import SQLAlchemyGenerator
+
+pytest.importorskip("alembic")
+
+DATABASE = "backend/data/Shop.db"
+
+
+def book(*attributes, name="Book"):
+    return Class(name, attributes=set(attributes))
+
+
+def text(name, **options):
+    return Property(name, StringType, **options)
+
+
+def number(name, **options):
+    return Property(name, IntegerType, **options)
+
+
+def link(name, one, many, to_one=(1, 1), to_many=(0, "*")):
+    """An association of two (role, class) ends."""
+    return BinaryAssociation(name, {Property(one[0], one[1], multiplicity=Multiplicity(*to_one)),
+                                    Property(many[0], many[1], multiplicity=Multiplicity(*to_many))})
+
+
+@pytest.fixture
+def shop(tmp_path, monkeypatch, capsys):
+    """A project folder: ``generate`` a model's tables, ``fill`` the database, ``migrate``, read ``rows``."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    class Shop:
+        folder = tmp_path
+        file = tmp_path / DATABASE
+
+        def generate(self, *classes, associations=(), generalizations=(), enumerations=(), **options):
+            model = DomainModel("Shop", types={*classes, *enumerations}, associations=set(associations),
+                                generalizations=set(generalizations), constraints=options.pop("constraints", None))
+            SQLAlchemyGenerator(model, output_dir=str(tmp_path / "backend")).generate(**options)
+
+        def create(self):
+            """Create the missing tables, as the application does when it starts."""
+            self.file.parent.mkdir(exist_ok=True)
+            with migrate_command._generated_code(tmp_path / "backend") as code:
+                with migrate_command._sqlite_engine(self.file).connect() as connection:
+                    code.Base.metadata.create_all(connection)
+                    connection.commit()
+
+        def fill(self, *statements):
+            self.create()
+            self.sql(*statements)
+
+        def sql(self, *statements):
+            with contextlib.closing(sqlite3.connect(self.file)) as connection:
+                rows = [connection.execute(statement).fetchall() for statement in statements]
+                connection.commit()
+            return rows[-1]
+
+        def migrate(self, *arguments):
+            capsys.readouterr()
+            code = main(["migrate", "backend", *arguments, "--json"])
+            out, _ = capsys.readouterr()
+            result = json.loads(out)
+            assert result["exit_code"] == code
+            return result
+
+        def hash(self):
+            return hashlib.sha256(self.file.read_bytes()).hexdigest()
+
+        def assert_untouched(self, before):
+            assert self.hash() == before
+            assert [path.name for path in self.file.parent.iterdir()] == ["Shop.db"]
+
+    return Shop()
+
+
+def test_a_backend_serves_the_rows_it_had_before_the_model_changed(tmp_path, besser, write):
+    """Through the API, before and after: an enumeration, an inheritance, a many-to-many and a one-to-many."""
+    pytest.importorskip("fastapi.testclient")
+    client = textwrap.dedent("""
+        import json, sys
+        from fastapi.testclient import TestClient
+        from main_api import app
+        with TestClient(app) as client:
+            for method, path, body in json.load(sys.stdin):
+                answer = client.request(method, path, json=body)
+                assert answer.status_code == 200, (method, path, answer.text)
+                print(json.dumps(answer.json()))
+    """)
+
+    def requests(*wanted):
+        run = subprocess.run([sys.executable, "-c", client], input=json.dumps(wanted), cwd=tmp_path / "backend",
+                             capture_output=True, text=True, timeout=120, check=False)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return [json.loads(line) for line in run.stdout.splitlines()]
+
+    besser("init")
+    write("first.txt", """\
+        set-enum Genre FICTION SCIENCE
+        add-attribute Book genre:Genre isbn:str note:str?
+        add-class Novel plot:str --parent Book
+        """)
+    assert besser("model", "batch", "first.txt").returncode == 0
+    assert besser("build").returncode == 0
+    dune = {"title": "Dune", "pages": 412, "release": "2024-01-08", "genre": "FICTION", "isbn": "41", "note": "old"}
+    requests(["POST", "/library/", {"name": "City", "address": "Main street", "books": []}],
+             ["POST", "/author/", {"name": "Ana", "email": "ana@x", "books": []}],
+             ["POST", "/author/", {"name": "Ben", "email": "ben@x", "books": []}],
+             ["POST", "/book/", {**dune, "library": 1, "authors": [1, 2]}],
+             ["POST", "/novel/", {**dune, "title": "Emma", "genre": "SCIENCE", "library": 1, "authors": [2],
+                                  "plot": "match"}])
+    write("second.txt", """\
+        rename Book Volume
+        rename Volume.title name
+        rename Genre.SCIENCE NONFICTION
+        add-attribute Volume subtitle:str? copies:int
+        remove Volume.note
+        set-attribute Volume.isbn :int
+        """)
+    assert besser("model", "batch", "second.txt").returncode == 0
+    built = besser("build")
+    assert "'besser migrate' keeps its rows" in built.stderr, built.stderr
+    requests(["GET", "/library/", None])  # a start on the old database makes the new tables, empty
+
+    refused = besser("migrate")
+    assert refused.returncode == 2
+    assert ("besser migrate --rename Book=Volume --rename Volume.title=name --rename Volume.note=subtitle --set "
+            "Volume.copies=VALUE --rename Genre.SCIENCE=LITERAL") in refused.stderr
+    done = besser("migrate", "--rename", "Book=Volume", "--rename", "Volume.title=name", "--drop", "Volume.note",
+                  "--set", "Volume.copies=1", "--rename", "Genre.SCIENCE=NONFICTION")
+    assert done.returncode == 0, done.stderr
+    assert "as it was before: backend/data/Library.backup-1.db" in done.stdout
+
+    volume, novel, novels, added = requests(
+        ["GET", "/volume/1/", None], ["GET", "/volume/2/", None], ["GET", "/novel/", None],
+        ["POST", "/novel/", {"name": "New", "pages": 1, "release": "2024-02-02", "genre": "NONFICTION", "isbn": 7,
+                             "copies": 2, "library": 1, "authors": [1], "plot": "q"}])
+    assert volume["volume"] == {"id": 1, "name": "Dune", "pages": 412, "release": "2024-01-08", "genre": "FICTION",
+                                "isbn": 41, "subtitle": None, "copies": 1, "library_id": 1, "type_spec": "volume"}
+    assert volume["author_ids"] == [1, 2] and novel["author_ids"] == [2]
+    assert [(row["name"], row["genre"], row["plot"], row["type_spec"]) for row in novels] == [
+        ("Emma", "NONFICTION", "match", "novel")]
+    assert added["novel"]["id"] == 3
+    again = besser("migrate")
+    assert again.returncode == 0 and "nothing to migrate" in again.stdout
+
+
+def test_the_answer_matches_its_schema(shop):
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+
+    dry, done = shop.migrate("--dry-run"), shop.migrate()
+
+    common = {"ok", "command", "exit_code", "errors", "warnings", "notes", "files"}
+    assert set(dry) <= set(done) | common <= common | set(COMMAND_KEYS["migrate"])
+    assert dry["changes"] == done["changes"] == ["added Book.note"]
+    assert dry["files"] == [] and dry["backup"] is None
+    assert done["files"] == [DATABASE, "backend/data/Shop.backup-1.db"] and done["backup"] == done["files"][1]
+
+
+def test_a_dry_run_leaves_the_file_alone(shop):
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    before = shop.hash()
+    shop.generate(book(text("title"), number("pages")))
+
+    assert shop.migrate("--dry-run", "--set", "Book.pages=3")["changes"] == ["added Book.pages = 3 in 1 row"]
+    shop.assert_untouched(before)
+
+
+def test_the_backup_is_the_database_of_before_and_is_never_replaced(shop):
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    for number_of_backup, name in enumerate(("a", "b"), 1):
+        shop.generate(book(text("title"), *(text(added, is_optional=True) for added in "ab"[:number_of_backup])))
+        assert shop.migrate()["backup"] == f"backend/data/Shop.backup-{number_of_backup}.db", name
+
+    with contextlib.closing(sqlite3.connect(shop.file.with_name("Shop.backup-1.db"))) as connection:
+        assert connection.execute("SELECT * FROM book").fetchall() == [(1, "Dune")]
+    assert shop.sql("SELECT * FROM book") == [(1, "Dune", None, None)]
+
+
+def test_a_failure_in_the_middle_leaves_the_file_byte_for_byte(shop, monkeypatch):
+    """After the tables were copied and dropped, with more rows than SQLite keeps in memory."""
+    shop.generate(book(text("title")))
+    shop.fill("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) "
+              "INSERT INTO book SELECT i, printf('%0500d', i) FROM n")
+    before = shop.hash()
+    shop.generate(book(text("title"), number("pages", is_optional=True)))
+    seen = []
+
+    def fails(migration, _violations):
+        seen.append(migration.connection.exec_driver_sql("SELECT count(pages), count(*) FROM book").one())
+        seen.append(shop.hash() != before)  # part of the change is in the file already
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(migrate_command._Migration, "_verify", fails)
+        assert "disk I/O error" in shop.migrate()["errors"][0]
+
+    assert seen == [(0, 20000), True]
+    shop.assert_untouched(before)
+    assert shop.migrate()["ok"]
+
+
+@pytest.mark.parametrize("new_type, value, said", [
+    (IntegerType, "abc", "Book.code holds 'abc', which is no int"),
+    (IntegerType, "3.5", "Book.code holds 3.5, which is no int"),
+    (DateType, "soon", "Book.code holds 'soon', which is no date"),
+])
+def test_a_value_the_new_type_cannot_hold_is_refused(shop, new_type, value, said):
+    """SQLite's CAST makes 0 of 'abc' and 2024 of a date."""
+    shop.generate(book(text("code")))
+    shop.fill(f"INSERT INTO book VALUES (1, '{value}')")
+    before = shop.hash()
+    shop.generate(book(Property("code", new_type)))
+
+    result = shop.migrate()
+
+    assert result["exit_code"] == 1 and said in result["errors"][0]
+    shop.assert_untouched(before)
+
+
+@pytest.mark.parametrize("old_type, new_type, value, expected", [
+    (StringType, IntegerType, "'12'", 12), (StringType, DateType, "'2024-05-06'", "2024-05-06"),
+    (IntegerType, StringType, "12", "12"), (FloatType, IntegerType, "3.0", 3), (IntegerType, FloatType, "3", 3.0),
+])
+def test_a_value_the_new_type_can_hold_is_converted(shop, old_type, new_type, value, expected):
+    shop.generate(book(Property("code", old_type)))
+    shop.fill(f"INSERT INTO book VALUES (1, {value})")
+    shop.generate(book(Property("code", new_type)))
+
+    assert shop.migrate()["ok"]
+    assert shop.sql("SELECT code FROM book") == [(expected,)] and type(shop.sql(
+        "SELECT code FROM book")[0][0]) is type(expected)
+
+
+def test_values_are_never_deleted_unasked(shop):
+    shop.generate(book(text("title"), text("note", is_optional=True), number("pages", is_optional=True)))
+    shop.fill("INSERT INTO book (title, note) VALUES ('Dune', 'old')")
+    before = shop.hash()
+    shop.generate(book(text("title")))
+
+    refused = shop.migrate()
+
+    assert refused["exit_code"] == 2
+    assert refused["errors"] == [
+        "Book.note is not in the model any more, and 1 row holds a value: --drop Book.note deletes them",
+        "with these answers, after you checked them: besser migrate backend --drop Book.note"]
+    shop.assert_untouched(before)
+    # The column nobody filled in goes without a question.
+    assert shop.migrate("--drop", "Book.note")["changes"] == ["dropped Book.note (1 value)", "dropped Book.pages"]
+    assert shop.sql("SELECT * FROM book") == [(1, "Dune")]
+
+
+def test_a_required_attribute_takes_its_value_from_the_model_or_the_person(shop):
+    genre = Enumeration("Genre", {EnumerationLiteral("FICTION"), EnumerationLiteral("SCIENCE")})
+    shop.generate(book(text("title", is_optional=True)))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')", "INSERT INTO book VALUES (2, NULL)")
+    shop.generate(book(text("title"), number("copies", default_value=1), Property("genre", genre),
+                       Property("printed", DateType)), enumerations=[genre])
+
+    refused = shop.migrate()
+    assert [error.partition(",")[0] for error in refused["errors"][:3]] == [
+        "Book.genre is new and required", "Book.printed is new and required", "Book.title is required now"]
+    wrong = shop.migrate("--set", "Book.printed=soon", "--set", "Book.genre=FICTION", "--set", "Book.title=?")
+    assert "--set Book.printed=soon: not a value of date" in wrong["errors"][0]
+
+    done = shop.migrate("--set", "Book.printed=2024-01-02", "--set", "Book.genre=FICTION", "--set", "Book.title=?")
+    assert "added Book.copies = 1 in 2 rows, the default of the model" in done["changes"]
+    assert shop.sql("SELECT title, copies, genre, printed FROM book ORDER BY id") == [
+        ("Dune", 1, "FICTION", "2024-01-02"), ("?", 1, "FICTION", "2024-01-02")]
+
+
+def test_the_literals_the_model_lost_are_asked_for(shop):
+    """The column's length can stay the same, and then the tables do not differ."""
+    def genre(*literals):
+        enumeration = Enumeration("Genre", {EnumerationLiteral(name) for name in literals})
+        shop.generate(book(Property("genre", enumeration)), enumerations=[enumeration])
+
+    genre("FICTION", "SCIENCE")
+    shop.fill("INSERT INTO book VALUES (1, 'SCIENCE')")
+    genre("FICTION", "HISTORY")
+
+    assert "--rename Genre.SCIENCE=LITERAL, one of FICTION, HISTORY" in shop.migrate()["errors"][0]
+    assert "Genre has no literal ART" in shop.migrate("--rename", "Genre.SCIENCE=ART")["errors"][0]
+    assert shop.migrate("--rename", "Genre.SCIENCE=HISTORY")["ok"]
+    assert shop.sql("SELECT genre FROM book") == [("HISTORY",)]
+
+
+def family(shop, *subclasses, parent="Book"):
+    """Generate ``parent`` with ``subclasses``, each (name, attribute)."""
+    top = book(text("title"), name=parent)
+    children = [book(text(attribute), name=name) for name, attribute in subclasses]
+    shop.generate(top, *children, generalizations=[Generalization(top, child) for child in children])
+
+
+def test_the_first_subclass_of_a_class_with_rows(shop):
+    """The generated code then reads the class of each row in a column the rows do not have."""
+    family(shop)
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    family(shop, ("Novel", "plot"))
+
+    assert shop.migrate()["changes"] == ["added Book.type_spec = 'book' in 1 row", "added Novel"]
+    assert shop.sql("SELECT type_spec FROM book") == [("book",)]
+
+
+def test_a_renamed_or_removed_subclass_takes_its_objects_along(shop):
+    family(shop, ("Novel", "plot"), ("Poem", "verse"))
+    shop.fill("INSERT INTO book VALUES (1, 'Emma', 'novel'), (2, 'If', 'poem'), (3, 'Dune', 'book')",
+              "INSERT INTO novel VALUES (1, 'match')", "INSERT INTO poem VALUES (2, 'son')")
+    family(shop, ("Story", "plot"))
+
+    refused = shop.migrate("--rename", "Novel=Story")
+    assert "1 row of Book is of the class Poem, which is not in the model any more" in refused["errors"][0]
+    done = shop.migrate("--rename", "Novel=Story", "--drop", "Poem")
+
+    assert "the objects of Poem are objects of Book now" in done["changes"]
+    assert shop.sql("SELECT id, title, type_spec FROM book") == [(1, "Emma", "story"), (2, "If", "book"),
+                                                                 (3, "Dune", "book")]
+    assert shop.sql("SELECT * FROM story") == [(1, "match")]
+
+
+@pytest.mark.parametrize("change, said", [
+    ("parent", "Novel specialized Book and now specializes no class"),
+    ("identifier", "the identifier of Book changed from id to title"),
+])
+def test_another_parent_or_identifier_is_refused(shop, change, said):
+    family(shop, ("Novel", "plot"))
+    shop.fill("INSERT INTO book VALUES (1, 'Emma', 'novel')", "INSERT INTO novel VALUES (1, 'match')")
+    before = shop.hash()
+    if change == "parent":
+        shop.generate(book(text("title")), book(text("plot"), name="Novel"))
+    else:
+        top, novel = book(text("title", is_id=True)), book(text("plot"), name="Novel")
+        shop.generate(top, novel, generalizations=[Generalization(top, novel)])
+
+    result = shop.migrate()
+
+    assert result["exit_code"] == 2 and any(said in error for error in result["errors"]), result["errors"]
+    shop.assert_untouched(before)
+
+
+def test_a_renamed_association_and_its_ends(shop):
+    def generate(association, books, writer, writers, class_name):
+        books_of, person = book(text("title")), book(text("name"), name=class_name)
+        shop.generate(books_of, person, associations=[
+            link(association, (books, books_of), (writers, person), (0, "*"), (0, "*")),
+            link("first_book", (writer, person), ("first_of", books_of), (0, 1))])
+
+    generate("book_authors", "books", "author", "authors", "Author")
+    shop.fill("INSERT INTO author VALUES (7, 'Ana')", "INSERT INTO book VALUES (1, 'Dune', 7)",
+              "INSERT INTO book_authors (books, authors) VALUES (1, 7)")
+    generate("book_writers", "books", "writer", "writers", "Writer")
+
+    refused = shop.migrate()
+    command = refused["errors"][-1].partition("besser migrate backend ")[2].split()
+    assert command == ["--rename", "Author=Writer", "--rename", "book_authors=book_writers",
+                       "--rename", "Book.author_id=writer_id", "--rename", "book_writers.authors=writers"]
+    assert shop.migrate(*command)["ok"]
+
+    assert shop.sql("SELECT title, name FROM book JOIN writer ON writer.id = writer_id") == [("Dune", "Ana")]
+    assert shop.sql("SELECT books, writers FROM book_writers") == [(1, 7)]
+    assert shop.sql("PRAGMA foreign_key_check") == []
+
+
+def test_a_renamed_end_is_not_taken_for_one_that_refers_to_another_class(shop):
+    """Both ends of an association renamed at once: the ids of books would become ids of authors."""
+    def generate(books, authors):
+        shop.generate(*(classes := (book(text("title")), book(text("name"), name="Author"))), associations=[
+            link("book_authors", (books, classes[0]), (authors, classes[1]), (0, "*"), (0, "*"))])
+
+    generate("books", "authors")
+    shop.fill("INSERT INTO author VALUES (1, 'Ana'), (2, 'Ben')", "INSERT INTO book VALUES (1, 'Dune'), (2, 'Emma')",
+              "INSERT INTO book_authors (books, authors) VALUES (1, 2)")
+    generate("contents", "writers")
+
+    command = shop.migrate()["errors"][-1]
+
+    assert "--rename book_authors.books=contents" in command and "--rename book_authors.authors=writers" in command
+    assert shop.migrate(*command.partition("besser migrate backend ")[2].split())["ok"]
+    assert shop.sql("SELECT contents, writers FROM book_authors") == [(1, 2)]
+
+
+def test_an_association_that_leads_to_another_class_is_refused(shop):
+    """The ids are kept as they are, so a loan of book 1 would become a loan of film 1."""
+    def generate(target):
+        classes = {name: book(text("title"), name=name) for name in ("Book", "Film", "Loan")}
+        shop.generate(*classes.values(), associations=[link("of", ("item", classes[target]), ("loans", classes["Loan"]))])
+
+    generate("Book")
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')", "INSERT INTO film VALUES (1, 'Alien')",
+              "INSERT INTO loan VALUES (1, 'May', 1)")
+    before = shop.hash()
+    generate("Film")
+
+    result = shop.migrate()
+
+    assert result["exit_code"] == 2
+    assert "Loan.item_id referred to Book and now refers to Film" in result["errors"][0]
+    shop.assert_untouched(before)
+
+
+def test_a_one_to_many_that_becomes_a_many_to_many_does_not_lose_its_links_unasked(shop):
+    def generate(to_one):
+        books, author = book(text("title")), book(text("name"), name="Author")
+        shop.generate(books, author, associations=[link("wrote", ("author", author), ("books", books), to_one)])
+
+    generate((1, 1))
+    shop.fill("INSERT INTO author VALUES (7, 'Ana')", "INSERT INTO book VALUES (1, 'Dune', 7)")
+    generate((0, "*"))
+
+    assert "Book.author_id is not in the model any more, and 1 row holds a value" in shop.migrate()["errors"][0]
+    assert shop.migrate("--drop", "Book.author_id")["ok"]
+    assert shop.sql("SELECT * FROM book") == [(1, "Dune")] and shop.sql("SELECT * FROM wrote") == []
+
+
+def test_tables_that_are_not_of_the_model_are_kept(shop):
+    """A removed class, or a table of your own: only --drop deletes it."""
+    shop.generate(book(text("title")), book(text("reader"), name="LoanCard"))
+    shop.fill("INSERT INTO loancard VALUES (1, 'Ana')", "CREATE TABLE audit (at TEXT)")
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+
+    kept = shop.migrate()
+    assert kept["ok"] and [warning.partition(" is not a table")[0] for warning in kept["warnings"]] == [
+        "audit (0 rows)", "loancard (1 row)"]
+    assert shop.sql("SELECT reader FROM loancard") == [("Ana",)]
+    assert "dropped Loancard (1 row)" in shop.migrate("--drop", "LoanCard")["changes"]
+    assert shop.sql("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name") == [("audit",), ("book",)]
+
+
+def test_a_rule_that_changed_reaches_the_table(shop):
+    from besser.BUML.metamodel.structural import Constraint
+
+    def generate(limit):
+        books = book(number("pages"))
+        shop.generate(books, constraints={Constraint("many", books, f"context Book inv many: self.pages > {limit}",
+                                                     "OCL")}, ocl_check_constraints=True)
+
+    generate(10)
+    shop.fill("INSERT INTO book VALUES (1, 12)")
+    generate(0)
+    assert shop.migrate()["changes"] == ["updated the constraints and indexes of Book"]
+    shop.sql("INSERT INTO book VALUES (2, 3)")
+    generate(5)
+    for arguments in ([], ["--dry-run"]):
+        refused = shop.migrate(*arguments)
+        assert refused["exit_code"] == 1 and "CHECK constraint failed" in refused["errors"][0]
+        assert refused["errors"][0].startswith(f"{DATABASE}: ")
+
+
+@pytest.mark.parametrize("arguments, said", [
+    (["--rename", "Boook=Volume"], "the database has no table of Boook"),
+    (["--rename", "Book.titel=name"], "there is no column titel in the database that the model has as name"),
+    (["--rename", "Book.title"], "write Book.title=name, or Book=Volume"),
+    (["--drop", "Book.pages"], "--drop Book.pages matches nothing that changed in the database"),
+    (["--set", "Book.title=x"], "--set Book.title matches nothing that changed in the database"),
+])
+def test_an_argument_that_matches_nothing_is_an_error(shop, arguments, said):
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    before = shop.hash()
+
+    result = shop.migrate(*arguments)
+
+    assert result["exit_code"] == 2 and said in result["errors"][0]
+    shop.assert_untouched(before)
+
+
+def test_the_file_the_application_reads(shop, monkeypatch):
+    shop.generate(book(text("title")))
+    missing = shop.migrate()
+    assert missing["ok"] and missing["changes"] == []
+
+    shop.create()
+    shop.file.rename(shop.file.with_name("Library.db"))
+    assert "a renamed model reads another file" in shop.migrate()["errors"][0]
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///data/Library.db")
+    assert shop.migrate()["database"] == "backend/data/Library.db"
+
+    shop.file.with_name("Library.db").write_text("something else, and long enough to be read " * 40)
+    for arguments in ([], ["--dry-run"]):
+        assert "is not a database SQLite can read" in shop.migrate(*arguments)["errors"][0]
+
+
+def test_a_database_in_use_is_left_alone(shop, monkeypatch):
+    monkeypatch.setattr(migrate_command, "_LOCK_SECONDS", 0)
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+    with contextlib.closing(sqlite3.connect(shop.file, isolation_level=None)) as application:
+        application.execute("BEGIN IMMEDIATE")
+        assert "is in use: stop the application first" in shop.migrate()["errors"][0]
+        application.execute("ROLLBACK")
+    assert shop.migrate()["ok"]
+
+
+def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
+    """The tables are those of an SQLite file, reached as a server would be: only the address differs."""
+    import sqlalchemy
+
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune', 'old')")
+    before = shop.hash()
+    shop.generate(book(text("title"), number("pages"), Property("printed", DateType), text("about", is_optional=True)))
+    generated = migrate_command._generated_code
+
+    @contextlib.contextmanager
+    def on_a_server(folder):
+        with generated(folder) as code:
+            code.engine = migrate_command._sqlite_engine(shop.file)
+            code.engine.url = sqlalchemy.engine.make_url("postgresql://admin:secret@db.internal:5432/shop")
+            yield code
+
+    monkeypatch.setattr(migrate_command, "_generated_code", on_a_server)
+    refused = shop.migrate()
+    printed = shop.migrate("--dry-run", "--drop", "Book.note", "--set", "Book.pages=5",
+                           "--set", "Book.printed=2024-01-02")
+
+    assert "--dry-run prints the SQL for it" in refused["errors"][0] and refused["exit_code"] == 2
+    assert printed["database"] == "the postgresql database shop"
+    assert [" ".join(statement.split()) for statement in printed["sql"]] == [
+        "ALTER TABLE book ADD COLUMN pages INTEGER;", "UPDATE book SET pages=5 WHERE book.pages IS NULL;",
+        "ALTER TABLE book ALTER COLUMN pages SET NOT NULL;", "ALTER TABLE book ADD COLUMN printed DATE;",
+        "UPDATE book SET printed='2024-01-02' WHERE book.printed IS NULL;",
+        "ALTER TABLE book ALTER COLUMN printed SET NOT NULL;", "ALTER TABLE book ADD COLUMN about TEXT;",
+        "ALTER TABLE book DROP COLUMN note;"]
+    assert not any(secret in json.dumps([refused, printed]) for secret in ("secret", "admin", "db.internal", "5432"))
+    asked = shop.migrate("--dry-run")["errors"]
+    assert "besser migrate" not in asked[-1] and "ALTER TABLE book RENAME COLUMN" in asked[-1]
+    assert "--rename is for an SQLite file" in shop.migrate("--dry-run", "--rename", "Book.note=about")["errors"][-1]
+    shop.assert_untouched(before)
+    shop.file.write_text("no server answers, and the driver says where it asked " * 40)
+    assert shop.migrate("--dry-run")["errors"] == ["cannot read the postgresql database shop (DatabaseError)"]
+
+
+def test_a_folder_without_tables_and_a_project_without_a_database(shop, write):
+    (shop.folder / "backend").mkdir()
+    assert "backend has no sql_alchemy.py" in shop.migrate()["errors"][0]
+    write("besser.toml", 'model = "model.py"\n[output.web]\ngenerator = "react"\ndir = "web"\n')
+    assert main(["migrate", "--json"]) == 2
+
+
+def test_the_error_without_alembic_says_what_to_install(shop, monkeypatch):
+    shop.generate(book(text("title")))
+    monkeypatch.setitem(sys.modules, "alembic", None)
+    result = shop.migrate()
+    assert result["exit_code"] == 2 and 'pip install "besser[migrate]"' in result["errors"][0]
+
+
+def test_it_is_no_tool_of_the_mcp_server():
+    """It executes the generated code, which 'besser run' does not do for an agent of the server either."""
+    from besser.cli.mcp_server import tool_specs
+
+    assert "generate" in tool_specs() and "migrate" not in tool_specs()

@@ -61,6 +61,7 @@ from besser.cli.loading import (
     load_models,
     load_python_text,
 )
+from besser.cli.migrate_command import BACKUP
 from besser.cli.output import (
     EXIT_FAILED,
     EXIT_OK,
@@ -1754,10 +1755,10 @@ def _stale_databases(changed: Sequence[str]) -> list[str]:
     warnings = []
     for path in changed:
         if Path(path).name == "sql_alchemy.py":
-            stale = sorted(file.as_posix() for file in Path(path).parent.glob("data/*.db"))
+            stale = sorted(file.as_posix() for file in Path(path).parent.glob("data/*.db") if BACKUP not in file.name)
             if stale:
-                warnings.append(f"the tables changed and {', '.join(stale)} still has the earlier ones: delete it "
-                                "before you start the backend (it would answer 500)")
+                warnings.append(f"the tables changed and {', '.join(stale)} still has the earlier ones, on which the "
+                                "backend answers 500: 'besser migrate' keeps its rows, or delete it")
     return warnings
 
 

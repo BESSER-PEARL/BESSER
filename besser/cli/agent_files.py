@@ -108,7 +108,7 @@ empty); an unknown id is 400 (404 in a list). An object is `{attributes, "id", "
 `GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
 per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
 constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only tries it, on an empty database); it never alters a
-table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
+table: after a model change `besser migrate` or delete its SQLite file (`data/*.db` there), or it answers 500.
 """
 
 # What GUIDE says about pages, in place of which a project with an output that reads a GUI model (``web_app``)
@@ -170,13 +170,13 @@ _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: se
 _UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
 per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
 constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only tries it, on an empty database); it never alters a
-table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
+table: after a model change `besser migrate` or delete its SQLite file (`data/*.db` there), or it answers 500.
 '''
 _NOT_UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end:
 `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `POST` and `PUT` answer
 the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. An OCL constraint
 is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only tries it, on an empty database); it never alters a
-table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
+table: after a model change `besser migrate` or delete its SQLite file (`data/*.db` there), or it answers 500.
 '''
 
 

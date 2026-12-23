@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 from besser.cli import (
     commands,
     image_import,
+    migrate_command,
     open_command,
     push_command,
     run_command,
@@ -527,6 +528,7 @@ class _Parser(argparse.ArgumentParser):
 # ``run(args)`` makes its ``Result``. What only running it needs is imported there, not with the module.
 _COMMAND_MODULES: Dict[str, ModuleType] = {
     "run": run_command,
+    "migrate": migrate_command,
     "view": view_command,
     "open": open_command,
     "push": push_command,

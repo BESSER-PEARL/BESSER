@@ -79,6 +79,9 @@ Optional dependencies
    # pygit2, for generator.regenerate() (a model change that keeps your edits)
    python -m pip install "besser[regen]"
 
+   # Alembic, for `besser migrate` (a model change that keeps the rows of a database)
+   python -m pip install "besser[migrate]"
+
    # The MCP SDK, for `besser mcp` (the command-line tools served to an AI agent)
    python -m pip install "besser[mcp]"
 

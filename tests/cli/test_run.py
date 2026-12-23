@@ -226,7 +226,7 @@ def test_a_run_names_the_database_file_to_delete(project, exists):
     warnings = json.loads(out)["warnings"]
     assert [warning.partition(",")[0] for warning in warnings] == (
         ["api/data/Shop.db was made from an earlier version of the model"] if exists else [])
-    assert ("delete that file" in printed) == exists
+    assert ("'besser migrate' keeps the rows, or delete that file" in printed) == exists
 
 
 def test_a_check_takes_another_port_when_the_usual_one_is_in_use(project, capsys, monkeypatch):

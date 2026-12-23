@@ -1407,12 +1407,15 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
     if new_var is not None:
         _rename_variable(editor, var, new_var)
     _rename_in_constraints(editor, element, old_name, new_name)
+    in_methods = _rename_in_methods(editor, element, new_name) \
+        if not isinstance(element, (Association, Constraint)) else ""
     quoted = ""
     if isinstance(element, EnumerationLiteral):
         _rename_defaults(editor, element, new_name)
         quoted = _rename_literal_texts(editor, element, new_name)
     new_path = f"{path.rsplit('.', 1)[0]}.{new_name}" if "." in path else new_name
-    summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted
+    summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted \
+        + in_methods
     if not keep_pages:
         summary += _rename_in_gui(editor, element, old_name, new_name)
     # A filter names an attribute or a literal as text: a reference, which follows whatever the pages keep.
@@ -1881,11 +1884,80 @@ def _rename_in_constraints(editor: ModelEditor, element: Any, old: str, new: str
 
 def _string_code(segment: str, value: str, new_value: str) -> str:
     """``new_value`` as a Python string literal, quoted as ``segment`` (the literal of ``value``) is when it can."""
-    quote = segment[:1]
-    if quote in ("'", '"') and segment[1:-1] == value and quote not in new_value and "\\" not in new_value \
-            and "\n" not in new_value:
+    quote = segment[:3] if segment[:3] in ("'''", '"""') else segment[:1]
+    if quote[:1] in ("'", '"') and segment[len(quote):-len(quote)] == value and quote not in new_value \
+            and "\\" not in new_value and ("\n" not in new_value or len(quote) == 3):
         return f"{quote}{new_value}{quote}"
     return _q(new_value)
+
+
+def _in_method_code(editor: ModelEditor, method: Method, element: Any) -> tuple[list[tuple[int, int]], bool]:
+    """Where the Python code of ``method`` names ``element``: the characters of each place, and whether its name is
+    also somewhere that cannot be told apart (a member of an object other than ``self``, a text)."""
+    name = element.name
+    try:
+        code = _Text(method.code)
+    except (SyntaxError, ValueError):  # another language, such as BESSER's action language
+        return [], re.search(rf"\b{re.escape(name)}\b", method.code) is not None
+    function = next((node for node in code.tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    parameters = [*function.args.posonlyargs, *function.args.args] if function is not None else []
+    itself = parameters[0].arg if parameters else None
+    holders: set[Class] = set()
+    if isinstance(element, (Property, Method)):
+        association = editor.association_of(element) if isinstance(element, Property) else None
+        holder = element.owner if association is None else \
+            next((end.type for end in association.ends if end is not element), element.type)
+        holders = {holder, *holder.all_specializations()}
+    owner = method.owner
+    others = owner not in holders and name in {
+        member.name for cls in (owner, *owner.all_parents())
+        for member in (*cls.attributes, *cls.methods, *cls.association_ends())}
+    places, unclear = [], False
+    if method is element and function is not None and function.name == name:
+        start = code.start(function) + re.match(r"(async\s+)?def\s+", code.text[code.start(function):]).end()
+        places.append((start, start + len(name)))
+    if isinstance(element, (Class, Enumeration)):
+        places += [(code.start(node), code.end(node)) for node in _top_level_names(code.tree) if node.id == name]
+    for node in ast.walk(code.tree):
+        if isinstance(node, ast.Attribute) and node.attr == name:
+            of = node.value.id if isinstance(node.value, ast.Name) else None
+            if (of == itself and owner in holders) or (
+                    isinstance(element, EnumerationLiteral) and of == element.owner.name):
+                places.append((code.end(node) - len(name), code.end(node)))
+            elif not isinstance(element, (Class, Enumeration)) and not (of == itself and others):
+                unclear = True
+        elif isinstance(node, ast.Constant) and node.value == name or isinstance(node, ast.keyword) and node.arg == name:
+            unclear = True
+    return places, unclear
+
+
+def _methods_with_code(editor: ModelEditor) -> list[Method]:
+    return [method for cls in sorted(editor.model.get_classes(), key=lambda c: c.name)
+            for method in sorted(cls.methods, key=lambda m: m.name) if method.code]
+
+
+def _rename_in_methods(editor: ModelEditor, element: Any, new: str) -> str:
+    """Rename ``element`` in the Python code of the methods, which the generated backend runs; a warning names the
+    methods where its name is left. Returns what changed, for the summary."""
+    changed = []
+    for method in _methods_with_code(editor):
+        places, unclear = _in_method_code(editor, method, element)
+        shown = editor.describe(method)
+        call = editor.call_of(method)
+        node = next((k.value for k in call.keywords if k.arg == "code"), None) if call is not None else None
+        if places and isinstance(node, ast.Constant) and node.value == method.code:
+            code = method.code
+            for start, end in sorted(places, reverse=True):
+                code = code[:start] + new + code[end:]
+            editor.src.replace(editor.src.start(node), editor.src.end(node),
+                               _string_code(editor.src.segment(node), method.code, code))
+            changed.append(shown)
+        elif places:
+            unclear = True
+        if unclear:
+            editor.warnings.append(f"the code of method {shown} still has '{element.name}': if it means "
+                                   f"{editor.describe(element).strip(chr(39))}, change it to {new} there")
+    return f"; and in the code of {', '.join(changed)}" if changed else ""
 
 
 def _rename_defaults(editor: ModelEditor, literal: EnumerationLiteral, new: str) -> None:
@@ -2546,6 +2618,13 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         shown = ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
         summary += f"; and {shown}" + (f" of screen {screen.name}" if screen is not None else "")
     summary += main_pages
+    for method in _methods_with_code(editor):
+        if method not in members and method is not element:
+            used = [editor.describe(item).strip("'") for item in dict.fromkeys([element, *outer, *members])
+                    if not isinstance(item, (Association, Constraint, Generalization))
+                    and _in_method_code(editor, method, item)[0]]
+            if used:
+                editor.warnings.append(f"the code of method {editor.describe(method)} still uses {', '.join(used)}")
 
     def check(model: DomainModel) -> str | None:
         try:

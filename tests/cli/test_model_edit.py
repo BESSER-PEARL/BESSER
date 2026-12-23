@@ -721,3 +721,51 @@ def test_a_rename_run_twice_says_it_was_made(edit):
     # A name that never was is still only unknown.
     run, _ = edit(text, "rename", "Shelf", "Rack")
     assert run.returncode == 2 and "was made already" not in run.stderr
+
+
+METHODS = VARIABLES.replace(
+    "Constraint\n", "Constraint, Generalization, Method, Parameter\n", 1).replace(
+    "Book.attributes={Book_title}\n", '''\
+Book_summary: Method = Method(name="summary", type=StringType, code="""def summary(self):
+    title = self.title  # as shown
+    return title + self.shop.title
+""")
+Book.attributes={Book_title}
+Book.methods={Book_summary}
+Novel = Class(name="Novel", methods={
+    Method(name="pitch", code="def pitch(self, other: Book):\\n    return self.title + self.summary()"),
+})
+Shop = Class(name="Shop", attributes={Property(name="title", type=StringType)}, methods={
+    Method(name="sign", code="def sign(self):\\n    return self.title"),
+})
+''').replace("types={Book}", "types={Book, Novel, Shop}, generalizations={Generalization(general=Book, specific=Novel)}")
+
+
+def test_a_rename_is_followed_by_the_code_of_the_methods(edit):
+    """The backend runs a method's code: left on the old name, its route answered 500 (no attribute 'title')."""
+    run, text = edit(METHODS, "rename", "Book.title", "heading")
+
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.endswith("; and in the code of Book.summary, Novel.pitch\n")
+    assert '''code="""def summary(self):\n    title = self.heading  # as shown\n    return title + self.shop.title\n""")''' in text
+    assert r'code="def pitch(self, other: Book):\n    return self.heading + self.summary()"' in text
+    assert r'code="def sign(self):\n    return self.title"' in text  # another class's own title
+    # A member of another object cannot be told apart: named, not changed.
+    assert run.stderr == ("warning: the code of method Book.summary still has 'title': if it means Book.title, change "
+                          "it to heading there\n")
+
+    run, text = edit(METHODS, "rename", "Book.summary", "outline")
+    assert run.returncode == 0 and run.stderr == ""
+    assert 'name="outline"' in text and '"""def outline(self):' in text and "self.outline()" in text
+
+    run, text = edit(METHODS, "rename", "Book", "Volume")
+    assert run.returncode == 0 and run.stderr == ""
+    assert "def pitch(self, other: Volume)" in text
+
+
+def test_removing_a_member_names_the_methods_that_use_it(edit):
+    run, _ = edit(METHODS.replace(", constraints={rule}", ""), "remove", "Book.title")
+
+    assert run.returncode == 0, run.stderr
+    assert run.stderr == ("warning: the code of method Book.summary still uses Book.title\n"
+                          "warning: the code of method Novel.pitch still uses Book.title\n")

@@ -936,7 +936,10 @@ name one of each).
        (another class's member of the same name stays). A literal's attribute
        defaults are renamed too, and its quoted name where a constraint compares
        an attribute of its enumeration to it (``self.status <> 'Done'``); a
-       warning names a constraint where that cannot be told. Renaming a class names the association ends
+       warning names a constraint where that cannot be told. The Python code of
+       the methods follows (``self.title`` in the class and its subclasses, a
+       method's own ``def``, a class by its name); a warning names a method
+       where the name is left on another object or in a text. Renaming a class names the association ends
        still named after it, with the ``rename`` that changes each. A column
        label derived from an attribute's name follows it, however the table's
        columns are written (one list, ``.append(...)``, ``[...] + [...]``); a

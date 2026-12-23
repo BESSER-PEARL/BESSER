@@ -5,8 +5,10 @@ The OpenAI SDK's client class is replaced by a recorder: no call leaves the proc
 
 import io
 import json
+import re
 import types
 import wave
+import zipfile
 
 import pytest
 from fastapi import APIRouter
@@ -16,14 +18,23 @@ from besser.generators.agents.agent_personalization import DEFAULT_OPENAI_MODEL,
 from besser.utilities.web_modeling_editor.backend.backend import _validate_env_vars, app
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import SlidingWindowRateLimiter
 from besser.utilities.web_modeling_editor.backend.services.server_ai_key import ServerAIKeyGuard, ServerAIKeyRefused
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
+from tests.utilities.web_modeling_editor.backend.spec_driven.test_done_verdict import _cleanup
+from tests.utilities.web_modeling_editor.backend.spec_driven.test_run_trace import _ScriptedClient
 from tests.utilities.web_modeling_editor.backend.test_api_integration import TestStandaloneChatbotDeploy as _AgentDeploy
-from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import CLASS_DIAGRAM
+from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import (
+    AGENT_DIAGRAM,
+    CLASS_DIAGRAM,
+    GUI_DIAGRAM,
+)
 
 pytest.importorskip("openai")
 
 SERVER_KEY = "server-key"
 OWN_KEY = "caller-key"
 SESSION = {"X-GitHub-Session": "session-1"}
+PRINCIPAL = {"X-BESSER-Principal": "p" * 32}
 
 PROFILE = {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}
 PAGE = {"components": [{"type": "text", "tagName": "p", "content": "Hello there"}], "css": []}
@@ -86,8 +97,10 @@ def openai_keys(monkeypatch):
             return None
 
         @staticmethod
-        def _chat(**_call):
-            message = types.SimpleNamespace(content=json.dumps(PAGE))
+        def _chat(**call):
+            # A numbered list of texts comes back as one; anything else asks for a page.
+            numbered = [line for line in call["messages"][-1]["content"].splitlines() if re.match(r"\d+\. ", line)]
+            message = types.SimpleNamespace(content="\n".join(numbered) or json.dumps(PAGE))
             return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
 
         @staticmethod
@@ -359,3 +372,50 @@ def test_the_export_makes_audio_with_a_session_or_an_own_key(client, openai_keys
     assert client.post(url, json=_web_app_project(), headers=SESSION).status_code == 200
     assert client.post(url, json=_web_app_project(openaiApiKey=OWN_KEY)).status_code == 200
     assert openai_keys == [SERVER_KEY, OWN_KEY]
+
+
+# -- Spec-Driven runs ---------------------------------------------------------------
+
+@pytest.fixture
+def clean_runs():
+    yield
+    _cleanup()
+
+
+def _run_events(client, monkeypatch, **request):
+    """The events of a whole run of the web app generator, on a scripted LLM."""
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **_: _ScriptedClient())
+    project = _web_app_project()
+    project["diagrams"]["GUINoCodeDiagram"] = [GUI_DIAGRAM]
+    project["diagrams"]["AgentDiagram"] = [{**AGENT_DIAGRAM, "config": AGENT_CONFIG}]
+    response = client.post("/besser_api/spec-driven/generate", json={
+        "project": project, "instructions": "Build the web app",
+        "target_generator_override": "generate_web_app", "max_runtime_seconds": 60, **request},
+        headers=PRINCIPAL)
+    assert response.status_code == 200, response.text
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+@pytest.mark.parametrize("request_fields,keys", [
+    ({"provider": "openai", "api_key": "sk-own-key-1234567890"}, {"sk-own-key-1234567890"}),
+    # A key for another service: OpenAI must never see it.
+    ({"provider": "anthropic", "api_key": "sk-ant-own-key-1234567890"}, set()),
+    ({"provider": "openai", "api_key": "sk-own-key-1234567890", "base_url": "https://8.8.8.8/v1"}, set()),
+])
+def test_a_run_keeps_its_web_app_and_personalizes_only_with_an_openai_key(
+        client, clean_runs, openai_keys, monkeypatch, request_fields, keys):
+    monkeypatch.setattr(get_settings(), "llm_allow_custom_base_url", True)
+    events = _run_events(client, monkeypatch, **request_fields)
+    notes = [e["details"] for e in events if e["event"] == "phase_update" and e["phase"] == "generate"]
+    done = [e for e in events if e["event"] == "done"]
+    assert done and done[0]["recipe"]["generator_used"] == "generate_web_app", events
+    assert set(openai_keys) == keys
+    own_key = request_fields["api_key"]
+    assert own_key not in json.dumps(events)
+    archive = client.get(done[0]["downloadUrl"], headers=PRINCIPAL)
+    assert archive.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as files:
+        assert not [name for name in files.namelist() if own_key.encode() in files.read(name)]
+    assert bool(notes) is not bool(keys)
+    if notes:
+        assert "personalization" in notes[0] and "Sign in with GitHub" in notes[0]

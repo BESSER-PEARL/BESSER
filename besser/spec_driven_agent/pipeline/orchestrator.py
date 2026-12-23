@@ -473,6 +473,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         gui_model=None,
         agent_model=None,
         agent_config: dict | None = None,
+        openai_api_key: str | None = None,
         output_dir: str | None = None,
         max_turns: int | None = None,
         max_cost_usd: float = 5.0,
@@ -590,6 +591,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             gui_model=gui_model,
             agent_model=agent_model,
             agent_config=agent_config,
+            openai_api_key=openai_api_key,
             quantum_circuit=quantum_circuit,
             object_model=object_model,
             bpmn_model=bpmn_model,
@@ -1546,6 +1548,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self.output_dir, self.domain_model, generator_name,
                 )
                 logger.info("Phase 1: Generated %d files", len(result.get("files", [])))
+                if result.get("note") and self.on_phase_details:
+                    self.on_phase_details("generate", result["note"])
                 self._install_scaffold_frontend_dependencies()
                 if self._asks_for_frontend() and not self._has_frontend_files():
                     note = (f"{generator_name} has no UI; the frontend "

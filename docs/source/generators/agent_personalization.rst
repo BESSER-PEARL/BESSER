@@ -324,9 +324,11 @@ key. The key is looked up in this order:
    server's key: the request then needs a GitHub session and is limited, see
    :doc:`../web_editor_backend`.
 
+A Spec-Driven run passes its own key as ``openai_api_key`` in the config when its provider is OpenAI.
+
 If no key is found and a pipeline stage needs one, ``configure_agent`` raises
-``RuntimeError`` with the failing stage. The BAF generator then continues with
-any non-LLM fields already applied. For deployments to external hosting
+``RuntimeError`` and the agent is left as modeled. A Spec-Driven run then generates
+the web app without these features and says so. For deployments to external hosting
 (GitHub + Render), the generated ``render.yaml`` declares ``OPENAI_API_KEY``
 as a secret env var the user is expected to set on Render's side.
 

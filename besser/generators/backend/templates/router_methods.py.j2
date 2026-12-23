@@ -160,7 +160,7 @@ async def {{ class.name | lower }}_{{ clean_name }}(
             detail="Method '{{ clean_name }}' of {{ class.name }} is modeled but has no implementation - 501, never a fake success",
         )
         {% endif %}
-    except HTTPException:
+    except (HTTPException, ValueError):  # main_api answers 400 for a ValueError, as in every other route
         sys.stdout = sys.__stdout__
         raise
     except Exception as e:
@@ -268,7 +268,7 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
             detail="Method '{{ clean_name }}' of {{ class.name }} is modeled but has no implementation - 501, never a fake success",
         )
         {% endif %}
-    except HTTPException:
+    except (HTTPException, ValueError):  # main_api answers 400 for a ValueError, as in every other route
         sys.stdout = sys.__stdout__
         raise
     except Exception as e:

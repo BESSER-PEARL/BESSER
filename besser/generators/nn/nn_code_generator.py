@@ -26,6 +26,7 @@ from besser.generators.nn.utils_nn import (
     add_in_out_var_to_subnn,
     handle_layer,
     handle_tensorop,
+    output_activation,
     renumber_tensorop_variables,
 )
 
@@ -653,7 +654,8 @@ class NNCodeGenerator(GeneratorInterface):
             generation_type=self.generation_type,
             strip_layer_counter_suffix=self.strip_layer_counter_suffix,
             has_training_aware_dropout=self.has_training_aware_dropout,
-            forward_input_var=self.forward_input_var())
+            forward_input_var=self.forward_input_var(),
+            output_activation=output_activation(self.model))
 
         # Post-process: clean excessive blank lines
         self._write_cleaned(file_name, rendered, self._clean_generated_code)

@@ -1792,6 +1792,20 @@ def compute_mean_std(image_dir: str, num_samples: int = 100,
             np.std(all_pixels, axis=0).tolist())
 
 
+# Tensor operations that keep every value, so the activation before them still describes the output.
+_SHAPE_OPS = {'reshape', 'squeeze', 'unsqueeze', 'permute', 'transpose', 'identity'}
+
+
+def output_activation(model) -> str | None:
+    """The activation function ``model`` ends with, or None when it returns raw scores."""
+    for module in reversed(model.modules):
+        kind = module.__class__.__name__
+        if kind == "FlattenLayer" or (kind == "TensorOp" and module.tns_type in _SHAPE_OPS):
+            continue
+        return output_activation(module) if kind == "NN" else getattr(module, "actv_func", None)
+    return None
+
+
 def format_value(elem: list):
     """
     It formats BUML list of int. If it contains one element, it is

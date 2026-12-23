@@ -73,7 +73,8 @@ validation models. Here's a snippet from the generated files:
     library_id: int
     authors: Optional[List[Union["AuthorCreate", int]]] = None
 
-After launching the main_api.py file, the server will be up and running, and the client can interact with the backend service through the defined REST API endpoints.
+After installing the dependencies (``pip install -r requirements.txt``) and launching the main_api.py file
+(``python main_api.py``), the server will be up and running, and the client can interact with the backend service through the defined REST API endpoints.
 It will create a SQLite database according to the defined models in the sql_alchemy.py file.
 
 .. image:: ../img/library_database.png

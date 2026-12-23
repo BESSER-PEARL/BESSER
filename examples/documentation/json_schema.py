@@ -1,12 +1,9 @@
 """The network model of the JSON Schema generator page."""
 
 from besser.BUML.metamodel.structural import (
-    Class, Property, Method, Parameter,
-    BinaryAssociation, Generalization, DomainModel,
+    Class, Property, BinaryAssociation, DomainModel,
     Enumeration, EnumerationLiteral, Multiplicity,
-    StringType, IntegerType, FloatType, BooleanType,
-    TimeType, DateType, DateTimeType, TimeDeltaType,
-    AnyType, Constraint, AssociationClass
+    StringType, IntegerType, FloatType,
 )
 
 # Enumerations

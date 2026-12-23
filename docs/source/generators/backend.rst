@@ -65,6 +65,15 @@ This method will generate a modular project (rather than one large file) so each
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
 
+Install the dependencies in the application's own environment, then start it from the output folder:
+
+.. code-block:: console
+
+    cd output_backend
+    pip install -r requirements.txt
+    python main_api.py
+
+It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
 Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
 
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output

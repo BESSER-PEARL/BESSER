@@ -1,5 +1,3 @@
-:orphan:
-
 Changing a state machine from the command line
 ==============================================
 

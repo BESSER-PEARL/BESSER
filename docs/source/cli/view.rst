@@ -1,5 +1,3 @@
-:orphan:
-
 See a model: ``besser view`` and ``besser open``
 ================================================
 

@@ -1,5 +1,3 @@
-:orphan:
-
 Put a project on GitHub: ``besser push``
 ========================================
 

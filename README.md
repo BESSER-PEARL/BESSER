@@ -65,6 +65,9 @@ That's a working REST API with a database, CRUD endpoints and validation, genera
     besser build                                    # every output listed in besser.toml, edits kept
     besser convert model.py -o model.json           # B-UML <-> editor project
     besser convert diagram.plantuml -o model.py     # import PlantUML, draw.io, CSV, RDF/OWL, SDMX, Python code
+    besser view model.py -o model.html              # draw it (also .mmd, .svg); besser open: in the web editor
+    besser run library_api                          # start what was generated (--check: only verify that it starts)
+    besser push me/library --create                 # put the project on GitHub (pip install "besser[github]")
     eval "$(besser completion bash)"                # tab completion (bash, zsh, fish)
 
 A chatbot is a model too: `besser init --kind agent` starts one, and the same command adds its intents, states, replies and LLMs.
@@ -73,6 +76,8 @@ A chatbot is a model too: `besser init --kind agent` starts one, and the same co
     besser model add-state hours --reply "We are open from 9:00 to 18:00."
     besser model add-transition idle hours --intent opening_hours
     besser apply                                    # validate, generate, keep your edits
+
+Every other kind of model is changed the same way (`besser schema operations` lists the changes). With your own API key, `besser spec-driven run --model model.py --spec "..." -o app` lets a language model write what the model does not say; no other command calls one, except `convert --from image`.
 
 `generate` records what it wrote; `regenerate` (or `generate --keep-edits`) then merges the model's changes into code you have edited and lists the conflicts, and needs `pip install "besser[regen]"`. `--dry-run` on `generate`, `regenerate` and `convert` shows what would change and writes nothing. `besser mcp` serves the same commands to an AI agent as MCP tools (`pip install "besser[mcp]"`).
 

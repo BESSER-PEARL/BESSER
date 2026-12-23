@@ -1,5 +1,3 @@
-:orphan:
-
 Editing a process, a network, a circuit, ...
 ============================================
 

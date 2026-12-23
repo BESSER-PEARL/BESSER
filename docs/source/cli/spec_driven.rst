@@ -1,5 +1,3 @@
-:orphan:
-
 Build an app from a specification
 =================================
 

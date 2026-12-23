@@ -1,5 +1,3 @@
-:orphan:
-
 What a plain install does
 =========================
 

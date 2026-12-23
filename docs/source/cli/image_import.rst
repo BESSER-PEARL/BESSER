@@ -1,5 +1,3 @@
-:orphan:
-
 A picture of a class diagram as a model
 =======================================
 

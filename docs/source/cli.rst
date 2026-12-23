@@ -3,9 +3,9 @@ Command-line interface
 
 ``pip install besser`` installs the ``besser`` command. It validates and
 summarises B-UML models, runs the :doc:`code generators <generators>`, brings
-generated code up to a changed model without losing hand edits, and converts
-model files, without writing a Python script for each step. ``python -m besser``
-runs the same command.
+generated code up to a changed model without losing hand edits, converts model
+files, draws them, starts what was generated and puts it on GitHub, without
+writing a Python script for each step. ``python -m besser`` runs the same command.
 
 .. code-block:: console
 
@@ -37,9 +37,14 @@ runs the same command.
      - Summarises the models of a file and names the generators that read it;
        ``--class`` describes one class in full.
    * - ``besser model <operation> ...``
-     - Changes the domain model of a ``.py`` file in place: add a class,
-       attribute, association, method or constraint, set an enumeration,
-       rename, remove. Comments and layout are kept.
+     - Changes a model of a ``.py`` file in place, of any kind: classes and
+       screens, an :ref:`agent <cli-model-agent>`, a :doc:`state machine
+       <cli/state_machine>`, :doc:`the other kinds <cli/model_elements>`.
+       Comments and layout are kept.
+   * - ``besser view <model> [-o <file>]``
+     - Draws a model (``.html``, ``.mmd``, ``.svg``): :doc:`cli/view`.
+   * - ``besser open <model>``
+     - Opens a model in the web editor: :doc:`cli/view`.
    * - ``besser generators``
      - Lists the generators, the models each reads and its options.
    * - ``besser generate <generator> <model> -o <dir>``
@@ -54,8 +59,18 @@ runs the same command.
      - ``build``, then the ``test`` command of ``besser.toml``: the one command
        to run after a model change.
    * - ``besser convert <in> -o <out>``
-     - Converts a B-UML ``.py`` file to an editor JSON project, or back, and
-       imports PlantUML, draw.io, CSV, RDF/OWL, SDMX and Python code as models.
+     - Converts a B-UML ``.py`` file to an editor JSON project, or back, imports
+       :doc:`PlantUML <cli/plantuml>`, draw.io, CSV, RDF/OWL, SDMX and Python code as
+       models, and writes PlantUML and RDF.
+   * - ``besser run [output]``
+     - Starts what was generated, and with ``--check`` only verifies that it
+       starts: :doc:`cli/run`.
+   * - ``besser push <owner/repo>``
+     - Puts the project on GitHub, laid out as the web editor does:
+       :doc:`cli/push`.
+   * - ``besser spec-driven run``
+     - Builds an app from a specification with a language model and your own
+       key: :doc:`cli/spec_driven`.
    * - ``besser completion bash|zsh|fish``
      - Prints a shell completion script.
    * - ``besser mcp``
@@ -64,8 +79,23 @@ runs the same command.
    * - ``besser --version``
      - Prints the installed BESSER version.
 
-``generate``, ``regenerate``, ``build`` and ``convert`` take ``--dry-run``: they print the
-files they would write or change, and write nothing.
+``generate``, ``regenerate``, ``build``, ``convert`` and ``push`` take ``--dry-run``: they
+print the files they would write, change or send, and do nothing else.
+
+These have a page of their own:
+
+.. toctree::
+   :maxdepth: 1
+
+   cli/install
+   cli/view
+   cli/run
+   cli/state_machine
+   cli/model_elements
+   cli/plantuml
+   cli/push
+   cli/spec_driven
+   cli/image_import
 
 Every command takes these options, before or after the command name:
 
@@ -154,12 +184,9 @@ defines. Without a ``Project``, it takes every model bound to a top-level name
 ``QuantumCircuit``, ``NN``, ``BPMNModel`` and the deployment, component,
 knowledge-graph and feature models).
 
-Reading a ``.json`` file uses the Web Modeling Editor's converters. Besides
-the core install they import ``deep-translator``, ``Pygments`` and ``bocl``
-(the B-OCL evaluator, ``besser[ocl]``), not the backend's web server (FastAPI,
-Starlette, uvicorn) or its other packages. All three are in the editor
-backend's requirements file, and when one is missing the command prints the
-``pip install -r .../requirements.txt`` line that installs them.
+A plain install reads both formats. Only ``validate --ocl`` needs a package more
+(``besser[ocl]``), and an agent whose configuration asks for a translation
+(``besser[agents]``); see :doc:`cli/install`.
 
 .. _cli-several-diagrams:
 
@@ -630,12 +657,11 @@ Value ranges are compared as numbers, without the evaluator, so they are
 checked on the object models of an editor ``.json`` export without ``--exec-py``
 too.
 
-The check needs the B-OCL evaluator (``pip install "besser[ocl]"``) and the
-packages that reading a ``.json`` model needs (see `Model files`_), even for a
-``.py`` model. When they are missing the constraints are not checked, and a
-warning says what to install: the run does not fail, except with ``--strict``.
+The check needs the B-OCL evaluator (``pip install "besser[ocl]"``). When it is
+missing the constraints are not checked, and a warning says what to install: the
+run does not fail, except with ``--strict``.
 
-The check is opt-in, since it needs those optional packages.
+The check is opt-in, since it needs that optional package.
 
 ``besser info``
 ---------------
@@ -740,7 +766,8 @@ and ``generators``; with ``--class``, ``classes`` (see :ref:`cli-json`).
    EOF
 
 Changes the domain model, the screens or the :ref:`conversational agent
-<cli-model-agent>` of a B-UML ``.py`` file with one command per change,
+<cli-model-agent>` of a B-UML ``.py`` file (or its :doc:`state machine
+<cli/state_machine>`, or :doc:`a model of another kind <cli/model_elements>`) with one command per change,
 so that a coding agent does not read the file or write a script that patches
 it. The file is the one named by ``-f FILE`` (``--file``), else the ``model`` of
 ``besser.toml``, else ``model.py``; ``--use NAME`` picks the domain model when
@@ -1255,10 +1282,8 @@ The command:
 #. prints the files the run created or rewrote. A generator that writes no
    file has failed (exit status 1), and so has a dry run that would write
    none. Such a generator usually logged what it could not generate: the
-   error gives the last 10 lines it printed and logged (``the 'terraform'
-   generator wrote no file; the last it printed and logged: Error reading
-   configuration file cluster.conf: ...``), so ``--json`` and MCP callers read
-   the reason in ``errors``. The directories the run created for its output
+   error gives the last 10 lines it printed and logged, so ``--json`` and MCP
+   callers read the reason in ``errors``. The directories the run created for its output
    are removed when they hold no file.
 
 ``-o`` names a directory: a file there, or at one of its parents, is refused
@@ -1789,7 +1814,8 @@ is exit status 2 (``out/library.json cannot be created: out is a file``).
 B-UML into a model, written as ``.py`` or ``.json``. The notation follows the
 input's extension, or ``--from`` when the extension does not say. These files
 are read as data by BESSER's importers: nothing in them is executed, and no
-import calls a language model or the network.
+import calls a language model or the network. (A :doc:`picture of a class diagram
+<cli/image_import>` is read by a language model, only with ``--from image``.)
 
 .. list-table::
    :header-rows: 1
@@ -2113,7 +2139,8 @@ The tools are ``new``, ``schema``, ``validate``, ``info``, ``model``, ``generato
 ``generate``, ``regenerate`` and ``convert`` (``besser build`` is not one: a
 client passes each output's arguments itself). ``model`` takes ``operations``, a list of
 changes written as after ``besser model`` (``schema`` with the topic ``operations``
-lists them), and needs ``--exec-py``, since it edits ``.py`` models. Each takes the command's arguments by name
+lists them), and needs ``--exec-py``, since it edits ``.py`` models. ``run``, ``push``, ``open``, ``view``,
+``spec-driven`` and ``--from image`` are not offered. Each takes the command's arguments by name
 (``generate``: ``generator``, ``model``, ``output_dir``, and optionally
 ``options``, ``use``, ``force``, ``dry_run``; ``validate`` takes ``paths``, a
 list, where the others take one ``model``) and returns the command's
@@ -2156,13 +2183,13 @@ error. Tools run one at a time. To add the server to Claude Code:
 
 .. code-block:: console
 
-   $ claude mcp add besser -- besser mcp --root .
+   $ claude mcp add besser -- besser mcp --root /path/to/project
 
 Other clients take the same command in their MCP configuration, for example:
 
 .. code-block:: json
 
-   {"mcpServers": {"besser": {"command": "besser", "args": ["mcp", "--root", "."]}}}
+   {"mcpServers": {"besser": {"command": "uvx", "args": ["--from", "besser[mcp]", "besser", "mcp", "--root", "/path/to/project"]}}}
 
 What the command leaves out
 ---------------------------
@@ -2170,19 +2197,18 @@ What the command leaves out
 The command covers every model kind of B-UML, every registered generator and
 every importer that reads a file as data. It leaves out, on purpose:
 
-* everything that calls a language model: the :doc:`Spec-Driven Agent
-  <spec_driven_agent/index>`, image and mockup to model, the LLM-assisted knowledge
-  graph clean-up. A coding agent that drives the command is the model writer;
+* a language model, except where you ask for one: :doc:`besser spec-driven run
+  <cli/spec_driven>` and :doc:`convert --from image <cli/image_import>` call one with your
+  own key, and no other command does. Writing a model from a conversation, mockup to
+  GUI model and the LLM-assisted knowledge graph clean-up are in the web editor;
 * the textual grammars whose reader builds Python code from the file and
   executes it (the :doc:`deployment <buml_language/model_building/deployment_grammar>`
   and :doc:`neural network <buml_language/model_building/nn_grammar>` grammars):
   write those models in B-UML (``besser new --kind deployment``, ``--kind nn``);
 * fetching an SDMX structure from a provider's API (``convert --from sdmx``
   reads a downloaded file) and XLSX workbooks (export the sheet as CSV);
-* opening a model in the web editor (import the file ``convert`` writes), writing PlantUML, and
-  running a generated agent (its ``readme.txt`` says how);
-* what the editor's server does for a signed-in user: deploying to GitHub or
-  Render, rendering a diagram as SVG.
+* deploying: ``besser push --render`` adds the file Render deploys from and prints the
+  link that does it, and creates nothing on Render itself.
 
 .. _cli-agents:
 
@@ -2191,8 +2217,9 @@ Using BESSER from a coding agent
 
 The command is built for AI coding agents (Claude Code, Cursor, Codex, ...)
 as much as for people and CI jobs. The agent is the modeller: it writes the
-B-UML model itself, and the command is its toolbox around the model. There is
-no command that calls a language model. Every command asks nothing, reads
+B-UML model itself, and the command is its toolbox around the model. No command
+calls a language model unless it is one of the two asked to (``spec-driven run``,
+``convert --from image``). Every command asks nothing, reads
 standard input only for ``-``, exits with 0, 1 or 2 with the same meaning
 everywhere, names the file, the element and the line of an error, and takes
 ``--json`` (:ref:`one documented schema <cli-json>`).

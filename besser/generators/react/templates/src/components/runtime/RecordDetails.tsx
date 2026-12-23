@@ -57,7 +57,7 @@ export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleF
     error: `This ${name} could not be loaded. Reload the page to try again.`,
   };
   return (
-    <section id={id} className={`record-details bsr-runtime ${className ?? ""}`.trim()}>
+    <section id={id} className={`record-details bsr-runtime ${className ?? ""}`.trim()} data-status={open.status}>
       {open.status === "ready" ? (
         <>
           <h2 className="record-title">{formatValue(open.record[titleField ?? ""], titleType) || humanize(name)}</h2>

@@ -1523,7 +1523,9 @@ class GuiSerializationMixin:
                 "list": routes.get("list", {}).get("path"),
                 # The path up to the related record's own key
                 "remove": routes["list"]["path"] if "remove" in routes else None,
-                "end": back.name if back.is_navigable else None,
+                "end": back.name if back.is_navigable or back in required_hidden_ends(self.model) else None,
+                # The open record has at most one of them: a table offers no second one
+                "single": end.multiplicity.max == 1 or None,
                 "key": self._row_key_fields(back.type)[0],
             }
         )

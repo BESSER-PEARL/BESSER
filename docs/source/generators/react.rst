@@ -89,7 +89,9 @@ Dynamic data tables with:
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
   open one. A record added there starts related to it, and a row of a many-to-many
   relation is taken off the list, not deleted. A table of an association class shows the
-  links of the open record with their own fields (the grade of an enrollment)
+  links of the open record with their own fields (the grade of an enrollment). A relation to
+  one record (the library of a book) has an Add button only while it is empty, and the tables
+  of a record that does not exist are left out
 - When the records cannot be loaded, the title stays and a button tries again
 - Pagination
 - Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the

@@ -103,8 +103,8 @@ interface Props {
   // `data` is kept up to date by the caller: the table then never loads its rows itself.
   liveData?: boolean;
   // On a record page, how the rows relate to the open record: the end that leads back to it, its key, and for a
-  // many-to-many relation the path that takes a row off the list.
-  relation?: { end?: string; recordKey: string; removePath?: string };
+  // many-to-many relation the path that takes a row off the list. `single`: the open record has at most one row.
+  relation?: { end?: string; recordKey: string; removePath?: string; single?: boolean };
   // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
   extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
@@ -286,7 +286,7 @@ export const TableComponent: React.FC<Props> = ({
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
 
-  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate;
+  const canAdd = resolvedOptions.actionButtons && resolvedOptions.canCreate && !(relation?.single && tableData.length > 0);
 
   const normalizeOptionColumns = (rawColumns: any[]): TableColumn[] => {
     if (!Array.isArray(rawColumns) || rawColumns.length === 0) {

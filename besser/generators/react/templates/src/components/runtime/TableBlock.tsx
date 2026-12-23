@@ -36,14 +36,14 @@ export const TableBlock: React.FC<TableBlockProps> = ({
   );
   const hasNestedFields = isNestedField(dataBinding?.label_field) || isNestedField(dataBinding?.data_field)
     || Boolean(parseFilterExpression(dataBinding?.filter_expression || dataBinding?.filter)?.hasNestedFields);
-  const { rows, failed, retry, recordKey } = useRecords(
+  const { rows, failed, gone, retry, recordKey } = useRecords(
     dataBinding, hasLookupColumns || hasLookupFormColumns || hasNestedFields);
 
   // On a record page: a new record starts related to the open one, and a many-to-many row is taken off the list.
   const relation = useMemo(() => {
     const context = dataBinding?.context;
     return context && recordKey !== undefined
-      ? { end: context.end, recordKey, removePath: context.remove && contextPath(context.remove, recordKey) }
+      ? { end: context.end, recordKey, single: context.single, removePath: context.remove && contextPath(context.remove, recordKey) }
       : undefined;
   }, [dataBinding?.context, recordKey]);
 
@@ -58,6 +58,7 @@ export const TableBlock: React.FC<TableBlockProps> = ({
     [options, extraActions]
   );
 
+  if (gone) return null;
   if (failed || !rows) {
     return (
       <div id={id} style={styles} className={className ? `table-wrapper bsr-runtime ${className}` : "table-wrapper bsr-runtime"}>

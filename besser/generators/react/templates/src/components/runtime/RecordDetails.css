@@ -43,3 +43,8 @@
   margin: 0;
   color: var(--ds-muted, #64748b);
 }
+
+/* Without a record there is nothing to change or to relate to on its page. */
+.record-details:is([data-status="missing"], [data-status="several"]) ~ :is(.screen-edit, .screen-actions, .screen-related) {
+  display: none;
+}

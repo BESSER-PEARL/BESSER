@@ -39,7 +39,7 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
   const navigate = useNavigate();
   const [limit, setLimit] = useState(STEP);
   const filter = useMemo(() => parseFilterExpression(dataBinding?.filter_expression), [dataBinding?.filter_expression]);
-  const { rows, failed, retry } = useRecords(dataBinding, Boolean(filter?.hasNestedFields));
+  const { rows, failed, gone, retry } = useRecords(dataBinding, Boolean(filter?.hasNestedFields));
   const types = list.fieldTypes ?? {};
   const records = useMemo(() => {
     const kept = applyFilter(rows ?? [], filter);
@@ -77,6 +77,7 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
     );
   };
 
+  if (gone) return null;
   const entity = humanize(dataBinding?.entity || "").toLowerCase();
   return (
     <div id={id} className={className ? `card-list bsr-runtime ${className}` : "card-list bsr-runtime"}>

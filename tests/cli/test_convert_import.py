@@ -227,6 +227,34 @@ def test_the_help_and_the_error_of_the_code_import_name_the_same_classes(besser,
     assert run.stderr == f"error: empty: no data classes found: the reader takes {classes} from Python sources\n"
 
 
+_DATACLASS = "from dataclasses import dataclass\n\n\n@dataclass\nclass Book:\n    title: str\n"
+
+
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_convert_does_not_overwrite_a_source_file_it_reads(dry_run, besser, write, tmp_path):
+    """Before: the hand-written class was replaced by the model read from it."""
+    write("src/models.py", _DATACLASS)
+    write("in.ttl", _TURTLE.read_text(encoding="utf-8"))
+
+    code = besser("convert", "--from", "code", "src", "-o", "src/models.py", *dry_run)
+    graph = besser("convert", "in.ttl", "-o", "./in.ttl", *dry_run)
+
+    assert code.returncode == graph.returncode == 2
+    assert code.stderr == "error: src/models.py is one of the source files in src: name another output with -o\n"
+    assert graph.stderr == "error: in.ttl is the file convert reads: name another output with -o\n"
+    assert (tmp_path / "src/models.py").read_text() == _DATACLASS
+    assert (tmp_path / "in.ttl").read_text(encoding="utf-8") == _TURTLE.read_text(encoding="utf-8")
+
+
+def test_a_model_convert_wrote_beside_the_code_is_written_again(besser, write):
+    write("src/models.py", _DATACLASS)
+    command = ("convert", "--from", "code", "src", "-o", "src/buml_model.py")
+
+    assert besser(*command).returncode == 0
+    again = besser(*command)
+    assert again.returncode == 0, again.stderr
+
+
 def test_inputs_convert_cannot_read_are_usage_errors(besser, write, model):
     write("notes.txt", "class Book")
     write("other.plantuml", PLANTUML)

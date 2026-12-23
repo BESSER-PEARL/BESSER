@@ -1821,7 +1821,9 @@ back when the round trip keeps everything (see the limits below); its times
 ``1970-01-01T00:00:00+00:00``;
 the editor's own import still gives each import fresh ids and the current time.
 The project takes the input file's name, so ``besser new`` of the same kind
-under the same file name also writes the same file. An existing output file is overwritten. With ``-`` as the
+under the same file name also writes the same file. An existing output file is overwritten,
+except one ``convert`` reads: the input itself, or a Python file of the folder ``--from code`` reads that
+``convert`` did not write (exit status 2). With ``-`` as the
 input, the direction follows the output's extension and what standard input
 holds. ``-o`` names a file: a directory there, or a file at one of its parents,
 is exit status 2 (``out/library.json cannot be created: out is a file``).

@@ -38,6 +38,9 @@ _TWO_WIRE_GATES = {
 }
 
 
+# The editor adds wires for a gate that needs more than there are, up to this many.
+_EDITOR_WIRES = 16
+
 # More classical bits than any circuit of the editor has; each one takes memory.
 _MAX_CLASSICAL_BITS = 1024
 
@@ -69,7 +72,9 @@ def _checked_metadata(metadata, place):
 
 
 def _stored_heights(cols, gate_metadata, num_qubits):
-    """The wires the editor saved for each gate, by (column, wire)."""
+    """The wires the editor saved for each gate, by (column, wire). They can reach below the last wire: the
+    assistant puts a function gate of two wires on the last one."""
+    num_qubits = max(num_qubits, _EDITOR_WIRES)
     heights = {}
     for col_idx, col in enumerate(cols):
         for wire, symbol in enumerate(col):
@@ -167,6 +172,7 @@ def process_quantum_diagram(json_data):
         if len(col) > num_qubits:
             num_qubits = len(col)
     heights = _stored_heights(cols, gate_metadata, num_qubits)
+    num_qubits = max([num_qubits, *(wire + height for (_, wire), height in heights.items())])
 
     qc = QuantumCircuit(name=title, qubits=num_qubits)
 
@@ -382,7 +388,7 @@ def _parse_nested_columns(nested_data):
     if not isinstance(columns, list) or not all(
             isinstance(col, dict) and isinstance(col.get('gates') or [], list) for col in columns):
         raise ConversionError("The circuit of a function gate is not a list of columns with their gates.")
-    num_qubits = max((len(col.get('gates') or []) for col in columns), default=0)
+    num_qubits = max([_EDITOR_WIRES, *(len(col.get('gates') or []) for col in columns)])
 
     for col_idx, col in enumerate(columns):
         col_gates = col.get('gates') or []

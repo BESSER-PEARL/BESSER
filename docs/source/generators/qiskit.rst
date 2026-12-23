@@ -45,8 +45,8 @@ using the ``QuantumCircuitDiagram`` type. The backend converts the editor JSON t
 Qiskit code directly from the editor by selecting the **Qiskit** generator.
 
 A gate acts on all the wires it covers in the editor, and the controls of its column apply to it. A column that is no
-circuit, such as a gate that needs more wires than are free, is refused with HTTP 400 and a message naming the column
-and the wire.
+circuit, such as a gate drawn over another one, is refused with HTTP 400 and a message naming the column and the wire.
+A gate that reaches below the last wire adds the wires it needs, up to 16 in all.
 
 
 Usage

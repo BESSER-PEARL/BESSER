@@ -268,6 +268,19 @@ def test_a_malformed_part_is_no_internal_error(junk):
                 assert len(gate_or_nested.target_qubits) <= 16
 
 
+@pytest.mark.parametrize("symbol, metadata", [
+    ("__FUNC__f", {"type": "FUNCTION", "isFunctionGate": True, "label": "f", "height": 2}),
+    ("__FUNC__f", {"type": "FUNCTION", "label": "f", "height": 2, "nestedCircuit": {"cols": [["H", "X"]]}}),
+    ("QFT", {"type": "QFT", "height": 2}),
+])
+def test_a_gate_below_the_last_wire_adds_the_wires_it_needs(symbol, metadata):
+    """The assistant puts a function of two wires on the last wire of a circuit; the export of the whole project then
+    failed with HTTP 400."""
+    circuit = _circuit({"cols": [["H", 1], [1, symbol]], "gateMetadata": {"1_1": metadata}, "qubitCount": 2})
+    assert circuit.num_qubits == 3
+    assert circuit.operations[1].target_qubits == [1, 2]
+
+
 def test_the_api_answers_400_for_a_cell_that_is_no_gate(client):
     """An object as a cell raised AttributeError, HTTP 500."""
     response = client.post("/besser_api/generate-output", json={

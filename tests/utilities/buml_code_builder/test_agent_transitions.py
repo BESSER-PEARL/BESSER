@@ -87,7 +87,7 @@ def test_the_import_reports_conditions_the_diagram_cannot_show(tmp_path):
 
 
 @pytest.mark.parametrize("target", [18, -5, 1.5, True, None, [1, "a"], "18", "it's"], ids=repr)
-def test_the_target_of_a_variable_condition_keeps_its_type(target, tmp_path):
+def test_the_target_of_a_variable_condition_keeps_its_type_in_python(target, tmp_path):
     path = tmp_path / "agent.py"
     agent_model_to_code(_agent(None, [_age(target)]), str(path))
 
@@ -95,9 +95,11 @@ def test_the_target_of_a_variable_condition_keeps_its_type(target, tmp_path):
     imported = process_agent_diagram(
         {"title": "bot", "model": agent_buml_to_json(path.read_text(encoding="utf-8"))})
 
-    for agent in (ran, imported):
-        [condition] = agent.states[0].transitions[0].conditions
-        assert (type(condition.target), condition.target) == (type(target), target)
+    [condition] = ran.states[0].transitions[0].conditions
+    assert (type(condition.target), condition.target) == (type(target), target)
+    # The editor holds it as text; a number would be shown as an empty field.
+    [condition] = imported.states[0].transitions[0].conditions
+    assert condition.target == str(target)
 
 
 def test_a_target_without_a_python_form_is_refused(tmp_path):

@@ -1,10 +1,13 @@
 """``besser build``: the outputs of ``besser.toml``, generated first and regenerated afterwards."""
 
 import importlib.util
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
-from tests.cli.conftest import LIBRARY_MODEL_WITH_ISBN
+from tests.cli.conftest import LIBRARY_MODEL, LIBRARY_MODEL_WITH_ISBN
 
 needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
                                   reason='regenerate merges with pygit2: pip install "besser[regen]"')
@@ -203,3 +206,43 @@ def test_a_configuration_it_cannot_read_is_a_usage_error(besser, write, content,
 
     assert run.returncode == 2 and run.json["outputs"] == []
     assert run.json["errors"][0].startswith(message)
+
+
+def test_a_build_after_a_stopped_first_one_writes_the_files_it_left_out(besser, write, tmp_path):
+    write("model.py", LIBRARY_MODEL)
+    write("besser.toml", 'model = "model.py"\n[output.api]\ngenerator = "backend"\ndir = "api"\n')
+    stopped = textwrap.dedent("""
+        import os
+        from besser.cli.main import main
+        from besser.generators import regeneration
+
+        write, left = regeneration._write, [3]
+
+        def write_three(*args):
+            if not left[0]:
+                os._exit(9)  # as a kill
+            left[0] -= 1
+            write(*args)
+
+        regeneration._write = write_three
+        main(["build"])
+    """)
+    assert subprocess.run([sys.executable, "-c", stopped], cwd=tmp_path, check=False).returncode == 9
+    assert not (tmp_path / "api/main_api.py").exists()
+    run = besser("build")
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "api/main_api.py").is_file()
+    assert "is up to date" in besser("build").stdout
+
+
+def test_a_build_removes_the_temporary_files_a_killed_one_left(besser, config, tmp_path):
+    besser("build")
+    left = [tmp_path / "generated/classes/.besser_tmp_0123456789abcdef", tmp_path / "generated/db/.besser_tmp_0123456789abcdef"]
+    mine = [tmp_path / "generated/classes/.besser_tmp_notes", tmp_path / ".besser_tmp_0123456789abcdef"]
+    for path in left + mine:
+        path.write_text("half", encoding="utf-8")
+    besser("build", "--dry-run")
+    assert all(path.exists() for path in left)
+    assert besser("build").returncode == 0
+    assert not any(path.exists() for path in left)
+    assert all(path.exists() for path in mine)

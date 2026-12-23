@@ -19,7 +19,7 @@ from besser.generators import GeneratorInterface
 from besser.generators import regeneration as regeneration_module
 from besser.generators.java_classes import JavaGenerator
 from besser.generators.python_classes import PythonGenerator
-from besser.generators.regeneration import RECORD_FILENAME, RegenerationError
+from besser.generators.regeneration import RECORD_FILENAME, RegenerationError, record_output
 from besser.generators.supabase import SupabaseGenerator
 from besser.utilities import three_way_merge, workspace_fs
 
@@ -377,6 +377,18 @@ def test_an_interrupted_first_run_resumes_without_adopting(tmp_path, monkeypatch
     assert read(out, "b.txt") == files["b.txt"] and not report.conflicted
 
 
+def test_an_interrupted_recorded_output_is_completed_by_the_next_run(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    files = {"a.txt": b"a = 1\n", "b.txt": b"b = 1\n"}
+    with monkeypatch.context() as patch:
+        _fail_replacing(patch, "b.txt")
+        with pytest.raises(OSError):
+            record_output(FilesGenerator(files, output_dir=str(out)))
+    assert read(out, "a.txt") == files["a.txt"] and not (out / "b.txt").exists()
+
+    assert regen(out, files).written == ["b.txt"]
+
+
 def test_a_crash_after_a_conflict_cannot_nest_markers(tmp_path, monkeypatch):
     out = tmp_path / "out"
     regen(out, {"a.txt": APP, "z.txt": b"z = 1\n"})
@@ -408,8 +420,20 @@ def test_adopting_says_which_files_differ_from_that_model(tmp_path):
     (out / "app.txt").write_bytes(APP + b"# mine\n")
     (out / "same.txt").write_bytes(b"s = 1\n")
     report = regen(out, {"app.txt": APP, "same.txt": b"s = 1\n", "absent.txt": b"x = 1\n"}, adopt=True)
-    assert report.differs_from_model == ["absent.txt", "app.txt"]
-    assert not (out / "absent.txt").exists()
+    assert report.differs_from_model == ["app.txt"]
+
+
+def test_adopting_writes_the_files_a_stopped_generation_left_out(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.txt").write_bytes(b"a = 1\n")
+    files = {"a.txt": b"a = 1\n", "sub/b.txt": b"b = 1\n", "logo.png": b"\x00\x01"}
+    report = regen(out, files, adopt=True)
+    assert report.written == ["logo.png", "sub/b.txt"] and not report.differs_from_model
+    assert read(out, "sub/b.txt") == b"b = 1\n" and read(out, "logo.png") == b"\x00\x01"
+
+    # Recorded as generated, not as deleted by the user.
+    assert regen(out, {**files, "sub/b.txt": b"b = 2\n"}).written == ["sub/b.txt"]
 
 
 def test_another_generators_folder_is_refused_not_deleted(folder):

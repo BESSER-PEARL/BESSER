@@ -66,7 +66,7 @@ _END_LABEL = re.compile(
     rf"(?P<before>{_MULTIPLICITY})?\s*(?:(?P<visibility>[-+#~])?\s*(?P<role>{NAME}))?\s*(?P<after>{_MULTIPLICITY})?"
 )
 # What a language model adds to a label: ``"1 customer (buyer)"`` has the multiplicity 1.
-_MULTIPLICITY_IN_LABEL = re.compile(rf"(?P<first>{_MULTIPLICITY})(?![\w.])(?P<after>.*)|(?P<before>.*)(?<![\w.])(?P<last>{_MULTIPLICITY})")
+_MULTIPLICITY_IN_LABEL = re.compile(rf"(?<![\w.]){_MULTIPLICITY}(?![\w.])")
 # Where the next member of a line begins, when no comma says it: at a sign, or at a method after a method.
 _NEXT_MEMBER = re.compile(rf"\s+(?=[-+#~]\s*(?:{_WORD})*{NAME}\s*[:(])|(?<=\))\s+(?={NAME}\()")
 _MEMBER_OF = re.compile(rf"(?P<owner>{_REF})\s*:\s*(?P<member>.+)")
@@ -769,10 +769,12 @@ class _Normalizer:
         at the end (``o{``) is its multiplicity too, when the text gives none."""
         text = " ".join((label or "").strip('"').replace("\\n", " ").split())
         match = _END_LABEL.fullmatch(text)
-        if not match and not self._pass_unknown_on and (loose := _MULTIPLICITY_IN_LABEL.fullmatch(text)):
-            self._report("only the multiplicity of these ends was read", f'"{text}"')
-            match = _END_LABEL.fullmatch(loose["first"] or loose["last"])
-        if not match or (match["before"] and match["after"]):
+        if not self._pass_unknown_on and not (_is_one_end(match) and _is_possible(match["before"] or match["after"])):
+            written = self._multiplicity_in(text)
+            self._report("only the multiplicity of these ends was read" if written else
+                         "the labels of these ends were not read", f'"{text}"')
+            match = _END_LABEL.fullmatch(written)
+        if not _is_one_end(match):
             raise self._error(f'the end "{text}" is not read: write a multiplicity, a role name or both ("0..* books")')
         written, drawn = match["before"] or match["after"], _CROWS_FOOT.get(head)
         if written and drawn and self._multiplicity(written) != self._multiplicity(drawn):
@@ -807,6 +809,15 @@ class _Normalizer:
         if name != label:
             self._report("labels that are not a name were changed", f"'{label}' to {name}")
         return name
+
+    @staticmethod
+    def _multiplicity_in(text: str) -> str:
+        """The multiplicity among the words of a label, a number before a word such as ``many``; empty without one."""
+        found = _MULTIPLICITY_IN_LABEL.findall(_ELLIPSIS.sub("..", text))
+        for written in sorted(found, key=lambda one: not re.search(r"[\d*]", one)):
+            if _is_possible(written):
+                return written
+        return ""
 
     def _multiplicity(self, text: str) -> tuple[int, int | str]:
         try:
@@ -844,6 +855,20 @@ class _Normalizer:
 
     def _error(self, message: str, line: int | None = None) -> PlantUMLError:
         return PlantUMLError(message, line or self._line)
+
+
+def _is_possible(multiplicity: str | None) -> bool:
+    """Whether an end can have it, as it can have none: ``5..2`` and ``*..1`` say nothing."""
+    try:
+        low, high = multiplicity_of(multiplicity or "1")
+    except ValueError:
+        return False
+    return high == "*" or 0 < high >= low
+
+
+def _is_one_end(label: re.Match | None) -> bool:
+    """Whether ``label``, a match of ``_END_LABEL``, holds at most one multiplicity."""
+    return label is not None and not (label["before"] and label["after"])
 
 
 def _compact(line: str) -> str:

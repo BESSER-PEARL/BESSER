@@ -391,8 +391,10 @@ class _Text:
         own_lines = "\n" in between
         indent = self._item_indent(items)
         item = item.replace("\n", "\n" + indent)  # an item of several lines keeps its shape
-        commented = re.match(r"[ \t]*,[ \t]*#[^\r\n]*(\r\n|\r|\n)", between)
+        commented = re.match(r"[ \t]*,?[ \t]*#[^\r\n]*(\r\n|\r|\n)", between)
         if commented:  # the last item's comment stays on its line
+            if not comma:
+                self.replace(last_end, last_end, ",")
             self.replace(last_end + commented.end(), last_end + commented.end(),
                          f"{indent}{item},{commented.group(1)}")
         elif comma and own_lines:
@@ -451,6 +453,12 @@ class _Text:
 def _blank_lines(lines: Iterable[str]) -> int:
     """How many blank lines ``lines`` start with."""
     return sum(1 for _ in itertools.takewhile(lambda line: not line.strip(), lines))
+
+
+def _within(node: ast.AST, other: ast.AST) -> bool:
+    """Whether ``node`` is written inside ``other``."""
+    return ((other.lineno, other.col_offset) <= (node.lineno, node.col_offset)
+            and (node.end_lineno, node.end_col_offset) <= (other.end_lineno, other.end_col_offset))
 
 
 def _items(container: ast.AST) -> list[ast.expr]:
@@ -729,10 +737,11 @@ class ModelEditor:
         self.src.replace(self.src.start(literal), self.src.end(literal), f"{brackets[0]}{item}{brackets[1]}")
 
     def model_parts(self) -> ast.stmt | None:
-        """The first statement that writes the model or its associations, generalizations or constraints:
+        """The first statement that writes the model or its types, associations, generalizations or constraints:
         a new class goes before it, so that they can refer to it."""
         statements = [self.src.top_statement(literal) for literal in (
-            self.collection(self.model, attribute) for attribute in ("associations", "generalizations", "constraints"))
+            self.collection(self.model, attribute)
+            for attribute in ("types", "associations", "generalizations", "constraints"))
             if literal is not None]
         model = self.src.assignment(self.model_var)
         if model is not None:
@@ -2944,13 +2953,10 @@ def _drop_items(editor: ModelEditor, drops: dict[int, tuple[ast.AST, set[int]]],
                 what: str) -> None:
     """Plan the removal of the items ``drops`` holds per set or list literal, and refuse when a line that
     stays still uses a variable of ``removed_vars`` (``what`` names what is removed, for the message)."""
-    src = editor.src
-    gone = [(src.start(item), src.end(item)) for literal, indices in drops.values()
-            for index, item in enumerate(_items(literal)) if index in indices]
+    dropped = [_items(literal)[index] for literal, indices in drops.values() for index in indices]
     for literal, indices in drops.values():
-        # The set of an item that goes (the ends of an association) goes with it.
-        inside = any(low <= src.start(literal) and src.end(literal) <= high for low, high in gone)
-        if not inside and not src.is_deleted(literal):
+        # A set inside an item that goes, such as the ends of an association written in its model's set, goes with it.
+        if not editor.src.is_deleted(literal) and not any(_within(literal, item) for item in dropped):
             editor.src.remove_items(literal, _items(literal), indices)
     deleted = editor.src.replaced()
     still_used = sorted({node.lineno for node in _references(editor, removed_vars)

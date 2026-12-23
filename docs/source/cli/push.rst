@@ -55,7 +55,7 @@ What is never sent
   databases, logs, caches, links, and files over 100 MB;
 - files and folders that tools keep credentials in: ``.netrc``, ``.npmrc``, ``.pypirc``, ``.pgpass``,
   ``.htpasswd``, ``.git-credentials``, ``.aws``, ``.kube``, ``kubeconfig``, ``secrets.toml``, ``*.tfvars`` and
-  ``*.tfstate``;
+  ``*.tfstate``, ``.docker/config.json``;
 - the ``MODEL.editor.json`` that ``besser open`` writes beside a model.
 
 A secret in a file that would be sent stops the push. The message names the file and the key, not the
@@ -76,7 +76,9 @@ What counts as a secret:
   such as ``locales``, are not looked at for keys.
 
 In source code, a password written as a text (``SECRET_KEY = "..."``, as Django generates it) is only a
-warning, and the file is sent: ``--dry-run`` shows it before anything is.
+warning, and the file is sent: ``--dry-run`` shows it before anything is. So is one in a ``Dockerfile``
+(``ENV``, ``ARG``), a shell, batch or PowerShell script, an XML file (Maven's ``settings.xml``, ``web.config``)
+or the code of a notebook.
 
 ``--send-anyway FILE`` sends one file whatever it holds, such as an ``.npmrc`` without a token. ``FILE`` is its
 path in the folder, as the message gives it.

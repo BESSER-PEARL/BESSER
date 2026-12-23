@@ -170,7 +170,8 @@ class GeneratorInterface(ABC):
 
         Args:
             adopt: Record a folder generated before this existed as this model's output,
-                changing no file. Run it once, with the model those files came from.
+                changing no file that is there and writing those that are missing. Run it once,
+                with the model those files came from.
 
         Returns:
             RegenerationReport: What changed, and what needs attention.

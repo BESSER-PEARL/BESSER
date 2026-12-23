@@ -50,3 +50,18 @@ def test_without_pygit2_files_changed_on_both_sides_are_named(monkeypatch):
         merge_trees(base, {"a.txt": b"mine\n", "b.txt": b"b\n"}, {"a.txt": b"model\n", "b.txt": b"new\n"})
 
     assert raised.value.files == ["a.txt"]
+
+
+@pytest.mark.parametrize("current, merged, expected", [
+    (b"a\r\nb\r\n", b"a\nx\nb\n", b"a\r\nx\r\nb\r\n"),
+    (b"a\nb\n", b"a\nx\nb\n", b"a\nx\nb\n"),
+    # Mixed: each line keeps its own, a changed one too; a new one follows the line above it.
+    (b"a\r\nb\nc\r\nd", b"a\nb\nc\nd", b"a\r\nb\nc\r\nd"),
+    (b"a\r\nb\nc\r\n", b"a\nB\nc\n", b"a\r\nB\nc\r\n"),
+    (b"a\r\nb\nc\r\n", b"a\nx\nb\ny\nc\nz\n", b"a\r\nx\r\nb\ny\nc\r\nz\r\n"),
+    (b"a\r\nb\nc\r\n", b"c\n", b"c\r\n"),
+    (b"a\r\nb\nc", b"a\nb\nc\nd\n", b"a\r\nb\nc\nd\n"),
+    (b"a\r\nb\n", b"", b""),
+])
+def test_an_edited_text_keeps_its_line_endings(current, merged, expected):
+    assert three_way_merge.with_endings_of(current, merged) == expected

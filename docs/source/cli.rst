@@ -1079,11 +1079,22 @@ name one of each).
        they go before ``batch``, not on a line. The file is written once, when
        all apply.
 
+A file of yours (a model, ``besser.toml``, ``AGENTS.md``, ``conftest.py``, ...) is replaced in one step, here and in
+``new``, ``init``, ``convert``, ``view`` and ``build``: a full disk or a stopped command leaves it as it was. A
+link is followed, and the file keeps its permissions.
+
+Commands run at the same time, as coding agents do, take turns: every ``besser model`` on one file lands, and two
+builds of one ``besser.toml``, or two commands that write one output folder or one model file, do not mix. A
+command waits up to 60 seconds for the other, then exits with status 1 and has changed nothing. The lock is an
+empty file in the temporary folder (``TMPDIR``), released when its command ends or is killed; commands that have
+different temporary folders, and other programs, are not seen by it. ``besser model`` therefore also refuses to
+write a file that changed since it read it.
+
 How the file keeps its form: the file is executed, as every command that reads
 it does, so each element and the top-level variable holding it are known;
 Python's ``ast`` gives where each is written. Only the characters of the
 change are replaced or inserted, and everything else, comments, blank lines
-and layout included, stays byte for byte (``\r\n`` line endings too). A new
+and layout included, stays byte for byte (each line keeps its line ending). A new
 element follows its neighbours: a variable of its own when they have one (the
 form ``besser convert`` writes), inline in its set otherwise (the form
 ``besser new`` writes), on a line of its own in a set written one item per
@@ -1525,7 +1536,8 @@ generated code, and ``regenerate`` refuses it (status 2):
    error: out holds generated files (classes.py) but no .besser_generated.json, so your edits cannot be told from generated code. Record it once with the model those files came from: 'besser regenerate python <that model> -o out --adopt', then regenerate with the changed model.
 
 Adopt it once with ``--adopt`` and the model it was generated from, before you
-change the model. This changes no file:
+change the model. This changes no file that is there; a generated file that is
+missing is written:
 
 .. code-block:: console
 

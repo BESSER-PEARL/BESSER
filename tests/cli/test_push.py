@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from besser.cli import push_command
 from besser.cli.main import main
 from tests.cli.conftest import LIBRARY_MODEL, LIBRARY_MODEL_WITH_ISBN
 
@@ -393,7 +394,8 @@ def test_a_configuration_without_a_secret_is_sent(github, project, push, name, c
 
 def test_the_files_tools_keep_credentials_in_are_left_out(github, project, push):
     left_out = [".aws/credentials", ".kube/config", ".netrc", ".npmrc", ".pypirc", ".streamlit/secrets.toml",
-                "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "infra/prod.tfvars", "kubeconfig"]
+                "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "infra/prod.tfvars", "kubeconfig",
+                "app/.docker/config.json"]
     for path in [*left_out, "infra/prod.tfvars.example"]:
         (project / path).parent.mkdir(exist_ok=True)
         (project / path).write_text("legacy-peer-deps=true\n", encoding="utf-8")
@@ -471,6 +473,49 @@ def test_a_password_written_in_source_code_is_a_warning(github, project, push):
     assert result.status == 0 and "is written as a text in app/settings.py" in result.warnings
 
 
+def _notebook(code):
+    return json.dumps({"cells": [{"cell_type": "code", "source": code.splitlines(keepends=True)}]})
+
+
+@pytest.mark.parametrize("name, content", [
+    ("Dockerfile", "FROM python\nENV DEBUG=1 \\\n    API_KEY=hunter2\n"), ("Dockerfile.prod", "ENV API_KEY hunter2\n"),
+    ("api.dockerfile", "ARG DB_PASSWORD='hunter2 x'\n"), ("start.sh", "set -e\nexport DB_PASSWORD=hunter2\n"),
+    ("start.sh", 'docker run -e "API_KEY=hunter2" shop\n'), ("start.bat", 'set "DB_PASSWORD=hunter2"\r\n'),
+    ("start.ps1", '$env:API_KEY = "hunter2"\n'),
+    ("web.config", '<appSettings><add key="DbPassword" value="hunter2"/></appSettings>'),
+    ("web.config", '<add name="db" connectionString="Server=db;Pwd=hunter2;"/>'),
+    ("settings.xml", "<server><id>shop</id><password>hunter2</password></server>"),
+    ("persistence.xml", '<property name="hibernate.connection.password">hunter2</property>'),
+    ("study.ipynb", _notebook('import os\nos.environ["OPENAI_API_KEY"] = "hunter2"\n')),
+    ("study.ipynb", _notebook("client = Client(api_key='hunter2')\n")), ("study.ipynb", _notebook("%env API_KEY=hunter2")),
+])
+def test_a_password_in_a_script_an_xml_file_or_a_notebook_is_a_warning(name, content):
+    assert push_command._script_credentials(f"app/{name}", content)
+
+
+@pytest.mark.parametrize("name, content", [
+    ("Dockerfile", "ARG API_KEY\nENV API_KEY=\nENV API_KEY=\"\" TOKEN=${TOKEN}\nENV TOKEN $TOKEN\n# ENV API_KEY=hunter2\n"
+                   "ENV DB_PASSWORD=changeme\nENV API_KEY your-key-here\n"),
+    ("start.sh", 'API_KEY=${API_KEY:-}\nTOKEN=$(gh auth token)\nTOKEN=`x`\nPASSWORD="$1"\nMAX_TOKENS=4000\n'
+                 'POSTGRES_PASSWORD=postgres\nif [ "$PASSWORD" = "" ]; then x --token=$TOKEN; fi\n'),
+    ("start.bat", "set DB_PASSWORD=%1\r\nset /p PASSWORD=Password: \r\nREM set API_KEY=hunter2\r\n"),
+    ("start.ps1", "$env:API_KEY = $key\n$token = Get-Token\n"),
+    ("web.config", '<assemblyIdentity name="Json" publicKeyToken="30ad4fe6b2a6aeed"/><add key="ApiKey" value="#{ApiKey}#"/>'),
+    ("settings.xml", "<!-- <password>repopwd</password> --><password>${env.PASSWORD}</password><password></password>"),
+    ("strings.xml", '<string name="password">Your password</string><string name="enter_password">Type it</string>'),
+    ("study.ipynb", _notebook("API_KEY = os.environ['API_KEY']\ntoken = getpass('token: ')\nmax_tokens = '9'\n")),
+])
+def test_a_script_without_a_password_brings_no_warning(name, content):
+    assert push_command._script_credentials(f"app/{name}", content) == []
+
+
+def test_a_password_in_a_dockerfile_is_a_warning_and_its_value_is_not_printed(github, project, push):
+    (project / "app" / "Dockerfile").write_text("FROM python\nENV API_KEY=hunter2\n", encoding="utf-8")
+    result = push("ana/shop", "--dry-run")
+    assert result.status == 0 and "is written as a text in app/Dockerfile" in result.warnings
+    assert "hunter2" not in json.dumps(result.json) + result.stderr
+
+
 def test_a_secret_in_a_utf_16_file_stops_the_push(github, project, push):
     (project / "app" / "config.yaml").write_text("api_key: hunter2hunter2\n", encoding="utf-16")
     (project / "app" / "notes.txt").write_text(f"the key\nis {OPENAI_KEY}\n", encoding="utf-16")
@@ -488,7 +533,7 @@ def test_a_config_yaml_that_python_does_not_build_is_still_checked(github, proje
 
 
 @pytest.mark.parametrize("name, content", [
-    ("config.yaml", "a: &loop [*loop]\n"), ("config.yml", "a: [\n"), ("config.ini", "no section\n"),
+    ("config.yaml", "a: " + "[" * 5000), ("config.yml", "a: [\n"), ("config.ini", "no section\n"),
 ])
 def test_a_config_that_cannot_be_checked_stops_the_push(github, project, push, name, content):
     (project / "app" / name).write_text(content, encoding="utf-8")

@@ -77,7 +77,8 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "dependencies, build output, databases and caches.\n\n"
         "A token or private key of a known form stops the push, and so does a value under a name such as\n"
         "password or api_key in a configuration file (YAML, JSON, TOML, INI, .properties, .conf, .tf). In source\n"
-        "code such a value is only a warning: --dry-run shows it before anything is sent.\n\n"
+        "code, a script, a Dockerfile, an XML file or a notebook such a value is only a warning: --dry-run shows it\n"
+        "before anything is sent.\n\n"
         "History is never rewritten. The commit of the last push is recorded in DIR, so commits made on the\n"
         "branch since are merged, and a file deleted from DIR is deleted from the repository. Without that\n"
         "record the push only adds files: one that would replace a different file is refused.\n\n"
@@ -300,7 +301,7 @@ def _collect(folder: Path, model_path: str | None = None,
             return "a link or a special file"
         if (is_excluded_output_file(name) or name in _JUNK_NAMES or name.lower().endswith(_JUNK_SUFFIXES)):
             return "dependencies, build output, a database, a log or a cache"
-        if is_credential_file(name) and repo_path not in send_anyway:
+        if is_credential_file(repo_path) and repo_path not in send_anyway:
             return "a file tools keep credentials in"
         if is_folder:
             return "a Python virtual environment" if os.path.isfile(os.path.join(path, "pyvenv.cfg")) else None
@@ -513,7 +514,7 @@ def _refuse_secrets(package: _Package, send_anyway: Iterable[str]) -> None:
         elif count:
             line = text.count("\n", 0, len(os.path.commonprefix((text, redacted)))) + 1
             found.append(f"{path}, line {line}: {', '.join(sorted(kinds)).replace('_', ' ')}")
-        elif not translation and redact_shared_file(path, text)[1]:
+        elif not translation and (redact_shared_file(path, text)[1] or _script_credentials(path, text)):
             suspect.append(path)
     if found:
         raise _Refused(f"{_secret_message(found)}. If it is no secret, --send-anyway FILE sends the file", EXIT_FAILED)
@@ -546,7 +547,7 @@ def _config_credentials(path: str, text: str) -> list[str]:
         return []
     try:
         return [key for document in read(text) for key in credential_keys(document)]
-    # A ValueError is also what the JSON and TOML readers raise; RecursionError: an alias that holds itself.
+    # A ValueError is also what the JSON and TOML readers raise; RecursionError: nested too deep.
     except (ValueError, yaml.YAMLError, configparser.Error, RecursionError):
         if name in _CONFIG_NAMES:
             raise _Refused(f"{path} cannot be read as {'an INI file' if name.endswith('.ini') else 'YAML'}, so a key in "
@@ -582,6 +583,71 @@ def _read_terraform(text: str) -> list[Any]:
 
 _SETTING_LINE_RE = re.compile(r"""(?m)^[^\S\n]*+(?:-[ \t]+|export[ \t]+)?["']?([\w.-]++)["']?[ \t]*[:=][ \t]*(\S[^\n]*)""")
 _TERRAFORM_TEXT_RE = re.compile(r'(?m)^[^\S\n]*+"?([\w.-]++)"?[ \t]*[:=][ \t]*"([^"\n]*)"')
+
+
+def _script_credentials(path: str, text: str) -> list[str]:
+    """The names a script, a Dockerfile, an XML file or a notebook gives a credential to."""
+    from besser.utilities.secret_redaction import credential_keys
+
+    name = path.rsplit("/", 1)[-1].lower()
+    is_dockerfile = name.endswith((".dockerfile", ".containerfile")) or name.split(".")[0] in ("dockerfile", "containerfile")
+    read = _read_script if is_dockerfile else _SCRIPT_READERS.get(PurePosixPath(name).suffix)
+    # A value another command, a variable or a deployment tool gives (``$KEY``, ``%KEY%``, ``#{Key}``) is none.
+    return [key for name, value in (read(text) if read else []) if not value.startswith(_FILLED_IN)
+            for key in credential_keys({name: value})]
+
+
+def _read_script(text: str) -> list[tuple[str, str]]:
+    """Each ``NAME=value`` of a shell, batch or PowerShell script or a Dockerfile, and a Dockerfile's
+    ``ENV NAME value``."""
+    code = "\n".join(line for line in text.splitlines() if not _COMMENT_LINE_RE.match(line))
+    found = [(name, quoted or single or bare) for name, quoted, single, bare in _ASSIGNMENT_RE.findall(code)]
+    return found + _DOCKER_ENV_RE.findall(code)
+
+
+def _read_xml(text: str) -> list[tuple[str, str]]:
+    """The texts of an XML file by element and attribute, ``<add key="NAME" value="..."/>`` and what a connection
+    string holds. Read as text: a parser expands entities, and refuses a file with one mistake."""
+    first, *others = text.split("<!--")
+    text = first + "".join(part.partition("-->")[2] for part in others)
+    found = _XML_ELEMENT_RE.findall(text)
+    for attributes, content in _XML_TAG_RE.findall(text):
+        values = {name: double or single for name, double, single in _XML_ATTRIBUTE_RE.findall(attributes)}
+        found += values.items()
+        found.append((values.get("key") or values.get("name") or "", values.get("value") or ""))
+        found += [setting for value in (*values.values(), content) for setting in _CONNECTION_PASSWORD_RE.findall(value)]
+    return [(_XML_NAMES.get(name.lower(), name), value) for name, value in found]
+
+
+def _read_notebook(text: str) -> list[tuple[str, str]]:
+    """What the code of a notebook assigns, in Python and in its ``!`` and ``%`` lines."""
+    try:
+        cells = json.loads(text)["cells"]
+        code = "\n".join("".join(cell["source"]) for cell in cells if cell["cell_type"] == "code")
+    except (ValueError, KeyError, TypeError, RecursionError):
+        code = text
+    commands = "\n".join(line for line in code.splitlines() if line.lstrip().startswith(("!", "%")))
+    return [(key or name, value) for key, name, _, value in _PYTHON_TEXT_RE.findall(code)] + _read_script(commands)
+
+
+_FILLED_IN = ("$", "%", "`", "#{", "{", "__")
+_COMMENT_LINE_RE = re.compile(r"(?i)\s*(?:#|::|rem\s|set\s+/p\s)")  # "set /p" asks the user
+_ASSIGNMENT_RE = re.compile(r"""(?:^|(?<=[\s"']))(?:\$env:)?([A-Za-z_]\w*+)(?:=|[ \t]+=[ \t]+)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"';&|]*))""",
+                            re.MULTILINE)
+_DOCKER_ENV_RE = re.compile(r"(?im)^[ \t]*+ENV[ \t]++([A-Za-z_]\w*+)[ \t]++([^\s=][^\n]*)$")
+_PYTHON_TEXT_RE = re.compile(
+    r"""(?:["']([A-Za-z_]\w*+)["']\]?[ \t]*+[=:]|(?<!\w)([A-Za-z_]\w*+)[ \t]*+=)[ \t]*+(["'])([^"'\n]*)\3""")
+_XML_ELEMENT_RE = re.compile(r"""<(?:(?:property|entry)\s+(?:name|key)=["'])?([\w.:-]++)["']?>([^<>]+)</""")
+_XML_TAG_RE = re.compile(r"<[\w.:-]++\s([^<>]*)>([^<>]*)")
+_XML_ATTRIBUTE_RE = re.compile(r"""([\w.:-]++)\s*+=\s*+(?:"([^"]*)"|'([^']*)')""")
+_CONNECTION_PASSWORD_RE = re.compile(r"(?i)(?<![^;\s])(password|pwd)\s*=\s*([^;]*)")
+# The names credential_keys does not know as one, and the public name of a .NET assembly, which is no secret.
+_XML_NAMES = {"pwd": "password", "publickeytoken": ""}
+_SCRIPT_READERS: dict[str, Callable[[str], list[tuple[str, str]]]] = {
+    **dict.fromkeys((".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1"), _read_script),
+    **dict.fromkeys((".xml", ".config", ".pubxml"), _read_xml),
+    ".ipynb": _read_notebook,
+}
 # The configuration formats, by extension or name -> what reads the text as documents.
 _CONFIG_READERS: dict[str, Callable[[str], list[Any]]] = {
     ".yaml": _read_yaml, ".yml": _read_yaml,

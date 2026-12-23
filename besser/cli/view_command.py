@@ -13,6 +13,7 @@ from typing import Any, Callable, Sequence
 
 from besser.cli import commands
 from besser.cli.browser import open_for_user
+from besser.cli.files import write_file
 from besser.cli.loading import LoadedModel, LoadedModels, ModelLoadError, load_models
 from besser.cli.processes import run_bounded
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, failure, stdout_to_stderr
@@ -156,7 +157,7 @@ def run(args: argparse.Namespace) -> Result:
     target = Path(args.output or Path(tempfile.mkdtemp(prefix="besser_view_"), f"{Path(title).stem}.html"))
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        write_file(target, text)
     except OSError as exc:
         return failure("view", f"{target.as_posix()} cannot be written: {exc.strerror}", data=data)
     data["output"] = target.as_posix()

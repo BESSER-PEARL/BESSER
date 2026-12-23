@@ -7,6 +7,7 @@ layout stay, and a change that cannot be made or makes the model invalid writes 
 import difflib
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -262,6 +263,66 @@ def test_remove_an_attribute(edit):
     assert removed == ['    IntegerType,', '    Property(name="pages", type=IntegerType),'] and added == []
 
 
+def test_remove_the_only_item_written_in_its_set(edit):
+    only = """\
+from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Property, StringType
+book = Class(name="Book", attributes={Property("title", StringType)})
+shop = DomainModel(name="Shop", types={book}, associations={
+    BinaryAssociation(name="sequel", ends={Property("before", book), Property("after", book)})})
+"""
+    run, text = edit(only, "remove", "sequel")
+    assert run.returncode == 0, run.stderr
+    assert "associations=set())\n" in text and "BinaryAssociation" not in text
+
+    run, text = edit("""\
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+shop = DomainModel(name="Shop", types={Class(name="Book", attributes={Property("title", StringType)})})
+""", "remove", "Book")
+    assert run.returncode == 0, run.stderr
+    assert 'shop = DomainModel(name="Shop", types=set())\n' in text
+
+
+@pytest.mark.parametrize("example, cls", [("first_model.py", "Book"), ("map_model.py", "Store")])
+def test_an_association_added_to_an_example_can_be_removed(edit, example, cls):
+    source = (Path(__file__).parents[2] / "examples/documentation" / example).read_text(encoding="utf-8")
+    run, text = edit(source, "add-association", "qzx", f"a1q:{cls}[1]", f"b1q:{cls}[*]")
+    assert run.returncode == 0, run.stderr
+    run, text = edit(text, "remove", "qzx")
+    assert run.returncode == 0, run.stderr
+    assert "qzx" not in text and "a1q" not in text
+
+
+def test_a_class_goes_above_a_types_set_that_is_a_variable(edit, besser):
+    run, text = edit("""\
+from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Property, StringType
+a = Class(name="A", attributes={Property("x", StringType)})
+TYPES = {a}
+ab = BinaryAssociation(name="ab", ends={Property("one", a), Property("two", a)})
+shop = DomainModel(name="Shop", types=TYPES, associations={ab})
+""", "add-class", "D", "q:str", "--parent", "A")
+    assert run.returncode == 0, run.stderr
+    assert "TYPES = {a, d}\n" in text and text.index("d = Class(") < text.index("TYPES")
+    assert "class D(A): q:str" in besser("info", "model.py").stdout
+
+
+def test_the_last_items_comment_stays_on_it_without_a_trailing_comma(edit):
+    before = """\
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+book = Class(name="Book", attributes={
+    Property("title", StringType),
+    Property("isbn", StringType)  # printed on the back
+})
+shop = DomainModel(name="Shop", types={book})
+"""
+    run, text = edit(before, "add-attribute", "Book", "blurb:str", "author:str")
+    assert run.returncode == 0, run.stderr
+    assert text == before.replace('''    Property("isbn", StringType)  # printed on the back
+''', '''    Property("isbn", StringType),  # printed on the back
+    Property(name="blurb", type=StringType),
+    Property(name="author", type=StringType),
+''')
+
+
 def test_methods_and_constraints(edit, besser):
     _, text = edit(INLINE, "add-method", "Book", "discount(rate:float) -> float")
     run, text = edit(text, "add-constraint", "Book", "self.pages > 0", "--name", "has_pages")
@@ -437,6 +498,17 @@ def test_windows_line_endings_are_kept(besser, tmp_path):
     data = (tmp_path / "model.py").read_bytes()
     assert run.returncode == 0 and b'    Property(name="isbn", type=StringType),\r\n' in data
     assert b"\n" not in data.replace(b"\r\n", b"")
+
+
+def test_mixed_line_endings_stay_on_their_lines(besser, tmp_path):
+    lines = INLINE.splitlines()
+    before = [f"{line}\r\n" if number % 3 else f"{line}\n" for number, line in enumerate(lines)]
+    (tmp_path / "model.py").write_bytes("".join(before).encode())
+
+    assert besser("model", "add-attribute", "Book", "isbn:str").returncode == 0
+
+    after = (tmp_path / "model.py").read_bytes().decode().splitlines(keepends=True)
+    assert [line for line in after if "isbn" not in line] == before
 
 
 def test_a_file_with_carriage_return_line_ends_is_edited(besser, tmp_path):

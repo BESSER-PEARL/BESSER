@@ -488,19 +488,28 @@ def _is_credential_value(key: Any, value: Any) -> bool:
             and str(value) != REDACTED_SECRET and not _is_placeholder(str(value)))
 
 
-def _redact_yaml_data(value: Any) -> tuple[Any, int]:
-    """Parsed YAML with every value under a credential key replaced."""
+def _redact_yaml_data(value: Any, seen: Optional[dict[int, Any]] = None) -> tuple[Any, int]:
+    """Parsed YAML with every value under a credential key replaced. What an alias repeats is one object, redacted
+    once (``seen``): a few lines of nested aliases stand for billions of values."""
+    seen = {} if seen is None else seen
+    if id(value) in seen:
+        return seen[id(value)], 0
+    findings = 0
     if isinstance(value, list):
-        results = [_redact_yaml_data(item) for item in value]
-        return [item for item, _ in results], sum(count for _, count in results)
+        output = seen[id(value)] = []
+        for item in value:
+            safe, count = _redact_yaml_data(item, seen)
+            output.append(safe)
+            findings += count
+        return output, findings
     if not isinstance(value, dict):
         return value, 0
-    output, findings = {}, 0
+    output = seen[id(value)] = {}
     for key, item in value.items():
         if _is_credential_value(key, item):
             output[key], findings = REDACTED_SECRET, findings + 1
             continue
-        output[key], count = _redact_yaml_data(item)
+        output[key], count = _redact_yaml_data(item, seen)
         findings += count
     return output, findings
 
@@ -580,12 +589,18 @@ def _named_values(value: Any) -> list[tuple[str, Any]]:
     return [(str(key), item) for key, item in value.items()]
 
 
-def credential_keys(value: Any, yaml_fields: Iterable[str] = ()) -> list[str]:
+def credential_keys(value: Any, yaml_fields: Iterable[str] = (), seen: Optional[dict[int, Any]] = None) -> list[str]:
     """The dotted keys of ``value`` (parsed YAML, INI, TOML or JSON) that hold a credential, never a value.
 
     A placeholder is not one. The string fields named in ``yaml_fields`` are read as YAML documents.
+    What a YAML alias repeats is looked at once, under its first key (``seen``: the lists and mappings met so far).
     """
     yaml_fields = frozenset(yaml_fields)
+    seen = {} if seen is None else seen
+    if isinstance(value, (list, dict)):
+        if id(value) in seen:
+            return []
+        seen[id(value)] = value  # kept: a new object could get the id of one that is gone
     found = []
     for key, item in _named_values(value):
         # "nlp.openai.api_key" is one key of an INI file; "dbPassword" is "db_Password".
@@ -598,7 +613,7 @@ def credential_keys(value: Any, yaml_fields: Iterable[str] = ()) -> list[str]:
                 item = yaml.safe_load(item)
             except yaml.YAMLError:
                 item = {name: line for _, name, line in _YAML_ASSIGNMENT_RE.findall(item)}
-        found += [f"{key}.{inner}" for inner in credential_keys(item, yaml_fields)]
+        found += [f"{key}.{inner}" for inner in credential_keys(item, yaml_fields, seen)]
     return found
 
 
@@ -702,12 +717,14 @@ def is_env_file(name: str) -> bool:
 
 # Files and folders that tools keep credentials in.
 _CREDENTIAL_FILES = (".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".aws", ".kube",
+                     ".dockercfg", ".docker/config.json",
                      "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "secrets.toml")
 
 
-def is_credential_file(name: str) -> bool:
-    """Whether ``name`` is a file or folder a tool keeps credentials in (``.npmrc``, ``terraform.tfvars``)."""
-    return any(fnmatch.fnmatchcase(name.lower(), pattern) for pattern in _CREDENTIAL_FILES)
+def is_credential_file(path: str) -> bool:
+    """Whether ``path`` is a file or folder a tool keeps credentials in (``.npmrc``, ``infra/terraform.tfvars``)."""
+    parts = path.lower().split("/")
+    return any(fnmatch.fnmatchcase("/".join(parts[-1 - pattern.count("/"):]), pattern) for pattern in _CREDENTIAL_FILES)
 
 
 def looks_like_secret_env(content: str) -> bool:

@@ -128,30 +128,29 @@ def get_element_by_id(class_model, element_id):
     if not class_model or not element_id:
         return None
     if isinstance(class_model, dict):
-        if element_id in class_model:
-            return class_model[element_id]
-
         # v4 wire shape: full diagram dict with nodes list. Class nodes keep
         # their name on ``data.name`` and their attribute / method rows under
         # ``data.attributes`` / ``data.methods`` (rows are not nodes), so the
         # callers' v3-era ``element.get('name')`` lookups get a copy of the
         # node with ``name`` hoisted, and row ids resolve to the row itself.
+        # An attribute's name ("title", "size") may be a key of the diagram itself: only nodes are searched.
         nodes = class_model.get('nodes')
-        if isinstance(nodes, list):
-            for node in nodes:
-                if isinstance(node, dict) and node.get('id') == element_id:
-                    data = node.get('data')
-                    if isinstance(data, dict) and 'name' not in node and 'name' in data:
-                        return {**node, 'name': data.get('name')}
-                    return node
-            for node in nodes:
-                data = node.get('data') if isinstance(node, dict) else None
-                if not isinstance(data, dict):
-                    continue
-                for row_key in ('attributes', 'methods'):
-                    for row in data.get(row_key) or []:
-                        if isinstance(row, dict) and row.get('id') == element_id:
-                            return row
+        if not isinstance(nodes, list):
+            return class_model.get(element_id)  # legacy: elements keyed by id
+        for node in nodes:
+            if isinstance(node, dict) and node.get('id') == element_id:
+                data = node.get('data')
+                if isinstance(data, dict) and 'name' not in node and 'name' in data:
+                    return {**node, 'name': data.get('name')}
+                return node
+        for node in nodes:
+            data = node.get('data') if isinstance(node, dict) else None
+            if not isinstance(data, dict):
+                continue
+            for row_key in ('attributes', 'methods'):
+                for row in data.get(row_key) or []:
+                    if isinstance(row, dict) and row.get('id') == element_id:
+                        return row
 
     # List format
     if isinstance(class_model, list):
@@ -160,6 +159,44 @@ def get_element_by_id(class_model, element_id):
                 return el
 
     return None
+
+def find_attribute(domain_class, class_model, *references):
+    """
+    The attribute of a class, own or inherited, that the first matching reference names.
+    Args:
+        domain_class: The B-UML class (None finds nothing)
+        class_model: The class diagram JSON, which knows the attribute ids
+        references: Editor ids or names, tried in order; an id is resolved before a name
+    Returns:
+        The Property or None
+    """
+    if domain_class is None:
+        return None
+    attributes = {attribute.name: attribute
+                  for attribute in (*domain_class.inherited_attributes(), *domain_class.attributes)}
+    for reference in references:
+        if not isinstance(reference, str) or not reference.strip():
+            continue
+        row = get_element_by_id(class_model, reference.strip())
+        name = clean_attribute_name(str((row.get("name") if row else reference) or ""))
+        if name in attributes:
+            return attributes[name]
+    return None
+
+def parse_choice(attributes: Dict[str, Any], key: str, allowed, default: str) -> str:
+    """
+    The setting ``key`` when it is one of the ``allowed`` values, else the default (with a warning
+    when another value was set).
+    """
+    value = attributes.get(key)
+    if value is None or not str(value).strip():
+        return default
+    choice = str(value).strip().lower()
+    if choice in allowed:
+        return choice
+    logger.warning("Setting %s of the component %r is not one of %s (%r); using %s",
+                   key, attributes.get("id") or attributes.get("label"), ", ".join(allowed), value, default)
+    return default
 
 def css_class_names(component: Dict[str, Any]) -> List[str]:
     """

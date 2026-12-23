@@ -31,6 +31,7 @@ from besser.BUML.metamodel.gui import (
     ViewContainer,
 )
 from besser.BUML.metamodel.gui.binding import DataBinding
+from besser.BUML.metamodel.gui.graphical_ui import FORM_MODES
 from besser.BUML.metamodel.gui.events_actions import (
     Create,
     Delete,
@@ -51,7 +52,10 @@ from .component_helpers import (
 from besser.generators.structural_utils import form_parent_ends, is_server_owned_attribute
 
 from .constants import ALERT_SEVERITY_MAP, INPUT_COMPONENT_TYPES, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE, TEXT_TAGS
-from .utils import css_class_names, extract_text_content, html_to_plain_text, html_attributes, clean_attribute_name, get_element_by_id
+from .utils import (
+    css_class_names, extract_text_content, html_to_plain_text, html_attributes, clean_attribute_name, get_element_by_id,
+    parse_choice,
+)
 
 
 def _attach_component_metadata(element, component: Dict[str, Any], meta: Dict[str, Any] = None) -> None:
@@ -709,6 +713,8 @@ def parse_form(component: Dict[str, Any], styling, name: str, meta: Dict,
         title=attributes.get("data-title") or None,
         submit_label=submit_label,
         styling=styling,
+        mode=parse_choice(attributes, "data-mode", FORM_MODES, "create"),
+        success_message=str(attributes.get("data-success-message") or "").strip() or None,
     )
 
     if meta["tagName"] is None:

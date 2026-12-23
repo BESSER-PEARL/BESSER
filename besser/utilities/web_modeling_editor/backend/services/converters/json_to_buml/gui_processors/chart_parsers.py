@@ -15,15 +15,19 @@ from besser.BUML.metamodel.gui import (
     Color, Position, Size, Styling, MetricCard
 )
 from besser.BUML.metamodel.gui.dashboard import (
-    AgentComponent, Column, FieldColumn, LookupColumn, ExpressionColumn,
+    AgentComponent, COLUMN_FORMATS, Column, FieldColumn, LookupColumn, ExpressionColumn,
     Map, MapLayer, MapLayerType,
 )
 from besser.BUML.metamodel.gui.dashboard import Series
 from besser.BUML.metamodel.gui.binding import DataAggregation, is_valid_endpoint
+from besser.BUML.metamodel.gui.graphical_ui import SORT_DIRECTIONS
 from besser.generators.structural_utils import display_attribute
 from besser.utilities import sort_by_timestamp
 from .styling import ensure_styling_parts
-from .utils import clean_attribute_name, css_class_names, get_element_by_id, html_attributes, parse_bool, sanitize_name
+from .utils import (
+    clean_attribute_name, css_class_names, find_attribute, get_element_by_id, html_attributes, parse_bool,
+    parse_choice, sanitize_name,
+)
 
 def _parse_aggregation(*sources: Dict[str, Any]):
     """The ``aggregation`` (sum, avg, count, min, max, ...) of the first source
@@ -579,6 +583,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
 
         column_type = col_data.get('columnType', 'field').lower()
         label = col_data.get('label', '')
+        value_format = parse_choice(col_data, 'format', COLUMN_FORMATS, 'auto')
 
         if column_type == 'field':
             # Parse FieldColumn
@@ -586,17 +591,9 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
             # Remove leading '+ ' if present
             field_name = field_name.lstrip('+ ').strip()
 
-            if domain_class and field_name:
-                # Find the attribute in the domain class (including inherited attributes)
-                field_attr = None
-                for attr in domain_class.all_attributes():
-                    if attr.name == field_name:
-                        field_attr = attr
-                        break
-
-                if field_attr:
-                    column = FieldColumn(label=label, field=field_attr)
-                    columns_list.append(column)
+            field_attr = find_attribute(domain_class, class_model, col_data.get('fieldId'), field_name)
+            if field_attr:
+                columns_list.append(FieldColumn(label=label, field=field_attr, format=value_format))
 
         elif column_type == 'lookup':
             # Parse LookupColumn
@@ -633,13 +630,8 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
 
                 if path_end and path_end.type:
                     target_class = path_end.type
-                    # Find the lookup field in the target class (including inherited attributes)
-                    lookup_field_attr = None
-                    if lookup_field_name:
-                        for attr in target_class.all_attributes():
-                            if attr.name == lookup_field_name:
-                                lookup_field_attr = attr
-                                break
+                    lookup_field_attr = find_attribute(
+                        target_class, class_model, col_data.get('lookupFieldId'), lookup_field_name)
 
                     # If no lookup field specified, the attribute that labels a record
                     if not lookup_field_attr:
@@ -649,7 +641,8 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
                         column = LookupColumn(
                             label=label,
                             path=path_end,
-                            field=lookup_field_attr
+                            field=lookup_field_attr,
+                            format=value_format,
                         )
                         columns_list.append(column)
 
@@ -657,7 +650,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
             # Parse ExpressionColumn
             expression = col_data.get('expression', '')
             if expression:
-                column = ExpressionColumn(label=label, expression=expression)
+                column = ExpressionColumn(label=label, expression=expression, format=value_format)
                 columns_list.append(column)
 
     return columns_list
@@ -669,6 +662,14 @@ def _names_end(label: str, end_name: str) -> bool:
     words = re.findall(r"[a-z0-9]+", (label or "").lower())
     end_key = re.sub(r"[^a-z0-9]", "", end_name.lower())
     return bool(end_key) and (end_key == "".join(words) or end_key in words)
+
+
+def parse_sort(attrs: Dict[str, Any], domain_class, class_model) -> Dict[str, Any]:
+    """The ``sort_field`` and ``sort_direction`` of a component listing the records of ``domain_class``."""
+    return {
+        "sort_field": find_attribute(domain_class, class_model, attrs.get('sort-field')),
+        "sort_direction": parse_choice(attrs, 'sort-direction', SORT_DIRECTIONS, 'asc'),
+    }
 
 
 def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
@@ -710,7 +711,9 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
         title=title_value,
         primary_color=primary_color,
         columns=columns_list,
-        action_buttons=_bool_attr('action-buttons', False)
+        action_buttons=_bool_attr('action-buttons', False),
+        searchable=_bool_attr('searchable', True),
+        **parse_sort(attrs, domain_class, class_model),
     )
 
     table.data_binding = data_binding

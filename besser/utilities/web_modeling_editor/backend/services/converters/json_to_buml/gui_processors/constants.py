@@ -42,7 +42,7 @@ INPUT_COMPONENT_TYPES = {
 # ``gui-input-*`` type is traced too, and a component without a type when its tag is an input.
 TRACED_COMPONENT_TYPES = {
     "table", "line-chart", "bar-chart", "pie-chart", "radar-chart", "radial-bar-chart", "metric-card",
-    "map", "agent-component", "form", "gui-form", "button", "action-button", "menu",
+    "map", "agent-component", "form", "gui-form", "button", "action-button", "menu", "record-details", "card-list",
 } | INPUT_COMPONENT_TYPES
 TRACED_INPUT_TYPE_PREFIX = "gui-input-"
 

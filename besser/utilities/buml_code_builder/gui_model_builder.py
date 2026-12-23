@@ -14,6 +14,7 @@ from besser.utilities.buml_code_builder.common import (
 )
 from besser.BUML.metamodel.gui.graphical_ui import (
     ViewContainer,
+    RecordDetails,
     Button,
     Text,
     Image,
@@ -222,7 +223,7 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write("    Button, ButtonType, ButtonActionType,\n")
         f.write("    Text, Image, Link, InputField, InputFieldType, SelectOption,\n")
         f.write("    Alert, AlertSeverity,\n")
-        f.write("    Form, Menu, MenuItem, DataList,\n")
+        f.write("    Form, Menu, MenuItem, DataList, RecordDetails,\n")
         f.write("    DataSource, DataSourceElement, EmbeddedContent,\n")
         f.write("    Styling, Size, Position, Color, Layout, LayoutType,\n")
         f.write("    UnitSize, PositionType, Alignment\n")
@@ -237,7 +238,8 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write(")\n")
         f.write("from besser.BUML.metamodel.gui.binding import DataBinding\n")
         f.write("from besser.utilities.buml_code_builder.common import (\n")
-        f.write("    bind_association_end, bind_data_source, bind_domain_field, build_data_binding\n")
+        f.write("    bind_association_end, bind_class_members, bind_data_source, bind_domain_class, bind_domain_field,\n")
+        f.write("    build_data_binding\n")
         f.write(")\n")
         f.write("\n")
 
@@ -280,6 +282,9 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
                     screen_params.append(f'screen_size="{_escape_string(screen.screen_size)}"')
 
                 f.write(f"{screen_var} = Screen({', '.join(screen_params)})\n")
+                if screen.record_class is not None:
+                    _write_guarded(f, f"{screen_var}.record_class = bind_domain_class(domain_model, "
+                                      f'"{_escape_string(screen.record_class.name)}")')
 
                 # Write screen styling if present
                 if screen.styling:
@@ -322,6 +327,9 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
                     # Write targetScreen assignment (deferred because target screen may be defined later)
                     if hasattr(button, 'targetScreen') and button.targetScreen:
                         f.write(f"{button_var}.targetScreen = {_screen_ref(button.targetScreen, screen_vars)}\n")
+                    for reference in _SCREEN_REFERENCES:
+                        if getattr(button, reference, None):
+                            f.write(f"{button_var}.{reference} = {_screen_ref(getattr(button, reference), screen_vars)}\n")
                     if hasattr(button, 'events') and button.events:
                         for event_idx, event in enumerate(button.events):
                             event_var = f"{button_var}_event_{event_idx}"
@@ -364,6 +372,8 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
             for line in stylesheet.splitlines(keepends=True):
                 f.write(f'        "{_escape_string(line)}"\n')
             f.write("    )")
+        if model.currency != "USD":
+            f.write(f',\n    currency="{model.currency}"')
         f.write("\n)\n")
 
     print(f"GUI model code saved to {file_path}")
@@ -409,7 +419,9 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
     elif isinstance(component, Menu):
         _write_menu(f, comp_var, component, created_vars)
     elif isinstance(component, DataList):
-        _write_data_list(f, comp_var, component, created_vars)
+        _write_data_list(f, comp_var, component, created_vars, pending_button_events)
+    elif isinstance(component, RecordDetails):
+        _write_record_details(f, comp_var, component)
     elif isinstance(component, EmbeddedContent):
         _write_embedded_content(f, comp_var, component)
     elif isinstance(component, Alert):
@@ -425,7 +437,7 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
     elif isinstance(component, RadialBarChart):
         _write_radial_bar_chart(f, comp_var, component, created_vars)
     elif isinstance(component, Table):
-        _write_table(f, comp_var, component)
+        _write_table(f, comp_var, component, pending_button_events)
     elif isinstance(component, MetricCard):
         _write_metric_card(f, comp_var, component)
     elif isinstance(component, Map):
@@ -522,6 +534,33 @@ def _write_button(f, var_name, button, created_vars, pending_button_events):
     has_target = hasattr(button, 'targetScreen') and button.targetScreen
     if has_events or has_target:
         pending_button_events.append((var_name, button))
+
+
+# What refers to a screen besides a button's targetScreen: written once every screen exists.
+_SCREEN_REFERENCES = ("row_screen", "success_screen")
+
+
+def _write_guarded(f, statement):
+    """Write a statement that needs the domain model; a GUI model loaded on its own skips it."""
+    f.write(f"try:\n    {statement}\nexcept NameError:\n    pass\n")
+
+
+def _write_domain_fields(f, var_name, component, attributes):
+    """Write the ``attributes`` of a component that hold an attribute of the domain model."""
+    for attribute in attributes:
+        field = getattr(component, attribute)
+        if field is not None:
+            owner = getattr(field.owner, "name", None) or component.data_binding.domain_concept.name
+            _write_guarded(f, f"{var_name}.{attribute} = bind_domain_field(domain_model, "
+                              f'"{_escape_string(owner)}", "{_escape_string(field.name)}")')
+
+
+def _association_end_expr(end, end_name) -> str:
+    """The call that finds an association end again: by its name and the class it starts from, which is
+    the type of the opposite end (two classes may each have an end of the same name)."""
+    opposite = end.opposite_end() if hasattr(end, "opposite_end") else None
+    start = f', "{_escape_string(opposite.type.name)}"' if opposite is not None else ""
+    return f'bind_association_end(domain_model, "{_escape_string(end_name)}"{start})'
 
 
 def _screen_ref(screen, screen_vars) -> str:
@@ -717,12 +756,16 @@ def _write_form(f, var_name, form, created_vars, pending_button_events):
         params.append(f'title="{_escape_string(form.title)}"')
     if getattr(form, 'submit_label', 'Submit') != 'Submit':
         params.append(f'submit_label="{_escape_string(form.submit_label)}"')
+    if form.mode != "create":
+        params.append(f'mode="{form.mode}"')
+    if form.success_message:
+        params.append(f'success_message="{_escape_string(form.success_message)}"')
     _write_constructor(f, var_name, 'Form', params, form)
     if getattr(form, 'data_binding', None):
         _write_data_binding_assignment(f, var_name, form.data_binding)
 
     # Form events (e.g. OnSubmit) can name a screen written later, like button events.
-    if hasattr(form, 'events') and form.events:
+    if (hasattr(form, 'events') and form.events) or form.success_screen:
         pending_button_events.append((var_name, form))
 
 
@@ -750,7 +793,19 @@ def _write_menu(f, var_name, menu, created_vars):
     _write_constructor(f, var_name, 'Menu', params, menu)
 
 
-def _write_data_list(f, var_name, data_list, created_vars):
+def _write_record_details(f, var_name, details):
+    """Write code for a RecordDetails component."""
+    params = [f'name="{_escape_string(details.name)}"', f'description="{_escape_string(details.description or "")}"']
+    _write_constructor(f, var_name, 'RecordDetails', params, details)
+    if details.data_binding:
+        _write_data_binding_assignment(f, var_name, details.data_binding)
+        if details.fields:
+            _write_guarded(f, f"{var_name}.fields = bind_class_members(domain_model, "
+                              f'"{_escape_string(details.data_binding.domain_concept.name)}", '
+                              f"{[field.name for field in details.fields]!r})")
+
+
+def _write_data_list(f, var_name, data_list, created_vars, pending_button_events):
     """Write code for a DataList component."""
     # Write data sources first
     source_vars = []
@@ -763,9 +818,20 @@ def _write_data_list(f, var_name, data_list, created_vars):
             _update_data_source_element(f, source_var, source)
             source_vars.append(source_var)
 
-    sources_str = f'{{{", ".join(source_vars)}}}' if source_vars else '{}'
-    params = [f'name="{_escape_string(data_list.name)}"', f'description="{_escape_string(data_list.description or "")}"', f'list_sources={sources_str}']
+    params = [f'name="{_escape_string(data_list.name)}"', f'description="{_escape_string(data_list.description or "")}"']
+    if source_vars:
+        params.append(f'list_sources={{{", ".join(source_vars)}}}')
+    if data_list.layout != "cards":
+        params.append(f'layout="{data_list.layout}"')
+    if data_list.sort_direction != "asc":
+        params.append(f'sort_direction="{data_list.sort_direction}"')
     _write_constructor(f, var_name, 'DataList', params, data_list)
+    if data_list.data_binding:
+        _write_data_binding_assignment(f, var_name, data_list.data_binding)
+    _write_domain_fields(f, var_name, data_list,
+                         ("title_field", "subtitle_field", "badge_field", "image_field", "sort_field"))
+    if data_list.row_screen:
+        pending_button_events.append((var_name, data_list))
 
 
 def _write_line_chart(f, var_name, chart, created_vars=None):
@@ -952,7 +1018,7 @@ def _write_radial_bar_chart(f, var_name, chart, created_vars=None):
         _write_data_binding_assignment(f, var_name, chart.data_binding)
 
 
-def _write_table(f, var_name, chart):
+def _write_table(f, var_name, chart, pending_button_events):
     """Write code for a Table component."""
     params = [f'name="{_escape_string(chart.name)}"']
     if hasattr(chart, 'title') and chart.title:
@@ -969,6 +1035,10 @@ def _write_table(f, var_name, chart):
         params.append(f'rows_per_page={chart.rows_per_page}')
     if hasattr(chart, 'action_buttons'):
         params.append(f'action_buttons={chart.action_buttons}')
+    if not chart.searchable:
+        params.append('searchable=False')
+    if chart.sort_direction != "asc":
+        params.append(f'sort_direction="{chart.sort_direction}"')
     # Write column objects before the Table constructor
     column_var_names = []
     if hasattr(chart, 'columns') and chart.columns:
@@ -976,6 +1046,8 @@ def _write_table(f, var_name, chart):
             if not col:
                 continue
             col_var = f'{var_name}_col_{i}'
+            value_format = getattr(col, 'format', 'auto')
+            format_param = f', format="{value_format}"' if value_format != 'auto' else ''
             if isinstance(col, FieldColumn):
                 field_ref = col.field.name if hasattr(col.field, 'name') else str(col.field)
                 # Reference the Property variable from the domain model.
@@ -994,7 +1066,7 @@ def _write_table(f, var_name, chart):
                 else:
                     # Fallback: reference the property variable by bare name
                     field_var = identifier_part(field_ref)
-                f.write(f'{col_var} = FieldColumn(label="{_escape_string(col.label)}", field={field_var})\n')
+                f.write(f'{col_var} = FieldColumn(label="{_escape_string(col.label)}", field={field_var}{format_param})\n')
             elif isinstance(col, LookupColumn):
                 # path is an association end Property (defined inline in BinaryAssociation)
                 # field is a Property on the target class
@@ -1015,10 +1087,10 @@ def _write_table(f, var_name, chart):
                 # Path property lives inside a BinaryAssociation's ends, not as a standalone variable.
                 # Generate a runtime lookup via domain_model.
                 path_var = f'{col_var}_path'
-                f.write(f'{path_var} = bind_association_end(domain_model, "{_escape_string(path_name)}")\n')
-                f.write(f'{col_var} = LookupColumn(label="{_escape_string(col.label)}", path={path_var}, field={field_ref})\n')
+                f.write(f'{path_var} = {_association_end_expr(col.path, path_name)}\n')
+                f.write(f'{col_var} = LookupColumn(label="{_escape_string(col.label)}", path={path_var}, field={field_ref}{format_param})\n')
             elif isinstance(col, ExpressionColumn):
-                f.write(f'{col_var} = ExpressionColumn(label="{_escape_string(col.label)}", expression="{_escape_string(col.expression)}")\n')
+                f.write(f'{col_var} = ExpressionColumn(label="{_escape_string(col.label)}", expression="{_escape_string(col.expression)}"{format_param})\n')
             elif isinstance(col, str):
                 # Legacy string columns — keep as-is
                 column_var_names.append(f'"{_escape_string(col)}"')
@@ -1034,6 +1106,9 @@ def _write_table(f, var_name, chart):
     _write_constructor(f, var_name, 'Table', params, chart)
     if hasattr(chart, 'data_binding') and chart.data_binding:
         _write_data_binding_assignment(f, var_name, chart.data_binding)
+    _write_domain_fields(f, var_name, chart, ("sort_field",))
+    if chart.row_screen:
+        pending_button_events.append((var_name, chart))
 
 
 def _write_container(f, var_name, container, created_vars, pending_button_events):
@@ -1402,6 +1477,8 @@ def _write_data_binding(f, binding_var, binding):
     endpoint = binding.endpoint
     if endpoint:
         binding_params.append(f'endpoint="{_escape_string(endpoint)}"')
+    if binding.context_end is not None:
+        binding_params.append(f"context_end={_association_end_expr(binding.context_end, binding.context_end.name)}")
     f.write(f"{binding_var} = None\n")
     f.write("try:\n")
     f.write(f"    {binding_var} = build_data_binding(domain_model, {', '.join(binding_params)})\n")

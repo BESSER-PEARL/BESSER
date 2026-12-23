@@ -23,6 +23,7 @@ from besser.BUML.metamodel.gui import (
     InputFieldType,
     Link,
     Menu,
+    RecordDetails,
     Screen,
     Text,
     ViewComponent,
@@ -35,7 +36,9 @@ from besser.BUML.metamodel.gui import events_actions as _events_module
 from besser.BUML.metamodel import structural as _structural_module
 from besser.utilities.buml_code_builder.common import (
     bind_association_end,
+    bind_class_members,
     bind_data_source,
+    bind_domain_class,
     bind_domain_field,
     attribute_var_name,
     build_data_binding,
@@ -209,6 +212,8 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
         # It replaces an inline globals()/if/generator-expression block that the
         # safe loader refused, which made such models un-importable.
         "bind_domain_field": bind_domain_field,
+        "bind_domain_class": bind_domain_class,
+        "bind_class_members": bind_class_members,
         "build_data_binding": build_data_binding,
         "bind_data_source": bind_data_source,
         "bind_association_end": bind_association_end,
@@ -278,21 +283,27 @@ def _serialize_gui_model(gui_model: GUIModel) -> Dict[str, Any]:
         return _empty_gui_project()
     styles = _denormalize_styles(getattr(gui_model, "style_entries", None) or [])
     styles.extend(_stylesheet_to_styles(getattr(gui_model, "stylesheet", "")))
-    return {
+    project = {
         "pages": pages,
         "styles": styles,
         "assets": [],
         "symbols": [],
         "version": "0.21.13",
     }
-def _serialize_screen(screen: Screen) -> Dict[str, Any]:
-    """Convert a Screen into a GrapesJS page with a wrapper component."""
-    screen_id = (
+    if gui_model.currency != "USD":
+        project["currency"] = gui_model.currency
+    return project
+def _screen_id(screen: Screen) -> str:
+    """The id of the page a screen is written as."""
+    return (
         getattr(screen, "page_id", None)
         or screen.component_id
         or _slugify(screen.name)
         or _generate_id("page")
     )
+def _serialize_screen(screen: Screen) -> Dict[str, Any]:
+    """Convert a Screen into a GrapesJS page with a wrapper component."""
+    screen_id = _screen_id(screen)
     wrapper_id = getattr(screen, "component_id", None) or screen_id
     wrapper_component = {
         "type": "wrapper",
@@ -326,6 +337,10 @@ def _serialize_screen(screen: Screen) -> Dict[str, Any]:
     }
     if screen.route_path:
         page["route_path"] = screen.route_path
+    if screen.is_main_page:
+        page["is_main_page"] = True
+    if screen.record_class is not None:
+        page["record_class"] = _element_ref(screen.record_class)
     if page_attrs:
         page["attributes"] = page_attrs
     return page
@@ -451,6 +466,8 @@ def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str
         _apply_button_attributes(element, attrs)
     elif isinstance(element, DataList):
         _apply_data_list_attributes(element, attrs)
+    elif isinstance(element, RecordDetails):
+        _apply_record_details_attributes(element, attrs)
     elif isinstance(element, LineChart):
         _apply_line_chart_attributes(element, attrs)
     elif isinstance(element, BarChart):
@@ -481,6 +498,45 @@ def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str
         _apply_link_attributes(element, attrs)
     elif isinstance(element, EmbeddedContent):
         _apply_embedded_content_attributes(element, attrs)
+def _set_attribute(attrs: Dict[str, Any], key: str, value: Any) -> None:
+    """Write what the model says, over the value stored when the component was last saved in the editor;
+    None (the default) is written by leaving the attribute out."""
+    if value is None:
+        attrs.pop(key, None)
+    else:
+        attrs[key] = value
+def _page_ref(screen: Optional[Screen]) -> Optional[str]:
+    """How the editor refers to a page."""
+    return f"page:{_screen_id(screen)}" if screen is not None else None
+def _field_ref(field: Any, name_key: str = "field") -> Dict[str, str]:
+    """An entry of a column or field list: the name and, when it has one, the id of an attribute."""
+    reference = {name_key: field.name if hasattr(field, "name") else str(field)}
+    if getattr(field, "id", None):
+        reference[f"{name_key}Id"] = field.id
+    return reference
+def _apply_record_collection_attributes(collection: Any, attrs: Dict[str, Any]) -> None:
+    """The settings a table and a card list share."""
+    _set_attribute(attrs, "row-screen", _page_ref(collection.row_screen))
+    _set_attribute(attrs, "sort-direction",
+                   collection.sort_direction if collection.sort_direction != "asc" else None)
+    if collection.data_binding is not None:  # without its class no attribute can be named: keep what is stored
+        _set_attribute(attrs, "sort-field", _element_ref(collection.sort_field))
+def _apply_record_details_attributes(details: RecordDetails, attrs: Dict[str, Any]) -> None:
+    _apply_chart_data_binding_attributes(details, attrs)
+    if details.data_binding is not None:
+        _set_attribute(attrs, "fields", [_field_ref(field) for field in details.fields] or None)
+def _is_card_list(data_list: DataList) -> bool:
+    """Whether a DataList is the editor's card list, not a list of named data sources."""
+    return data_list.data_binding is not None or data_list.layout != "cards" or "layout" in data_list.custom_attributes
+def _apply_card_list_attributes(card_list: DataList, attrs: Dict[str, Any]) -> None:
+    _apply_chart_data_binding_attributes(card_list, attrs)
+    _apply_record_collection_attributes(card_list, attrs)
+    attrs["layout"] = card_list.layout
+    if card_list.data_binding is not None:
+        _set_attribute(attrs, "title-field", _element_ref(card_list.title_field))
+        _set_attribute(attrs, "subtitle-field", _element_ref(card_list.subtitle_field))
+        _set_attribute(attrs, "badge-field", _element_ref(card_list.badge_field))
+        _set_attribute(attrs, "image-field", _element_ref(card_list.image_field))
 def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[str, Any]) -> None:
     binding = getattr(component, "data_binding", None)
     if not binding:
@@ -520,6 +576,8 @@ def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[s
         attrs["data-endpoint"] = binding.endpoint
     else:
         attrs.pop("data-endpoint", None)
+    # An association end is named, not referred to by id: it has none.
+    _set_attribute(attrs, "context-end", binding.context_end.name if binding.context_end else None)
 
 
 # The series keys the model owns (written from its Series and their bindings);
@@ -646,6 +704,9 @@ def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
         if crud_entity:
             attrs["crud-entity"] = crud_entity
 def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> None:
+    if _is_card_list(data_list):
+        _apply_card_list_attributes(data_list, attrs)
+        return
     sources = list(getattr(data_list, "list_sources", []) or [])
     if not sources:
         return
@@ -720,6 +781,8 @@ def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("show-pagination", chart.show_pagination)
     attrs.setdefault("rows-per-page", chart.rows_per_page)
     attrs.setdefault("action-buttons", getattr(chart, "action_buttons", False))
+    _set_attribute(attrs, "searchable", None if chart.searchable else False)
+    _apply_record_collection_attributes(chart, attrs)
 
     # Serialize columns as a JSON array
     columns_list = []
@@ -728,7 +791,7 @@ def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
 
         if isinstance(col, FieldColumn):
             column_dict["columnType"] = "field"
-            column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
+            column_dict.update(_field_ref(col.field))
 
         elif isinstance(col, LookupColumn):
             column_dict["columnType"] = "lookup"
@@ -740,12 +803,14 @@ def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
             # The target class, by id when it has one (the editor keys it by id)
             if hasattr(col.path, "type") and hasattr(col.path.type, "name"):
                 column_dict["lookupEntity"] = _element_ref(col.path.type)
-            # Store the attribute name as lookupField
-            column_dict["lookupField"] = col.field.name if hasattr(col.field, "name") else str(col.field)
+            column_dict.update(_field_ref(col.field, "lookupField"))
 
         elif isinstance(col, ExpressionColumn):
             column_dict["columnType"] = "expression"
             column_dict["expression"] = col.expression
+
+        if col.format != "auto":
+            column_dict["format"] = col.format
 
         # Add _expanded as false by default (UI state)
         column_dict["_expanded"] = False
@@ -912,6 +977,9 @@ def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
     domain = getattr(getattr(form, "data_binding", None), "domain_concept", None)
     if domain is not None:
         attrs.setdefault("data-source", _element_ref(domain))
+    _set_attribute(attrs, "data-mode", form.mode if form.mode != "create" else None)
+    _set_attribute(attrs, "data-success-screen", _page_ref(form.success_screen))
+    _set_attribute(attrs, "data-success-message", form.success_message)
 def _apply_image_attributes(image: Image, attrs: Dict[str, Any]) -> None:
     if getattr(image, "source", None):
         attrs.setdefault("src", image.source)
@@ -1190,6 +1258,8 @@ def _to_kebab_case(value: str) -> str:
         return value
     return re.sub(r"(?<!^)(?=[A-Z])", "-", value).replace("_", "-").lower()
 def _infer_component_type(element: ViewComponent) -> Optional[str]:
+    if isinstance(element, DataList) and _is_card_list(element):
+        return "card-list"
     mapping = {
         Text: "text",
         Image: "image",
@@ -1200,6 +1270,7 @@ def _infer_component_type(element: ViewComponent) -> Optional[str]:
         Form: "form",
         Menu: "menu",
         DataList: "data-list",
+        RecordDetails: "record-details",
         EmbeddedContent: "embedded-content",
         LineChart: "line-chart",
         BarChart: "bar-chart",

@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 from besser.BUML.metamodel.gui import (
     Button,
     ButtonActionType,
+    Form,
     GUIModel,
     Link,
     Menu,
@@ -21,6 +22,7 @@ from besser.BUML.metamodel.gui import (
     ViewContainer,
     ViewElement,
 )
+from besser.BUML.metamodel.gui.graphical_ui import RecordCollection
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.BUML.metamodel.gui.events_actions import (
     Create,
@@ -68,6 +70,7 @@ from .constants import (
     TRACED_COMPONENT_TYPES,
     TRACED_INPUT_TYPE_PREFIX,
 )
+from .record_parsers import find_context_end, parse_card_list, parse_record_details
 from .styling import build_style_map, build_stylesheet, resolve_component_styling
 from .utils import (
     clean_method_name,
@@ -75,6 +78,7 @@ from .utils import (
     extract_text_content,
     get_element_by_id,
     html_attributes,
+    parse_bool,
     sanitize_name,
 )
 from besser.generators.react.routes import page_route
@@ -497,6 +501,15 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 attach_meta(element, meta)
             return element
 
+        # === RECORD PARSERS (the details of one record, a list of cards) ===
+        if comp_type in {"record-details", "card-list"}:
+            parse_record_component = parse_record_details if comp_type == "record-details" else parse_card_list
+            element = parse_record_component(component, class_model, domain_model)
+            element.styling = styling
+            element.name = get_unique_name(component, element.name)
+            attach_meta(element, meta)
+            return element
+
         # === BUTTON PARSER ===
         if comp_type in {"button", "action-button"} or tag == "button":
             name = get_unique_name(component, "Button")
@@ -654,6 +667,14 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
         return generic
 
+    def resolve_class(class_ref):
+        """A domain class from the editor's class id, or from its name."""
+        if not domain_model or not class_ref:
+            return None
+        class_el = get_element_by_id(class_model, class_ref)
+        class_name = (_element_name(class_el) if class_el else None) or class_ref
+        return domain_model.get_class_by_name(class_name)
+
     # Extract GUI model name
     raw_title = title or gui_diagram.get("title", "GUI")
     gui_name = sanitize_name(raw_title) or "GUI"
@@ -668,10 +689,16 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         description=str(raw_title or "Generated GUI"),
         stylesheet=build_stylesheet(gui_model_json.get("styles", [])),
     )
+    if gui_model_json.get("currency"):
+        try:
+            gui_model.currency = gui_model_json["currency"]
+        except ValueError as error:
+            logger.warning("%s; using %s", error, gui_model.currency)
 
     # Parse pages/screens
     pages = gui_model_json.get("pages", [])
     screen_list: List[Screen] = []
+    start_screens: List[Screen] = []  # The screens of the pages marked as start page
     page_id_to_screen: Dict[str, Screen] = {}  # Map page IDs to Screen objects
     routes = _page_routes(pages)
 
@@ -698,7 +725,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 name=screen_name,
                 description=str(page.get("name") or screen_fallback),
                 view_elements=set(),
-                is_main_page=len(screen_list) == 0,
+                record_class=resolve_class(page.get("record_class")),
                 x_dpi=x_dpi,
                 y_dpi=y_dpi,
                 screen_size=screen_size,
@@ -724,12 +751,26 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             children = parse_component_list(wrapper.get("components"))
             screen.view_elements = set(children)
             screen_list.append(screen)
+            if page.get("record_class") and screen.record_class is None:
+                logger.warning("The page %r shows a record of the unknown class %r; it shows none",
+                               screen.description, page["record_class"])
+            if frame_index == 0 and parse_bool(page.get("is_main_page"), False):
+                start_screens.append(screen)
 
             # Map page ID to screen for target-screen resolution
             if page_id:
                 page_id_to_screen[page_id] = screen
                 # Also map with "page:" prefix that GrapesJS uses
                 page_id_to_screen[f"page:{page_id}"] = screen
+
+    # The start page: the one marked in the editor, else the first. A record page needs a record to
+    # show, so it is the start page only when there is no other page.
+    main_screen = next(
+        (screen for screen in (*start_screens, *screen_list) if screen.record_class is None),
+        screen_list[0] if screen_list else None,
+    )
+    if main_screen is not None:
+        main_screen.is_main_page = True
 
     # Helper function to find component by ID recursively
     def find_component_by_id(elements, component_id):
@@ -752,14 +793,6 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             search(elements, lambda e: getattr(e, 'component_id', None) == component_id)
             or search(elements, lambda e: getattr(e, 'name', None) == component_id)
         )
-
-    def resolve_class(class_ref):
-        """A domain class from the editor's class id, or from its name."""
-        if not domain_model or not class_ref:
-            return None
-        class_el = get_element_by_id(class_model, class_ref)
-        class_name = (_element_name(class_el) if class_el else None) or class_ref
-        return domain_model.get_class_by_name(class_name)
 
     # Post-processing: Resolve Action and Button class references
     def resolve_action_references(elements):
@@ -889,11 +922,37 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             if isinstance(element, ViewContainer):
                 resolve_page_links(element.view_elements)
 
+    def referenced_screen(element, key):
+        """The page the setting ``key`` of a component names, or None (with a warning when it names none)."""
+        reference = (element.custom_attributes or {}).get(key)
+        if not reference:
+            return None
+        target = page_id_to_screen.get(reference) or linked_screen(None, navigate_to=reference)
+        if target is None:
+            logger.warning("Setting %s of the component %r names the unknown page %r; it is ignored",
+                           key, element.name, reference)
+        return target
+
+    def resolve_record_references(elements, record_class):
+        """Resolve what a component of a page says about other pages and about the open record."""
+        for element in elements:
+            if isinstance(element, RecordCollection):
+                element.row_screen = referenced_screen(element, "row-screen")
+            elif isinstance(element, Form):
+                element.success_screen = referenced_screen(element, "data-success-screen")
+            end_name = (element.custom_attributes or {}).get("context-end")
+            if end_name and getattr(element, "data_binding", None) is not None:
+                element.data_binding.context_end = find_context_end(
+                    end_name, record_class, element.data_binding.domain_concept, class_model)
+            if isinstance(element, ViewContainer):
+                resolve_record_references(element.view_elements, record_class)
+
     # Apply resolution to all screens
     for screen in screen_list:
         if hasattr(screen, 'view_elements'):
             resolve_action_references(screen.view_elements)
             resolve_page_links(screen.view_elements)
+            resolve_record_references(screen.view_elements, screen.record_class)
 
     # Create module and finalize
     module_name = register_name(f"{gui_name}_Module", "Module")

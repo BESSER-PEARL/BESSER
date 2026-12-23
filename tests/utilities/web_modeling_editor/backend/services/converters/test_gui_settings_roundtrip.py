@@ -172,6 +172,18 @@ def test_a_chart_on_an_attribute_named_like_a_key_of_the_diagram(attribute):
         or f'labelField="{attribute}"' in "".join(_app(again).values())
 
 
+@pytest.mark.parametrize("name", ["bind_domain_class", "bind_domain_field", "bind_class_members", "bind_data_source",
+                                  "bind_association_end", "build_data_binding", "DataBinding", "datetime"])
+def test_a_page_or_component_named_like_a_name_the_file_uses(name):
+    table = {"type": "table", "attributes": {"id": name, "data-source": "cls-Book"}}
+    for project in (_project((name, name, [table])), _project(("p", "P", [{**table, "name": name}]))):
+        page_id = _gui(project)["pages"][0]["id"]
+        for _ in range(2):
+            project = _trip(project)
+            assert [page["id"] for page in _gui(project)["pages"]] == [page_id]
+            assert _components(project)[0]["attributes"]["id"] == name
+
+
 # --- components ----------------------------------------------------------------------------------------------
 
 def test_a_link_keeps_its_text_and_not_its_title():

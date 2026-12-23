@@ -26,11 +26,15 @@ class SupabaseGenerator(GeneratorInterface):
         A class with no ``is_id`` attribute uses its attribute named ``id`` as
         that key, or gets an ``"id"`` key column added when it has none.
       - FK columns are UUIDs that reference the key column of their target.
+      - A subclass gets a table of its own, with the columns, the key and the
+        FKs it inherits. A foreign key or junction table of a parent class
+        refers to the rows of the parent's own table.
       - The user-root class (default: the one named "User") is materialized as
         ``public.<name>`` mirroring ``auth.users`` via a ``handle_new_user``
         trigger. That trigger inserts only the key, so the other columns of
         the table are nullable whatever their multiplicity.
-      - Any class reachable from the user-root via associations gets a
+      - Any class reachable from the user-root via associations, own or
+        inherited, and every subclass of one or of the user-root gets a
         denormalized ``user_id UUID`` column referencing ``public.<user_root>``,
         and RLS policies keyed on ``auth.uid() = user_id``. Association FKs
         pointing AT the user-root are suppressed to avoid duplicate columns.
@@ -111,7 +115,7 @@ class SupabaseGenerator(GeneratorInterface):
         return None
 
     def _per_user_classes(self, user_root):
-        """Classes reachable from user_root via associations (excluding user_root itself)."""
+        """Classes reachable from user_root via associations, with their subclasses (excluding user_root itself)."""
         if user_root is None:
             return set()
         reachable = set()
@@ -119,8 +123,8 @@ class SupabaseGenerator(GeneratorInterface):
         queue = deque([user_root])
         while queue:
             cur = queue.popleft()
-            for end in cur.association_ends():
-                neighbor = end.type
+            neighbors = [end.type for end in cur.all_association_ends()]
+            for neighbor in [*neighbors, *cur.specializations()]:
                 if isinstance(neighbor, Class) and neighbor not in seen:
                     seen.add(neighbor)
                     reachable.add(neighbor)
@@ -153,12 +157,22 @@ class SupabaseGenerator(GeneratorInterface):
         """Pre-escaped, lowercased class name, ready to drop inside ``"..."``."""
         return self._safe_ident(cls.name.lower())
 
+    @classmethod
+    def _key_attribute(cls, class_):
+        """The attribute that is the primary key of the table of ``class_``: its ``is_id`` attribute, else the one
+        named ``id``, else the inherited key, else None (the table then gets an ``"id"`` column of its own)."""
+        plain_id = next((attr for attr in class_.attributes if attr.name == "id"), None)
+        key = next((attr for attr in class_.attributes if attr.is_id), plain_id)
+        inherited = (cls._key_attribute(parent) for parent in sorted(class_.parents(), key=lambda p: p.name))
+        return key or next(filter(None, inherited), None)
+
     @staticmethod
-    def _key_attribute(cls):
-        """The attribute of ``cls`` that is its table's primary key: its ``is_id`` attribute, else the one named
-        ``id``, else None (the table then gets an ``"id"`` column of its own)."""
-        plain_id = next((attr for attr in cls.attributes if attr.name == "id"), None)
-        return next((attr for attr in cls.attributes if attr.is_id), plain_id)
+    def _attributes(cls):
+        """The attributes that are columns of the table of ``cls``: the inherited ones, then its own."""
+        by_name = {}
+        for owner in [*sorted(cls.all_parents(), key=lambda parent: (len(parent.all_parents()), parent.name)), cls]:
+            by_name.update((attr.name, attr) for attr in sort_by_timestamp(owner.attributes))
+        return list(by_name.values())
 
     def _key_column(self, cls):
         """Pre-escaped name of the primary key column of the table of ``cls``."""
@@ -178,13 +192,15 @@ class SupabaseGenerator(GeneratorInterface):
         cols = []
         elements = []
         key = self._key_attribute(cls)
+        # A subclass of a user-root keyed by "user_id": its key is the denormalized user_id as well.
+        owned_by_key = cls in per_user and key is not None and key.name == "user_id"
         if key is not None and not key.is_id:
             logger.warning(
                 "Supabase: class %s has no is_id attribute; using its 'id' "
                 "attribute as the UUID primary key", cls.name,
             )
 
-        for attr in sort_by_timestamp(cls.attributes):
+        for attr in self._attributes(cls):
             attr_name = self._safe_ident(attr.name)
             if attr is key:
                 if is_user_root:
@@ -192,10 +208,14 @@ class SupabaseGenerator(GeneratorInterface):
                         f'"{attr_name}" UUID PRIMARY KEY '
                         f'REFERENCES auth.users(id) ON DELETE CASCADE'
                     )
+                elif owned_by_key:
+                    cols.append(f'"user_id" UUID PRIMARY KEY {self._references(user_root)}')
                 else:
                     cols.append(
                         f'"{attr_name}" UUID PRIMARY KEY DEFAULT gen_random_uuid()'
                     )
+            elif attr.is_id and attr not in cls.attributes:
+                cols.append(f'"{attr_name}" UUID NOT NULL UNIQUE DEFAULT gen_random_uuid()')
             else:
                 # handle_new_user inserts the key alone: a mandatory column would refuse every sign-up.
                 null_clause = "" if attr.is_optional or is_user_root else " NOT NULL"
@@ -218,7 +238,7 @@ class SupabaseGenerator(GeneratorInterface):
             elements.insert(0, (None, "column"))
 
         # Denormalized user_id for per-user classes (skip the user-root itself)
-        if cls in per_user:
+        if cls in per_user and not owned_by_key:
             cols.append(f'"user_id" UUID NOT NULL {self._references(user_root)}')
             elements.append((None, "column"))
 
@@ -279,7 +299,7 @@ class SupabaseGenerator(GeneratorInterface):
     def _association_fks(self, user_root, fkeys):
         """
         Yield ``(table, column, references, nullable, association)`` for each association
-        FK to emit via ALTER TABLE. Suppresses FKs pointing AT the user-root
+        FK to emit via ALTER TABLE, on the table of the class and of its subclasses. Suppresses FKs pointing AT the user-root
         because the denormalized ``user_id`` already covers that relationship.
         An FK the user-root holds is nullable, like its other columns.
         """
@@ -298,13 +318,15 @@ class SupabaseGenerator(GeneratorInterface):
             target_cls = target_end.type
             if user_root is not None and target_cls is user_root:
                 continue
-            yield (
-                self._safe_ident(fk_class_name.lower()),
-                self._safe_ident(f"{fk_end_name}_id"),
-                self._references(target_cls),
-                target_end.multiplicity.min == 0 or (user_root is not None and fk_class_name == user_root.name),
-                assoc,
-            )
+            holder = self.model.get_class_by_name(fk_class_name)
+            for cls in [holder, *sorted(holder.all_specializations(), key=lambda subclass: subclass.name)]:
+                yield (
+                    self._table_name(cls),
+                    self._safe_ident(f"{fk_end_name}_id"),
+                    self._references(target_cls),
+                    target_end.multiplicity.min == 0 or cls is user_root,
+                    assoc,
+                )
 
     def _build_safe_enums(self):
         """Pre-sanitize enums for the template. Skips enums with no literals."""

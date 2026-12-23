@@ -173,6 +173,9 @@ def loose_ends(agent: Agent) -> list[str]:
     problems += [f"the fallback of state '{state.name}' never runs: its transition {WORDS_FOR_FALLBACK} comes first"
                  for state in agent.states if state.fallback_body is not None and state.fallback_body.actions
                  and WORDS_FOR_FALLBACK in map(trigger_text, state.transitions)]
+    problems += [f"reasoning state '{state.name}' answers one message and then no other: besser model add-transition "
+                 f"{state.name} {state.name} --no-match lets it answer the next ones"
+                 for state in agent.states if isinstance(state, ReasoningState) and not state.transitions]
     cycle = _cycle_without_user(agent)
     if cycle:
         problems.append(f"{' -> '.join(cycle)} goes round without waiting for the user, for as long as its conditions "
@@ -447,6 +450,8 @@ def _reply(editor: AgentEditor, state_name: str, text: str | None, as_kind: str 
         kind = _reply_kind(as_kind, options)
         action = _action_code(editor, kind, text, options, warnings)
         described = {"text": "reply", "options": "offer"}.get(kind, f"reply ({kind})")
+        if kind == "db":
+            described += " from db1 of the generated config.yaml (set it there; SQLite: dialect: sqlite, file: PATH)"
         described += f" {', '.join(options['options'])}" if kind == "options" else f" {escaped_lines(text)!r}" if text else ""
     setters = body_statements(editor, state, fallback)
     if held and len(setters) != 1:

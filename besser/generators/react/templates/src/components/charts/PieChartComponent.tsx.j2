@@ -1,14 +1,15 @@
 import React, { CSSProperties } from "react";
 import {
   Cell,
-  Legend,
   Pie,
   PieChart,
-  ResponsiveContainer,
   Tooltip,
 } from "recharts";
-import { TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
-import { ChartRow, ChartSeries, paletteOf } from "../runtime/chartData";
+import { chartColors, inkOn } from "./chartColors";
+import { ChartFrame, useChartBox } from "./ChartFrame";
+import { Label, textWidth, wrapLabel } from "./chartLabels";
+import { SURFACE_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { ChartRow, ChartSeries } from "../runtime/chartData";
 
 interface Props {
   id: string;
@@ -22,25 +23,9 @@ interface Props {
   children?: React.ReactNode;
 }
 
-const percent = (share?: number): string => `${((share ?? 0) * 100).toFixed(0)}%`;
+const HEIGHT = 280;
 
-// The share of a slice, in the middle of it.
-const renderInsideLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent: share }: any) => {
-  if (share < 0.04) return null;
-  const radius = (innerRadius + outerRadius) / 2;
-  const angle = (-midAngle * Math.PI) / 180;
-  return (
-    <text
-      x={cx + radius * Math.cos(angle)}
-      y={cy + radius * Math.sin(angle)}
-      textAnchor="middle"
-      dominantBaseline="central"
-      style={{ fill: "#ffffff", stroke: "rgba(15, 23, 42, 0.55)", strokeWidth: 3, paintOrder: "stroke", fontSize: 13 }}
-    >
-      {percent(share)}
-    </text>
-  );
-};
+const percent = (share?: number): string => `${((share ?? 0) * 100).toFixed(0)}%`;
 
 export const PieChartComponent: React.FC<Props> = ({
   id,
@@ -53,54 +38,66 @@ export const PieChartComponent: React.FC<Props> = ({
   children,
 }) => {
   const dataKey = series[0].name;
-  const colors = paletteOf(series[0]);
-  const labelsOutside = options?.labelPosition === "outside";
-  const legendPosition = options?.legendPosition || "bottom";
-  const legendBeside = legendPosition === "left" || legendPosition === "right";
+  const { ref, width, theme } = useChartBox();
+  const colors = chartColors(data.length, series[0].palette ?? [series[0].color], theme);
+  const showLegend = options?.showLegend ?? true;
+  const labelsOutside = (options?.showLabels ?? true) && options?.labelPosition === "outside";
+  // Beside the pie there may be no room for the names, which the legend has too.
+  const widest = Math.max(0, ...data.map((row) => textWidth(row.name)));
+  const withNames = !showLegend || widest + 100 <= width / 2;
+  const nameWidth = Math.min(widest, width * 0.25);
+  const room = labelsOutside ? (withNames ? Math.max(32, nameWidth) : 32) + 26 : 0;
+  // 80%, the usual setting, fills the box: the legend is outside of it.
+  const outer = Math.max(1, options?.outerRadius ?? 80);
+  const radius = Math.min(HEIGHT / 2 - (labelsOutside ? 24 : 8), width / 2 - room) * Math.min(1, outer / 80);
 
-  const containerStyle: CSSProperties = {
-    width: "100%",
-    minHeight: "400px",
-    marginBottom: "20px",
-    ...styles,
+  const renderInsideLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent: share, index }: any) => {
+    if (share < 0.04) return null;
+    const distance = innerRadius + (outerRadius - innerRadius) * (innerRadius ? 0.5 : 0.68);
+    const angle = (-midAngle * Math.PI) / 180;
+    return (
+      <Label x={cx + distance * Math.cos(angle)} y={cy + distance * Math.sin(angle)} color={inkOn(colors[index])} lines={[percent(share)]} />
+    );
   };
+  const renderOutsideLabel = ({ x, y, textAnchor, name, percent: share }: any) => (
+    <Label x={x} y={y} anchor={textAnchor} color={TEXT_COLOR} lines={[...(withNames ? wrapLabel(name, nameWidth) : []), percent(share)]} />
+  );
 
   return (
-    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
-      <ResponsiveContainer width="100%" height={350}>
-        <PieChart>
+    <ChartFrame
+      id={id}
+      title={title}
+      legend={showLegend ? data.map((row, index) => ({ key: row.name, text: row.name, color: colors[index] })) : []}
+      legendPosition={options?.legendPosition || "bottom"}
+      plotRef={ref}
+      height={HEIGHT}
+      styles={styles}
+      className={className}
+      plot={width > 0 && (
+        <PieChart width={width} height={HEIGHT}>
           <Pie
             data={data}
             dataKey={dataKey}
             nameKey="name"
-            innerRadius={`${options?.innerRadius ?? 0}%`}
-            outerRadius={`${options?.outerRadius ?? 80}%`}
+            innerRadius={radius * Math.min(1, (options?.innerRadius ?? 0) / outer)}
+            outerRadius={radius}
             paddingAngle={options?.paddingAngle ?? 0}
             startAngle={options?.startAngle ?? 0}
             endAngle={options?.endAngle ?? 360}
-            label={
-              (options?.showLabels ?? true) &&
-              (labelsOutside ? ({ name, percent: share }: any) => `${name}: ${percent(share)}` : renderInsideLabel)
-            }
-            labelLine={labelsOutside}
+            stroke={SURFACE_COLOR}
+            strokeWidth={2}
+            label={labelsOutside ? renderOutsideLabel : (options?.showLabels ?? true) && renderInsideLabel}
+            labelLine={labelsOutside && { stroke: "var(--ds-muted, #666666)" }}
           >
             {data.map((row, index) => (
-              <Cell key={row.name} fill={colors[index % colors.length]} />
+              <Cell key={row.name} fill={colors[index]} />
             ))}
           </Pie>
           {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
-          {(options?.showLegend ?? true) && (
-            <Legend
-              layout={legendBeside ? "vertical" : "horizontal"}
-              verticalAlign={legendBeside ? "middle" : legendPosition}
-              align={legendBeside ? legendPosition : "center"}
-              formatter={(text: string) => <span style={{ color: TEXT_COLOR }}>{text}</span>}
-            />
-          )}
         </PieChart>
-      </ResponsiveContainer>
+      )}
+    >
       {children}
-    </div>
+    </ChartFrame>
   );
 };

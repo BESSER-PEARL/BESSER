@@ -1,15 +1,16 @@
 import React, { CSSProperties, useState, useCallback } from "react";
 import {
   CartesianGrid,
-  Legend,
   Line,
   LineChart,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { AXIS_COLOR, GRID_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { chartColors } from "./chartColors";
+import { ChartFrame, useChartBox } from "./ChartFrame";
+import { LABEL_SIZE, labelsBelow } from "./chartLabels";
+import { AXIS_COLOR, compactNumber, GRID_COLOR, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -41,8 +42,6 @@ interface Props {
   children?: React.ReactNode;
 }
 
-const defaultColors = ["#4a90e2", "#10B981", "#F97316", "#F43F5E", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
-
 // Helper to get nested value from object using dot notation (e.g., "measures.value")
 // Handles arrays by getting first element's value
 const getNestedValue = (obj: any, path: string): any => {
@@ -69,12 +68,6 @@ const getNestedValue = (obj: any, path: string): any => {
 };
 
 
-// Readable axes: large numbers in compact form (25B, 1.5M), long category labels shortened.
-const compactNumber = (value: unknown): string =>
-  typeof value === "number" && Math.abs(value) >= 10000
-    ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value)
-    : String(value ?? "");
-
 export const LineChartComponent: React.FC<Props> = ({
   id,
   title,
@@ -97,9 +90,8 @@ export const LineChartComponent: React.FC<Props> = ({
       return propSeries;
     }
     if (Array.isArray(dataField)) {
-      return dataField.map((field, i) => ({
+      return dataField.map((field) => ({
         name: field,
-        color: defaultColors[i % defaultColors.length],
         dataField: field,
         labelField: labelField || 'name',
       }));
@@ -107,7 +99,7 @@ export const LineChartComponent: React.FC<Props> = ({
     if (dataField) {
       return [{
         name: dataField,
-        color: color || defaultColors[0],
+        color,
         dataField,
         labelField: labelField || 'name',
       }];
@@ -173,18 +165,10 @@ export const LineChartComponent: React.FC<Props> = ({
     return propData || [];
   }, [propData, series, labelField, dataField]);
 
-  const containerStyle: CSSProperties = {
-    width: "100%",
-    height: "400px",
-    marginBottom: "20px",
-    ...styles,
-  };
-
-  const strokeWidth = options?.lineWidth ?? 2;
-  const showGrid = options?.showGrid ?? true;
-  const showLegend = options?.showLegend ?? true;
-  const showTooltip = options?.showTooltip ?? true;
-  const legendPosition = options?.legendPosition || "top";
+  const { ref, width, theme } = useChartBox();
+  const colors = chartColors(series.length, series.map((s) => s.color), theme);
+  const labels = mergedData.map((row: any) => String(row.name ?? ""));
+  const below = labelsBelow(labels, (width - 84) / Math.max(1, labels.length - 1), false);
 
   // Handle legend click to toggle series visibility
   const handleLegendClick = useCallback((dataKey: string) => {
@@ -199,66 +183,46 @@ export const LineChartComponent: React.FC<Props> = ({
     });
   }, []);
 
-  // Custom legend with clickable items
-  const renderLegend = (props: any) => {
-    const { payload } = props;
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', gap: '20px', flexWrap: 'wrap', padding: '10px' }}>
-        {payload.map((entry: any, index: number) => (
-          <div
-            key={`legend-${index}`}
-            onClick={() => handleLegendClick(entry.dataKey)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              cursor: 'pointer',
-              opacity: hiddenSeries.has(entry.dataKey) ? 0.4 : 1,
-              textDecoration: hiddenSeries.has(entry.dataKey) ? 'line-through' : 'none',
-              transition: 'opacity 0.2s',
-            }}
-          >
-            <span style={{
-              width: '14px',
-              height: '14px',
-              backgroundColor: entry.color,
-              borderRadius: '2px',
-            }} />
-            <span style={{ fontSize: '14px', color: TEXT_COLOR }}>{entry.value}</span>
-          </div>
-        ))}
-      </div>
-    );
-  };
-
   return (
-    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
-      <ResponsiveContainer width="100%" height={360}>
-        <LineChart data={mergedData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-          {showGrid && <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor ?? GRID_COLOR} />}
-          <XAxis dataKey="name" stroke={AXIS_COLOR} />
-          <YAxis stroke={AXIS_COLOR} tickFormatter={compactNumber} width={64} />
-          {showTooltip && <Tooltip {...TOOLTIP_THEME} formatter={(v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v ?? ""))} />}
-          {showLegend && <Legend verticalAlign={legendPosition} content={renderLegend} />}
+    <ChartFrame
+      id={id}
+      title={title}
+      legend={(options?.showLegend ?? true) ? series.map((s, index) => ({ key: s.name, text: s.label || s.name, color: colors[index] })) : []}
+      legendPosition={options?.legendPosition}
+      hidden={hiddenSeries}
+      onToggle={handleLegendClick}
+      plotRef={ref}
+      height={320}
+      styles={styles}
+      className={className}
+      plot={width > 0 && (
+        <LineChart data={mergedData} width={width} height={320} margin={{ top: 8, right: 36, left: 0, bottom: 5 }}>
+          {(options?.showGrid ?? true) && (
+            <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor ?? GRID_COLOR} vertical={false} />
+          )}
+          <XAxis dataKey="name" stroke={AXIS_COLOR} {...below} />
+          <YAxis stroke={AXIS_COLOR} width={48} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} />
+          {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
           {series.map((s, index) => (
             <Line
               key={s.name}
               type={options?.curveType || "monotone"}
               dataKey={s.name}
               name={s.label || s.name}
-              stroke={s.color || defaultColors[index % defaultColors.length]}
-              strokeWidth={strokeWidth}
+              stroke={colors[index]}
+              strokeWidth={options?.lineWidth ?? 2}
               // A period without records has no average: the line goes on to the next known one
               connectNulls
-              dot={options?.dotSize ? { r: options.dotSize } : true}
+              dot={{ r: options?.dotSize || 4, fill: colors[index], strokeWidth: 0 }}
+              activeDot={{ r: 6 }}
               isAnimationActive={options?.animate ?? true}
               hide={hiddenSeries.has(s.name)}
             />
           ))}
         </LineChart>
-      </ResponsiveContainer>
+      )}
+    >
       {children}
-    </div>
+    </ChartFrame>
   );
 };

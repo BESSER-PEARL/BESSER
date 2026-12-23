@@ -3,13 +3,14 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
-import { AXIS_COLOR, GRID_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { chartColors } from "./chartColors";
+import { ChartFrame, useChartBox } from "./ChartFrame";
+import { LABEL_SIZE, labelsBelow, labelsBeside } from "./chartLabels";
+import { AXIS_COLOR, compactNumber, GRID_COLOR, SURFACE_COLOR, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -32,8 +33,6 @@ interface Props {
   children?: React.ReactNode;
 }
 
-const defaultSeriesColors = ["#4a90e2", "#10B981", "#F97316", "#F43F5E", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
-
 // Helper to get nested values using dot notation (e.g., "measures.value")
 const getNestedValue = (obj: any, path: string): any => {
   if (!obj || !path) return undefined;
@@ -48,26 +47,6 @@ const getNestedValue = (obj: any, path: string): any => {
     current = current[part];
   }
   return current;
-};
-
-const resolveColor = (
-  explicit?: string,
-  options?: Record<string, any>,
-  styles?: CSSProperties
-) =>
-  explicit ||
-  options?.barColor ||
-  (styles && (styles as any)["--chart-bar-color"]) ||
-  "#7f56d9";
-
-// Readable axes: large numbers in compact form (25B, 1.5M), long category labels shortened.
-const compactNumber = (value: unknown): string =>
-  typeof value === "number" && Math.abs(value) >= 10000
-    ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value)
-    : String(value ?? "");
-const shortLabel = (value: unknown, max = 26): string => {
-  const text = String(value ?? "");
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
 export const BarChartComponent: React.FC<Props> = ({
@@ -110,20 +89,23 @@ export const BarChartComponent: React.FC<Props> = ({
       ? series[0]?.name || 'value'
       : (isNestedField(labelField) || isNestedField(dataField)) ? 'value' : dataField;
 
-  const containerStyle: CSSProperties = {
-    width: "100%",
-    // Grows with the chart: horizontal bar charts get taller with more categories.
-    minHeight: "400px",
-    marginBottom: "20px",
-    ...styles,
-  };
+  const { ref, width, theme } = useChartBox();
+  const horizontal = options?.orientation === "horizontal";
+  const drawn: SeriesConfig[] = series && series.length > 0 ? series : [{ name: actualDataField, color }];
+  const colors = chartColors(drawn.length, drawn.map((s) => s.color), theme);
 
-  const orientation = options?.orientation || "vertical";
-  const showGrid = options?.showGrid ?? true;
-  const showLegend = options?.showLegend ?? true;
-  const showTooltip = options?.showTooltip ?? true;
-  const legendPosition = options?.legendPosition || "top";
-  const resolvedColor = resolveColor(color, options, styles);
+  const rows = chartData?.length ?? 0;
+  const labels = (chartData ?? []).map((row: any) => String(row[actualLabelField] ?? ""));
+  // Horizontal bar charts get taller with more categories.
+  const height = horizontal ? Math.max(320, rows * 28 + 40) : 320;
+  const beside = labelsBeside(labels, width);
+  const band = Math.max(1, (horizontal ? height - 40 : width - 64) / Math.max(1, rows));
+  const below = labelsBelow(labels, band, true);
+  // The chosen width, less where that many bars have no room beside each other.
+  const together = options?.stacked ? 1 : drawn.length;
+  const barSize = Math.max(2, Math.min(options?.barWidth ?? 30, Math.floor((band * 0.86) / together) - 2));
+  const radius: [number, number, number, number] | undefined =
+    options?.stacked ? undefined : horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0];
 
   const handleLegendClick = useCallback((dataKey: string) => {
     setHiddenSeries((prev) => {
@@ -137,90 +119,65 @@ export const BarChartComponent: React.FC<Props> = ({
     });
   }, []);
 
-  const renderLegend = (props: any) => {
-    const { payload } = props;
-    if (!payload) return null;
-    return (
-      <div style={{ display: "flex", justifyContent: "center", gap: "14px", flexWrap: "wrap", padding: "8px" }}>
-        {payload.map((entry: any, index: number) => (
-          <div
-            key={`legend-${index}`}
-            onClick={() => handleLegendClick(entry.dataKey)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              cursor: "pointer",
-              opacity: hiddenSeries.has(entry.dataKey) ? 0.4 : 1,
-              textDecoration: hiddenSeries.has(entry.dataKey) ? "line-through" : "none",
-            }}
-          >
-            <span style={{ width: 12, height: 12, backgroundColor: entry.color, borderRadius: 2 }} />
-            <span style={{ fontSize: 13, color: TEXT_COLOR }}>{entry.value}</span>
-          </div>
-        ))}
-      </div>
-    );
-  };
-
   return (
-    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
-      <ResponsiveContainer
-        width="100%"
-        height={orientation === "horizontal" ? Math.max(360, (chartData?.length ?? 0) * 28 + 60) : 360}
-      >
+    <ChartFrame
+      id={id}
+      title={title}
+      legend={(options?.showLegend ?? true) ? drawn.map((s, index) => ({ key: s.name, text: s.label || s.name, color: colors[index] })) : []}
+      legendPosition={options?.legendPosition}
+      hidden={hiddenSeries}
+      onToggle={handleLegendClick}
+      plotRef={ref}
+      height={height}
+      styles={styles}
+      className={className}
+      plot={width > 0 && (
         <BarChart
           data={chartData}
-          margin={{ top: 5, right: 30, left: 20, bottom: 5 }}
-          layout={orientation === "horizontal" ? "vertical" : "horizontal"}
-          barSize={options?.barWidth}
+          width={width}
+          height={height}
+          margin={{ top: 5, right: 16, left: 0, bottom: 5 }}
+          layout={horizontal ? "vertical" : "horizontal"}
+          barSize={barSize}
+          barGap={2}
           barCategoryGap={options?.barGap}
         >
-          {showGrid && (
-            <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor ?? GRID_COLOR} />
-          )}
-          <XAxis
-            stroke={AXIS_COLOR}
-            type={orientation === "horizontal" ? "number" : "category"}
-            dataKey={orientation === "horizontal" ? actualDataField : actualLabelField}
-            tickFormatter={orientation === "horizontal" ? compactNumber : (v: unknown) => shortLabel(v, 14)}
-          />
-          <YAxis
-            stroke={AXIS_COLOR}
-            type={orientation === "horizontal" ? "category" : "number"}
-            dataKey={orientation === "horizontal" ? actualLabelField : undefined}
-            width={orientation === "horizontal" ? 190 : 64}
-            interval={0}
-            tick={{ fontSize: 12 }}
-            tickFormatter={orientation === "horizontal" ? (v: unknown) => shortLabel(v, 24) : compactNumber}
-          />
-          {showTooltip && <Tooltip {...TOOLTIP_THEME} formatter={(v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v ?? ""))} />}
-          {showLegend && <Legend verticalAlign={legendPosition} content={renderLegend} />}
-          {series && series.length > 0 ? (
-            series.map((s, index) => (
-              <Bar
-                key={s.name || index}
-                dataKey={s.name}
-                name={s.label || s.name}
-                fill={s.color || defaultSeriesColors[index % defaultSeriesColors.length]}
-                stackId={options?.stacked ? "stack" : undefined}
-                isAnimationActive={options?.animate ?? true}
-                hide={hiddenSeries.has(s.name || "")}
-              />
-            ))
-          ) : (
-            <Bar
-              dataKey={actualDataField}
-              fill={resolvedColor}
-              stackId={options?.stacked ? "stack" : undefined}
-              isAnimationActive={options?.animate ?? true}
-              hide={hiddenSeries.has(actualDataField)}
+          {(options?.showGrid ?? true) && (
+            <CartesianGrid
+              strokeDasharray="3 3"
+              stroke={options?.gridColor ?? GRID_COLOR}
+              vertical={horizontal}
+              horizontal={!horizontal}
             />
           )}
+          {horizontal ? (
+            <XAxis type="number" stroke={AXIS_COLOR} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} />
+          ) : (
+            <XAxis type="category" dataKey={actualLabelField} stroke={AXIS_COLOR} {...below} />
+          )}
+          {horizontal ? (
+            <YAxis type="category" dataKey={actualLabelField} stroke={AXIS_COLOR} {...beside} />
+          ) : (
+            <YAxis type="number" stroke={AXIS_COLOR} width={48} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} />
+          )}
+          {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
+          {drawn.map((s, index) => (
+            <Bar
+              key={s.name}
+              dataKey={s.name}
+              name={s.label || s.name}
+              fill={colors[index]}
+              radius={radius}
+              stroke={options?.stacked ? SURFACE_COLOR : undefined}
+              stackId={options?.stacked ? "stack" : undefined}
+              isAnimationActive={options?.animate ?? true}
+              hide={hiddenSeries.has(s.name)}
+            />
+          ))}
         </BarChart>
-      </ResponsiveContainer>
+      )}
+    >
       {children}
-    </div>
+    </ChartFrame>
   );
 };

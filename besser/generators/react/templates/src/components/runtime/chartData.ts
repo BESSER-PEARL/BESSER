@@ -1,6 +1,6 @@
 // Turns the records a chart is bound to into the rows it draws: { name: <label>, [series name]: <number> }.
 import { aggregate, normalizeAggregation, valuesAlong } from "./aggregate";
-import { formatValue } from "./humanize";
+import { formatValue, humanize } from "./humanize";
 
 export type Period = "day" | "week" | "month" | "year";
 
@@ -8,8 +8,9 @@ export interface ChartSeries {
   // The key of the series in the rows, unique in its chart; `label` is what people read
   name: string;
   label?: string;
+  // The chosen colour; without one the theme decides
   color?: string;
-  // The colours of the slices or bars of a chart that colours each label
+  // The chosen colours of the slices or bars of a chart that colours each label
   palette?: string[];
   dataSource?: string;
   endpoint?: string;
@@ -25,14 +26,6 @@ export interface ChartSeries {
 }
 
 export type ChartRow = Record<string, any> & { name: string };
-
-const DEFAULT_PALETTE = ["#00C49F", "#0088FE", "#FFBB28", "#FF8042", "#A569BD"];
-
-/** One colour per label for a pie or radial chart: the chosen palette, else the series' colour and then the default ones. */
-export const paletteOf = ({ palette, color }: ChartSeries): string[] => {
-  if (palette?.length) return palette;
-  return color ? [color, ...DEFAULT_PALETTE.filter((one) => one.toLowerCase() !== color.toLowerCase())] : DEFAULT_PALETTE;
-};
 
 const NO_LABEL = "No value";
 const PERIODS = ["day", "week", "month", "year"];
@@ -90,6 +83,15 @@ const reductionOf = (series: ChartSeries) => {
   // An endpoint of its own returns rows with a value; the records of a class have none until a field is chosen.
   const field = series.dataField || (series.customEndpoint && aggregation ? "value" : undefined);
   return field && aggregation !== "count" ? { aggregation: aggregation ?? "sum", field } : { aggregation: "count" as const };
+};
+
+/** Whether a series has only the name the editor gives a new one ("Series 1"), which says nothing about it. */
+export const isUnnamed = ({ label, name }: ChartSeries): boolean => /^Series([ _]?\d+)?$/.test(label || name);
+
+/** What a series shows, for one nobody named: its field, or that it counts. */
+export const contentName = (series: ChartSeries): string => {
+  const { field } = reductionOf(series);
+  return field ? humanize(field.split(".").pop()!) : "Number of records";
 };
 
 /** The period the dates of a chart are put together by; its series share the axis, so also the period. */

@@ -686,7 +686,7 @@ def _series_entry(series: Any) -> Dict[str, Any]:
     color = _series_color(series)
     if color:
         entry["color"] = color
-    palette = series.styling.color.color_palette if color else None
+    palette = getattr(getattr(getattr(series, "styling", None), "color", None), "color_palette", None)
     if palette and palette != "default":
         entry["palette"] = palette.split(",")
     _apply_chart_data_binding_attributes(series, entry)

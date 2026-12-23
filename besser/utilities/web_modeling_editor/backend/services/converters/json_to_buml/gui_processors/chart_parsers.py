@@ -89,15 +89,17 @@ def _parse_endpoint(attrs: Dict[str, Any], owner: str = "component") -> Optional
 
 def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optional[Styling]:
     """A series' styling: its ``color`` (as ``primary_color``, ``background_color``
-    and the chart's own ``color_role``, e.g. ``line_color``), else its CSS ``styling``."""
+    and the chart's own ``color_role``, e.g. ``line_color``) and its palette, else its CSS ``styling``."""
     series_color = s_attrs.get('color')
+    roles = {}
     if isinstance(series_color, str) and series_color.strip():
         roles = {'primary_color': series_color, 'background_color': series_color}
-        palette = _series_palette(s_attrs)
-        if palette:
-            roles['color_palette'] = ','.join(palette)
         if color_role:
             roles[color_role] = series_color
+    palette = _series_palette(s_attrs)
+    if palette:
+        roles['color_palette'] = ','.join(palette)
+    if roles:
         return Styling(color=Color(**roles))
     if 'styling' in s_attrs:
         from .styling import styling_from_css

@@ -140,6 +140,11 @@ def _is_label_around(container: ViewContainer) -> bool:
     return (container.tag_name or "").lower() in ("label", "p", "span") and len(inputs) == 1
 
 
+def _chosen_color(color: Optional[str], default: str) -> Optional[str]:
+    """None for the colour the editor stores on every widget: one nobody chose leaves room for the theme's."""
+    return None if color == default else color
+
+
 def _insert_before_submit(nodes: List[Dict[str, Any]], extra: List[Dict[str, Any]]) -> bool:
     """Put ``extra`` before the submit button and the buttons beside it, in the innermost container that also
     holds an input."""
@@ -563,7 +568,7 @@ class GuiSerializationMixin:
                     "showTooltip": element.show_tooltip,
                     "animate": element.animate,
                     "legendPosition": element.legend_position,
-                    "gridColor": element.grid_color,
+                    "gridColor": _chosen_color(element.grid_color, "#e0e0e0"),
                     "dotSize": element.dot_size,
                 }
             )
@@ -586,7 +591,7 @@ class GuiSerializationMixin:
                     "stacked": element.stacked,
                     "animate": element.animate,
                     "legendPosition": element.legend_position,
-                    "gridColor": element.grid_color,
+                    "gridColor": _chosen_color(element.grid_color, "#e0e0e0"),
                     "barGap": element.bar_gap,
                 }
             )
@@ -671,8 +676,7 @@ class GuiSerializationMixin:
                     "rowsPerPage": element.rows_per_page,
                     "actionButtons": getattr(element, "action_buttons", False),
                     **({} if element.searchable else {"searchable": False}),
-                    # The editor used to store #2c3e50 on every table, whatever colour the app showed
-                    "headerColor": element.primary_color if element.primary_color != "#2c3e50" else None,
+                    "headerColor": _chosen_color(element.primary_color, "#2c3e50"),
                     **self._record_collection_options(element),
                     # A click on a row leaves the page: a button that needs a selected row needs another way to get it
                     "selectRows": bool(element.row_screen and element.row_screen.record_class
@@ -810,7 +814,7 @@ class GuiSerializationMixin:
                 {
                     "metricTitle": element.metric_title,
                     "format": element.format,
-                    "valueColor": element.value_color,
+                    "valueColor": _chosen_color(element.value_color, "#2c3e50"),
                     "valueSize": element.value_size,
                     "showTrend": element.show_trend,
                     "positiveColor": element.positive_color,

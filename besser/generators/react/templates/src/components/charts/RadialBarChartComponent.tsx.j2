@@ -8,6 +8,7 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
+import { GRID_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
 import { ChartRow, ChartSeries, paletteOf } from "../runtime/chartData";
 
 interface Props {
@@ -65,13 +66,13 @@ export const RadialBarChartComponent: React.FC<Props> = ({
           {series.map((s) => (
             <RadialBar
               key={s.name}
-              background
+              background={{ fill: GRID_COLOR }}
               dataKey={s.name}
               name={s.label || s.name}
               fill={s.color}
             />
           ))}
-          {(options?.showTooltip ?? true) && <Tooltip />}
+          {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
           {(options?.showLegend ?? true) && (
             <Legend
               layout={legendBeside ? "vertical" : "horizontal"}
@@ -87,6 +88,7 @@ export const RadialBarChartComponent: React.FC<Props> = ({
                     gap: legendBeside ? "4px" : "14px",
                     padding: "8px",
                     fontSize: 13,
+                    color: TEXT_COLOR,
                   }}
                 >
                   {legend.map(({ text, color }) => (

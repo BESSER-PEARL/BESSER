@@ -206,3 +206,37 @@ def test_a_pie_and_a_radial_chart_draw_what_chart_rows_returns(app):
     assert "colors[index % colors.length]" in pie and "colors[index % colors.length]" in radial
     assert "console.log" not in pie
     assert 'PolarAngleAxis({ type: "number"' in radial and "height={350}" in radial
+
+
+def test_charts_and_cards_take_the_colours_of_the_theme(app):
+    """On a dark theme the cards stayed white and a chart's legend, axes and tooltip could not be read."""
+    card = {"type": "metric-card", "attributes": {"id": "card", "data-source": "cls-Order", "value-color": "#2c3e50"}}
+    built = app(chart(), card)
+    # The colours every chart and card had before are the ones nobody chose.
+    assert "gridColor" not in prop(built, "chart")
+    assert "valueColor" not in prop(built, "metric", "MetricCardBlock")
+    for name in ("Bar", "Line", "Pie", "Radar", "RadialBar"):
+        source = built.file("components", "charts", f"{name}ChartComponent.tsx")
+        assert "#374151" not in source and "<Tooltip />" not in source, name
+    colours = built.file("components", "charts", "chartTheme.ts")
+    for variable in ("--ds-text", "--ds-muted", "--ds-border", "--ds-surface"):
+        assert f"var({variable}, #" in colours
+    card_source = built.file("components", "charts", "MetricCardComponent.tsx")
+    assert 'background: "var(--ds-surface, white)"' in card_source and '"var(--ds-text, #2c3e50)"' in card_source
+
+
+def test_a_chosen_colour_is_stronger_than_the_theme(app):
+    card = {"type": "metric-card", "attributes": {"id": "card", "data-source": "cls-Order", "value-color": "#aa0000"}}
+    built = app(chart(**{"grid-color": "#00aa00"}), card)
+    assert prop(built, "chart")["gridColor"] == "#00aa00"
+    assert prop(built, "metric", "MetricCardBlock")["valueColor"] == "#aa0000"
+
+
+def test_a_line_joins_the_known_averages_over_empty_periods(app):
+    """A period without records has no average, which cut the line into loose dots."""
+    assert "connectNulls" in app(chart("line-chart")).file("components", "charts", "LineChartComponent.tsx")
+
+
+def test_the_legend_of_a_map_stays_readable_on_a_dark_page(app):
+    source = app(map_component()).file("components", "runtime", "MapBlock.tsx")
+    assert '"background:white;color:' in source  # it would inherit the light text of the theme

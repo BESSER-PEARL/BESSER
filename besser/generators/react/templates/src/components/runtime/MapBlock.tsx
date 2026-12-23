@@ -287,7 +287,7 @@ async function renderChoroplethLayer(
     legend.onAdd = () => {
       const div = L.DomUtil.create("div", "leaflet-control-choropleth-legend");
       div.style.cssText =
-        "background:white;padding:8px 12px;border-radius:4px;" +
+        "background:white;color:#333;padding:8px 12px;border-radius:4px;" +
         "box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:12px;line-height:1.6;";
       const stops = ["#FFEDA0", "#FED976", "#FEB24C", "#FC4E2A", "#800026"];
       const step = (maxVal - minVal) / (stops.length - 1);

@@ -359,6 +359,11 @@ def test_a_lost_context_end_leaves_the_table_empty(reference, caplog):
     assert reference in caplog.text and "stays empty" in caplog.text
 
 
+def test_the_page_of_a_deleted_class_lists_no_records():
+    """After "Author" was deleted, its page listed the books of every author."""
+    assert _table_on_record_page("cls-Gone", data_source="cls-Book", context_end="books").data_binding is None
+
+
 def test_a_context_end_counts_only_on_a_record_page(caplog):
     with caplog.at_level(logging.WARNING):
         binding = _table_on_record_page(None, data_source="cls-Book", context_end="books").data_binding

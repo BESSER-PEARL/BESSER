@@ -1778,3 +1778,82 @@ def test_a_push_whose_model_check_github_does_not_answer_still_commits(github, m
 
     assert repo_model.MODEL_FILE in result["uploaded_files"]
     assert github.ref(repo, "main") != base
+
+
+# ---------------------------------------------------------------------
+# A repository renamed on GitHub, and names a URL has to escape
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["sync-status", "project/load", "repo-summary", "model-history", "branches"])
+def test_a_renamed_repo_is_still_read_under_its_old_name(github, path):
+    """GitHub redirects the old name; the backend did not follow and answered 502 "Moved Permanently"."""
+    repo, _base = _model_repo(github)
+    github.rename_repo(repo, "city-library", owner="acme")
+
+    r = _call("GET", f"/besser_api/github/{path}", headers=SESSION,
+              params={"owner": "ana", "repo": "library", "branch": "main"})
+
+    assert r.status_code == 200, r.text
+
+
+def test_a_save_under_the_old_name_of_a_repo_reaches_it(github):
+    repo, base = _model_repo(github)
+    github.rename_repo(repo, "city-library")
+    _teammate_saves(github, repo, _with_class(CLASS_DIAGRAM_MODEL, "Member"))
+
+    r = _save(_with_class(CLASS_DIAGRAM_MODEL, "Loan"), base)
+
+    assert r.status_code == 200, r.text
+    assert _saved_classes(github, repo) == {"Author", "Book", "Member", "Loan"}
+
+
+def test_a_branch_moving_during_a_save_under_the_old_name_is_still_retried(github):
+    """The refused ref update comes from the redirect's URL, not from the one the backend asked."""
+    repo, base = _model_repo(github)
+    github.rename_repo(repo, "city-library")
+    raced = []
+
+    def someone_pushes(_repo, branch):
+        if not raced:
+            raced.append(github.commit_files(repo, {"notes.md": "hi"}, "notes", branch=branch, author="ben"))
+
+    github.before_ref_update = someone_pushes
+    r = _save(_with_class(CLASS_DIAGRAM_MODEL, "Loan"), base)
+
+    assert r.status_code == 200 and raced, r.text
+    assert "notes.md" in github.files(repo) and "Loan" in _saved_classes(github, repo)
+
+
+@pytest.mark.parametrize("branch", ["fix/#12-loans", "50%off", "a%2Fb"])
+def test_a_branch_name_a_url_must_escape_loads_syncs_and_saves(github, branch):
+    """Everything after a ``#`` was dropped as a URL fragment: 404 "No BESSER model" on load,
+    409 "Reference does not exist" on save."""
+    repo, base = _model_repo(github)
+    github.set_ref(repo, branch, base)
+    where = {"owner": "ana", "repo": "library", "branch": branch}
+
+    loaded = _call("GET", "/besser_api/github/project/load", headers=SESSION, params=where)
+    synced = _call("GET", "/besser_api/github/sync-status", headers=SESSION, params=where)
+    envelope = _envelope(_with_class(CLASS_DIAGRAM_MODEL, "Loan"))
+    saved = _call("POST", "/besser_api/github/project/save", headers=SESSION, json={
+        **where, "commit_message": "Add Loan", "project_data": envelope["project"],
+        "project_export": envelope, "base_commit_sha": base})
+
+    assert loaded.status_code == 200, loaded.text
+    assert synced.status_code == 200, synced.text
+    assert saved.status_code == 200, saved.text
+    assert github.ref(repo, branch) == saved.json()["commit_sha"] != base
+    assert github.ref(repo, "main") == base
+
+
+def test_a_folder_name_with_a_hash_is_listed(github):
+    """The contents URLs had the same fault: the folder ``C#`` listed what is in ``C``."""
+    github.create_repo("code", files={"C#/app.cs": "class App {}", "C/app.c": "int main;"})
+    service = github_deploy_api.create_github_service(github.token)
+
+    listed = asyncio.run(service.get_repository_contents("ana", "code", "C#"))
+    content = asyncio.run(service.get_file_content("ana", "code", "C#/app.cs"))
+
+    assert [item["path"] for item in listed] == ["C#/app.cs"]
+    assert content["content"] == "class App {}"

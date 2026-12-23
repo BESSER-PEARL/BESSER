@@ -152,3 +152,9 @@ diagram does not have (the first five).
 
 The JSON generator writes the links of an object model in the same order every time, so generating the same model again
 gives the same file.
+
+Agents
+------
+
+* The texts of an agent diagram keep the characters their author typed. "12 m²" became "12 m2" in the agent, "…" three
+  dots, and accented letters were split in two characters.

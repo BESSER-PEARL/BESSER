@@ -38,6 +38,10 @@ class ServerAIKeyRefused(HTTPException, EnvironmentKeyRefused):
         return self.detail
 
 
+class GitHubSessionExpired(ServerAIKeyRefused):
+    """The request sent a GitHub session this server does not know (any more)."""
+
+
 def server_ai_rate_limiter(settings: Optional[BackendSettings] = None) -> SlidingWindowRateLimiter:
     """The per-account limiter of one app, kept on ``app.state.server_ai_limiter``."""
     settings = settings or get_settings()
@@ -98,7 +102,7 @@ class ServerAIKeyGuard:
                 "This AI feature needs GitHub sign-in, which is not set up on this server. Its operator can set "
                 "BESSER_SERVER_AI_ALLOW_ANONYMOUS=true to allow it without. Your own OpenAI API key also works."))
         if session_id:
-            raise ServerAIKeyRefused(401, f"GitHub session expired. Please sign in again, {_OWN_KEY_HINT}.")
+            raise GitHubSessionExpired(401, f"GitHub session expired. Please sign in again, {_OWN_KEY_HINT}.")
         raise ServerAIKeyRefused(401, f"Sign in with GitHub to use this AI feature, {_OWN_KEY_HINT}.")
 
     def _count_request(self, account: str) -> None:

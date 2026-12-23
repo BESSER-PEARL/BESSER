@@ -345,6 +345,15 @@ def test_the_export_offers_to_go_on_without_audio(client, openai_keys):
     assert openai_keys == []
 
 
+def test_the_export_says_so_when_the_session_expired(client, openai_keys):
+    """401, not 409: the editor then marks the sign-in as expired, and the next try has no session."""
+    response = client.post(
+        "/besser_api/generate-output-from-project", json=_web_app_project(), headers=SESSION)
+    assert response.status_code == 401, response.text
+    assert "session expired" in response.json()["detail"]
+    assert openai_keys == []
+
+
 def test_the_export_makes_audio_with_a_session_or_an_own_key(client, openai_keys, signed_in):
     url = "/besser_api/generate-output-from-project"
     assert client.post(url, json=_web_app_project(), headers=SESSION).status_code == 200

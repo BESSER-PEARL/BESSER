@@ -616,7 +616,7 @@ all-in-one image sets it. The backend logs a warning at startup when it has a ke
 nobody can use: no GitHub sign-in and this setting off.
 
 The web app export answers **409** when the key is refused for its read-aloud audio, so
-that the editor offers the export without audio.
+that the editor offers the export without audio; an expired session is a **401** there too.
 
 None of this applies to a request with its own key, or to one that calls no model (an
 agent without personalization, for example). The check runs where a client is about to be

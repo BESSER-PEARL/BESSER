@@ -15,13 +15,11 @@ def gitignored(folder: str, paths: Iterable[str]) -> set[str]:
     excludes by a glob (``!*.ext`` does).
     """
     with tempfile.TemporaryDirectory(prefix="besser_", ignore_cleanup_errors=True) as git_dir:
-        pygit2.init_repository(git_dir, bare=True)
-        config = pygit2.Repository(git_dir).config
-        config["core.bare"] = False
-        config["core.worktree"] = os.path.realpath(folder)
-        config["core.excludesFile"] = os.devnull  # the folder's rules, not this machine's own
-        repo = pygit2.Repository(git_dir)
+        repo = pygit2.init_repository(git_dir, bare=True)
         try:
+            # Not core.worktree: libgit2 does not open a repository whose worktree another user owns (a mounted folder).
+            repo.workdir = os.path.realpath(folder)
+            repo.config["core.excludesFile"] = os.devnull  # the folder's rules, not this machine's own
             return {path for path in paths if repo.path_is_ignored(path)}
         finally:
             repo.free()

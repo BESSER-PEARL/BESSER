@@ -152,6 +152,33 @@ def test_a_push_that_fails_after_create_says_the_repository_is_there(github, pro
     monkeypatch.undo()
 
 
+def test_an_interrupted_push_says_the_repository_is_there(github, project, push, monkeypatch):
+    from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
+
+    async def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(GitHubService, "push_directory_to_repo", interrupted)
+    result = push("ana/shop", "--create")
+    assert result.status == 1
+    assert "interrupted" in result.error and "ana/shop was created" in result.error
+
+
+def test_a_rate_limit_is_not_blamed_on_the_token(github, project, push, monkeypatch):
+    from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
+
+    async def limited(self, *args, **kwargs):
+        request = httpx.Request("POST", "https://api.github.com/repos/ana/shop/git/blobs")
+        response = httpx.Response(403, json={"message": "You have exceeded a secondary rate limit."}, request=request)
+        raise httpx.HTTPStatusError("403", request=request, response=response)
+
+    github.create_repo("shop")
+    monkeypatch.setattr(GitHubService, "create_blob", limited)
+    result = push("ana/shop")
+    assert result.status == 1
+    assert "secondary rate limit" in result.error and "token" not in result.error
+
+
 def test_an_empty_repository_gets_its_first_commit(github, project, push):
     repo = github.create_repo("shop")
 
@@ -328,10 +355,40 @@ def test_a_generated_agent_is_sent_with_its_placeholders(github, project, push):
     assert any(path.startswith("buml/agent_model_") for path in result.json["sent"])
 
 
-def test_a_password_written_as_a_text_is_a_warning(github, project, push):
-    (project / "app" / "settings.py").write_text('SECRET_KEY = "django-insecure-abcdefgh"\n', encoding="utf-8")
+@pytest.mark.parametrize("name, content", [
+    ("settings.py", 'SECRET_KEY = "django-insecure-abcdefgh"\n'),
+    ("secrets.yaml", "password: hunter2hunter2\n"),
+])
+def test_a_password_written_as_a_text_is_a_warning(github, project, push, name, content):
+    (project / "app" / name).write_text(content, encoding="utf-8")
     result = push("ana/shop", "--dry-run")
-    assert result.status == 0 and "is written as a text in app/settings.py" in result.warnings
+    assert result.status == 0 and f"is written as a text in app/{name}" in result.warnings
+
+
+def test_a_secret_in_a_utf_16_file_stops_the_push(github, project, push):
+    (project / "app" / "config.yaml").write_text("api_key: hunter2hunter2\n", encoding="utf-16")
+    (project / "app" / "notes.txt").write_text(f"the key\nis {OPENAI_KEY}\n", encoding="utf-16")
+    result = push("ana/shop", "--create")
+    assert result.status == 1 and not github.repos
+    assert "app/config.yaml: api_key" in result.error and "app/notes.txt, line 2" in result.error
+
+
+def test_a_config_yaml_that_python_does_not_build_is_still_checked(github, project, push):
+    config = project / "app" / "config.yaml"
+    config.write_text("key: !vault abc\nday: 2026-99-99\napi_key: !env '${KEY}'\n", encoding="utf-8")
+    assert push("ana/shop", "--dry-run").status == 0
+    config.write_text("key: !vault abc\nday: 2026-99-99\napi_key: hunter2hunter2\n", encoding="utf-8")
+    assert "app/config.yaml: api_key" in push("ana/shop", "--dry-run").error
+
+
+@pytest.mark.parametrize("name, content", [
+    ("config.yaml", "a: &loop [*loop]\n"), ("config.yml", "a: [\n"), ("config.ini", "no section\n"),
+])
+def test_a_config_that_cannot_be_checked_stops_the_push(github, project, push, name, content):
+    (project / "app" / name).write_text(content, encoding="utf-8")
+    result = push("ana/shop", "--create")
+    assert result.status == 2 and not github.repos
+    assert f"app/{name} cannot be read as" in result.error and ".gitignore" in result.error
 
 
 def test_without_a_model_the_code_is_sent_with_a_warning(github, project, push):
@@ -346,6 +403,44 @@ def test_the_model_of_an_output_folder_is_the_one_besser_toml_names(github, proj
     result = push("ana/shop", "app", "--create")
     assert result.status == 0 and result.warnings == ""
     assert "buml/domain_model.py" in result.json["sent"]
+
+
+def test_a_model_without_a_buml_source_is_sent_without_a_traceback(github, project, push, caplog):
+    assert push("graph.py", "--kind", "kg", command="new").status == 0
+    result = push("ana/graph", "app", "--model", "graph.py", "--create")
+    assert result.status == 0 and "buml/diagrams.json" in result.json["sent"]
+    assert not caplog.records  # outside pytest a logged warning goes to standard error, with its traceback
+
+
+def test_a_read_only_readme_is_sent_with_the_block(github, project, push):
+    (project / "README.md").write_text("# Mine\n", encoding="utf-8")
+    (project / "README.md").chmod(0o444)
+    result = push("ana/shop", "--create")
+    assert result.status == 0, result.error
+    readme = texts(github, github.repos["ana/shop"])["README.md"]
+    assert readme.startswith("# Mine\n") and "besser:begin" in readme
+    assert (project / "README.md").read_text(encoding="utf-8") == "# Mine\n"
+
+
+@pytest.mark.skipif(os.name == "nt" or not os.getuid(), reason="needs a folder this user cannot read")
+def test_a_folder_that_cannot_be_read_is_an_error_unless_it_is_excluded(github, project, push):
+    closed = project / "pgdata"
+    closed.mkdir(mode=0)
+    try:
+        refused = push("ana/shop", "--dry-run")
+        assert refused.status == 2 and "pgdata" in refused.error
+        (project / ".gitignore").write_text("pgdata/\n", encoding="utf-8")
+        result = push("ana/shop", "--dry-run")
+        assert result.status == 0, result.error
+        assert result.json["skipped"] == [{"path": "pgdata/", "reason": "excluded by .gitignore"}]
+    finally:
+        closed.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name == "nt" or os.stat("/usr").st_uid == os.getuid(), reason="needs a folder of another user")
+def test_the_gitignore_of_a_folder_of_another_user_is_read():
+    from besser.utilities.web_modeling_editor.backend.services.deployment.gitignore import gitignored
+    assert gitignored("/usr", ["bin/env"]) == set()
 
 
 def test_a_model_that_does_not_load_sends_nothing(github, project, push):
@@ -430,11 +525,55 @@ def test_a_repository_that_holds_other_work_is_not_overwritten(github, project, 
     assert "app/main.py" in refused.error and "--pull-request" in refused.error
     assert github.ref(repo, "main") == head
 
+    # A branch that is not there yet is not said to hold them.
+    assert "main of ana/shop holds other versions" in push("ana/shop", "--branch", "next").error
+
     # Files that replace nothing are added, and nothing is deleted.
     (project / "app" / "main.py").rename(project / "app" / "other.py")
     assert push("ana/shop").status == 0
     assert {"app/main.py", "app/other.py", "LICENSE"} <= set(texts(github, repo))
     assert "README.md" not in texts(github, repo)
+
+
+@pytest.mark.parametrize("arguments", [(), ("--pull-request",)])
+@pytest.mark.parametrize("theirs, ours", [("docs/guide.md", "docs"), ("docs", "docs/guide.md")])
+def test_a_file_does_not_take_the_place_of_a_folder(github, project, push, theirs, ours, arguments):
+    repo = github.create_repo("shop", files={theirs: "someone's\n"})
+    assert push("ana/shop").status == 0  # the next push has a record, and it does not name their file
+    (project / ours).parent.mkdir(exist_ok=True)
+    (project / ours).write_text("mine\n", encoding="utf-8")
+
+    recorded = push("ana/shop", *arguments)
+    (project / ".besser_github_source.json").unlink()
+    without_record = push("ana/shop", *arguments)
+
+    for result in (recorded, without_record):
+        assert result.status == 1 and f"would delete {theirs}" in result.error
+    assert texts(github, repo)[theirs] == "someone's\n" and not repo.pulls
+
+
+def test_a_file_of_the_last_push_can_become_a_folder(github, project, push):
+    (project / "docs").write_text("mine\n", encoding="utf-8")
+    assert push("ana/shop", "--create").status == 0
+    (project / "docs").unlink()
+    (project / "docs").mkdir()
+    (project / "docs" / "guide.md").write_text("mine\n", encoding="utf-8")
+    assert push("ana/shop").status == 0
+    assert "docs/guide.md" in texts(github, github.repos["ana/shop"])
+
+
+def test_a_commit_that_lands_during_the_push_is_kept(github, project, push, pushed):
+    (project / "app" / "main.py").write_text("print('Ana')\n", encoding="utf-8")
+
+    def land(repo, branch):
+        github.before_ref_update = None
+        github.commit_files(repo, {"notes.md": "from Ben\n"}, "Ben's work")
+
+    github.before_ref_update = land
+    result = push("ana/shop")
+    assert (result.status, result.json["status"]) == (0, "merged"), result.error
+    files = texts(github, pushed)
+    assert (files["notes.md"], files["app/main.py"]) == ("from Ben\n", "print('Ana')\n")
 
 
 def test_a_record_of_a_commit_the_branch_no_longer_has_is_not_used(github, project, push, pushed):
@@ -462,6 +601,28 @@ def test_pull_request(github, project, push, pushed):
     assert again.status == 2 and "is already one" in again.error
 
 
+def test_a_pull_request_that_cannot_be_opened_says_the_branch_is_there(github, project, push, pushed, monkeypatch):
+    from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
+
+    async def refused(self, *args, **kwargs):
+        request = httpx.Request("POST", "https://api.github.com/repos/ana/shop/pulls")
+        response = httpx.Response(403, json={"message": "Resource not accessible"}, request=request)
+        raise httpx.HTTPStatusError("403", request=request, response=response)
+
+    monkeypatch.setattr(GitHubService, "create_pull_request", refused)
+    (project / "app" / "main.py").write_text("print('new')\n", encoding="utf-8")
+    result = push("ana/shop", "--pull-request", "--branch", "next")
+    assert result.status == 1 and github.ref(pushed, "next")
+    assert "Resource not accessible" in result.error
+    assert "Branch next was pushed" in result.error and "/compare/main...next" in result.error
+
+
+def test_a_message_that_starts_with_a_blank_line_titles_the_pull_request(github, project, push, pushed):
+    (project / "app" / "main.py").write_text("print('new')\n", encoding="utf-8")
+    assert push("ana/shop", "--pull-request", "--message", "\n\nStart anew\n").status == 0
+    assert pushed.pulls[0]["title"] == "Start anew"
+
+
 def test_a_pull_request_can_replace_other_work_and_the_next_push_starts_from_it(github, project, push):
     repo = github.create_repo("shop", files={"app/main.py": "someone's\n"})
     assert push("ana/shop", "--pull-request").json["status"] == "pull_request"
@@ -479,6 +640,12 @@ def test_a_new_branch_starts_from_the_default_one(github, project, push, pushed)
     assert github.is_ancestor(pushed, "main", "next")
     assert texts(github, pushed, "next")["app/main.py"] == "print('new')\n"
     assert "'new'" not in texts(github, pushed)["app/main.py"]
+
+
+def test_a_new_branch_with_no_change_is_reported_as_pushed(github, project, push, pushed):
+    result = push("ana/shop", "--branch", "next")
+    assert (result.status, result.json["status"], result.json["sent"]) == (0, "pushed", [])
+    assert github.ref(pushed, "next") == result.json["commit"]
 
 
 # ── Render ──────────────────────────────────────────────────────────────────

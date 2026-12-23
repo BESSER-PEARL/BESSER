@@ -8,18 +8,21 @@ The GitHub client, the model files, the README block and the Render blueprints a
 from __future__ import annotations
 
 import argparse
+import codecs
 import configparser
 import contextlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from besser.cli.config import CONFIG_FILENAME, ConfigError, load_config, load_default_model
@@ -94,6 +97,7 @@ def run(args: argparse.Namespace) -> Result:
     """Push the folder and report what was sent."""
     data: dict[str, Any] = {"repository": args.repository, "dry_run": args.dry_run}
     token = ""
+    logging.disable(logging.WARNING)  # the backend's own log, with tracebacks; ``main`` turns it on again
     try:
         match = _REPOSITORY_RE.fullmatch(args.repository)
         if not match or match[2] in (".", "..") or match[2].endswith(".git"):
@@ -245,6 +249,7 @@ def _package(args: argparse.Namespace, folder: Path, staged: str) -> _Package:
             target = Path(staged, *path.split("/"))
             target.parent.mkdir(parents=True, exist_ok=True)
             copy_plain_file(Path(folder, *path.split("/")), target)
+            target.chmod(target.stat().st_mode | stat.S_IWUSR)  # a README or model file is written again here
     except OSError as exc:
         raise _Refused(f"{folder}: cannot be read: {exc}") from exc
     package = _Package(folder, staged, files, skipped)
@@ -285,11 +290,9 @@ def _collect(folder: Path) -> tuple[list[str], list[dict[str, str]]]:
             return f"over {GITHUB_MAX_FILE_BYTES // 1024 ** 2} MB, which GitHub refuses"
         return None
 
-    def unreadable(error: OSError) -> None:
-        raise error
-
     files, skipped = [], []
-    for root, dirs, names in os.walk(folder, onerror=unreadable):
+    unreadable: list[OSError] = []
+    for root, dirs, names in os.walk(folder, onerror=unreadable.append):
         kept = []
         for name in sorted([*dirs, *names]):
             if name in (".git", GITHUB_SOURCE_FILENAME):
@@ -304,7 +307,11 @@ def _collect(folder: Path) -> tuple[list[str], list[dict[str, str]]]:
             else:
                 files.append(repo_path)
         dirs[:] = kept
-    ignored = _gitignored(folder, files)
+    closed = {f"{Path(error.filename).relative_to(folder).as_posix()}/": error for error in unreadable}
+    ignored = _gitignored(folder, [*files, *closed])
+    for path, error in closed.items():
+        if path not in ignored:
+            raise error
     skipped += [{"path": path, "reason": "excluded by .gitignore"} for path in sorted(ignored)]
     return sorted(set(files) - ignored), skipped
 
@@ -415,12 +422,10 @@ def _refuse_secrets(package: _Package) -> None:
 
     found, suspect = [], []
     for path in package.all_files():
-        content = Path(package.path(path)).read_bytes()
-        if b"\0" in content:
+        text = _decoded(Path(package.path(path)).read_bytes())
+        if text is None:
             continue
-        text = content.decode("utf-8", errors="replace")
-        name = path.rsplit("/", 1)[-1].lower()
-        keys = _config_credentials(name, text) if name in _CONFIG_NAMES else []
+        keys = _config_credentials(path, text) if path.rsplit("/", 1)[-1].lower() in _CONFIG_NAMES else []
         kinds: set[str] = set()
         redacted, count = redact_text(text, env_style=False, kinds=kinds)
         if keys:
@@ -428,7 +433,7 @@ def _refuse_secrets(package: _Package) -> None:
         elif count:
             line = text.count("\n", 0, len(os.path.commonprefix((text, redacted)))) + 1
             found.append(f"{path}, line {line}: {', '.join(sorted(kinds)).replace('_', ' ')}")
-        elif not name.endswith((".yaml", ".yml")) and redact_shared_file(path, text)[1]:
+        elif redact_shared_file(path, text)[1]:
             suspect.append(path)
     if found:
         raise _Refused(_secret_message(found), EXIT_FAILED)
@@ -437,28 +442,38 @@ def _refuse_secrets(package: _Package) -> None:
                                 "so replace it before anyone uses the application")
 
 
+def _decoded(content: bytes) -> str | None:
+    """The text of a file, None for a binary one. A UTF-16 file, as Windows tools write, is text full of NUL bytes."""
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return content.decode("utf-16", errors="replace")
+    return None if b"\0" in content else content.decode("utf-8-sig", errors="replace")
+
+
 def _secret_message(found: list[str]) -> str:
     return (f"nothing was sent: a secret would be, and a repository keeps it in its history ({_listed(found, '; ')}). "
             "Read it from an environment variable, or exclude the file in .gitignore")
 
 
-def _config_credentials(name: str, text: str) -> list[str]:
+def _config_credentials(path: str, text: str) -> list[str]:
     """The keys of a configuration file that hold a credential."""
     import yaml
 
     from besser.utilities.secret_redaction import credential_keys
 
-    if name.endswith(".ini"):
+    unread = f"{path} cannot be read as {{}}, so a key in it would not be found: correct it, or exclude it in .gitignore"
+    if path.lower().endswith(".ini"):
         parser = configparser.RawConfigParser(strict=False, allow_no_value=True)
         try:
             parser.read_string(text)
         except configparser.Error:
-            raise _Refused(f"{name} is not an INI file, so it cannot be checked for keys") from None
+            raise _Refused(unread.format("an INI file")) from None
         return credential_keys({section: dict(parser[section]) for section in parser if parser[section]})
-    try:
-        return [key for document in yaml.safe_load_all(text) for key in credential_keys(document)]
-    except yaml.YAMLError:
-        raise _Refused(f"{name} is not a YAML file, so it cannot be checked for keys") from None
+    for loader in (yaml.SafeLoader, yaml.BaseLoader):  # the second reads a custom tag or a wrong date as a text
+        try:
+            return [key for document in yaml.load_all(text, Loader=loader) for key in credential_keys(document)]
+        except (yaml.YAMLError, ValueError, RecursionError):  # RecursionError: an alias that holds itself
+            continue
+    raise _Refused(unread.format("YAML"))
 
 
 # ── Render ──────────────────────────────────────────────────────────────────
@@ -568,16 +583,16 @@ def _send(args: argparse.Namespace, owner: str, repo: str, package: _Package, to
             return asyncio.run(push.run())
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        message = f"GitHub refused the push ({status}): {github_error_message(exc)}"
+        message = f"GitHub refused the request ({status}): {github_error_message(exc).rstrip('.')}"
         if status == 401:
             message = "GitHub does not accept the token: it is wrong, expired or revoked"
-        elif status in (403, 404):
+        elif status in (403, 404) and "rate limit" not in message.lower():
             message += (f". The token must be able to write to {args.repository}: 'Contents' (and 'Pull requests' for "
                         "--pull-request, 'Administration' for --create) on a fine-grained token, the 'repo' scope on "
                         "a classic one")
         elif 300 <= status < 400:
             message = f"{args.repository} was renamed or moved: use its new name"
-        cause: Exception = exc
+        cause: BaseException = exc
     except httpx.RequestError as exc:
         message, cause = f"GitHub cannot be reached: {str(exc) or type(exc).__name__}", exc
     except json.JSONDecodeError as exc:
@@ -586,8 +601,10 @@ def _send(args: argparse.Namespace, owner: str, repo: str, package: _Package, to
         message, cause = str(exc), exc
     except _Refused as exc:
         message, cause = str(exc), exc
-    if data.get("created"):
-        message += f". {args.repository} was created: push to it again without --create"
+    except KeyboardInterrupt as exc:
+        message, cause = "interrupted: the push may be partly done, and can be run again", exc
+    if push.done:
+        message += f". {push.done}"
     exit_code = cause.exit_code if isinstance(cause, _Refused) else EXIT_FAILED
     raise _Refused(message, exit_code) from cause
 
@@ -599,6 +616,7 @@ class _Push:
                  data: dict[str, Any]):
         self.args, self.owner, self.repo = args, owner, repo
         self.package, self.github, self.data = package, github, data
+        self.done = ""  # what a push that fails has left on GitHub, and how to go on from there
 
     async def run(self) -> Result:
         from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
@@ -628,8 +646,9 @@ class _Push:
             raise _Refused(f"{args.repository} has no {default} branch to make {branch} from: name a branch that "
                            "exists with --branch")
         base, held = run_seed(str(package.folder), self.owner, self.repo)
-        if base and not (start and await self._holds(start, base)):
-            base = None
+        if not (base and start and await self._holds(start, base)):
+            base = held = None
+        held = held or {}
 
         if args.render:
             current = await github.get_file_content(self.owner, self.repo, "render.yaml", ref=start) if start else None
@@ -639,8 +658,12 @@ class _Push:
                 github, self.owner, self.repo, package.export, login=login, ref=base or start, branch=target)
             _write_model(package.staged, export)
         _add_readme(package, self.owner, self.repo, target, new)
-        if start and not base and not args.pull_request:
-            await self._refuse_replacing(start, target)
+        if start:
+            current = await github.get_tree_entries(self.owner, self.repo, base or start)
+            holder = target if head else default
+            self._refuse_deleting(current, held, holder)
+            if not base and not args.pull_request:
+                await self._refuse_replacing(current, start, holder)
 
         files = package.all_files()
         self.data.update(branch=branch, url=f"https://github.com/{self.owner}/{self.repo}")
@@ -651,29 +674,32 @@ class _Push:
             created = await github.create_repository(self.repo, description="Generated by BESSER",
                                                      is_private=not args.public)
             self.data["created"] = True
+            self.done = f"{args.repository} was created: push to it again without --create"
             if not args.branch and created.get("default_branch", default) != default:  # an account can choose its name
                 default = target = branch = created["default_branch"]
                 _add_readme(package, self.owner, self.repo, target, new)
 
-        gone = package.gone(held or {}) if base else set()
-        message = args.message or ("Add the project" if new or not base else "Update the project")
+        gone = package.gone(held)
+        message = (args.message or ("Add the project" if new or not base else "Update the project")).strip()
         outcome = await github.push_directory_to_repo(
             self.owner, self.repo, package.staged,
             commit_message=repo_model.with_origin(message, repo_model.ORIGIN_CLI),
             branch=branch, base_commit_sha=base or start, keep_path=lambda path: path not in gone,
             model_merge=repo_model.ModelMerge(export) if package.export else None,
-            base_hashes={path: digest for path, digest in (held or {}).items() if digest} if base else None,
+            base_hashes={path: digest for path, digest in held.items() if digest},
         )
         # A first commit made through the contents API is not among the files counted as uploaded.
         sent = files if new else outcome["uploaded_files"]
         removed, status = outcome["deleted_files"], outcome["status"]
-        if status != "conflict" and not sent and not removed:
+        if status != "conflict" and not sent and not removed and (head or args.pull_request):
             status = "unchanged"
         if args.pull_request:
             if status == "unchanged":
                 await github.delete_branch(self.owner, self.repo, branch)
                 outcome["commit_sha"], branch = start, target
             else:
+                self.done = (f"Branch {branch} was pushed: open its pull request at "
+                             f"{self.data['url']}/compare/{target}...{branch}")
                 pull_request = await github.create_pull_request(
                     self.owner, self.repo, head=branch, base=target, title=message.partition("\n")[0],
                     body=repo_model.pull_request_body([], sent + removed, opened_from="command line"))
@@ -732,12 +758,22 @@ class _Push:
             raise
         return compared["status"] in ("ahead", "identical")
 
-    async def _refuse_replacing(self, head: str, branch: str) -> None:
+    def _refuse_deleting(self, current: Iterable[str], held: Iterable[str], branch: str) -> None:
+        """Refuse a file where the branch has a folder of that name, or the reverse: git would drop what is there.
+        Not when it is of the last push (``held``)."""
+        sent = set(self.package.all_files())
+        folders = {folder for path in sent for folder in _folders_of(path)}
+        lost = sorted(path for path in set(current) - set(held) if path in folders or sent & _folders_of(path))
+        if lost:
+            raise _Refused(
+                f"nothing was sent: a file of {self.package.name} has the name of a folder in {branch} of "
+                f"{self.args.repository}, or the reverse, and would delete {_listed(lost)}: rename yours", EXIT_FAILED)
+
+    async def _refuse_replacing(self, current: dict[str, dict[str, str]], head: str, branch: str) -> None:
         """Refuse a push that would replace files of the branch it did not start from: they may be someone's work."""
         from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model
         from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import git_blob_sha
 
-        current = await self.github.get_tree_entries(self.owner, self.repo, head)
         differing = []
         for path in self.package.all_files():
             content = Path(self.package.path(path)).read_bytes()
@@ -791,7 +827,7 @@ class _Push:
         if data["removed"]:
             changes += f", {len(data['removed'])} deleted"
         if status == "unchanged":
-            brief = f"{url} already holds these {total} files (branch {branch})"
+            brief = f"{url} is up to date, branch {branch}: {plural(total, 'file')} unchanged"
         elif status == "pull_request":
             brief = f"Opened {data['pull_request']} ({changes})"
         else:
@@ -808,6 +844,10 @@ class _Push:
                 warnings.append(f"Render deploys the default branch, {default}: merge {data['branch']} first")
         lines += _skipped_lines(self.package.skipped)
         return Result("push", data=data, warnings=warnings, text="\n".join(lines), brief=brief)
+
+
+def _folders_of(path: str) -> set[str]:
+    return {folder.as_posix() for folder in PurePosixPath(path).parents}
 
 
 def _listed(items: list[str], separator: str = ", ") -> str:

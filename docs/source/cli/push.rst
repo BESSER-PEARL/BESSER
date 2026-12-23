@@ -48,7 +48,8 @@ A push without a model sends the code and warns that the editor cannot open the 
 What is never sent
 ------------------
 
-- what ``.gitignore`` excludes, in the folder or in the git repository around it;
+- what ``.gitignore`` excludes, in the folder or in the git repository around it. A repository that
+  excludes the whole folder, as is common for generated code, is not asked about its files;
 - ``.env`` files (``.env.example`` is sent), virtual environments, ``node_modules``, build output,
   databases, logs, caches, links, and files over 100 MB.
 
@@ -77,8 +78,12 @@ commit it matches. With it:
 - a file you deleted from the folder is deleted from the repository.
 
 Without that record, as in a new copy of the folder, files are only added: a push that would replace a
-different file is refused. ``--pull-request`` proposes the change instead: it pushes to a new branch
-(``--branch`` names it) and opens a pull request to the default branch.
+different file is refused. The record is of the last push alone: after ``--branch next``, a push to the
+default branch has none until ``next`` is merged. ``--pull-request`` proposes the change instead: it pushes
+to a new branch (``--branch`` names it) and opens a pull request to the default branch.
+
+A file that has the name of a folder of the repository, or the reverse, is refused, with
+``--pull-request`` too, unless your last push sent what is there: the push would delete it.
 
 .. code-block:: console
 

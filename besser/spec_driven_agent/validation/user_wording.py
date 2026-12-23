@@ -142,6 +142,7 @@ _SIMPLE = (
     ("form field type:", "A form field does not match the type of value it collects."),
     ("screen warning:", "A screen of the app reported a problem when it was opened in a browser."),
     ("screen crash:", "Every screen of the app is blank, because each one fails with an error as it opens."),
+    ("screen form:", "A form in the user interface cannot save, because it never asks for something the backend requires."),
     ("screen api route:", "The app's screens get no data: their requests do not reach its backend."),
     ("api call:", "A screen sends a request, or reads its answer, in a shape the backend does not use."),
     ("endpoint coherence:", "A screen calls an API route or client function the backend does not have."),

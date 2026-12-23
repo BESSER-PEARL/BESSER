@@ -7,12 +7,15 @@
 // the backend, nginx's way, and index.html for any other path the build does not hold; when the
 // delivery is unknown, index.html for page navigations and the backend for any other path), opens
 // every screen in a fresh tab and prints the report so far, prefixed with MARKER, after each screen.
+// Then it submits the screens' create forms (ui_probe_forms.mjs).
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+
+import { tryForms } from "./ui_probe_forms.mjs";
 
 const MARKER = "BESSER_SCREEN_REPORT:";
 const QUIET_MS = 500;
@@ -73,7 +76,7 @@ const deadline = startedAt + left;
 const lateSeconds = Math.max(0, Math.round((startedAt - (endsAt - cfg.total_ms)) / 1000));
 const startedLate = `the check's process started ${lateSeconds} s after it was launched`;
 const children = [];
-const report = { backend: null, screens: [], unvisited: [], timed_out: false, error: null };
+const report = { backend: null, screens: [], unvisited: [], forms: [], forms_cut: false, timed_out: false, error: null };
 let backendLog = "";
 let browserProcess = null;
 let finished = false;
@@ -616,6 +619,17 @@ async function main() {
     emit(); // what was observed so far survives the run being stopped
   }
   report.unvisited = queue;
+  // Last, because it adds records: what the screens showed was read before.
+  const routes = report.backend?.routes || [];
+  const collections = routes.filter((entry) => entry.startsWith("POST ") && !entry.includes("{"))
+    .map((entry) => entry.slice(5)).filter((route) => routes.includes(`GET ${route}`));
+  if (collections.length && !report.timed_out) {
+    report.forms_cut = await tryForms({
+      cdp, collections, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
+      screens: report.screens.filter((screen) => screen.rendered).map(({ route, url }) => ({ route, url })),
+      record: (form) => { report.forms.push(form); emit(); },
+    });
+  }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});
   // Let it release its profile before the parent deletes it.
   await new Promise((resolve) => {

@@ -1,0 +1,135 @@
+"""The screen check submits the create forms of the screens it opened.
+
+Opening a screen shows neither a form that never asks for a field the backend
+requires (every save is a 422) nor a list that keeps showing the old rows after
+a save. The browser tests drive a generated backend and a hand-written page, and
+skip without a browser like ``test_ui_screen_check.py``.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from besser.spec_driven_agent.validation import ui_probe
+from besser.spec_driven_agent.validation.issues import _classify_issue, could_not_run, hidden_families
+from besser.spec_driven_agent.validation.user_wording import user_sentence
+from tests.spec_driven_agent.test_ui_screen_check import _run, needs_browser
+
+# ``form(fields, send, after)``: one input per field; ``send`` builds the body; ``after`` runs once saved.
+_PAGE = """
+const root = document.getElementById("root");
+const route = location.pathname.replace(/\\/+$/, "") || "/";
+const make = (tag, props = {}) => { const el = Object.assign(document.createElement(tag), props); root.append(el); return el; };
+const list = make("ul");
+const load = () => fetch("/book/").then((r) => r.json()).then((rows) =>
+  list.replaceChildren(...rows.map((row) => Object.assign(document.createElement("li"), { textContent: row.title }))));
+const form = (fields, after, extra) => {
+  const el = make("form");
+  for (const name of fields) el.append(Object.assign(document.createElement("input"), { name, required: true,
+    type: name === "pages" ? "number" : "text" }));
+  if (extra) el.append(extra(el));
+  el.append(Object.assign(document.createElement("button"), { textContent: "OK" }));
+  el.onsubmit = async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(el));
+    if (body.pages) body.pages = Number(body.pages);
+    const answer = await fetch("/book/", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) });
+    if (answer.ok) { el.remove(); after(); }
+  };
+};
+const addPages = (el) => Object.assign(document.createElement("button"), { type: "button", textContent: "+",
+  onclick: () => el.prepend(Object.assign(document.createElement("input"), { name: "pages", type: "number" })) });
+load();
+if (route === "/") form(["title", "pages"], load);
+if (route === "/stale") form(["title", "pages"], () => {});
+if (route === "/incomplete") form(["title"], load);
+if (route === "/in-two-steps") form(["title"], load, addPages);
+if (route === "/behind-a-button") make("button", { textContent: "+", onclick: () => form(["title"], load) });
+if (route === "/behind-a-link") {
+  if (location.search) form(["title"], load);
+  else make("a", { textContent: "+", href: "/behind-a-link?edit=new" });
+}
+if (route === "/not-listed") { list.remove(); form(["title", "pages"], () => {}); }
+"""
+_ROUTES = ("/", "/stale", "/incomplete", "/in-two-steps", "/behind-a-button", "/behind-a-link", "/not-listed")
+
+
+@pytest.fixture(scope="module")
+def library(tmp_path_factory):
+    """The report on a generated backend (a Book needs a title and pages) and one form per screen."""
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.backend import BackendGenerator
+
+    pytest.importorskip("fastapi")
+    root = tmp_path_factory.mktemp("forms") / "workspace"
+    model = DomainModel(name="Library", types={
+        Class(name="Book", attributes={Property(name="title", type=StringType),
+                                       Property(name="pages", type=IntegerType)})})
+    BackendGenerator(model=model, output_dir=str(root / "backend")).generate()
+    (root / "frontend" / "dist" / "assets").mkdir(parents=True)
+    (root / "frontend" / "src").mkdir()
+    (root / "frontend" / "dist" / "index.html").write_text(
+        '<!doctype html><div id="root"></div><script type="module" src="/assets/app.js"></script>')
+    (root / "frontend" / "dist" / "assets" / "app.js").write_text(_PAGE)
+    (root / "frontend" / "src" / "App.jsx").write_text(
+        "<Routes>" + "".join(f'<Route path="{route}" element={{<p />}} />' for route in _ROUTES) + "</Routes>\n")
+    with pytest.MonkeyPatch.context() as patch:
+        return _run(root, patch)
+
+
+def _about(report: dict, route: str) -> list[str]:
+    return [issue for issue in report["issues"] if f" route {route}:" in issue]
+
+
+@needs_browser
+@pytest.mark.parametrize("route", ["/incomplete", "/behind-a-button", "/behind-a-link"])
+def test_a_form_that_never_asks_for_a_required_field_blocks(library, route):
+    (issue,) = _about(library, route)
+    assert issue.startswith(f"screen form: [frontend] route {route}: the create form cannot save: with every field "
+                            "filled in, POST /book/ answered 422 because the request has no 'pages'")
+    assert _classify_issue(issue).severity == "blocker"
+    assert "never asks for something the backend requires" in user_sentence(issue)
+
+
+@needs_browser
+def test_a_list_that_shows_the_saved_record_only_after_a_reload_is_a_warning(library):
+    (issue,) = _about(library, "/stale")
+    assert issue.startswith("screen warning: [frontend] route /stale: the create form saved a record (POST /book/ ")
+    assert "did not show it until it was loaded again" in issue
+    assert _classify_issue(issue).severity == "warning"
+
+
+@needs_browser
+def test_forms_that_save_and_show_the_record_have_no_finding(library):
+    submitted = {form["route"]: form for form in library["forms"]}
+    for route in ("/", "/in-two-steps"):
+        assert submitted[route]["shown"] is True
+        assert _about(library, route) == []
+
+
+@needs_browser
+def test_a_page_that_never_lists_the_record_is_not_judged(library):
+    submitted = {form["route"]: form for form in library["forms"]}
+    assert submitted["/not-listed"]["shown_after_reload"] is False
+    assert _about(library, "/not-listed") == []
+
+
+def test_a_form_with_a_field_the_check_could_not_fill_is_not_judged():
+    form = {"route": "/books", "path": "/book/", "status": 422, "missing": ["author"], "unfilled": 1}
+    assert ui_probe._form_findings("[web]", ui_probe._Routes([], [], None, False, False), "web", [form]) == []
+
+
+def test_one_page_behind_two_routes_is_told_once():
+    routes = ui_probe._Routes([], [(r"^/books$", "src/Books.jsx"), (r"^/books/new$", "src/Books.jsx")],
+                              None, False, False)
+    forms = [{"route": route, "path": "/book/", "status": 200, "missing": [], "shown_after_reload": True}
+             for route in ("/books", "/books/new")]
+    assert len(ui_probe._form_findings("[web]", routes, "web", forms)) == 1
+
+
+def test_a_blocked_form_the_check_had_no_time_to_submit_again_is_not_retired():
+    blocked = "screen form: [frontend] route /books: the create form cannot save: ..."
+    cut = "screen warning: [frontend] not checked: every create form of the screens (the time for them ran out)"
+    assert could_not_run(blocked, hidden_families([cut]))
+    assert not could_not_run(blocked, hidden_families([]))

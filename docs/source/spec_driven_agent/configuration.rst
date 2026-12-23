@@ -227,11 +227,13 @@ Feature flags
   regardless; the ``pip install --dry-run`` dependency check is gated on
   ``BESSER_LLM_ENABLE_SHELL_TOOLS`` instead. See :doc:`validation`.
 - ``BESSER_LLM_SCREEN_CHECK`` (**on**) -- After a frontend's build has passed,
-  create records through its API, open its screens in a headless browser and
-  warn about screens that throw, show nothing or get a 5xx from the backend, and
-  records no screen shows (:doc:`validation`); a blocker only when no data
-  request of any screen reaches the backend (``screen api route:``) or every
-  screen crashes (``screen crash:``). Needs a
+  create records through its API, open its screens in a headless browser, submit
+  their create forms and warn about screens that throw, show nothing or get a 5xx
+  from the backend, records no screen shows and lists that do not show a saved
+  record (:doc:`validation`); a blocker only when no data
+  request of any screen reaches the backend (``screen api route:``), every
+  screen crashes (``screen crash:``) or a create form never sends a field the
+  backend requires (``screen form:``). Needs a
   Chromium-family browser and Node.js 22; without them the check reports that
   it did not run. ``0``, ``false`` or ``no`` turns it off.
 - ``BESSER_LLM_ENABLE_AUTO_FIX`` (on) -- Let Phase 3 spend LLM turns repairing

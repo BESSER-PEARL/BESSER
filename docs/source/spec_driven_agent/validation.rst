@@ -365,7 +365,16 @@ screens open on such a server: 0 of 72 before and after. The total is not a
 hard limit there: the stop from outside had still not come 7 seconds after its
 time when the process ended by itself, and ending the processes and deleting
 the scratch folder follow the report.
-Nothing is clicked or typed, so forms and buttons are not exercised.
+
+Once the screens were opened, the check submits their create forms
+(``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total. It
+fills in every field of a form with a sample value and presses its submit
+button; a form that appears only after a button, or a link that changes the
+query of the page (``?edit=new``), is opened first. A form counts as a create
+form when submitting it sent a ``POST`` to a path the backend also declares a
+``GET`` for, whatever its wording. Inputs outside a ``<form>`` element, edit
+forms and other buttons are not exercised, and a form with a field the check
+cannot fill (a file, a custom combobox, a select with no option) is not judged.
 
 The delivered server is read from the output
 (``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
@@ -415,7 +424,7 @@ The delivered server is read from the output
 Absolute API addresses (``http://localhost:8000``, as ``VITE_API_URL`` and its
 fallback give them) reach the backend directly, as the compose file publishes it.
 
-Every finding but two is a ``screen warning:``: it does not block, count as a
+Every finding but three is a ``screen warning:``: it does not block, count as a
 blocker or go to repair, on a fix run too. The first exception is ``screen
 crash:``, a blocker: every screen the check opened, when it opened all it meant
 to, threw an uncaught error while loading and showed nothing, for a reason of
@@ -438,7 +447,11 @@ request, and for that address in ``.env.production`` when the user wants it by
 default. An address a ``.env`` file of the build holds, a public host, and the
 app's own machine (``localhost``, ``*.localhost``, loopback) are never reported.
 A repair that leaves the screens unchecked does
-not retire this finding either. A finding names the route
+not retire this finding either. The third is ``screen form:``, a blocker: with
+every field of a create form filled in, the backend answered 422 because the
+request lacks a field it requires, so nobody can save that form. When the form
+has other buttons, such as one that adds a line, each is tried first. A finding
+names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
@@ -456,7 +469,9 @@ and, when the router names it, the page's source file:
   text or form fields (input and textarea values, select options) of any opened
   screen, naming the screens that load its list route, or saying that none
   does. The create probe's own text samples (``p3-order-title``) are the markers
-  looked for; a value drawn on a canvas or shown only as an image is not seen.
+  looked for; a value drawn on a canvas or shown only as an image is not seen;
+- a create form that saved a record the page showed only once it was loaded
+  again. A page that does not show the record after that either is not judged.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the

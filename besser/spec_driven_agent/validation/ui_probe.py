@@ -10,7 +10,8 @@ output under its base path the way the delivered app's server does
 (``scaffold_repair.delivered_api_routes``: the paths it forwards to the backend,
 index.html for any other path the build does not hold) and opens each screen in
 a fresh tab of a headless Chromium (``ui_probe_driver.mjs``, the DevTools
-protocol over Node's own WebSocket). Nothing is clicked or typed.
+protocol over Node's own WebSocket). Then it fills in and submits the create
+forms of those screens (``ui_probe_forms.mjs``).
 
 Screens are the router's paths read from the source (nested routes resolved),
 ``/`` first, plus same-origin links found on the opened pages that match a
@@ -26,7 +27,12 @@ at. A screen that throws
 and shows nothing, for a reason of the app's own (not a backend or a script the
 check could not reach), is also returned as a blocker candidate for the trace.
 
-Two findings block. ``screen api route:``, when none of the screens' data
+A page that shows a record it just saved only once it is loaded again is a
+warning too.
+
+Three findings block. ``screen form:``, when the backend refused a create form
+with every field filled in because the request lacks a required field: nobody
+can save that form. ``screen api route:``, when none of the screens' data
 requests reached the backend because the delivered server answered them with
 index.html, or because they asked an address that is no public one for the
 backend's own routes: that is the driver's own observation, not an inference: no
@@ -70,6 +76,8 @@ WARNING_PREFIX = "screen warning:"
 API_ROUTE_PREFIX = "screen api route:"
 # Every opened screen threw and showed nothing (a blocker).
 CRASH_PREFIX = "screen crash:"
+# A create form never sends a field the backend requires (a blocker).
+FORM_PREFIX = "screen form:"
 NOT_RUN_PREFIX = "screens: not run"
 # Opens a warning that says what the check could not look at, not what the app does.
 COVERAGE = "not checked:"
@@ -79,6 +87,8 @@ BLOCKER_CANDIDATES = "screen_blocker_candidates"
 MAX_SCREENS = 25
 SCREEN_SECONDS = 15
 TOTAL_SECONDS = 150
+# Of those, the most the create forms get once the screens were opened.
+FORMS_SECONDS = 60
 _BACKEND_BOOT_SECONDS = 30
 # Beyond the driver's own deadline: its watchdog prints the report and exits first.
 _PROCESS_SLACK_SECONDS = 15
@@ -625,6 +635,30 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
     return parts, coverage, candidate
 
 
+def _form_findings(label: str, routes: _Routes, rel: str, forms: list[dict]) -> list[str]:
+    """Create forms the backend always refuses, and pages that do not show the record they saved."""
+    issues, told = [], set()
+    for form in forms:
+        route, path = form["route"], form["path"]
+        file = _matching_file(route, routes, rel)
+        if (file or route, path) in told:  # one page serving two routes ("/x" and "/x/new")
+            continue
+        where = f"{label} route {route}" + (f" ({file})" if file else "")
+        if form.get("missing") and not form.get("unfilled"):
+            fields = _listed([f"'{name}'" for name in form["missing"]], 5)
+            told.add((file or route, path))
+            issues.append(
+                f"{FORM_PREFIX} {where}: the create form cannot save: with every field filled in, POST {path} answered "
+                f"422 because the request has no {fields}, which the backend requires. Let the user enter it in the "
+                "form and send it; do not make it optional in the backend")
+        elif form.get("shown_after_reload"):
+            told.add((file or route, path))
+            issues.append(
+                f"{WARNING_PREFIX} {where}: the create form saved a record (POST {path} answered {form['status']}) but "
+                "the page did not show it until it was loaded again; load the list again after a save")
+    return issues
+
+
 def _matching_file(route: str, routes: _Routes, rel: str) -> str:
     """The workspace-relative page file serving ``route`` ("" if unknown)."""
     for pattern, page in routes.declared:
@@ -696,7 +730,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
 
     project = os.path.join(output_dir, rel)
     label = f"[{rel}]"
-    result = {"issues": [], "screens": [], "candidates": []}
+    result = {"issues": [], "screens": [], "candidates": [], "forms": []}
     site = _build_output(project)
     if site is None:
         if os.path.isdir(os.path.join(project, ".next")):
@@ -743,7 +777,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             # Links are followed only to declared routes, unless some route is computed.
             "route_patterns": [] if routes.computed else [pattern for pattern, _ in routes.declared],
             "markers": sorted({text for record in created.values() for text in record["texts"]}),
-            "max_screens": MAX_SCREENS, "screen_ms": SCREEN_SECONDS * 1000,
+            "max_screens": MAX_SCREENS, "screen_ms": SCREEN_SECONDS * 1000, "forms_ms": FORMS_SECONDS * 1000,
             # The driver's time ends at a time of day set here, at its launch, not ``total_ms`` after
             # its process starts: on a loaded server that start has come 13 to 63 s late, and the driver
             # was then stopped from outside before it could report. ``total_ms`` is the most it takes.
@@ -786,6 +820,10 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
         result["screens"].append({"project": rel, "route": route, "file": file,
                                   "rendered": screen.get("rendered") is True,
                                   "seconds": round((screen.get("ms") or 0) / 1000, 1)})
+    issues.extend(_form_findings(label, routes, rel, report.get("forms") or []))
+    result["forms"] = report.get("forms") or []
+    if report.get("forms_cut"):
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} every create form of the screens (the time for them ran out)")
     left = report.get("unvisited") or []
     stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if screens and not (left or stop) and len(result["candidates"]) == len(screens):
@@ -814,11 +852,12 @@ def collect_screen_report(output_dir: str, projects: list[str], *, timeout: floa
     """Open the screens of each built frontend in ``projects`` (workspace-relative folders).
 
     One deadline, ``min(timeout, TOTAL_SECONDS)``, covers every project.
-    ``{"issues": [...], "screens": [...], "candidates": [...], "seconds": float}``. Never raises.
+    ``{"issues": [...], "screens": [...], "candidates": [...], "forms": [...],
+    "seconds": float}``. Never raises.
     """
     started = time.monotonic()
     deadline = started + min(timeout, TOTAL_SECONDS)
-    report = {"issues": [], "screens": [], "candidates": []}
+    report = {"issues": [], "screens": [], "candidates": [], "forms": []}
     if not AgentSettings().llm_screen_check:
         report["issues"].append(not_run("turned off on this server"))
     elif not (browser := find_browser()):
@@ -837,10 +876,10 @@ def collect_screen_report(output_dir: str, projects: list[str], *, timeout: floa
             except Exception as exc:  # a crash of this check must not stop Phase 3
                 logger.warning("Screen check crashed on %s", rel, exc_info=True)
                 found = {"issues": [not_run(f"[{rel}] it crashed: {type(exc).__name__}")], "screens": [],
-                         "candidates": []}
+                         "candidates": [], "forms": []}
             for key in report:
                 report[key].extend(found[key])
     report["seconds"] = round(time.monotonic() - started, 1)
-    logger.info("Screen check: %d screen(s) opened in %.1fs, %d blocker candidate(s)",
-                len(report["screens"]), report["seconds"], len(report["candidates"]))
+    logger.info("Screen check: %d screen(s) opened and %d create form(s) submitted in %.1fs, %d blocker candidate(s)",
+                len(report["screens"]), len(report["forms"]), report["seconds"], len(report["candidates"]))
     return report

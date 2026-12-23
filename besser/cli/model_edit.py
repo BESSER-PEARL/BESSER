@@ -56,6 +56,7 @@ from besser.BUML.metamodel.gui import (
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
     Association,
+    AssociationClass,
     Class,
     Constraint,
     DomainModel,
@@ -857,7 +858,9 @@ class ModelEditor:
             raise EditError(f"default '{text}' is not true or false")
         return repr(value) if type_name in ("int", "float", "bool") else _q(str(value))
 
-    def class_code(self, name: str, attributes: Sequence[str], abstract: bool, unique: Sequence[str] = ()) -> str:
+    def class_code(self, name: str, attributes: Sequence[str], abstract: bool, unique: Sequence[str] = (),
+                   association: str | None = None) -> str:
+        """The code of a new class, or of the association class of the association in variable ``association``."""
         properties = []
         names: list[str] = []
         for spec in attributes:
@@ -868,12 +871,14 @@ class ModelEditor:
         if missing:
             raise EditError(f"--unique names {', '.join(missing)}, which {name} is not given: it takes names of the "
                             f"attributes before it ({', '.join(names) or 'none'})")
-        code = f"{self._structural('Class')}(name={_q(name)}"
+        code = f"{self._structural('AssociationClass' if association else 'Class')}(name={_q(name)}"
         if abstract:
             code += ", is_abstract=True"
         if properties:
             code += ", attributes={\n" + "".join(f"    {item},\n" for item in properties) + "}"
-        return code + ")"
+        elif association:  # a required argument
+            code += ", attributes=set()"
+        return code + (f", association={association})" if association else ")")
 
     def finish(self) -> str:
         """The new text: the planned edits, and an import of the metamodel names it uses."""
@@ -1273,7 +1278,8 @@ def _item_name(editor: ModelEditor, item: ast.AST) -> str | None:
     return None
 
 
-def add_association(editor: ModelEditor, name: str, first: str, second: str, composite: bool) -> Edited:
+def _association_code(editor: ModelEditor, name: str, first: str, second: str, composite: bool = False) -> str:
+    """The code of a new binary association ``name`` between two ends, each ``role:Class[multiplicity]``."""
     if any(association.name == name for association in editor.model.associations):
         raise EditError(f"{editor.model.name} has an association named '{name}' already")
     ends = []
@@ -1291,13 +1297,70 @@ def add_association(editor: ModelEditor, name: str, first: str, second: str, com
         if composite and index == 0:  # the first end is the whole
             code += ", is_composite=True"
         ends.append(code + ")")
-    code = f"{editor._structural('BinaryAssociation')}(name={_q(name)}, ends={{\n    {ends[0]},\n    {ends[1]},\n}})"
+    return f"{editor._structural('BinaryAssociation')}(name={_q(name)}, ends={{\n    {ends[0]},\n    {ends[1]},\n}})"
+
+
+def add_association(editor: ModelEditor, name: str, first: str, second: str, composite: bool) -> Edited:
+    code = _association_code(editor, name, first, second, composite)
     editor.add(editor.model, "associations", code, lambda: editor.free_name(name), need_var=False, separate=True)
 
     def check(model: DomainModel) -> str | None:
         return None if any(a.name == name for a in model.associations) else f"no association {name}"
 
     return Edited(editor.finish(), f"added association {name}: {first} {second}", check)
+
+
+def _link_name(class_name: str) -> str:
+    """The name of the association of a new association class: its own in lower case (Enrollment: enrollment)."""
+    name = _snake(class_name)
+    return name if name != class_name else f"{name}_link"
+
+
+def _rename_link(editor: ModelEditor, cls: AssociationClass, new: str) -> str:
+    """The association of a renamed association class, named after it, follows (see ``_link_name``);
+    returns that, for the summary."""
+    link = cls.association
+    call = editor.call_of(link)
+    name_node = _name_argument(call) if call is not None else None
+    if link.name != _link_name(cls.name) or name_node is None \
+            or any(association.name == _link_name(new) for association in editor.model.associations):
+        return ""
+    editor.src.replace(editor.src.start(name_node), editor.src.end(name_node), _q(_link_name(new)))
+    var = editor.var_of(link)
+    if var == f"{_snake(cls.name)}_link":
+        _rename_variable(editor, var, editor.free_name(f"{_snake(new)}_link"))
+    return f"; association {link.name} -> {_link_name(new)}"
+
+
+def add_association_class(editor: ModelEditor, name: str, first: str, second: str,
+                          attributes: Sequence[str]) -> Edited:
+    if editor.model.get_type_by_name(name) is not None:
+        raise EditError(f"{editor.model.name} has a type named '{name}' already")
+    association = _link_name(name)
+    (first_end, linked, *_), (second_end, other, *_) = parse_end(first), parse_end(second)
+    if linked == other:
+        role = _plural(_snake(name))
+        raise EditError(
+            f"{name} would link {linked} to itself, which a generated backend cannot serve: make it a class with two "
+            f"links, besser model add-class {name}, then add-association {_snake(name)}_{first_end} "
+            f"\"{role}_{first_end}:{name}[*]\" \"{first_end}:{linked}[1]\" and add-association "
+            f"{_snake(name)}_{second_end} \"{role}_{second_end}:{name}[*]\" \"{second_end}:{linked}[1]\"")
+    code = _association_code(editor, association, first, second)
+    before = editor.model_parts()
+    var = editor._type_var_style(name)
+    link = editor.add(editor.model, "associations", code, lambda: editor.free_name(f"{_snake(name)}_link"),
+                      need_var=True, separate=True, before=before)
+    editor.add(editor.model, "types", editor.class_code(name, attributes, False, association=link), lambda: var,
+               need_var=True, separate=True, before=before)
+
+    def check(model: DomainModel) -> str | None:
+        found = model.get_class_by_name(name)
+        return None if isinstance(found, AssociationClass) and found.association in model.associations \
+            else f"no association class {name}"
+
+    with_attributes = f" with {len(attributes)} attribute{'s' if len(attributes) > 1 else ''}" if attributes else ""
+    return Edited(editor.finish(), f"added association class {name}{with_attributes} (association {association}: "
+                                   f"{first} {second})", check)
 
 
 def with_line_breaks(code: str) -> str:
@@ -1501,6 +1564,7 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         raise EditError(f"cannot find where {editor.describe(element)} is written; edit it by hand")
     if new_var is not None:
         _rename_variable(editor, var, new_var)
+    link = _rename_link(editor, element, new_name) if isinstance(element, AssociationClass) else ""
     _rename_in_constraints(editor, element, old_name, new_name)
     _rename_in_bindings(editor, element, new_name)
     in_methods = _rename_in_methods(editor, element, new_name) \
@@ -1510,8 +1574,8 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         _rename_defaults(editor, element, new_name)
         quoted = _rename_literal_texts(editor, element, new_name)
     new_path = f"{path.rsplit('.', 1)[0]}.{new_name}" if "." in path else new_name
-    summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + quoted \
-        + in_methods
+    summary = f"renamed {path} to {new_path}" + (f" (variable {var} -> {new_var})" if new_var else "") + link \
+        + quoted + in_methods
     if not keep_pages:
         summary += _rename_in_gui(editor, element, old_name, new_name)
     # A filter names an attribute or a literal as text: a reference, which follows whatever the pages keep.
@@ -2699,14 +2763,25 @@ def _forget_var(editor: ModelEditor, var: str) -> None:
 
 def _removed_elements(editor: ModelEditor, element: Any) -> tuple[list[Any], list[Any]]:
     """What removing ``element`` removes: the elements themselves (a class takes its associations,
-    generalizations and constraints along), and their members."""
+    generalizations and constraints along; an association class goes with its association, whichever of
+    the two is removed), and their members."""
     model = editor.model
-    outer = [element]
-    if isinstance(element, Class):
-        outer += sorted((a for a in model.associations if any(end.type is element for end in a.ends)),
-                        key=lambda a: a.name)
-        outer += [g for g in model.generalizations if element in (g.general, g.specific)]
-        outer += sorted((c for c in model.constraints if c.context is element), key=lambda c: c.name)
+    outer: list[Any] = []
+    pending = [element]
+    while pending:
+        item = pending.pop(0)
+        if any(item is other for other in outer):
+            continue
+        outer.append(item)
+        if isinstance(item, Class):
+            pending += [item.association] if isinstance(item, AssociationClass) else []
+            pending += sorted((a for a in model.associations if any(end.type is item for end in a.ends)),
+                              key=lambda a: a.name)
+            pending += [g for g in model.generalizations if item in (g.general, g.specific)]
+            pending += sorted((c for c in model.constraints if c.context is item), key=lambda c: c.name)
+        elif isinstance(item, Association):
+            pending += [cls for cls in model.get_classes()
+                        if isinstance(cls, AssociationClass) and cls.association is item]
     if isinstance(element, Enumeration):
         users = [f"{cls.name}.{attribute.name}" for cls in model.get_classes() for attribute in cls.attributes
                  if attribute.type is element]
@@ -2768,7 +2843,7 @@ def remove(editor: ModelEditor, path: str) -> Edited:
             if isinstance(node, ast.Name) and node.id == var:
                 drops.setdefault(id(literal), (literal, set()))[1].add(index)
     # The GUI follows: a removed class's tables and screens go, and a removed attribute's columns.
-    gui_removed = _gui_removals(editor, element) if isinstance(element, Class) else []
+    gui_removed = _gui_removals(editor, [item for item in outer if isinstance(item, Class)])
     main_pages = _remove_gui_elements(editor, gui_removed, drops, removed_vars)
     removed_properties = [item for item in [*outer, *members] if isinstance(item, Property)]
     # ... and the cards and charts computed from what goes: left there, they would show nothing or stop the
@@ -2794,8 +2869,8 @@ def remove(editor: ModelEditor, path: str) -> Edited:
             column_tables.append(table.name)
     _drop_items(editor, drops, removed_vars, editor.describe(element))
     named = element.name if isinstance(element, Association) and "." in path else path
-    also = [f"{type(item).__name__.lower().replace('binary', '')} {item.name}" for item in outer[1:]
-            if isinstance(item, (Association, Constraint))]
+    nouns = {Association: "association", Constraint: "constraint", AssociationClass: "association class"}
+    also = [f"{noun} {item.name}" for item in outer[1:] for kind, noun in nouns.items() if isinstance(item, kind)]
     summary = f"removed {named}" + (f" and {', '.join(also)}" if also else "")
     named_gui = [f"{type(item).__name__.lower()} {item.name}" for item in gui_removed
                  if isinstance(item, (Screen, Table, Button))]
@@ -3894,10 +3969,10 @@ def _inherited_columns(editor: ModelEditor, cls: Class, parent: Class) -> str:
             f"added to table {', '.join(names)}")
 
 
-def _gui_removals(editor: ModelEditor, cls: Class) -> list[Any]:
-    """The GUI elements that go with the class ``cls``: its tables, the screens that show nothing else,
+def _gui_removals(editor: ModelEditor, classes: Sequence[Class]) -> list[Any]:
+    """The GUI elements that go with ``classes``: their tables, the screens that show nothing else,
     and the buttons that open those screens."""
-    tables = editor.tables_of(cls)
+    tables = [table for cls in classes for table in editor.tables_of(cls)]
     removed: list[Any] = list(tables)
     screens = [screen for gui in editor.gui_models() for screen in _screens(gui)]
     for screen in screens:
@@ -4215,6 +4290,8 @@ DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived] [--read-only] [--unique]", add_attribute),
     "add-parent": ("make a class specialize another (a generalization): CLASS PARENT", add_parent),
     "add-association": ("add an association: NAME END END [--composite]", add_association),
+    "add-association-class": ("add a class that is an association, with attributes of its own: NAME END END "
+                              "[ATTRIBUTE...]", add_association_class),
     "add-method": ("add a method: CLASS 'name(param:type, ...) -> type' [--code CODE]", add_method),
     "add-constraint": ("add an OCL invariant: CLASS EXPRESSION [--name NAME]", add_constraint),
     "add-screen": ("add a screen with a table of a class to the GUI model: CLASS [--title TITLE] [--route /PATH] "

@@ -47,7 +47,7 @@ Types: `str int float bool date datetime time`, or an enumeration's name.
 - `besser model add-attribute Contact "source:str?" score:int=0 stage:Stage=LEAD`; `--unique`: no
   duplicates (409); `--read-only`: sent values ignored; `--derived`: server-computed (set it in `extensions.py`:
   `@event.listens_for(Contact, "before_insert")` and `"before_update"`, `def f(mapper, connection, target)`)
-- `besser model add-association invoice_contact "invoices:Invoice[*]" "contact:Contact[1]"`
+- `besser model add-association invoice_contact "invoices:Invoice[*]" "contact:Contact[1]"`, `add-association-class`
 - `besser model set-enum Stage LEAD WON LOST` (sets all its literals)
 - `besser model rename Customer Account`, `rename Contact.mail email`, `rename Stage.WON CLOSED`, an
   association end as `Book.authors` or `book_authors.authors`, the model itself (`rename Library Shop`).

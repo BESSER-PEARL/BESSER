@@ -821,8 +821,9 @@ name one of each).
        so (``(unique with number)``). An optional attribute cannot be one:
        ``add-constraint X "X.allInstances()->isUnique(code)"`` makes one
        attribute unique where it is given, or alone beside a key of several.
-       Uniqueness over an association end (one review per user and product) is
-       not covered: check it in ``extensions.py``. Types are written as ``besser info`` prints them
+       Uniqueness over an association end is not covered: for one object per
+       pair (one review per user and product) use ``add-association-class``,
+       else check it in ``extensions.py``. Types are written as ``besser info`` prints them
        (``str``, ``int``, ``float``, ``bool``, ``date``, ``datetime``,
        ``time``, ``timedelta``, ``any``) or name an enumeration. A class is
        no attribute type: the refusal gives the ``add-association`` command
@@ -842,6 +843,20 @@ name one of each).
      - A binary association; each end is ``role:Class[multiplicity]`` with
        ``[1]``, ``[0..1]``, ``[*]``, ``[1..*]`` or ``[n..m]``. ``--composite``
        makes the first end the whole.
+   * - ``add-association-class NAME END END [ATTRIBUTE...]``
+     - A class that is an association: one object per linked pair, with
+       attributes of its own, such as the grade of an enrollment
+       (``add-association-class Enrollment "students:Student[*]"
+       "courses:Course[*]" grade:int?``). The ends are written as for
+       ``add-association`` and the attributes as for ``add-attribute``. Its
+       association is named after it (``enrollment``) and follows its rename;
+       ``set-multiplicity enrollment.courses`` changes an end. The other
+       operations take the class as any other. Removing the class, its
+       association or a class at one of its ends removes both. The backend
+       answers 409 to a second object for a pair, and addresses one by both
+       ids (:doc:`/generators/rest_api`). Two ends of the same class are
+       refused, as the backend cannot serve them: the message gives the class
+       and the two associations to add instead.
    * - ``add-method CLASS 'name(param:type, ...) -> type' [--code CODE]``
      - A method; ``--code`` is its Python code, which the ``backend`` runs on
        the object and saves. Without ``--code`` the line says that the route of

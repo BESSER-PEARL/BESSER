@@ -798,3 +798,84 @@ def test_a_class_with_the_only_association_of_the_model_is_removed(tmp_path, bes
     run = besser("model", "remove", "Doctor", "--file", "one.py")
     assert run.returncode == 0 and "removed Doctor and association done_by" in run.stdout, run.stdout + run.stderr
     assert 'types={Visit}, associations=set())' in (tmp_path / "one.py").read_text(encoding="utf-8")
+
+
+# ── association classes ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def enrolled(project, change):
+    """The starter with Student, Course and the association class Enrollment between them."""
+    change("add-class", "Student", "name:str")
+    change("add-class", "Course", "title:str")
+    assert change("add-association-class", "Enrollment", "students:Student[*]", "courses:Course[*]", "grade:int?") == (
+        "model.py: added association class Enrollment with 1 attribute "
+        "(association enrollment: students:Student[*] courses:Course[*])")
+    return project
+
+
+def test_an_association_class_is_shown_and_edited_like_a_class(enrolled, change, refused, besser):
+    info = besser("info", "model.py").stdout
+    assert "    association class Enrollment: grade:int?\n" in info
+    assert "    association enrollment: students:Student[*] courses:Course[*]\n" in info
+    assert "association class Enrollment\n  association enrollment: courses:Course[*] students:Student[*]\n" in besser(
+        "info", "model.py", "--class", "Enrollment").stdout
+    classes = json.loads(besser("info", "model.py", "--json").stdout)["models"][0]["classes"]
+    assert {cls["name"]: cls["association"] for cls in classes if "association" in cls} == {"Enrollment": "enrollment"}
+    assert "has a type named 'Enrollment' already" in refused(
+        "add-association-class", "Enrollment", "a:Student[*]", "b:Course[*]")
+    assert "Course has a member named 'students' already" in refused(
+        "add-association-class", "Grade", "students:Student[*]", "b:Course[*]")
+
+    change("add-attribute", "Enrollment", "since:date")
+    change("set-multiplicity", "enrollment.courses", "[1..*]")
+    # Its association is named after it, and so follows its rename.
+    assert "; association enrollment -> registration" in change("rename", "Enrollment", "Registration")
+    assert "enrollment" not in enrolled().lower()
+    change("remove", "Registration.grade")
+    change("remove", "Registration.since")
+    assert "AssociationClass(name=\"Registration\", attributes=set(), association=registration_link)" in enrolled()
+    # Without attributes from the start, which the constructor requires.
+    change("add-association-class", "Teaching", "teachers:Author[*]", "taught:Course[*]")
+    assert besser("validate", "model.py", "--ocl").returncode == 0
+
+
+def test_an_association_class_from_a_class_to_itself_is_refused(enrolled, refused, change, besser):
+    """Every route of its generated backend answered 500. The commands of the refusal give one that works."""
+    said = refused("add-association-class", "Mentoring", "mentor:Student[*]", "mentee:Student[*]")
+    assert "Mentoring would link Student to itself, which a generated backend cannot serve" in said
+    change("add-class", "Mentoring")
+    for end in ("mentor", "mentee"):
+        assert (f'add-association mentoring_{end} "mentorings_{end}:Mentoring[*]" "{end}:Student[1]"') in said
+        change("add-association", f"mentoring_{end}", f"mentorings_{end}:Mentoring[*]", f"{end}:Student[1]")
+    applied = besser("apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+
+
+@pytest.mark.parametrize("removed, line", [
+    ("Enrollment", "removed Enrollment and association enrollment, constraint enrollment_rule_1"),
+    ("enrollment", "removed enrollment and association class Enrollment, constraint enrollment_rule_1"),
+    ("Student.courses", "removed enrollment and association class Enrollment, constraint enrollment_rule_1"),
+    ("Student", "removed Student and association enrollment, association class Enrollment, "
+                "constraint enrollment_rule_1"),
+])
+def test_an_association_class_goes_with_its_association(enrolled, change, besser, removed, line):
+    """One without the other is no model: the class needs its association, and the ends their classes."""
+    change("add-constraint", "Enrollment", "self.grade >= 0")
+    assert change("remove", removed) == f"model.py: {line}"
+    assert "enrollment" not in enrolled().lower() and "AssociationClass" not in enrolled()
+    assert besser("validate", "model.py", "--ocl").returncode == 0
+
+
+def test_the_backend_holds_one_object_of_an_association_class_per_pair(enrolled, besser, write):
+    write("tests/test_enrollment.py", textwrap.dedent("""\
+        def test_one_enrollment_per_pair(client):
+            assert client.post("/student/", json={"name": "Ann"}).status_code == 200
+            assert client.post("/course/", json={"title": "Math"}).status_code == 200
+            link = {"students": 1, "courses": 1, "grade": 3}
+            assert client.post("/enrollment/", json=link).status_code == 200
+            assert client.post("/enrollment/", json=link).status_code == 409
+            assert client.put("/enrollment/1/1/", json={**link, "grade": 5}).json()["grade"] == 5
+        """))
+    applied = besser("apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr

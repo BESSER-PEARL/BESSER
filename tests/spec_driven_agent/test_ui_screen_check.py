@@ -632,7 +632,7 @@ def test_a_check_the_time_limit_stopped_before_any_screen_did_not_run(tmp_path, 
 def test_every_frontend_shares_one_deadline(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(ui_probe, "find_browser", lambda: "chromium")
-    monkeypatch.setattr(ui_probe, "_probe_project", lambda output, rel, browser, backend, model, deadline:
+    monkeypatch.setattr(ui_probe, "_probe_project", lambda output, rel, browser, backend, model, deadline, forms:
                         seen.append(deadline) or {"issues": [], "screens": [], "candidates": [], "forms": []})
     started = time.monotonic()
     collect_screen_report(str(tmp_path), ["web", "admin"], timeout=10_000)

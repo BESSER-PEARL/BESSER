@@ -11,8 +11,7 @@ from __future__ import annotations
 import pytest
 
 from besser.spec_driven_agent.validation import ui_probe
-from besser.spec_driven_agent.validation.issues import _classify_issue, could_not_run, hidden_families
-from besser.spec_driven_agent.validation.user_wording import user_sentence
+from besser.spec_driven_agent.validation.issues import _classify_issue
 from tests.spec_driven_agent.test_ui_screen_check import _run, needs_browser
 
 # ``form(fields, send, after)``: one input per field; ``send`` builds the body; ``after`` runs once saved.
@@ -50,9 +49,21 @@ if (route === "/behind-a-link") {
   if (location.search) form(["title"], load);
   else make("a", { textContent: "+", href: "/behind-a-link?edit=new" });
 }
+const cancel = (el) => Object.assign(document.createElement("button"), { type: "button", textContent: "x",
+  onclick: () => el.remove() });
+if (route === "/with-cancel") form(["title"], load, cancel);
+if (route === "/cancel-first") form(["title"], load, (el) => {
+  const both = document.createDocumentFragment();
+  both.append(cancel(el), addPages(el));
+  return both;
+});
+if (route === "/read-only-field") form(["title"], load,
+  () => Object.assign(document.createElement("input"), { readOnly: true }));
+if (route === "/polls") { setInterval(() => fetch("/book/"), 200); form(["title"], load); }
 if (route === "/not-listed") { list.remove(); form(["title", "pages"], () => {}); }
 """
-_ROUTES = ("/", "/stale", "/incomplete", "/in-two-steps", "/behind-a-button", "/behind-a-link", "/not-listed")
+_ROUTES = ("/", "/stale", "/incomplete", "/in-two-steps", "/behind-a-button", "/behind-a-link", "/not-listed",
+           "/read-only-field", "/with-cancel", "/cancel-first", "/polls")
 
 
 @pytest.fixture(scope="module")
@@ -83,13 +94,25 @@ def _about(report: dict, route: str) -> list[str]:
 
 
 @needs_browser
-@pytest.mark.parametrize("route", ["/incomplete", "/behind-a-button", "/behind-a-link"])
-def test_a_form_that_never_asks_for_a_required_field_blocks(library, route):
+@pytest.mark.parametrize("route", ["/incomplete", "/with-cancel", "/behind-a-button", "/behind-a-link"])
+def test_a_form_that_never_asks_for_a_required_field_is_a_warning(library, route):
     (issue,) = _about(library, route)
-    assert issue.startswith(f"screen form: [frontend] route {route}: the create form cannot save: with every field "
-                            "filled in, POST /book/ answered 422 because the request has no 'pages'")
-    assert _classify_issue(issue).severity == "blocker"
-    assert "never asks for something the backend requires" in user_sentence(issue)
+    assert issue.startswith(f"screen warning: [frontend] route {route}: the create form may be unable to save: with the "
+                            "fields the check could fill in, POST /book/ answered 422 because the request has no 'pages'")
+    # Not a blocker: a repair would change a working form whose value the check could not supply.
+    assert _classify_issue(issue).severity == "warning"
+
+
+@needs_browser
+@pytest.mark.parametrize("route", ["/read-only-field", "/cancel-first"])
+def test_a_form_the_check_could_not_complete_is_not_judged(library, route):
+    assert _about(library, route) == []
+
+
+@needs_browser
+def test_a_page_that_never_goes_quiet_is_told_as_not_checked(library):
+    assert not [form for form in library["forms"] if form["route"] == "/polls"]
+    assert any("not checked: some create forms" in issue for issue in library["issues"])
 
 
 @needs_browser
@@ -126,10 +149,3 @@ def test_one_page_behind_two_routes_is_told_once():
     forms = [{"route": route, "path": "/book/", "status": 200, "missing": [], "shown_after_reload": True}
              for route in ("/books", "/books/new")]
     assert len(ui_probe._form_findings("[web]", routes, "web", forms)) == 1
-
-
-def test_a_blocked_form_the_check_had_no_time_to_submit_again_is_not_retired():
-    blocked = "screen form: [frontend] route /books: the create form cannot save: ..."
-    cut = "screen warning: [frontend] not checked: every create form of the screens (the time for them ran out)"
-    assert could_not_run(blocked, hidden_families([cut]))
-    assert not could_not_run(blocked, hidden_families([]))

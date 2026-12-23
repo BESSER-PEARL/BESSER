@@ -70,8 +70,12 @@ const PAGE_JS = `(() => {
         }
         if (!el.value || el.type === "text" || el.tagName === "TEXTAREA") set(el, valueFor(el, marker));
       }
-      const empty = fieldsOf(form).filter((el) => !["checkbox", "radio"].includes(el.type) && !el.value).length;
-      return empty + form.querySelectorAll("[role=combobox], [role=listbox], [contenteditable=true]").length;
+      // With the ones it does not touch: read-only, disabled, or a file input hidden behind its label.
+      const empty = Array.from(form.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !el.value
+        && !["checkbox", "radio", "hidden", "submit", "button", "reset", "image"].includes(el.type)
+        && (seen(el) || el.type === "file")).length;
+      return empty + form.querySelectorAll(
+        "[role=combobox], [role=listbox], [contenteditable=true], [aria-haspopup=listbox], [aria-haspopup=dialog]").length;
     },
     // Buttons of the form that do not submit it: one of them can add the part of the record that is missing.
     extras: (index) => Array.from(forms()[index]?.elements || [])
@@ -101,7 +105,7 @@ class Tab {
     cdp.listeners.add(tab.listener);
     for (const domain of ["Runtime", "Network", "Page"]) await tab.send(`${domain}.enable`);
     await tab.send("Page.navigate", { url });
-    await tab.settle();
+    tab.quiet = await tab.settle();
     return tab;
   }
 
@@ -182,7 +186,7 @@ async function submitForm(tab, index, marker, collections) {
     const from = tab.posts.length;
     if (!(await tab.run(`submit(${index})`))) return null;
     await sleep(100);
-    if (!(await tab.settle())) return null;
+    if (!(await tab.settle())) throw new Error("the page did not go quiet after the submit");
     const post = tab.posts.slice(from).find((item) => item.status && collectionOf(item.url, collections));
     if (!post) return null;
     const body = post.status === 422
@@ -198,7 +202,10 @@ async function submitForm(tab, index, marker, collections) {
     await tab.run(`extra(${index}, ${at})`);
     await sleep(100);
     const left = await fill();
-    if (left === null || left === undefined) break; // that button closed the form
+    if (left === null || left === undefined) { // that button closed the form
+      if (at < extras - 1) return null; // and one of the others may add the part
+      break;
+    }
     unfilled = left;
     sent = (await send()) || { ...sent, missing: [] };
   }
@@ -227,10 +234,11 @@ async function tryForm(cdp, url, opener, index, marker, collections, deadline) {
   }
 }
 
-// ``screens``: [{route, url}]. Each result goes to ``record`` as it is known; true when time ran out.
+// ``screens``: [{route, url}]. Each result goes to ``record`` as it is known; true when some form was left out.
 export async function tryForms({ cdp, screens, collections, deadline, record }) {
   const judged = new Set();
   let count = 0;
+  let left = false;
   for (const { route, url } of screens) {
     let probe;
     const attempt = async (opener, index) => {
@@ -247,6 +255,7 @@ export async function tryForms({ cdp, screens, collections, deadline, record }) 
       probe = await Tab.open(cdp, url, Math.min(Date.now() + FORM_MS, deadline));
       const { forms = 0, openers = 0 } = (await probe.run("counts()")) || {};
       await probe.close();
+      if (!probe.quiet) { left = true; continue; }
       for (let index = 0; index < Math.min(forms, MAX_FORMS); index += 1) {
         if (Date.now() + FORM_MS > deadline) return true;
         await attempt(null, index);
@@ -257,8 +266,9 @@ export async function tryForms({ cdp, screens, collections, deadline, record }) 
       }
     } catch {
       // This screen's forms stay unjudged: a page the check cannot drive says nothing about the app.
+      left = true;
       await probe?.close().catch(() => {});
     }
   }
-  return false;
+  return left;
 }

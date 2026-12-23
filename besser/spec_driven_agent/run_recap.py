@@ -63,7 +63,7 @@ _OPEN_ITEM_LABELS = {"missing": "Not in the code: ", "failing": "Failing: ", "se
                      "not_checked": "Not checked: ", "left_out": "Left out: "}
 # Warnings of the checks that ran the app which the verification report's lists leave out: what the screen
 # check saw on the screens and what the authorization check saw. Their blockers are carried as every blocker is.
-_SEEN_PREFIXES = ("screen crash:", "screen form:", "screen api route:", "screen warning:", "authorization:")
+_SEEN_PREFIXES = ("screen crash:", "screen api route:", "screen warning:", "authorization:")
 # A screen warning's route and page: the same failure on several screens is one item.
 _SCREEN_ROUTE_RE = re.compile(r"^(screen warning: \[[^\]]*\]) route \S+(?: \([^)]*\))?:")
 # What one cause's findings differ by: a parenthesis, a path or URL, a name (``GET /api/quiz/ answered 404`` on

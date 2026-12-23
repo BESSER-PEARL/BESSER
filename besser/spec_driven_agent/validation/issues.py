@@ -187,7 +187,6 @@ FINDING_FAMILIES = (
     # authorization_probe.py runs on the backend the probe booted, after it registered two accounts.
     ("authorization:", ("runtime", "authorization")),
     ("screen crash:", ("screens",)),
-    ("screen form:", ("screens", "screens data", "screens forms")),
     ("screen api route:", ("screens", "screens data")),
 )
 HIDDEN_BY = (
@@ -214,8 +213,6 @@ _AUTHORIZATION_NOT_RUN = _re.compile(r"^authorization coverage: [^:]*: .*(?:what
 _SCREENS_STOPPED = _re.compile(r"^screen warning: \[[^\]]*\] not checked: .* stopped the check after ")
 # A screen check with no backend behind the screens: a crash still shows, where their data comes from does not.
 _SCREENS_WITHOUT_BACKEND = _re.compile(r"^screen warning: \[[^\]]*\] not checked: the backend did not start ")
-# A screen check whose time ran out before it submitted every create form.
-_SCREEN_FORMS_CUT = _re.compile(r"^screen warning: \[[^\]]*\] not checked: every create form ")
 _PROJECT_RE = _re.compile(r"\[([^\]]+)\]")
 # The first path a finding names with a line: ``x.py:3``, ``x.py line 3``, ``x.tsx(3,5)``.
 _FILE_RE = _re.compile(r"([\w./\-]+\.\w+)(?::\d| line \d|\(\d)")
@@ -256,8 +253,6 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
             hidden.add(("screens", ""))
         if _SCREENS_WITHOUT_BACKEND.match(message):
             hidden.add(("screens data", ""))
-        if _SCREEN_FORMS_CUT.match(message):
-            hidden.add(("screens forms", ""))
     return hidden
 
 
@@ -485,7 +480,7 @@ _WARNING_PREFIXES = (
 KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
     "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
-    "screen:", "screen api route:", "screen crash:", "screen form:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "screen:", "screen api route:", "screen crash:", "agent left out:", "api call:", "data contract:", "model conformance:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
     REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
@@ -565,9 +560,6 @@ def _classify_issue(message: str) -> ValidationIssue:
         return ValidationIssue("blocker", text)
     # ui_probe.py: every screen it opened threw on load and showed nothing: the app is a blank page.
     if lower.startswith("screen crash:"):
-        return ValidationIssue("blocker", text)
-    # ui_probe.py: a create form, with every field filled in, never sends a field the backend requires.
-    if lower.startswith("screen form:"):
         return ValidationIssue("blocker", text)
     # Reserved for ui_probe.py screen findings; a warning until their precision is measured.
     if lower.startswith("screen:"):

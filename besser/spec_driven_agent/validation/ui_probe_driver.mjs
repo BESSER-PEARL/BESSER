@@ -80,6 +80,7 @@ const report = { backend: null, screens: [], unvisited: [], forms: [], forms_cut
 let backendLog = "";
 let browserProcess = null;
 let finished = false;
+let submitting = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cut = (text) => String(text ?? "").slice(0, MAX_TEXT);
@@ -103,7 +104,9 @@ function finish(code = 0) {
 }
 
 setTimeout(() => {
-  report.timed_out = true;
+  // Once the forms are being submitted, every screen was read.
+  if (submitting) report.forms_cut = true;
+  else report.timed_out = true;
   finish();
 }, left + 2000).unref();
 
@@ -624,6 +627,7 @@ async function main() {
   const collections = routes.filter((entry) => entry.startsWith("POST ") && !entry.includes("{"))
     .map((entry) => entry.slice(5)).filter((route) => routes.includes(`GET ${route}`));
   if (collections.length && !report.timed_out) {
+    submitting = true;
     report.forms_cut = await tryForms({
       cdp, collections, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
       screens: report.screens.filter((screen) => screen.rendered).map(({ route, url }) => ({ route, url })),

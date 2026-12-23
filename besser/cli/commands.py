@@ -412,9 +412,12 @@ def _starter_hint(model_path: str, loaded: LoadedModels) -> str | None:
     if not classes:
         return None
     name = domains[0].model.name
+    # An object is an instance of one of the classes, so it goes first.
+    objects = [element.name_ for model in loaded.of_kind("object") for element in model.model.objects]
     named = "" if name in classes else f"; 'rename {name} NAME' names the model after your application"
     return (f"This is the starter of 'besser init': to replace it, start your 'besser model batch' with "
-            f"{', '.join(f'remove {cls}' for cls in classes)} (their associations and pages go with them){named}.")
+            f"{', '.join(f'remove {name}' for name in [*sorted(objects), *classes])} "
+            f"(their associations and pages go with them){named}.")
 
 
 def info(model_path: str, class_name: str | None = None, everything: bool = False) -> Result:

@@ -1,9 +1,11 @@
 """``besser info``: what a model file holds and the generators that read it."""
 
 import json
+import re
 
 import pytest
 
+from besser.cli.starters import STARTERS
 from besser.generators.registry import GENERATORS
 from tests.cli.conftest import INVALID_MODEL, LIBRARY_MODEL, PROJECT_EXPORT, TWO_DOMAIN_MODELS
 
@@ -296,3 +298,16 @@ def test_info_says_how_to_replace_a_starter_nobody_changed(besser):
     assert hint in besser("info", "model.py", output=None).stdout
     assert besser("model", "batch", "-", stdin="remove Book\nremove Author\nrename Library Shop\n").returncode == 0
     assert "starter" not in besser("info", "model.py", output=None).stdout
+
+
+@pytest.mark.parametrize("kind", STARTERS)
+def test_the_operations_that_replace_a_starter_replace_it(besser, kind):
+    """Those of a file with objects were refused: 'Library' is still used on line 56."""
+    besser("new", "model.py", "--kind", kind)
+    out = besser("info", "model.py").stdout
+    if "This is the starter" not in out:
+        assert kind not in ("domain", "gui", "object", "project")
+        return
+    removals = re.findall(r"remove \w+", out.split("'besser model batch' with ")[1].split(" (")[0])
+    run = besser("model", "batch", "-", stdin="\n".join(removals))
+    assert run.returncode == 0, run.stderr

@@ -2445,6 +2445,20 @@ class DomainModel(Model):
         return any(cls.is_placeholder for cls in self.get_classes()) or any(
             literal.is_placeholder for enum in self.get_enumerations() for literal in enum.literals)
 
+    def __deepcopy__(self, memo: dict) -> "DomainModel":
+        """Copy the model without following its links from class to class.
+
+        The default copy recurses through every association, which overflows the stack at about 100 classes.
+        Here the copies of the linked elements exist, empty, before the content of any of them is copied.
+        """
+        linked = [e for e in (self, *self.get_classes(), *self.associations, *self.generalizations)
+                  if id(e) not in memo]
+        for element in linked:
+            memo[id(element)] = element.__class__.__new__(element.__class__)
+        for element in linked:
+            memo[id(element)].__dict__.update(_copy.deepcopy(element.__dict__, memo))
+        return memo[id(self)]
+
     def without_placeholders(self, copies: dict = None) -> "DomainModel":
         """The model as validation and generators see it: without the classes and enumeration literals named
         ``PLACEHOLDER_NAME`` (``"..."``), the editor's mark for elements hidden from the diagram.

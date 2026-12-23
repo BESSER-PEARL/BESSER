@@ -323,7 +323,7 @@ def parse_button(component: Dict[str, Any], styling, name: str, meta: Dict) -> B
         action_type = BUTTON_ACTION_BY_HTML_TYPE.get(html_type, ButtonActionType.Navigate)
 
     # The address of the target "Custom URL"
-    target_url = str(attributes.get("target-url") or component.get("target-url") or "").strip()
+    target_url = str(component.get("target-url") or attributes.get("target-url") or "").strip()
     if target_url and target_screen_id != "custom":
         target_url = ""
 

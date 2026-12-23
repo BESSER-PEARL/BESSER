@@ -205,3 +205,9 @@ def test_a_button_opens_an_address_of_its_own(build_app, tmp_path, jsx, caplog):
     app = build_app(CLASSES, {"Home": [_button(**{"target-screen": "custom", "target-url": "javascript:alert(1)"})]})
     assert "onClick" not in jsx(app.page("Home"), "button", 'id="go"')
     assert "A button opens an https:, http: or mailto: address" in caplog.text
+
+
+def test_the_address_set_in_the_editor_wins_over_an_older_attribute(build_app, jsx):
+    button = _button(**{"target-screen": "custom", "target-url": "https://example.org/old"})
+    app = build_app(CLASSES, {"Home": [{**button, "target-url": "https://example.org/new"}]})
+    assert 'window.location.assign("https://example.org/new")' in jsx(app.page("Home"), "button", 'id="go"')

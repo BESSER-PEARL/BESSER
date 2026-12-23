@@ -928,6 +928,8 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     for screen in screen_list:
         for reference in (screen.route_path, screen.description, screen.name):
             screens_by_key.setdefault(_page_key(reference), screen)
+    # A page named with symbols only has an empty key, and so has a link that names no page
+    screens_by_key.pop("", None)
 
     def linked_screen(href, navigate_to=None):
         """The page a link opens: the one ``data-navigate-to`` names, else the

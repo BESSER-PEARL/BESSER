@@ -177,6 +177,30 @@ def test_plain_agent_executes_authored_gui_transition(tmp_path, load_runtime):
     assert session.get('answer') == 'authored answer: order'
 
 
+@pytest.mark.parametrize('variables, reached', [({}, 'signin'), ({'signed_in': 'no'}, 'signin'),
+                                                ({'signed_in': 'yes', 'age': 17}, 'home'),
+                                                ({'signed_in': 'yes', 'age': 18}, 'adult')])
+def test_a_transition_on_a_session_variable_that_may_be_unset(tmp_path, load_runtime, variables, reached):
+    """An unset variable is not 'yes': the "not signed in yet" transition was never taken. An ordering of one
+    raises, and must not keep BAF from the transitions after it."""
+    agent = Agent('Visitors')
+    agent._human_facing = True
+    agent.platforms.append(WebSocketPlatform())
+    home, adult, signin = (agent.new_state(name, initial=name == 'home') for name in ('home', 'adult', 'signin'))
+    home.when_variable_matches_operation('age', operator.ge, 18).go_to(adult)
+    home.when_variable_matches_operation('signed_in', operator.ne, 'yes').go_to(signin)
+    ns = load_runtime(_generate(agent, tmp_path), tmp_path)
+    session = ns['Session']('human', ns['agent'], ns['agent'].ui)
+    session._current_state = ns['home']
+    session.call_manage_transition = lambda: None
+    for name, value in variables.items():
+        session.set(name, value)
+
+    ns['home'].check_transitions(session)
+
+    assert session.current_state.name == reached
+
+
 @pytest.mark.parametrize('human_facing', [False, True])
 def test_tagged_rpc_runs_authored_states_gui_and_isolated_sessions(tmp_path, load_runtime, human_facing):
     agent = _model()

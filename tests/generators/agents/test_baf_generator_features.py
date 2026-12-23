@@ -368,7 +368,7 @@ def test_a_variable_is_compared_with_a_value_of_its_own_type(tmp_path, target, l
     assert f"target={literal}\n" in (tmp_path / "model.py").read_text(encoding="utf-8")
 
 
-def test_a_comparison_is_false_while_the_variable_is_not_set(tmp_path):
+def test_an_ordering_is_false_while_the_variable_is_not_set(tmp_path):
     """BAF passes None for an unset variable: None >= 18 raised, and BAF then checked no other transition of the
     state, so the agent answered nothing, not even its fallback."""
     import operator
@@ -391,8 +391,9 @@ def test_a_comparison_is_false_while_the_variable_is_not_set(tmp_path):
     assert [condition(SimpleNamespace(get=values.get)) for values in ({}, {"age": 17}, {"age": 18})] == [
         False, False, True]
     assert condition.__name__ == "age ge 18"  # what BAF logs, also when the comparison raises
-    assert "start.when_condition(_variable_matches('role', operator.ne, 'guest')).go_to(member)" in code
-    # An equality never raises, and is false on its own; a comparison with None asks whether it is set.
+    # == and != never raise: an unset variable equals no target, so != is true ("not signed in yet"). A comparison
+    # with None asks whether it is set.
+    assert "start.when_variable_matches_operation('role', operator.ne, 'guest').go_to(member)" in code
     assert "start.when_variable_matches_operation('role', operator.eq, 'guest').go_to(guest)" in code
     assert "start.when_variable_matches_operation('role', operator.eq, None).go_to(unknown)" in code
 

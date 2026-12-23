@@ -1104,6 +1104,8 @@ After a ``rename`` or a ``remove``, a warning prints each hand-written line
 that still uses the old name, with its file and line number (code files outside
 the generated ones, such as ``extensions.py`` and your tests, not other model
 files; at most 20 lines), so that nobody has to search for them or print them.
+For a member (``Agent.id``) these are the lines that name its class too; when
+more than five others have the word, their number and files are given instead.
 When a build changes the tables of a backend and an SQLite file of the app is
 still beside it (``data/*.db``), a warning names the file: the generated app
 creates missing tables and never alters one, so it would answer 500 on it.

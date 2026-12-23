@@ -689,6 +689,24 @@ def test_a_rename_or_removal_names_the_hand_written_code_left_behind(starter, be
             "  web_app/backend/extensions.py:5: app.get('/book/count2/')(lambda: Book.pages)\n") in removed.stderr
 
 
+def test_a_member_with_a_common_name_lists_the_lines_that_name_its_class_and_counts_the_others(starter, change, besser,
+                                                                                               write):
+    """Before: removing Agent.id printed 20 of the 100 lines of the folder with the word ``id``, none about Agent."""
+    change("add-class", "SalesAgent", "id:int")
+    change("add-class", "Senior", "level:int", "--parent", "SalesAgent")
+    write("jobs.py", "".join(f"order_{n} = {{'id': {n}}}\n" for n in range(30)))
+    write("extensions.py", "def key(sales_agent):\n    return sales_agent.id\n\n\ndef top(seniors):\n"
+                           "    return seniors[0].id\n\n\nPATH = '/salesagent/{id}/'\n")
+    removed = besser("model", "remove", "SalesAgent.id")
+    assert removed.stderr == (
+        "warning: hand-written code still names SalesAgent.id, on these lines:\n"
+        "  extensions.py:2: return sales_agent.id\n"
+        "  extensions.py:6: return seniors[0].id\n"
+        "  extensions.py:9: PATH = '/salesagent/{id}/'\n"
+        "warning: 30 more hand-written lines have the word 'id' but do not name SalesAgent, so they may be about "
+        "something else: jobs.py (30)\n")
+
+
 def test_another_model_file_is_no_hand_written_code(starter, besser, write):
     """The guide says to change every line the warning prints: an agent would edit an unrelated model."""
     assert besser("new", "other.py").returncode == 0

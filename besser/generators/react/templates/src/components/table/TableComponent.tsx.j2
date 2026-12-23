@@ -8,6 +8,7 @@ import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
 import { formatValue, humanize } from "../runtime/humanize";
+import { recordPath } from "../runtime/recordPath";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import "./TableComponent.css";
@@ -814,14 +815,7 @@ export const TableComponent: React.FC<Props> = ({
   // the key fields: the declared primary key (e.g. Room.number) or, for an
   // association class, both foreign keys in the backend's route order.
   const getRowId = (row: any) => {
-    const keyFields: string[] | undefined = dataBinding?.row_key_fields ?? dataBinding?.rowKeyFields;
-    if (row && Array.isArray(keyFields) && keyFields.length > 0) {
-      const parts = keyFields.map((field) => row[field]);
-      if (parts.every((part) => part !== undefined && part !== null)) {
-        return parts.join("/");
-      }
-    }
-    return row?.id ?? row?.ID ?? row?.Id ?? Object.values(row)[0];
+    return recordPath(row, rowKeyFields) ?? encodeURIComponent(String(Object.values(row)[0]));
   };
 
   const deleteRow = async (row: any) => {

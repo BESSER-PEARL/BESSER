@@ -1166,8 +1166,9 @@ Framework (BAF). A project of its own starts with ``besser init --kind agent``:
    * - ``add-transition FROM TO``
      - One trigger: ``--intent INTENT``; ``--no-match`` (none of the state's
        intents); ``--when "age >= 18"``, a comparison (``== != > >= < <=``) on a
-       variable of the user's session, which is false until your code sets the
-       variable (``session.set("age", 20)``); ``--on-file [TYPE...]``; ``--condition
+       variable of the user's session, which is false (``!=``: true) until your code
+       sets the variable (``session.set("age", 20)``) and takes a number or true/false
+       kept as text for its value (``"3"`` is 3); ``--on-file [TYPE...]``; ``--condition
        CODE``, a function of the session. Without one the agent goes on at once,
        after the replies, and it is then the only transition of the state.
    * - ``remove-transition FROM TO``

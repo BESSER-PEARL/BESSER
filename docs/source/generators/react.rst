@@ -307,11 +307,14 @@ Visualization components including:
 - Dates and numbers are drawn in order. ``group_by`` puts date labels together
   per ``day``, ``week``, ``month`` or ``year``; dates whose records are counted
   are grouped by day without it, and a line chart shows the periods in between
+  (0 for a count or a sum; the line of an average, minimum... passes over them)
 - Labels are written as in a table: an enumeration literal ``in_progress`` as
   "In progress", a date in the format of the browser
 - Pie and radial bar charts give each label its own colour, from the palette of
   the first series (``Styling.color.color_palette``), else its colour followed by
   the default ones
+- The texts, axes, grid and tooltip take the colours of the theme (the ``--ds-*``
+  variables of the design), except a ``grid_color`` other than the default
 - A chart without records shows "No data yet", one that could not load them
   "Could not load data" with a *Retry* button, and one without a data source
   "No data source connected"
@@ -324,7 +327,8 @@ Metric cards (``MetricCardBlock``) show their binding's ``aggregation`` over all
 records; without one, the sum of the bound field, or the number of records when
 no field is bound. A card without a value, such as the average of no records or
 one whose data could not be loaded, shows a dash. Numbers keep up to two decimals,
-and amounts are written in ``GUIModel.currency``. No trend is computed: ``show_trend``, ``positive_color`` and
+and amounts are written in ``GUIModel.currency``. The card takes the colours, corners and
+font of the theme, except a ``value_color`` other than the default. No trend is computed: ``show_trend``, ``positive_color`` and
 ``negative_color`` are carried in the page's metric data but draw nothing, and
 ``MetricCardComponent`` takes no trend properties. A card whose binding has an ``endpoint`` fetches it instead
 of the CRUD list, and applies the binding's filter to the rows it returns. The response contract (an array of rows, or an object holding

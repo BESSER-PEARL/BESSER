@@ -9,6 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AXIS_COLOR, GRID_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -223,7 +224,7 @@ export const LineChartComponent: React.FC<Props> = ({
               backgroundColor: entry.color,
               borderRadius: '2px',
             }} />
-            <span style={{ fontSize: '14px', color: '#374151' }}>{entry.value}</span>
+            <span style={{ fontSize: '14px', color: TEXT_COLOR }}>{entry.value}</span>
           </div>
         ))}
       </div>
@@ -235,10 +236,10 @@ export const LineChartComponent: React.FC<Props> = ({
       {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
       <ResponsiveContainer width="100%" height={360}>
         <LineChart data={mergedData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-          {showGrid && <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor} />}
-          <XAxis dataKey="name" />
-          <YAxis tickFormatter={compactNumber} width={64} />
-          {showTooltip && <Tooltip formatter={(v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v ?? ""))} />}
+          {showGrid && <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor ?? GRID_COLOR} />}
+          <XAxis dataKey="name" stroke={AXIS_COLOR} />
+          <YAxis stroke={AXIS_COLOR} tickFormatter={compactNumber} width={64} />
+          {showTooltip && <Tooltip {...TOOLTIP_THEME} formatter={(v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v ?? ""))} />}
           {showLegend && <Legend verticalAlign={legendPosition} content={renderLegend} />}
           {series.map((s, index) => (
             <Line
@@ -248,6 +249,8 @@ export const LineChartComponent: React.FC<Props> = ({
               name={s.label || s.name}
               stroke={s.color || defaultColors[index % defaultColors.length]}
               strokeWidth={strokeWidth}
+              // A period without records has no average: the line goes on to the next known one
+              connectNulls
               dot={options?.dotSize ? { r: options.dotSize } : true}
               isAnimationActive={options?.animate ?? true}
               hide={hiddenSeries.has(s.name)}

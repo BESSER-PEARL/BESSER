@@ -9,6 +9,7 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
+import { AXIS_COLOR, GRID_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -139,7 +140,7 @@ export const RadarChartComponent: React.FC<Props> = ({
             }}
           >
             <span style={{ width: 12, height: 12, backgroundColor: entry.color, borderRadius: 2 }} />
-            <span style={{ fontSize: 13, color: "#374151" }}>{entry.value}</span>
+            <span style={{ fontSize: 13, color: TEXT_COLOR }}>{entry.value}</span>
           </div>
         ))}
       </div>
@@ -151,10 +152,10 @@ export const RadarChartComponent: React.FC<Props> = ({
       {title && <h3 style={{ textAlign: "center", marginBottom: "10px", fontSize: "1.17em", fontWeight: "bold" }}>{title}</h3>}
       <ResponsiveContainer width="100%" height={360}>
         <RadarChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-          {showGrid && <PolarGrid gridType={options?.gridType || "polygon"} />}
-          {PolarAngleAxis({ dataKey: actualLabelField })}
-          {showRadiusAxis && <PolarRadiusAxis />}
-          {showTooltip && <Tooltip />}
+          {showGrid && <PolarGrid stroke={GRID_COLOR} gridType={options?.gridType || "polygon"} />}
+          {PolarAngleAxis({ dataKey: actualLabelField, stroke: AXIS_COLOR })}
+          {showRadiusAxis && <PolarRadiusAxis stroke={AXIS_COLOR} />}
+          {showTooltip && <Tooltip {...TOOLTIP_THEME} />}
           {showLegend && <Legend content={renderLegend} />}
           {(series && series.length > 0 ? series : [{ name: title || actualDataField, color }]).map(
             (s, index) => (

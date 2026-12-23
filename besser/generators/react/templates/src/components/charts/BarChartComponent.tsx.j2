@@ -9,6 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AXIS_COLOR, GRID_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -155,7 +156,7 @@ export const BarChartComponent: React.FC<Props> = ({
             }}
           >
             <span style={{ width: 12, height: 12, backgroundColor: entry.color, borderRadius: 2 }} />
-            <span style={{ fontSize: 13, color: "#374151" }}>{entry.value}</span>
+            <span style={{ fontSize: 13, color: TEXT_COLOR }}>{entry.value}</span>
           </div>
         ))}
       </div>
@@ -177,14 +178,16 @@ export const BarChartComponent: React.FC<Props> = ({
           barCategoryGap={options?.barGap}
         >
           {showGrid && (
-            <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor} />
+            <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor ?? GRID_COLOR} />
           )}
           <XAxis
+            stroke={AXIS_COLOR}
             type={orientation === "horizontal" ? "number" : "category"}
             dataKey={orientation === "horizontal" ? actualDataField : actualLabelField}
             tickFormatter={orientation === "horizontal" ? compactNumber : (v: unknown) => shortLabel(v, 14)}
           />
           <YAxis
+            stroke={AXIS_COLOR}
             type={orientation === "horizontal" ? "category" : "number"}
             dataKey={orientation === "horizontal" ? actualLabelField : undefined}
             width={orientation === "horizontal" ? 190 : 64}
@@ -192,7 +195,7 @@ export const BarChartComponent: React.FC<Props> = ({
             tick={{ fontSize: 12 }}
             tickFormatter={orientation === "horizontal" ? (v: unknown) => shortLabel(v, 24) : compactNumber}
           />
-          {showTooltip && <Tooltip formatter={(v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v ?? ""))} />}
+          {showTooltip && <Tooltip {...TOOLTIP_THEME} formatter={(v: unknown) => (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(v ?? ""))} />}
           {showLegend && <Legend verticalAlign={legendPosition} content={renderLegend} />}
           {series && series.length > 0 ? (
             series.map((s, index) => (

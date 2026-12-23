@@ -1,0 +1,41 @@
+Version 9.1.0
+=============
+
+Minor release: **an optional maximum length on ``str`` attributes.**
+
+Maximum length on str attributes
+--------------------------------
+
+A ``str`` attribute can declare an optional ``Property.max_length``, the most
+characters it accepts (``name`` at most 50). It is a whole number of at least
+1; a length on any other type, a length below 1 or a non-integer raises
+``ValueError``, and so does changing the type of an attribute whose length the
+new type cannot hold. Without a length nothing changes: the attribute stays a
+plain ``str`` (``TEXT``, and ``VARCHAR(255)`` on key columns).
+``DomainModel.validate()`` warns about a ``str`` default longer than the
+length. See :doc:`../../buml_language/model_types/structural`.
+
+.. admonition:: Generators
+   :collapsible:
+
+   * The SQL, SQLAlchemy and Supabase generators emit ``VARCHAR(n)`` (SQLAlchemy
+     on every DBMS, Oracle included). A key, unique or foreign-key column uses
+     the attribute's own length, else 255, and a foreign key keeps the length of
+     the key it references. A length MySQL, MariaDB, SQL Server or Oracle cannot
+     hold is left out, with a warning (see :doc:`../../generators/alchemy`).
+   * The Django generator writes ``CharField(max_length=n)`` (255 without a
+     length); Pydantic and the FastAPI backend ``Field(max_length=n)``, so a
+     longer value gets HTTP 422; Spring ``@Column(length = n)``; JSON Schema
+     ``maxLength``. The React generator is not changed: the generated backend
+     already refuses a longer value.
+
+.. admonition:: Editor and tooling
+   :collapsible:
+
+   * The class diagram JSON carries the length as the optional ``maxLength`` of
+     a ``ClassAttribute`` (see ``migrations/uml-v4-shape.md``); the B-UML code
+     export writes ``max_length=``.
+   * The class inspector shows **Maximum length (optional)** under the default
+     value of a ``str`` attribute, and the canvas shows ``name: str(50)``.
+   * The Spec-Driven Agent sees the length in the model and in an edit run's
+     list of model changes.

@@ -133,6 +133,9 @@ Each class directory contains:
 Note that ``ADOPTERS.yaml`` and ``notes.yaml`` are written **per class**, inside each
 class directory — nothing is written to the output root in ``smart_data`` mode.
 
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) gets ``"maxLength": n`` in
+both modes; without one the property has no ``maxLength``.
+
 Generator Parameters
 --------------------
 

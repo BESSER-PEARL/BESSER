@@ -230,6 +230,10 @@ type ClassifierMember = {
   // writes them as B-UML Property.min_value / max_value (see `uml-v4` and the structural docs).
   minValue?: number;
   maxValue?: number;
+  // Attribute rows only: optional maximum number of characters, allowed on 'str' attributes only
+  // (a whole number >= 1). Absent when there is no limit. The backend reads and writes it as
+  // B-UML Property.max_length; a length on another type, or a bad value, is a ConversionError.
+  maxLength?: number;
   // Method rows only — structured signature (the inspector mirrors
   // returnType onto attributeType; 'any' means "no explicit return type":
   // the backend reads it as an untyped method (Method.type = None), and

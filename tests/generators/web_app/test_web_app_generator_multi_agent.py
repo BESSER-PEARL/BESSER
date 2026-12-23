@@ -165,9 +165,13 @@ def test_multi_agent_docker_compose_contains_all_services(domain_model, gui_mode
     # Build contexts must match the agents/<slug>/ layout
     assert "./agents/alpha" in compose
     assert "./agents/beta" in compose
-    # JSON-shaped per-agent URL map so the React AgentComponent can route by agent name
-    assert '"Alpha":"ws://localhost:8765"' in compose
-    assert '"Beta":"ws://localhost:8766"' in compose
+    # JSON-shaped per-agent port map so the React AgentComponent can route by agent name
+    assert '{"Alpha":8765,"Beta":8766}' in compose
+
+
+def _build_arguments(compose_doc):
+    """The frontend's build arguments; one written without a value (taken from the shell) maps to ""."""
+    return dict(argument.partition("=")[::2] for argument in compose_doc["services"]["frontend"]["build"]["args"])
 
 
 def test_docker_compose_agent_urls_parse_as_yaml(domain_model, gui_model, tmpdir, mock_baf_generator):
@@ -188,13 +192,7 @@ def test_docker_compose_agent_urls_parse_as_yaml(domain_model, gui_model, tmpdir
     with open(os.path.join(str(output_dir), "docker-compose.yml"), encoding="utf-8") as f:
         compose_doc = yaml.safe_load(f)
 
-    import json
-    frontend_args = compose_doc["services"]["frontend"]["build"]["args"]
-    url_map = json.loads(frontend_args["VITE_AGENT_URLS"])
-    assert url_map == {
-        "Alpha": "ws://localhost:8765",
-        "Beta": "ws://localhost:8766",
-    }
+    assert json.loads(_build_arguments(compose_doc)["VITE_AGENT_URLS"]) == {"Alpha": 8765, "Beta": 8766}
 
 
 def test_what_a_local_run_leaves_behind_stays_out_of_the_images_and_of_git(
@@ -241,7 +239,7 @@ def test_every_build_argument_of_the_compose_file_reaches_the_frontend_build(
                     agent_models=[_fake_agent("Alpha"), _fake_agent("Beta")]).generate()
 
     with open(os.path.join(output_dir, "docker-compose.yml"), encoding="utf-8") as f:
-        arguments = yaml.safe_load(f)["services"]["frontend"]["build"]["args"]
+        arguments = _build_arguments(yaml.safe_load(f))
     with open(os.path.join(output_dir, "frontend", "Dockerfile"), encoding="utf-8") as f:
         before_build = f.read().split("RUN npm run build")[0].splitlines()
 
@@ -259,10 +257,8 @@ def test_agent_name_with_quotes_keeps_compose_and_dockerfile_valid(domain_model,
                     agent_models=[_fake_agent(name) for name in names]).generate()
 
     with open(os.path.join(str(tmpdir), "docker-compose.yml"), encoding="utf-8") as f:
-        frontend = yaml.safe_load(f)["services"]["frontend"]
-    environment = next(entry for entry in frontend["environment"] if entry.startswith("VITE_AGENT_URLS="))
-    for value in (frontend["build"]["args"]["VITE_AGENT_URLS"], environment.partition("=")[2]):
-        assert list(json.loads(value)) == names
+        arguments = _build_arguments(yaml.safe_load(f))
+    assert list(json.loads(arguments["VITE_AGENT_URLS"])) == names
 
     for name in names:
         with open(os.path.join(str(tmpdir), "agents", agent_slug(name), "Dockerfile"), encoding="utf-8") as f:

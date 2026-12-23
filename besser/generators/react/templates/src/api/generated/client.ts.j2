@@ -13,8 +13,12 @@
 import axios from "axios";
 import type * as T from "./types";
 
-/** The backend's address (VITE_API_URL, without a trailing slash): the one place it is defined. */
-export const API_BASE_URL: string = String(import.meta.env.VITE_API_URL || "[[ api_contract.base_url.default ]]").replace(/\/+$/, "");
+/**
+ * The backend's address, without a trailing slash: the one place it is defined. VITE_API_URL when the build
+ * sets it, else port [[ api_port ]] of the host the page was opened on: on a phone, "localhost" is the phone.
+ * Outside a browser (a test run by Node.js) there is no page, and it is localhost.
+ */
+export const API_BASE_URL: string = String(import.meta.env.VITE_API_URL || `http://${globalThis.location?.hostname || "localhost"}:[[ api_port ]]`).replace(/\/+$/, "");
 
 /** GET /<class>/paginated/. */
 export interface ApiPage<Item> {

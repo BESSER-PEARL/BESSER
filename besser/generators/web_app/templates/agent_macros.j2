@@ -1,0 +1,23 @@
+{# Shell command that starts an agent, from its folder, listening on the network on `port`. It leaves config.yaml,
+   the user's file, as it is: BAF reads host and port when the agent runs, so they are set just before that. #}
+{% macro start(agent, port) -%}
+python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); agent.set_property(ws.WEBSOCKET_PORT, {{ port }}); agent.run()" {{ quoted(agent.name ~ '.py') }}
+{%- endmacro %}
+
+{# A file name as one word of a shell command. Double quotes, which Windows takes too, unless the name holds a
+   character that a shell reads inside them. #}
+{% macro quoted(name) -%}
+{% if '"$`\\!' | select('in', name) | list %}'{{ name | replace("'", "'\\''") }}'{% else %}"{{ name }}"{% endif %}
+{%- endmacro %}
+
+{# The folder in `agents/` of agent number `place`, counted from 0, as WebAppGenerator names it: "My_Bot" and
+   "my_bot" give the same folder name, so the second one gets my_bot_2. #}
+{% macro folder(agents, place) -%}
+{% set taken = [] -%}
+{% for agent in agents[:place + 1] -%}
+{% set names = [agent | agent_slug] -%}
+{% for n in range(2, place + 2) %}{% do names.append(names[0] ~ '_' ~ n) %}{% endfor -%}
+{% do taken.append(names | reject('in', taken) | first) -%}
+{% endfor -%}
+{{ taken[place] }}
+{%- endmacro %}

@@ -41,10 +41,13 @@ const formatValue = (value: number, format: string): string => {
 };
 
 
+// The value colour of a card whose model sets none
+const DEFAULT_VALUE_COLOR = "#2c3e50";
+
 export const MetricCardComponent: React.FC<Props> = ({
   id,
   "metric-title": metricTitle = "Metric Title",
-  "value-color": valueColor = "#2c3e50",
+  "value-color": valueColor = DEFAULT_VALUE_COLOR,
   "value-size": valueSize = 32,
   format = "number",
   value = 0,
@@ -63,7 +66,7 @@ export const MetricCardComponent: React.FC<Props> = ({
   const displayValue = formatValue(value, format);
 
   const containerStyle: CSSProperties = {
-    background: "white",
+    background: "var(--bsr-surface, white)",
     padding: "25px",
     borderRadius: "10px",
     boxShadow: "0 4px 6px rgba(0,0,0,0.1)",
@@ -80,7 +83,7 @@ export const MetricCardComponent: React.FC<Props> = ({
       {/* Metric Title */}
       <div
         style={{
-          color: "#666",
+          color: "var(--bsr-muted, #666)",
           fontSize: "14px",
           marginBottom: "8px",
           fontWeight: "500",
@@ -94,7 +97,7 @@ export const MetricCardComponent: React.FC<Props> = ({
         style={{
           fontSize: `${valueSize}px`,
           fontWeight: "bold",
-          color: valueColor,
+          color: valueColor === DEFAULT_VALUE_COLOR ? `var(--bsr-text, ${DEFAULT_VALUE_COLOR})` : valueColor,
           marginBottom: "8px",
           wordBreak: "break-word",
         }}
@@ -112,7 +115,7 @@ export const MetricCardComponent: React.FC<Props> = ({
             background: "#f0f0f0",
             borderRadius: "4px",
             fontSize: "11px",
-            color: "#666",
+            color: "var(--bsr-muted, #666)",
             fontFamily: "monospace",
           }}
         >

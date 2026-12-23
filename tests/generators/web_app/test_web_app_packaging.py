@@ -154,7 +154,7 @@ def test_the_agent_widget_ships_only_with_an_agent_component(tmp_path):
     with_agent = _generate(tmp_path / "agent", chat)
 
     assert os.path.exists(with_agent / widget) and os.path.exists(with_agent / image)
-    assert "VITE_AGENT_URL=ws://localhost:8765" in _read(with_agent, "frontend", "README.md")
+    assert "VITE_AGENT_URL=wss://agent.example.com" in _read(with_agent, "frontend", "README.md")
     assert 'import { AgentComponent } from "../components/AgentComponent";' in _read(
         with_agent, "frontend", "src", "pages", "Home.tsx")
 

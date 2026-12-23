@@ -5,11 +5,14 @@ quantum, GUI, map, object, JSON Schema and mobile app samples with CI green. A s
 stands on its own goes in ``examples/documentation/``, included with ``literalinclude``.
 """
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from besser.generators.qiskit import QiskitGenerator
 
 ROOT = Path(__file__).resolve().parents[2]
 STRUCTURAL = ROOT / "tests/BUML/metamodel/structural/library"
@@ -27,6 +30,17 @@ def test_a_documented_sample_runs(sample, tmp_path):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), str(STRUCTURAL)])}
     run = subprocess.run([sys.executable, str(sample)], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+def test_the_quantum_sample_generates_valid_python(tmp_path):
+    """The sample's CNOT became a comment inside a call, so qiskit_circuit.py was a SyntaxError."""
+    circuit = runpy.run_path(str(ROOT / "examples/documentation/quantum_circuit.py"))["circuit"]
+
+    QiskitGenerator(circuit, output_dir=str(tmp_path)).generate()
+
+    code = (tmp_path / "qiskit_circuit.py").read_text(encoding="utf-8")
+    compile(code, "qiskit_circuit.py", "exec")
+    assert "[q[0], q[1]]" in code, "the controlled gate of the Bell state is missing"
 
 
 def test_the_generator_skeleton_generates(library_book_author_model, tmp_path, monkeypatch):

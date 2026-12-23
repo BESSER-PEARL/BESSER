@@ -150,7 +150,7 @@ async def generate_from_project(input_data: ProjectInput) -> Generation:
     # The backend runs methods implemented by a neural network, so it needs the
     # project's NNDiagrams next to its ClassDiagram.
     if generator_type == "backend":
-        return await _handle_backend_project_generation(input_data, generator_info)
+        return await _handle_backend_project_generation(input_data, config)
 
     # Handle generators that consume a non-class diagram (Qiskit → quantum,
     # PyTorch/TensorFlow → neural network). The required diagram type comes
@@ -265,7 +265,7 @@ async def generate_from_diagram(input_data: DiagramInput) -> Generation:
         )
 
 
-async def _handle_backend_project_generation(input_data: ProjectInput, generator_info) -> Generation:
+async def _handle_backend_project_generation(input_data: ProjectInput, config: dict) -> Generation:
     """Generate the FastAPI backend from the project's active ClassDiagram, with
     NN-implemented methods linked to the project's NNDiagrams."""
     class_diagram = input_data.get_active_diagram("ClassDiagram")
@@ -275,11 +275,8 @@ async def _handle_backend_project_generation(input_data: ProjectInput, generator
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
         buml_model = process_class_diagram(class_diagram.model_dump())
         networks = _link_networks(buml_model, input_data)
-        generation = await _generate_standard(
-            buml_model, "backend", generator_info, temp_dir,
-            DiagramRead.of(class_diagram.id, class_diagram.title, buml_model),
-        )
-        return Generation(generation.output, generation.diagrams + networks)
+        output = await _generate_backend(buml_model, config, temp_dir)
+        return Generation(output, (DiagramRead.of(class_diagram.id, class_diagram.title, buml_model), *networks))
 
 
 def _link_networks(domain_model, input_data: ProjectInput) -> Tuple[DiagramRead, ...]:
@@ -316,6 +313,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
     # to "generate without audio?" after the first attempt could not produce it.
     read_aloud_audio = not (isinstance(config, dict) and config.get("readAloudAudio") is False)
     audio_api_key = _resolve_openai_api_key(config=config) if isinstance(config, dict) else None
+    tests = _tests_option(config)
     # One audio cap for the whole request: every page of every version.
     read_aloud_budget = ReadAloudBudget()
     if web_app_versions:
@@ -390,11 +388,13 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
                 agent_models=agent_models, agent_configs=agent_configs,
                 agent_config_yamls=agent_config_yamls, app_name=input_data.name,
                 read_aloud_audio=read_aloud_audio, openai_api_key=audio_api_key,
-                read_aloud_budget=read_aloud_budget,
+                read_aloud_budget=read_aloud_budget, tests=tests,
             ))
 
-        options = {"versions": ", ".join(slug for slug, _ in version_specs)} if multi else None
-        output = await zip_output(temp_dir, "web_app", options, generators=generators)
+        options = {"versions": ", ".join(slug for slug, _ in version_specs)} if multi else {}
+        if tests:
+            options["tests"] = True
+        output = await zip_output(temp_dir, "web_app", options or None, generators=generators)
         return Generation(output, tuple(reads.values()))
 
 
@@ -615,6 +615,21 @@ async def _run_generator(
     return await asyncio.to_thread(build_and_generate)
 
 
+def _tests_option(config: Optional[dict]) -> bool:
+    """The request config's ``tests``: also write the backend's API tests."""
+    tests = config.get("tests", False) if isinstance(config, dict) else False
+    if not isinstance(tests, bool):
+        raise ValidationError("tests must be true or false")
+    return tests
+
+
+async def _generate_backend(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
+    """Generate the FastAPI backend."""
+    options = {"tests": True} if _tests_option(config) else None
+    generator_instance = await _run_generator("backend", {"domain": buml_model}, temp_dir, options)
+    return await zip_output(temp_dir, "backend", options, generators=[generator_instance])
+
+
 async def _generate_django(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate Django project."""
     project_name = config.get("project_name", DEFAULT_DJANGO_PROJECT_NAME) if config else DEFAULT_DJANGO_PROJECT_NAME
@@ -748,6 +763,7 @@ async def _generate_jsonschema(buml_model, config: dict, temp_dir: str) -> Gener
 # other one runs with its defaults in ``_generate_standard``.
 # A builder returns the download, packaged with its generator's traces.
 _CLASS_DIAGRAM_BUILDERS = {
+    "backend": _generate_backend,
     "django": _generate_django,
     "spring": _generate_spring,
     "sql": _generate_sql,
@@ -879,7 +895,7 @@ async def _generate_qiskit(json_data: dict, config: dict, temp_dir: str) -> Gene
 async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir: str,
                                  agent_models=None, agent_configs=None, agent_config_yamls=None,
                                  app_name=None, read_aloud_audio=True, openai_api_key=None,
-                                 read_aloud_budget=None):
+                                 read_aloud_budget=None, tests=False):
     """Run the web app generator into ``out_dir`` WITHOUT zipping, and return it (its traces).
 
     Each personalization version is generated into its own subdirectory
@@ -891,7 +907,7 @@ async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir
         agent_models=agent_models, agent_configs=agent_configs,
         agent_config_yamls=agent_config_yamls, app_name=app_name,
         read_aloud_audio=read_aloud_audio, openai_api_key=openai_api_key,
-        read_aloud_budget=read_aloud_budget,
+        read_aloud_budget=read_aloud_budget, tests=tests,
     )
     try:
         await asyncio.to_thread(generator_instance.generate)

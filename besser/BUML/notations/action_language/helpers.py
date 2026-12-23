@@ -9,15 +9,20 @@ class BALSyntaxError(ValueError):
 
 
 class SyntaxErrorListener(ErrorListener):
-    """Collects the syntax errors ANTLR otherwise prints and recovers from."""
+    """Keeps the first syntax error, which ANTLR otherwise prints and recovers from; the next ones follow from it."""
 
     def __init__(self):
         super().__init__()
-        self.errors: list[str] = []
+        self.error: str | None = None
 
     def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
-        # the list of every token that could follow says little to the user
-        self.errors.append(f"line {line}, column {column + 1}: {msg.partition(' expecting {')[0]}")
+        if self.error is not None:
+            return
+        # the lexer has no token to name, and "missing ')' at '{'" says more than the token
+        if offendingSymbol is not None and not msg.startswith("missing"):
+            text = offendingSymbol.text
+            msg = "unexpected end of the code" if text == "<EOF>" else f"unexpected '{text}'"
+        self.error = f"line {line}, column {column + 1}: {msg}"
 
 
 class UnknownClassifier(ObjectType, EnumType):

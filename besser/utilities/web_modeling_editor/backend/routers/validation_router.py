@@ -19,6 +19,7 @@ from besser.utilities.web_modeling_editor.backend.models.responses import (
 )
 
 from besser.BUML.metamodel.structural import ValidationIssue
+from besser.generators.action_language.RESTGenerator import method_issues
 
 # Backend services - Converters
 from besser.utilities.web_modeling_editor.backend.services.converters import (
@@ -190,6 +191,8 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
             validation_result = buml_model.validate(raise_exception=False)
             validation_errors.extend(validation_result.get("errors", []))
             validation_warnings.extend(validation_result.get("warnings", []))
+            if not validation_errors:
+                validation_warnings.extend(method_issues(buml_model))
 
         elif diagram_type == "ObjectDiagram":
             reference_data = input_data.model.get("referenceDiagramData", {})

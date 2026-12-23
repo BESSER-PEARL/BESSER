@@ -7,7 +7,10 @@ from besser.BUML.metamodel.action_language.action_language import Condition, Blo
     Assignment, BoolType, EnumType, IntType, StringType, RealType, Type, FunctionType, SequenceType, ObjectType, \
     Multiplicity, AnyType, OptionalType, FunctionDefinition, Parameter, AssignTarget, Nothing
 from besser.BUML.metamodel.action_language.visitors import BALVisitor
-from besser.BUML.metamodel.structural import Class, Enumeration, Property
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, Enumeration, MethodImplementationType, Property, ValidationIssue,
+)
+from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
     check_bal, constructor_attributes
 from besser.generators.default_literals import enum_default
@@ -25,6 +28,21 @@ def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
         raise ValueError(f"Method {class_name}.{method.name} has errors in its code:\n" + "\n".join(msgs))
     generator = BALRESTGenerator(class_name)
     return generator.generate(method)
+
+def method_issues(model: DomainModel) -> list[ValidationIssue]:
+    """One issue for each BAL method of ``model`` that :func:`bal_to_rest` refuses, about that method."""
+    issues = []
+    for cls in sorted(model.get_classes(), key=lambda c: c.name):
+        for method in sorted(cls.methods, key=lambda m: m.name):
+            if method.implementation_type != MethodImplementationType.BAL:
+                continue
+            try:
+                bal_to_rest(parse_bal(model, cls, method.code or ""), cls.name)
+            except Exception as exc:  # also a defect of the parser: it must not fail the whole validation
+                issues.append(ValidationIssue(
+                    f"The REST API, Backend and Web Application generators refuse this diagram. {exc}", method, cls))
+    return issues
+
 
 def _create_value(attribute: Property, value: str) -> str:
     """``value`` as ``<Class>Create`` takes it: an enumeration by name, the schemas have enums of their own."""

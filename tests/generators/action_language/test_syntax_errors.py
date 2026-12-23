@@ -29,19 +29,20 @@ def test_a_comment_changes_nothing(body):
     assert run(body) == 11
 
 
-@pytest.mark.parametrize("code, place", [
-    ("def f() -> int {\n  x = = 3;\n  return x;\n}", "line 2, column 7"),
-    ("def f() -> int {\n  x = 1\n  return x;\n}", "line 3, column 3"),
-    ("def f() -> int { return 1; } }", "line 1, column 30"),
-    ("def f() -> int {\n  return 1;", "line 2, column 12"),
-    ('def f() -> str { return "open; }', "line 1, column 25"),
-    ("def f() -> int { return 1 # 2; }", "line 1, column 27"),
+@pytest.mark.parametrize("code, error", [
+    ("def f() -> int {\n  x = = 3;\n  return x;\n}", "line 2, column 7: unexpected '='"),
+    ("def f() -> int {\n  x = 1\n  return x;\n}", "line 3, column 3: unexpected 'return'"),
+    ("def f() -> int { return 1; } }", "line 1, column 30: unexpected '}'"),
+    ("def f() -> int {\n  return 1;", "line 2, column 12: unexpected end of the code"),
+    ("def f() -> int { if (this.active { return 1; } }", "line 1, column 34: missing ')' at '{'"),
+    ('def f() -> str { return "open; }', "line 1, column 25: token recognition error"),
+    ("def f() -> int { return 1 # 2; }", "line 1, column 27: token recognition error"),
 ])
-def test_a_syntax_error_is_refused_with_its_place(code, place):
+def test_a_syntax_error_is_refused_with_its_place(code, error):
     with pytest.raises(ValueError) as refused:
         parse_bal(*_account(), code)
     assert "Method Account.f has errors in its code" in str(refused.value)
-    assert place in str(refused.value)
+    assert error in str(refused.value)
 
 
 @pytest.mark.parametrize("body", [

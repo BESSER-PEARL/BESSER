@@ -36,10 +36,10 @@ def parse_bal(domain_model: DomainModel, the_class: Class, code:str):
         recognizer.addErrorListener(listener)
 
     tree = parser.method_code().function_definition()
-    if listener.errors:
+    if listener.error is not None:
         name = tree.name.text if tree is not None and tree.name is not None else "(unnamed)"
         method = name if the_class is None else f"{the_class.name}.{name}"
-        raise BALSyntaxError(f"Method {method} has errors in its code:\n" + "\n".join(listener.errors))
+        raise BALSyntaxError(f"Method {method} has errors in its code:\n{listener.error}")
 
     visitor = BESSERActionLanguageVisitor(domain_model, the_class)
     return visitor.visit(tree)
@@ -72,7 +72,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         definition = FunctionDefinition(
             ctx.name.text,
             parameters,
-            self.visit(ctx.return_type),
+            self.visit(ctx.return_type) if ctx.return_type is not None else Nothing(),
             self.visit(ctx.body)
         )
 
@@ -614,8 +614,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
                 self.__current_type = AnyType()
                 return ProcedureCall(None, args)
         self.__current_type = AnyType()
-        f = FunctionDefinition(decl.name)
-        return ProcedureCall(f, args)
+        return ProcedureCall(None, args)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#this.

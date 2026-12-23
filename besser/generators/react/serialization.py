@@ -1532,7 +1532,7 @@ class GuiSerializationMixin:
                 "context_end": binding.context_end.name if binding.context_end is not None else None,
                 "context": self._record_context(binding),
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
-                "group_by": binding.group_by,
+                "group_by": self._date_period(binding, label_field_value),
             }
         )
 
@@ -1603,6 +1603,15 @@ class GuiSerializationMixin:
         included), else the surrogate ``id``. An alternate key counts only when the API addresses ``cls`` by it."""
         return next((attr.name for attr in attributes if getattr(attr, "is_id", False)
                      and (not is_alternate_key(attr) or key_attribute(cls) is attr)), "id")
+
+    def _date_period(self, binding: DataBinding, label: Optional[str]) -> Optional[str]:
+        """The period the labels of a chart are put together by; None, with a warning, when they are no dates."""
+        label_type = self._path_type(binding.domain_concept, label)
+        if binding.group_by is None or label_type in (None, "date", "datetime"):
+            return binding.group_by
+        logger.warning("The labels of a chart of %s are not put together per %s: %s is no date (%s).",
+                       getattr(binding.domain_concept, "name", None), binding.group_by, label, label_type)
+        return None
 
     @classmethod
     def _path_type(cls, domain, path: Optional[str]) -> Optional[str]:
@@ -1684,7 +1693,7 @@ class GuiSerializationMixin:
                     series_data["dataField"] = getattr(data_field, "name", None)
 
                 series_data["labelType"] = self._path_type(domain, series_data.get("labelField"))
-                series_data["groupBy"] = binding.group_by
+                series_data["groupBy"] = self._date_period(binding, series_data.get("labelField"))
 
                 if filter_expression:
                     series_data["filter"] = str(filter_expression)

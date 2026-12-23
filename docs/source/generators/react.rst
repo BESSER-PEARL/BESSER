@@ -345,7 +345,8 @@ Visualization components including:
   counts the records when it has none. A path through a to-many relation
   (``products.price``) reads every related record
 - Dates and numbers are drawn in order. ``group_by`` puts date labels together
-  per ``day``, ``week``, ``month`` or ``year``; dates whose records are counted
+  per ``day``, ``week``, ``month`` or ``year`` (a label that is no date is left as it
+  is, with a warning); dates whose records are counted
   are grouped by day without it, and a line chart shows the periods in between
   (0 for a count or a sum; the line of an average, minimum... passes over them)
 - Labels are written as in a table: an enumeration literal ``in_progress`` as

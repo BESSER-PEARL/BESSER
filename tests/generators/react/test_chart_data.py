@@ -111,3 +111,19 @@ def test_a_week_is_named_in_the_language_of_the_browser_like_the_dates(drawn):
     by_week = {"labelField": "day", "labelType": "date", "groupBy": "week"}
     assert [name for name, _ in drawn(VISITS, by_week)][:2] == ["Week 1, 2026", "Week 10, 2026"]
     assert [name for name, _ in drawn(VISITS, by_week, language="fr")][:2] == ["Semaine 1, 2026", "Semaine 10, 2026"]
+
+
+def test_a_text_label_is_no_date_whatever_the_period_says(drawn):
+    """``Date.parse`` reads "Room 5" as May 2001: the next period of it threw while the page was drawn, which
+    left the whole app blank."""
+    visits = [{"room": "Room 5", "day": "2026-01-02"}, {"room": "Room 7", "day": "2026-03-02"},
+              {"room": "2026-13-45", "day": "2026-13-45"}]
+    by_room, by_day = {"labelField": "room", "labelType": "str"}, {"labelField": "day", "labelType": "date"}
+
+    assert drawn(visits, {**by_room, "groupBy": "month"}, fillPeriods=True) == [
+        ["Room 5", 1], ["Room 7", 1], ["2026-13-45", 1]]
+    # The type of a label from an endpoint of its own is not known
+    assert drawn(visits, {"labelField": "room", "groupBy": "month"}, fillPeriods=True) == [
+        ["2026-13-45", 1], ["Room 5", 1], ["Room 7", 1]]
+    assert drawn(visits, by_day, by_room) == [
+        ["2 Jan 2026", 1, None], ["2 Mar 2026", 1, None], ["2026-13-45", 1, 1], ["Room 5", None, 1], ["Room 7", None, 1]]

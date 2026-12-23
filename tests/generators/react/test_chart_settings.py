@@ -146,6 +146,14 @@ def test_an_unknown_period_is_refused_in_python_and_ignored_in_the_editor(app):
     assert "groupBy" not in prop(app(chart("bar-chart", {"group-by": "century"})), "series")[0]
 
 
+def test_a_period_is_left_out_for_a_label_that_is_no_date(app, caplog):
+    built = app(chart("line-chart", {"label-field": "attr-Order-reference", "group-by": "month"},
+                      {"label-field": "customer.birth_date", "group-by": "year"}))
+
+    assert [one.get("groupBy") for one in prop(built, "series")] == [None, "year"]
+    assert "reference is no date" in caplog.text
+
+
 def map_component(**attributes):
     layers = [{"name": "Shops", "type": "points", "dataSource": "cls-Shop", "latitudeField": "attr-Place-latitude",
                "longitudeField": "attr-Place-longitude", "labelField": "attr-Shop-name"}]

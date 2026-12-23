@@ -351,7 +351,8 @@ files; links and devices are skipped) and registers it as a run the next modify
 run seeds from. An import takes one of the ``BESSER_LLM_MAX_CONCURRENT_RUNS``
 slots for its duration and answers 429 when they are all taken. A repository
 with ``buml/diagrams.json`` opens with its model. For any other,
-``code_reverse.py`` reads SQLAlchemy, Django, Pydantic and dataclass models.
+``code_reverse.py`` reads SQLAlchemy, Django, Pydantic and dataclass models
+(what it keeps and leaves out: ``--from code`` in :doc:`cli`).
 When there are none (or only API shapes), ``ai_reverse.py`` can ask the
 server's model to read a digest of the code, whose first provider may be a
 third party, so only with the user's consent: without ``allow_ai_reading`` the

@@ -93,8 +93,8 @@ def test_sqlalchemy_models_become_classes_and_foreign_keys_associations(tmp_path
     assert analysis.stack == ["FastAPI", "React"]
     assert analysis.model_source == "SQLAlchemy models"
     assert analysis.entities == ["Booking", "Room"]
-    assert _attrs(model, "Room") == {"id": ("int", True, 1), "name": ("str", False, 1), "capacity": ("int", False, 0)}
-    assert _attrs(model, "Booking") == {"id": ("int", True, 1), "day": ("date", False, 0)}
+    assert _attrs(model, "Room") == {"name": ("str", False, 1), "capacity": ("int", False, 0)}
+    assert _attrs(model, "Booking") == {"day": ("date", False, 0)}
     assert _ends(model) == [["bookings->Booking[0..9999]", "room->Room[1..1]"]]
 
 
@@ -246,7 +246,7 @@ def test_a_besser_generated_backend_reads_back_with_its_types_enums_and_relation
     _analysis, model = analyze_repository(root)
 
     item = _attrs(model, "TodoItem")
-    assert item["id"] == ("int", True, 1)
+    assert "id" not in item  # the generated code has its own
     assert item["isArchived"][0] == "bool"
     assert item["dueDate"][:3:2] == ("date", 0)
     assert item["completedAt"][0] == "datetime"
@@ -379,7 +379,7 @@ def test_flask_sqlalchemy_types_mixins_column_helpers_and_self_many_to_many(tmp_
 
     assert analysis.entities == ["Comment", "User", "UserProfile"]
     assert _attrs(model, "User") == {
-        "id": ("int", True, 1), "username": ("str", False, 1), "created_at": ("datetime", False, 1)}
+        "username": ("str", False, 1), "created_at": ("datetime", False, 1)}
     ends = _ends(model)
     assert ["profile->UserProfile[0..9999]", "user->User[1..1]"] in ends
     assert ["author->UserProfile[1..1]", "comments->Comment[0..9999]"] in ends
@@ -434,7 +434,7 @@ def test_sqlalchemy_joined_inheritance_is_a_generalization(tmp_path):
     _analysis, model = analyze_repository(root)
 
     assert {(g.specific.name, g.general.name) for g in model.generalizations} == {("Author", "Person")}
-    assert _attrs(model, "Person") == {"id": ("int", True, 1), "name": ("str", False, 1)}
+    assert _attrs(model, "Person") == {"name": ("str", False, 1)}
     assert _attrs(model, "Author") == {"email": ("str", False, 1)}
     assert _ends(model) == [["mentees->Author[0..9999]", "mentor->Author[0..1]"]]
 
@@ -592,9 +592,9 @@ def test_sqlalchemy_typed_columns_without_mapped_column_are_read(tmp_path):
 
     _analysis, model = analyze_repository(root)
 
-    assert _attrs(model, "Vehicle") == {"id": ("int", True, 1), "model": ("str", False, 1),
+    assert _attrs(model, "Vehicle") == {"model": ("str", False, 1),
                                         "year": ("int", False, 1), "retired_on": ("date", False, 0)}
-    assert _attrs(model, "ServiceRecord") == {"id": ("int", True, 1), "cost_eur": ("float", False, 1)}
+    assert _attrs(model, "ServiceRecord") == {"cost_eur": ("float", False, 1)}
 
 
 def test_a_composite_primary_key_becomes_external_ids(tmp_path):
@@ -731,3 +731,237 @@ def test_the_code_besser_generates_gives_the_lengths_back(tmp_path, generator, o
 
     lengths = {attribute.name: attribute.max_length for attribute in read.get_class_by_name("Book").attributes}
     assert lengths == {**kept, "genre": None}
+
+
+def _imported(tmp_path, source):
+    return analyze_repository(_repo(tmp_path, {"app/models.py": textwrap.dedent(source)}))
+
+
+def test_a_key_the_server_assigns_is_left_out_and_a_natural_key_is_kept(tmp_path):
+    """Before: ``id`` was an attribute of the model, so the generated API asked the client for it (422)."""
+    analysis, model = _imported(tmp_path, '''
+        class Agent(Base):
+            __tablename__ = "agent"
+            id: Mapped[int] = mapped_column(primary_key=True)
+            name: Mapped[str]
+
+        class Room(Base):
+            __tablename__ = "room"
+            room_id = Column(Integer, primary_key=True)
+            name = Column(String(80))
+
+        class Seat(Base):
+            __tablename__ = "seat"
+            number = Column(Integer, Identity(), primary_key=True)
+            name = Column(String(80))
+
+        class Session(Base):
+            __tablename__ = "session"
+            token = Column(Uuid, primary_key=True, default=uuid.uuid4)
+            name = Column(String(80))
+
+        class Doc(Base):
+            __tablename__ = "doc"
+            id = Column(Uuid, primary_key=True, default=uuid.uuid4)
+
+        class Token(Base):
+            __tablename__ = "token"
+            id: Mapped[str] = mapped_column(primary_key=True)
+
+        class Stored(Base):
+            __tablename__ = "stored"
+            id: Mapped[str] = mapped_column(String(255), primary_key=True, default=_new_str_id)
+
+        class Country(Base):
+            __tablename__ = "country"
+            code = Column(String(2), primary_key=True)
+
+        class Season(Base):
+            __tablename__ = "season"
+            year = Column(Integer, primary_key=True)
+
+        class Import(Base):
+            __tablename__ = "import"
+            legacy_id = Column(Integer, primary_key=True, autoincrement=False)
+
+        class Line(Base):
+            __tablename__ = "line"
+            room_id = Column(Integer, ForeignKey("room.room_id"), primary_key=True)
+            line_id = Column(Integer, primary_key=True)
+    ''')
+
+    keys = {c.name: [(a.name, a.is_id, a.is_external_id) for a in c.attributes if a.name != "name"]
+            for c in model.get_classes()}
+    assert keys == {
+        "Agent": [], "Room": [], "Seat": [], "Session": [], "Doc": [],
+        "Token": [("id", True, False)], "Stored": [("id", True, False)], "Country": [("code", True, False)],
+        "Season": [("year", True, False)], "Import": [("legacy_id", True, False)], "Line": [("line_id", False, True)]}
+    assert analysis.left_out == ["keys the server assigns were left out, the generated code has its own 'id': "
+                                 "Room.room_id, Seat.number, Session.token, Doc.id"]
+
+
+def test_django_keys(tmp_path):
+    _, model = _imported(tmp_path, '''
+        class Agent(models.Model):
+            id = models.BigAutoField(primary_key=True)
+            name = models.CharField(max_length=80)
+
+        class Season(models.Model):
+            year = models.IntegerField(primary_key=True)
+
+        class Room(models.Model):
+            name = models.CharField(max_length=80)
+    ''')
+    assert _attrs(model, "Agent") == _attrs(model, "Room") == {"name": ("str", False, 1)}
+    assert _attrs(model, "Season") == {"year": ("int", True, 1)}
+
+
+def test_defaults_and_unique_columns_are_kept(tmp_path):
+    analysis, model = _imported(tmp_path, '''
+        class Priority(enum.Enum):
+            LOW = "LOW"
+
+        class Ticket(Base):
+            __tablename__ = "ticket"
+            __table_args__ = (UniqueConstraint("code"),)
+            priority = Column(Enum(Priority), default=Priority.LOW)
+            stored = Column(Enum(Priority), server_default="LOW")
+            hours = Column(Numeric(6, 2), default=0)
+            open = Column(Boolean, server_default=text("true"))
+            count = Column(Integer, server_default="3")
+            region = Column(String(9), server_default="EU")
+            quoted = Column(String(9), server_default=text("'EU'"))
+            code = Column(String(9), default="A")
+            email = Column(String(9), unique=True)
+            nothing = Column(String(9), default=None)
+            created_at = Column(DateTime, server_default=func.now())
+            due = Column(DateTime, default=next_week)
+            slug = Column(String(9), default=lambda: "x")
+            label = Column(String(9), server_default=text("lower('A')"))
+    ''')
+
+    ticket = model.get_class_by_name("Ticket")
+    assert {a.name: a.default_value for a in ticket.attributes if a.default_value is not None} == {
+        "priority": "LOW", "stored": "LOW", "hours": 0.0, "open": True, "count": 3, "region": "EU", "quoted": "EU",
+        "code": "A"}
+    assert sorted(c.expression for c in model.constraints) == [
+        "context Ticket inv Ticket_code_unique: Ticket.allInstances()->isUnique(code)",
+        "context Ticket inv Ticket_email_unique: Ticket.allInstances()->isUnique(email)"]
+    assert model.validate(raise_exception=False)["errors"] == []
+    assert analysis.left_out == ["defaults that are computed, not a value, were left out: Ticket.due, Ticket.slug, "
+                                 "Ticket.label"]
+
+
+def test_the_defaults_of_django_and_pydantic_are_kept(tmp_path):
+    _, model = _imported(tmp_path, '''
+        class Ticket(models.Model):
+            hours = models.IntegerField(default=2)
+            open = models.BooleanField(default=True)
+            created_at = models.DateTimeField(auto_now_add=True)
+    ''')
+    assert {a.name: a.default_value for a in model.get_class_by_name("Ticket").attributes} == {
+        "hours": 2, "open": True, "created_at": None}
+    analysis, model = _imported(tmp_path, '''
+        class Ticket(BaseModel):
+            title: str
+            hours: int = 2
+            rate: float = Field(1.5, ge=0)
+            region: str = Field(default="EU")
+            note: str | None = None
+            size: int = Field(...)
+            words: str = Field(default_factory=make)
+    ''')
+    assert {a.name: a.default_value for a in model.get_class_by_name("Ticket").attributes} == {
+        "title": None, "hours": 2, "rate": 1.5, "region": "EU", "note": None, "size": None, "words": None}
+    assert analysis.left_out == ["defaults that are computed, not a value, were left out: Ticket.words"]
+
+
+def test_relationships_name_both_ends_and_a_whole_owns_its_parts(tmp_path):
+    """Before: ``reports`` was read as ``agents``, as neither relationship names its key or, in 2.0 style, its class."""
+    analysis, model = _imported(tmp_path, '''
+        class Agent(Base):
+            __tablename__ = "agent"
+            manager_id: Mapped[int | None] = mapped_column(ForeignKey("agent.id"))
+            boss: Mapped["Agent | None"] = relationship(remote_side=[id], back_populates="reports")
+            reports: Mapped[list["Agent"]] = relationship(back_populates="boss")
+            handled: Mapped[list["Ticket"]] = relationship(back_populates="assignee")
+            badge: Mapped["Badge"] = relationship(back_populates="holder")
+
+        class Ticket(Base):
+            __tablename__ = "ticket"
+            agent_id: Mapped[int] = mapped_column(ForeignKey("agent.id", ondelete="CASCADE"))
+            assignee: Mapped[Agent] = relationship(back_populates="handled")
+            comments: Mapped[list["Comment"]] = relationship(back_populates="ticket", cascade="all, delete-orphan")
+
+        class Comment(Base):
+            __tablename__ = "comment"
+            ticket_id: Mapped[int] = mapped_column(ForeignKey("ticket.id", ondelete="CASCADE"))
+            ticket: Mapped[Ticket] = relationship(back_populates="comments")
+
+        class Badge(Base):
+            __tablename__ = "badge"
+            agent_id: Mapped[int] = mapped_column(ForeignKey("agent.id"), unique=True)
+            holder: Mapped[Agent] = relationship(back_populates="badge")
+    ''')
+
+    assert sorted(_ends(model)) == sorted(sorted(ends) for ends in (
+        ["boss->Agent[0..1]", "reports->Agent[0..9999]"], ["assignee->Agent[1..1]", "handled->Ticket[0..9999]"],
+        ["comments->Comment[0..9999]", "ticket->Ticket[1..1]"], ["badge->Badge[0..1]", "holder->Agent[1..1]"]))
+    assert [end.name for a in model.associations for end in a.ends if end.is_composite] == ["ticket"]
+    assert analysis.left_out == ["deletes that cascade to other objects were left out: Ticket.agent_id"]
+
+
+def test_what_the_model_has_no_place_for_is_named(tmp_path):
+    """Before: the import dropped all of it without a word."""
+    analysis, _ = _imported(tmp_path, '''
+        class Priority(enum.Enum):
+            LOW = "low"
+
+        class Ticket(Base):
+            __tablename__ = "tickets"
+            __table_args__ = (CheckConstraint("hours >= 0", name="ck"), UniqueConstraint("hours", "region"))
+            hours = Column(Integer)
+            region = Column(String(9))
+
+            def __repr__(self):
+                return ""
+
+            @property
+            def days(self):
+                return self.hours / 24
+
+        @app.post("/tickets")
+        async def create():
+            return {}
+
+        @app.route("/old")
+        def old():
+            return {}
+    ''')
+    assert analysis.left_out == [
+        "unique constraints over several columns were left out: Ticket (hours, region)",
+        "check constraints were left out: Ticket (hours >= 0)",
+        "properties and methods were left out: Ticket.days",
+        "the values of enumeration literals were left out: Priority.LOW",
+        "routes were left out: POST /tickets, /old",
+        "table names were left out: the generated code makes a new database"]
+
+    analysis, model = _imported(tmp_path, '''
+        class Room(models.Model):
+            name = models.CharField(max_length=9)
+            floor = models.IntegerField()
+            owner = models.ForeignKey("Owner", on_delete=models.CASCADE)
+
+            class Meta:
+                unique_together = (("name", "floor"),)
+                constraints = [models.UniqueConstraint(fields=["name"], name="u"),
+                               models.CheckConstraint(check=models.Q(floor__gte=0), name="floor_ok")]
+
+        class Owner(models.Model):
+            name = models.CharField(max_length=9)
+    ''')
+    assert [c.name for c in model.constraints] == ["Room_name_unique"]
+    assert analysis.left_out == [
+        "unique constraints over several columns were left out: Room (name, floor)",
+        "check constraints were left out: Room (floor_ok)",
+        "deletes that cascade to other objects were left out: Room.owner"]

@@ -110,7 +110,7 @@ def _read_code(paths: Sequence[Path]) -> _Imported:
     analysis, model = analyze_repository(str(paths[0]))
     if model is None:
         raise ModelLoadError(f"{paths[0]}: no data classes found: the reader takes {_CODE_CLASSES} from Python sources")
-    return model, [f"relationship left out: {skipped}" for skipped in analysis.skipped_relationships]
+    return model, [f"relationship left out: {skipped}" for skipped in analysis.skipped_relationships] + analysis.left_out
 
 
 IMPORT_FORMATS: tuple[ImportFormat, ...] = (

@@ -1906,7 +1906,14 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
        The length of a text is kept (``String(80)``, ``CharField(max_length=80)``,
        ``Field(max_length=80)``), except 255 on a Django field and on a SQLAlchemy
        primary key or unique column: BESSER writes it there for a text without a
-       maximum length.
+       maximum length. Defaults that are a value, unique columns (as an OCL ``isUnique``
+       constraint), the names relationships give both ends and ``cascade="all, delete-orphan"``
+       (a composition) are kept. A key the server assigns (an integer key named ``id`` or
+       ``..._id``, an identity column, a generated UUID) is no attribute: the generated code has its
+       own ``id``. A natural key (a text, a ``year``, ``autoincrement=False``) stays the id of its
+       class. What the model has no place for is named in one warning per kind: check constraints,
+       unique constraints over several columns, computed defaults, deletes that cascade, properties
+       and methods, the values of enumeration literals, routes, table names.
 
 .. code-block:: console
 

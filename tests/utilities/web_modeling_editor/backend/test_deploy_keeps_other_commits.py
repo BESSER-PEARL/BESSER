@@ -432,3 +432,31 @@ def test_a_teammates_file_the_generator_starts_to_write(  # noqa: F811
     if not same:
         assert again["status"] == "conflict" and _head(github) == head
         assert github.files(_repo(github), again["conflict_branch"])["report.py"][1] == b"generated = 1\n"
+
+
+DEEP_JSON = "[" * 200_000
+
+
+@pytest.mark.parametrize("path, content", [
+    (".agent-trace/" + "ab" * 16 + ".json", DEEP_JSON),
+    (".besser/project.json", DEEP_JSON),
+    ("buml/diagrams.json", DEEP_JSON),
+    (".besser/project.json", json.dumps({"diagrams": [{"id": ["cd1"]}, {"id": {}}]})),
+])
+def test_a_record_that_cannot_be_read_is_no_record(github, deploy, path, content):  # noqa: F811
+    """These files are anyone's to edit: one the JSON parser refuses, or with other types, was a server error."""
+    deploy("webapp", use_existing=False)
+    repo = _repo(github)
+    record = next(json.loads(data) for name, (_, data) in github.files(repo).items()
+                  if name.startswith(".agent-trace/") and "index" not in name)
+    head = github.commit_files(
+        repo, {".agent-trace/" + "ab" * 16 + ".json": json.dumps(record), path: content},
+        repo_model.with_origin("x", repo_model.ORIGIN_EDITOR, [(repo_model.RUN_TRAILER, "ab" * 16)]), author="ben")
+
+    again = deploy("webapp", CODE.replace("8000", "9000"), model=_with_class(CLASS_DIAGRAM_MODEL, "Loan"))
+
+    # The commit before it is still a deploy this one can start from; a broken model needs a person.
+    if path == "buml/diagrams.json":
+        assert again["status"] == "conflict" and _head(github) == head
+    else:
+        assert again["success"] and _app(github) == CODE.replace("8000", "9000")

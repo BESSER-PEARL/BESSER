@@ -140,7 +140,7 @@ async def _is_same_project(github: GitHubService, owner: str, repo: str, sha: st
     if project_id and link.get("projectId") == project_id:
         return True
     diagrams = link.get("diagrams")
-    deployed = {d.get("id") for d in diagrams if isinstance(d, dict)} if isinstance(diagrams, list) else set()
+    deployed = [d.get("id") for d in diagrams if isinstance(d, dict)] if isinstance(diagrams, list) else []
     return any(d["id"] and d["id"] in deployed for d in repo_model.project_diagrams(export))
 
 
@@ -148,7 +148,7 @@ async def _read_json(github: GitHubService, owner: str, repo: str, path: str, sh
     try:
         found = await github.get_file_content(owner, repo, path, ref=sha)
         return json.loads(found["content"]) if found and found["content"] else None
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 

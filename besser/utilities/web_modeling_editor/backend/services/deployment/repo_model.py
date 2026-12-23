@@ -735,7 +735,7 @@ class ModelMerge:
                 return None
             merged = merge_documents(base, _keeping_records(ours, base), _keeping_records(theirs, base))
             merged = _keeping_active_diagrams(merged, self.ours)
-        except ValueError:
+        except (ValueError, RecursionError):
             logger.warning("The repo's %s is not valid JSON; the model is not merged", MODEL_FILE)
             return None
         except MergeConflict as conflict:

@@ -84,14 +84,14 @@ def test_a_part_that_stays_light_loses_every_dark_colour(app, contrast):
 
 
 def test_only_what_no_design_can_colour_is_forced(app):
-    """A forced colour beats the design: only a colour field's frame, the chart library's own colours and a lightened
-    text are."""
+    """A forced colour beats the design: only a colour field's frame, the chart library's own colours, a lightened text
+    and the white under a picture are."""
     css = re.sub(r"/\*.*?\*/", "", app.file("index.css"), flags=re.S)
     forced = re.findall(r"([^{}]+)\{[^{}]*!important", css)
 
     assert [selector.strip() for selector in forced] == [
         'input[type="color"][style*="rgb(203, 213, 225)"]', ".recharts-default-tooltip",
-        ".recharts-tooltip-item, .recharts-legend-item-text", "[data-lightened]"]
+        ".recharts-tooltip-item, .recharts-legend-item-text", "[data-lightened]", "[data-paper]"]
 
 
 def test_the_components_write_no_light_background_of_their_own(app, contrast):
@@ -274,7 +274,8 @@ def test_the_border_of_a_field_is_the_designs_when_it_sets_one(build_app, jsx):
 # Just enough of a browser for surfaces.ts: elements with the colours a browser would compute for them.
 BROWSER = """
 type Styles = { color?: string; backgroundColor?: string; backgroundImage?: string };
-const PAGE = "rgb(23, 23, 23)", CARD = "rgb(33, 33, 33)", RAISED = "rgb(43, 43, 43)", TEXT = "rgb(236, 236, 236)";
+const PAGE = "rgb(23, 23, 23)", CARD = "rgb(33, 33, 33)", RAISED = "rgb(43, 43, 43)", SELECTED_ROW = "rgb(58, 58, 58)";
+const TEXT = "rgb(236, 236, 236)";
 const Node = { TEXT_NODE: 3 };
 class Box {
   dataset: Record<string, string> = {}; childNodes: any[] = []; parentElement: Box | null = null; runtime = false;
@@ -286,6 +287,9 @@ class Box {
     children.forEach((child) => { child.parentElement = this; this.childNodes.push(child); });
   }
   matches(selector: string) { return selector.split(", ").includes(this.tag); }
+  contains(other: Box) { return other === this || this.all().includes(other); }
+  closest(selector: string): Box | null { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
+  querySelector(selector: string) { return this.all().find((e) => e.matches(selector)) ?? null; }
   removeAttribute(name: string) { delete this.dataset[name.slice("data-".length)]; }
   get childElementCount() { return this.childNodes.filter((n) => n instanceof Box).length; }
   all(): Box[] { return this.childNodes.filter((n) => n instanceof Box).flatMap((n: Box) => [n, ...n.all()]); }
@@ -315,7 +319,8 @@ const getComputedStyle = (element: any) => {
   while (node && !colourOf(node)) node = node.parentElement;
   return { color: (node && colourOf(node)) ?? TEXT, backgroundColor: element.styles.backgroundColor ?? "rgba(0, 0, 0, 0)",
            backgroundImage: element.styles.backgroundImage ?? "none",
-           getPropertyValue: (role: string) => ({ "--bsr-page": PAGE, "--bsr-surface": CARD, "--bsr-raised": RAISED })[role] ?? "" };
+           getPropertyValue: (role: string) => ({ "--bsr-page": PAGE, "--bsr-surface": CARD, "--bsr-raised": RAISED,
+                                                "--bsr-selected": SELECTED_ROW })[role] ?? "" };
 };
 const window = { matchMedia: () => ({ get matches() { return isDark; },
                                       addEventListener: (_: string, run: () => void) => { onChange = run; } }) };
@@ -350,6 +355,84 @@ console.log(JSON.stringify([body, note, inside, styled, faded, navigation, plain
 """)
     # What lies in a light part is light with it, and has no mark of its own.
     assert marks == [[], "#000", [], "rgb(0, 0, 128)", "#000", [], []]
+
+
+def test_a_part_with_a_picture_of_its_own_keeps_the_light_look(surfaces, app):
+    """Only a colour or a gradient counted as a background: a heading on a light picture turned light, 1.00:1."""
+    marks = surfaces("""
+const PICTURE = 'url("harbour.jpg")', VEILED = `linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6)), ${PICTURE}`;
+const grey = new Box({ color: "rgb(55, 65, 81)" }, "Open every day");
+const hero = new Box({ backgroundImage: PICTURE }, "", [new Box({}, "Fresh from the harbour"), grey]);
+const night = new Box({ backgroundImage: VEILED, color: "rgb(255, 255, 255)" }, "White on a veiled picture");
+const coloured = new Box({ backgroundImage: PICTURE, backgroundColor: "rgb(15, 23, 42)" }, "On my navy");
+const icon = new Box({ backgroundImage: PICTURE }, "An icon beside a text");
+const navy = new Box({ backgroundColor: "rgb(15, 23, 42)", color: "rgb(255, 255, 255)" }, "", [icon]);
+open(hero, night, coloured, navy, new Box({}, "Text"));
+console.log(JSON.stringify([hero, grey, night, coloured, icon, navy].map((e) => [Object.keys(e.dataset), getComputedStyle(e).color])));
+""")
+    black, white = "#000", "rgb(255, 255, 255)"
+    # White lies under a picture on the dark page, as it did in the light: it can be missing, or an icon beside the
+    # text. Over a colour of the design, that colour stays.
+    assert marks == [[["surface", "paper"], black], [[], "rgb(55, 65, 81)"], [["surface", "paper"], white],
+                     [["surface"], black], [["surface"], white], [[], white]]
+    assert re.search(r"\[data-paper\] \{\s*background-color: #fff !important;", _dark(app))
+
+
+def test_a_page_on_a_picture_is_light_as_a_whole(surfaces):
+    assert surfaces("""
+const root = new Box({ backgroundImage: 'url("harbour.jpg")' }, "Harbour");
+openPage(root);
+console.log(JSON.stringify([body, root].map((e) => [Object.keys(e.dataset), getComputedStyle(e).color])));
+""") == [[["surface"], "#000"], [[], "#000"]]
+
+
+# A table of a generated app: its rows are the component's own, what a hand-written column shows in them is not.
+HAND_WRITTEN = """
+const tableWith = (...shown: Box[]) => {
+  const inside = (tag: string, styles: Styles, ...children: Box[]) => {
+    const box = new Box(styles, "", children); box.tag = tag; box.runtime = true; return box;
+  };
+  const row = inside(".bsr-runtime tr", { backgroundColor: CARD }, inside("td", {}, inside(".bsr-extension", {}, ...shown)));
+  const table = inside(".bsr-runtime", { backgroundColor: CARD }, row); table.runtime = false;
+  return { table, row };
+};
+"""
+
+
+def test_what_a_hand_written_column_shows_reads_in_the_dark(surfaces, app, contrast):
+    """Nothing in a table was looked at: light text on the column's own light background (1.10:1), and its dark text
+    on the dark row (1.56:1)."""
+    shown = surfaces(HAND_WRITTEN + """
+const slate = new Box({ color: "rgb(51, 65, 85)" }, "Note"), green = new Box({ color: "rgb(134, 239, 172)" }, "Paid");
+const inTag = new Box({}, "large"), tag = new Box({ backgroundColor: "rgb(254, 249, 195)" }, "", [inTag]);
+const { table } = tableWith(slate, green, tag); open(table);
+console.log(JSON.stringify([slate, green, tag, inTag].map((e) => [Object.keys(e.dataset), getComputedStyle(e).color])));
+""")
+    assert shown[0][0] == ["lightened"]
+    selected = _roles(_dark(app), ":root")["--bsr-selected"]
+    assert contrast(_numbers(shown[0][1]), selected) >= READABLE  # the lightest colour its row takes
+    assert shown[1:] == [[[], "rgb(134, 239, 172)"], [["surface"], "#000"], [[], "#000"]]
+    assert '<div className="bsr-extension">{column.render(row)}</div>' in app.file("components", "table", "TableComponent.tsx")
+
+
+def test_a_hand_written_column_on_a_light_part_stays_as_it_is(surfaces):
+    assert surfaces(HAND_WRITTEN + """
+const slate = new Box({ color: "rgb(51, 65, 85)" }, "Note"), { table } = tableWith(slate);
+open(new Box({ backgroundColor: "rgb(255, 255, 255)" }, "", [table]));
+console.log(JSON.stringify(Object.keys(slate.dataset)));
+""") == []
+
+
+def test_rows_that_arrive_later_are_looked_at_and_a_touched_row_is_not(surfaces):
+    """The rows come after the page, and a row under the mouse changes its colour all the time."""
+    assert surfaces(HAND_WRITTEN + """
+const slate = new Box({ color: "rgb(51, 65, 85)" }, "Note"), { table, row } = tableWith(slate); open(table);
+const looks = (change: any) => { const before = finished; changed([change]); return finished > before; };
+const plain = tableWith(); plain.row.childNodes = [];
+console.log(JSON.stringify([
+  looks({ type: "childList", target: table }), looks({ type: "attributes", target: slate }),
+  looks({ type: "attributes", target: row }), looks({ type: "childList", target: plain.row })]));
+""") == [True, True, False, False]
 
 
 def test_what_is_around_a_light_page_is_light_with_it(surfaces):
@@ -437,7 +520,7 @@ const note = new Box({ backgroundColor: "rgb(255, 255, 255)" }, "A note"), text 
 const look = () => ["surface" in note.dataset, "lightened" in text.dataset];
 isDark = false; open(note, text); const steps: any[] = [look()];
 isDark = true; onChange(); steps.push(look(), finished);
-const lightened = text.text; changed([{ target: {} }]); steps.push(look(), text.text === lightened, taken);
+const lightened = text.text; changed([{ target: note }]); steps.push(look(), text.text === lightened, taken);
 isDark = false; onChange(); steps.push(look());
 console.log(JSON.stringify(steps));
 """)

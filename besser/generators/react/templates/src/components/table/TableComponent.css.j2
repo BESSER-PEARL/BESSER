@@ -40,7 +40,7 @@
 
 /* On a touch screen a row's Edit and Delete stay in view when the table is wider than its card, over the end of the row
    but not of the header: its filters stay in reach. With a mouse nothing covers the table. */
-@media (pointer: coarse) {
+@media (pointer: coarse) and (width > 640px) {
   .table-scroll .table-row-buttons {
     width: 96px !important;
     min-width: 96px !important;
@@ -56,9 +56,9 @@
   }
 }
 
-/* On a phone every row is a card: a label and a value per line, Edit and Delete in its corner, and the header, with
-   the sorting and the filters, opens from a button. The layout for wider screens is in inline styles, which only
-   !important overrides. */
+/* On a phone every row is a card: a label and a value per line, Edit and Delete on a line of their own below them, and
+   the header, with the sorting and the filters, opens from a button. The layout for wider screens is in inline styles,
+   which only !important overrides. */
 @media (max-width: 640px) {
   .table-columns-toggle {
     display: block;
@@ -95,7 +95,6 @@
   }
 
   .table-scroll tbody tr {
-    position: relative;
     padding: 6px 0;
   }
 
@@ -110,7 +109,7 @@
     align-items: baseline;
     gap: 0 12px;
     max-width: none !important;
-    padding: 4px 12px !important;
+    padding: 4px min(12px, 4%) !important; /* a narrow card needs its width for the values */
     overflow-wrap: anywhere;
   }
 
@@ -127,24 +126,23 @@
 
   .table-scroll td[data-label]::before {
     content: attr(data-label);
-    flex: 0 0 116px;
+    flex: 0 1 116px;
     color: var(--bsr-muted, #475569);
   }
 
-  .table-scroll tr:has(.table-row-buttons) td:first-child {
-    align-items: center;
-    min-height: 44px;
-    padding-right: 100px !important;
-  }
-
+  /* In the flow of the card and from its left edge: the buttons are in reach however narrow the card is, one below the
+     other where they do not fit side by side. */
   .table-scroll td.table-row-buttons {
-    position: absolute;
-    top: 6px;
-    right: 4px;
     width: auto !important;
+    min-width: 0 !important;
     max-width: none !important;
     padding: 0 !important;
-    background-image: none;
+    overflow: visible !important;
+  }
+
+  .table-row-buttons > div {
+    flex-wrap: wrap;
+    justify-content: flex-start !important;
   }
 
   .table-row-buttons svg {

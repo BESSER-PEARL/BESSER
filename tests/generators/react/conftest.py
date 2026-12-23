@@ -1,13 +1,16 @@
 """Build a React app from editor-shaped GUI JSON (class diagram + GrapesJS pages)."""
+import html
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 from besser.generators.react import ReactGenerator
+from besser.spec_driven_agent.validation.ui_probe import find_browser
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
     process_gui_diagram,
@@ -196,5 +199,31 @@ def run_ts(tmp_path):
         result = subprocess.run([node, "--experimental-strip-types", "--no-warnings", str(script)],
                                 capture_output=True, text=True, check=True, cwd=str(tmp_path))
         return json.loads(result.stdout)
+
+    return run
+
+
+@pytest.fixture
+def lay_out(tmp_path):
+    """Lay out ``body`` with ``css`` in a headless browser, on a screen ``width`` px wide, and return the value of the
+    JavaScript expression ``measure``; skips the test when no Chromium-family browser is installed."""
+    browser = find_browser()
+    if browser is None:
+        pytest.skip("needs a Chromium-family browser")
+
+    def run(css, body, measure, width=390):
+        # In a frame: a browser window has a minimum width, and media queries read that of the frame.
+        screen = (f"<!DOCTYPE html><style>{css}</style><body>{body}"
+                  f"<script>parent.document.body.dataset.measured = JSON.stringify({measure})</script>")
+        page = tmp_path / "layout.html"
+        page.write_text(f'<!DOCTYPE html><meta charset="utf-8"><body><iframe srcdoc="{html.escape(screen)}" '
+                        f'style="border: 0; width: {width}px; height: 844px"></iframe>', encoding="utf-8")
+        sandbox = ["--no-sandbox"] if sys.platform.startswith("linux") else []
+        result = subprocess.run([browser, "--headless", "--disable-gpu", "--no-first-run", *sandbox,
+                                 f"--user-data-dir={tmp_path / 'browser'}", "--dump-dom", page.as_uri()],
+                                capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        measured = re.search(r'data-measured="([^"]*)"', result.stdout)
+        assert measured, result.stderr[-2000:]
+        return json.loads(html.unescape(measured.group(1)))
 
     return run

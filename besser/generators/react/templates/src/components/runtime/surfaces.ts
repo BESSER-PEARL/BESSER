@@ -1,9 +1,11 @@
 // While the device is dark, the app takes the dark colours of src/index.css, and what the design colours itself keeps
 // its colours. A design is made in the light, so its text has to stay readable where the two meet:
-//  - an element with a light background of its own keeps the light look, with all that lies on it (data-surface); when
-//    the whole page lies on it, so does what is around the page: the footer, and what a wide part uncovers;
+//  - an element with a light background or a picture of its own keeps the light look, with all that lies on it
+//    (data-surface); when the whole page lies on it, so does what is around the page: the footer, and what a wide part
+//    uncovers. A picture lies on white, as it did in the light, where the dark page would show through it (data-paper);
 //  - a text too dark for the dark page or card it lies on is lightened, no more than it needs (data-lightened).
-// index.css reads both marks. The runtime components choose their colours themselves.
+// index.css reads the marks. The runtime components choose their colours themselves, but what a hand-written column of
+// src/extensions.tsx shows in a table (.bsr-extension) is part of the design.
 
 type Rgba = [number, number, number, number];
 
@@ -25,7 +27,9 @@ const LIGHT_BACKGROUND = 0.179;
 const READABLE = 4.5;
 const LIGHTER_STEP = 0.05;
 // Dark colours of index.css a text of the design can lie on.
-const DARK_BACKGROUNDS = ["--bsr-page", "--bsr-surface", "--bsr-raised"];
+const SELECTED = "--bsr-selected";
+const DARK_BACKGROUNDS = ["--bsr-page", "--bsr-surface", "--bsr-raised", SELECTED];
+const EXTENSION = ".bsr-extension";
 
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
 const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -57,11 +61,12 @@ const over = (top: Rgba, bottom: Rgba): Rgba => {
   return [r, g, b, 1];
 };
 
-/** The backgrounds a text of `element` lies on, from its own to the first opaque one. */
-const layersUnder = (element: HTMLElement): Rgba[] => {
+/** The backgrounds a text of `element` lies on, from its own to the first opaque one. The row of a table changes its
+ *  colour when it is touched or selected: `selected`, the lightest, stands for all of them. */
+const layersUnder = (element: HTMLElement, selected: Rgba): Rgba[] => {
   const layers: Rgba[] = [];
   for (let node: HTMLElement | null = element; node; node = node.parentElement) {
-    layers.push(backgroundOf(getComputedStyle(node)));
+    layers.push(node.matches(".bsr-runtime tr") ? selected : backgroundOf(getComputedStyle(node)));
     if (layers[layers.length - 1][3] === 1) break;
   }
   return layers;
@@ -98,38 +103,41 @@ const holdsThePage = (element: HTMLElement): boolean => {
 
 const markDesign = (): void => {
   document.querySelectorAll<HTMLElement>("[data-surface], [data-lightened]").forEach((element) => {
-    element.removeAttribute("data-surface");
-    element.removeAttribute("data-lightened");
+    ["data-surface", "data-paper", "data-lightened"].forEach((mark) => element.removeAttribute(mark));
     element.style.removeProperty("--design-text");
   });
   if (!dark.matches) return;
   finishFades();
   const body = getComputedStyle(document.body);
   const pageText = body.color;
-  const darkBackgrounds = DARK_BACKGROUNDS.map((role) => toRgba(body.getPropertyValue(role).trim()).join());
-  const design = document.querySelectorAll<HTMLElement>(".app-container *:not(.bsr-runtime *)");
-  const onLight = new Set<HTMLElement | null>();
-  let marks: Array<[HTMLElement, "surface" | "lightened", string]> = [];
+  const colourOf = (role: string): Rgba => toRgba(body.getPropertyValue(role).trim());
+  const darkBackgrounds = DARK_BACKGROUNDS.map((role) => colourOf(role).join());
+  const onDark = (layers: Rgba[]): boolean => darkBackgrounds.includes(layers[layers.length - 1].join());
+  const selected = colourOf(SELECTED);
+  const design = document.querySelectorAll<HTMLElement>(`.app-container *:not(.bsr-runtime *), ${EXTENSION} *`);
+  let surface: HTMLElement | null = null;
+  let marks: Array<[HTMLElement, "surface" | "paper" | "lightened", string]> = [];
   for (const element of [document.body, ...Array.from(design)]) {
-    if (onLight.has(element.parentElement)) {
-      onLight.add(element);
-      continue;
-    }
+    if (surface?.contains(element)) continue; // light with it
     const style = getComputedStyle(element);
     const own = backgroundOf(style);
-    if (own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND) {
+    const picture = style.backgroundImage.includes("url(");
+    if (picture || (own[3] >= 0.5 && luminance(own) > LIGHT_BACKGROUND)) {
       if (holdsThePage(element)) {
         marks = [[document.body, "surface", "#000"]];
         break;
       }
       // The light text of the dark page does not read here; a text colour of the design does.
-      marks.push([element, "surface", style.color === pageText ? "#000" : style.color]);
+      const text = style.color === pageText ? "#000" : style.color;
+      marks.push([element, "surface", text]);
       if (element === document.body) break;
-      onLight.add(element);
+      surface = element;
+      const seeThrough = picture && toRgba(style.backgroundColor)[3] === 0;
+      if (seeThrough && onDark(layersUnder(element, selected))) marks.push([element, "paper", text]);
     } else if (showsText(element)) {
-      const layers = layersUnder(element);
+      const layers = layersUnder(element, selected);
       // On a background of the design's own, the text stays as the design has it.
-      if (!darkBackgrounds.includes(layers[layers.length - 1].join())) continue;
+      if (!onDark(layers)) continue;
       const background = layers.reduceRight((below, layer) => over(layer, below));
       const text = over(toRgba(style.color), background);
       if (contrast(luminance(text), luminance(background)) < READABLE) {
@@ -147,9 +155,12 @@ const markDesign = (): void => {
 
 /** Marks the design now, after every change of a page, and when the device's setting changes. */
 export const followDeviceTheme = (): void => {
-  const isDesign = ({ target }: MutationRecord): boolean => {
-    const runtime = (target as HTMLElement).closest?.(".bsr-runtime");
-    return !runtime || runtime === target;
+  // What a component changes in itself is no change of the design, but new rows can hold hand-written columns.
+  const isDesign = ({ target, type }: MutationRecord): boolean => {
+    const element = target as HTMLElement;
+    const runtime = element.closest(".bsr-runtime");
+    return !runtime || runtime === element || element.closest(EXTENSION) !== null
+      || (type === "childList" && element.querySelector(EXTENSION) !== null);
   };
   const observer = new MutationObserver((changes) => {
     if (changes.some(isDesign)) update();

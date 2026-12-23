@@ -1859,7 +1859,7 @@ export const TableComponent: React.FC<Props> = ({
                   })}
                   {(extraColumns ?? []).map((column, index) => (
                     <td key={`${id}-extra-${index}`} className="table-value" data-label={cellLabel(column.label)} style={{ padding: "10px 8px" }}>
-                      <div>{column.render(row)}</div>
+                      <div className="bsr-extension">{column.render(row)}</div>
                     </td>
                   ))}
                   {resolvedOptions.rowActions.length > 0 && (

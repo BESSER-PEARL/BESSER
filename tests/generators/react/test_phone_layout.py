@@ -2,6 +2,8 @@
 at least 44 x 44 px, and a page opens at its top."""
 import re
 
+import pytest
+
 CLASSES = {"Book": [("title", "str"), ("pages", "int")]}
 PAGES = {"Books": [
     {"type": "table", "attributes": {"id": "books", "data-source": "cls-Book", "action-buttons": "true"}},
@@ -50,7 +52,7 @@ def test_a_row_is_a_card_with_its_buttons_in_view(build_app):
 
     assert ".table-scroll table, .table-scroll tbody, .table-scroll tr, .table-scroll td { display: block; }" in phone
     assert re.search(r"td\[data-label\]::before \{ content: attr\(data-label\);", phone)
-    assert re.search(r"td\.table-row-buttons \{ position: absolute; top: 6px; right: 4px;", phone)
+    assert "position:" not in phone  # everything in the flow of the card
     assert "data-label={" in table
     assert 'className="table-row-buttons"' in table
     # The header, which holds the sorting and the filters, opens from a button.
@@ -58,9 +60,54 @@ def test_a_row_is_a_card_with_its_buttons_in_view(build_app):
     assert "aria-expanded={columnsOpen}" in table and "Sort and filter" in table
 
 
+def _inline(tag):
+    """The ``style={{...}}`` of a JSX tag as an HTML style attribute."""
+    return "; ".join(f"{re.sub('[A-Z]', lambda upper: '-' + upper.group().lower(), name)}: {value}"
+                     for name, value in re.findall(r'(\w+): "([^"]*)"', tag))
+
+
+@pytest.mark.parametrize("width", [36, 60, 80, 300])
+def test_edit_and_delete_are_in_reach_in_a_card_of_any_width(build_app, jsx, lay_out, width):
+    """Placed from the right edge of the card, Edit lay left of a card narrower than both buttons, where nothing
+    scrolls to: the side menu of the bundled Library project left its tables 36 px, and no book could be edited."""
+    app = build_app(CLASSES, PAGES)
+    table = app.file("components", "table", "TableComponent.tsx")
+    cell = jsx(table, "td", 'className="table-row-buttons"')
+    row = table[table.index(cell) + len(cell):]
+    button = f'<button style="{_inline(jsx(row, "button"))}"><svg width="16" height="16"></svg></button>'
+    css = app.file("index.css") + app.file("components", "table", "TableComponent.css")
+
+    card, buttons = lay_out(css, f"""<div style="width: {width}px"><div class="table-scroll"><table><tbody><tr>
+<td class="table-value" data-label="Title" style="padding: 10px 12px"><span>Sketch of the Analytical Engine</span></td>
+<td class="table-row-buttons" style="{_inline(cell)}"><div style="{_inline(jsx(row, "div"))}">{button}{button}</div></td>
+</tr></tbody></table></div></div>""", """(() => {
+const box = (e) => { const { left, right, top, width, height } = e.getBoundingClientRect(); return { left, right, top, width, height }; };
+const card = document.querySelector(".table-scroll");
+return [{ ...box(card), scrolls: card.scrollWidth > card.clientWidth }, [...document.querySelectorAll("button")].map(box)]; })()""")
+
+    assert card["width"] == width and len(buttons) == 2
+    for box in buttons:
+        assert box["width"] >= 44 and box["height"] >= 44
+        assert box["left"] >= card["left"]
+        assert box["right"] <= card["right"] or width < 44  # narrower than one button: its first 36 px are in view
+    assert card["scrolls"] == (width < 44)
+    # Side by side where both fit, or else one below the other.
+    assert (buttons[0]["top"] == buttons[1]["top"]) == (width >= 2 * 44 + 2)
+
+
+def test_a_narrow_card_keeps_its_width_for_the_values(build_app):
+    """With 12 px on both sides of the card and of each value, a value of the Library had 12 px: one letter a line."""
+    app = build_app(CLASSES, PAGES)
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+
+    assert "padding: 4px min(12px, 4%) !important;" in _block(phone, ".table-scroll .table-value {")
+    assert "flex: 0 1 116px;" in _block(phone, "td[data-label]::before")  # and a long label breaks, too
+    assert "--bsr-table-padding: min(12px, 4%);" in app.file("index.css")
+
+
 def test_a_table_without_its_header_shows_its_values_in_full(build_app):
     """Only a cell with a label could wrap and take the width of its card, and a table without a header has no
-    labels: the room kept for the buttons left the first value 88 px, and it was cut."""
+    labels: its first value was cut."""
     app = build_app(CLASSES, PAGES)
     phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
     table = app.file("components", "table", "TableComponent.tsx")
@@ -73,7 +120,7 @@ def test_a_table_without_its_header_shows_its_values_in_full(build_app):
 
 
 def test_a_value_goes_below_its_label_where_it_has_no_room_beside_it(build_app):
-    """At 320 px the label and the buttons left the first value 24 px: it broke every two or three letters."""
+    """At 320 px the label left the first value 24 px: it broke every two or three letters."""
     app = build_app(CLASSES, PAGES)
     phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
 
@@ -117,7 +164,7 @@ console.log(JSON.stringify([steps, scrolled[0]]));
 def test_the_buttons_of_a_wide_table_cover_it_only_on_a_touch_screen(build_app):
     """Pinned with a mouse too, they lay over the filter of the last column in view, which took no click."""
     css = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.css")
-    touch = _block(css, "@media (pointer: coarse)")
+    touch = _block(css, "@media (pointer: coarse) and (width > 640px)")  # on a phone the rows are cards
 
     assert re.search(r"\.table-scroll td\.table-row-buttons \{ position: sticky; right: 0;", touch)
     assert css.count("position: sticky") == 1  # nowhere else, and not the header, which holds the filters

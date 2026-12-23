@@ -100,7 +100,7 @@ code {
     --bsr-form-columns: 1;
     --bsr-option-padding: 0 12px;
     --bsr-dialog-padding: 16px;
-    --bsr-table-padding: 12px;
+    --bsr-table-padding: min(12px, 4%);
   }
 }
 
@@ -130,7 +130,7 @@ code {
     --bsr-overlay: rgba(0, 0, 0, 0.6);
     --bsr-icon-filter: invert(1);
   }
-  /* What keeps its light look: a part of the design with a light background of its own (marked by
+  /* What keeps its light look: a part of the design with a light background or a picture of its own (marked by
      src/components/runtime/surfaces.ts). Without the roles, every colour in it is the light one again; those that
      are faint in the light, or that white text is faint on, are darker. */
   [data-surface] {
@@ -184,6 +184,11 @@ code {
     }
     [data-lightened] {
       color: var(--design-text) !important;
+    }
+    /* Under a picture that is not there, does not fill its part or has holes: the "background" that sets it also sets
+       no colour. */
+    [data-paper] {
+      background-color: #fff !important;
     }
     ::placeholder {
       color: var(--bsr-muted, #64748b);

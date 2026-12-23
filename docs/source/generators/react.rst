@@ -212,9 +212,9 @@ Phones and dark mode
 ^^^^^^^^^^^^^^^^^^^^
 
 On a screen 640 px wide or narrower, a table shows each record as a card with a
-label and a value per line and its Edit and Delete buttons in the corner; "Sort and
-filter" opens the column headers. The Add/Edit dialog has one column. There, and on
-any touch screen, buttons, icons and fields are at least 44 x 44 px, and so are the
+label and a value per line and its Edit and Delete buttons on a line below them, one
+under the other in a card too narrow for both; "Sort and filter" opens the column
+headers. The Add/Edit dialog has one column. There, and on any touch screen, buttons, icons and fields are at least 44 x 44 px, and so are the
 links in tables, forms, navigation bars and the footer. Any other link keeps the
 height of its text. The rules that size a design's own elements are in the ``base``
 layer, so the design's own rules win.
@@ -233,11 +233,12 @@ the gradient of the Hero and Call to Action blocks, the block gets a darker shad
 them while the device is dark.
 
 Colours set in the GUI model win (``src/components/runtime/surfaces.ts``): an element
-with a light background of its own keeps the light look with all it contains. A page
-whose whole design lies on such an element, like the bundled Museum project, therefore
-stays light on a dark device, with its footer and its dialogs. Only a text colour too
-dark to read on the dark page is lightened, in its own hue, to a contrast of at least
-4.5:1.
+with a light background or a background picture of its own keeps the light look with all
+it contains. A page whose whole design lies on such an element, like the bundled Museum
+project, therefore stays light on a dark device, with its footer and its dialogs. Only a
+text colour too dark to read on the dark page is lightened, in its own hue, to a contrast
+of at least 4.5:1. The same holds for what a hand-written column of ``src/extensions.tsx``
+shows in a table.
 
 Data refresh
 ^^^^^^^^^^^^

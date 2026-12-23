@@ -104,6 +104,19 @@ def link_attrs(link, names):
     return values
 
 
+def rows_by_key(query, key, keys):
+    """The rows of ``query``, each a ``key`` and a value, for the given ``keys``: ``{key: [value, ...]}``.
+
+    One query for 500 keys, since databases limit the values of an IN.
+    """
+    rows = {}
+    keys = [value for value in dict.fromkeys(keys) if value is not None]
+    for start in range(0, len(keys), 500):
+        for owner, value in query.filter(key.in_(keys[start:start + 500])).all():
+            rows.setdefault(owner, []).append(value)
+    return rows
+
+
 ############################################
 #
 #   Method parameter helpers

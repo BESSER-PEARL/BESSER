@@ -197,6 +197,8 @@ def _member_renames(model: DomainModel, api: bool) -> dict[str, str]:
         unusable |= {attribute.name for attribute in attributes if _breaks_its_schema_or_route(attribute)}
         # Their fields have a default too, and follow each other in the body of the schema.
         unusable |= {end.name for end in ends} & (_SCHEMA_NAMES | key_types)
+        # FastAPI tries dict(record), which reads ``keys`` and so loads that relationship into the answer.
+        unusable |= {end.name for end in ends if end.name == "keys"}
         # .insert().values(self=...) writes the row of a many-to-many association.
         unusable |= {end.name for end in ends if end.name == "self"
                      and all(other.multiplicity.max > 1 for other in end.owner.ends)}

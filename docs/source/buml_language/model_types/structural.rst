@@ -306,7 +306,7 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
      - warning
      - Class-typed attribute: attribute 'writer' of class 'Book' has the class 'Author' as its
        type. … Replace the attribute with an association.
-   * - OCL constraint on an unknown name
+   * - OCL invariant on an unknown name
      - warning
      - Constraint 'positive' of class 'Book' cannot be enforced by generated code: Property 'pagez'
        not found in context 'Book'.

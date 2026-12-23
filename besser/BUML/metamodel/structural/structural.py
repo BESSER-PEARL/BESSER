@@ -3449,7 +3449,8 @@ class DomainModel(Model):
         external context class is flagged the same way an invariant would be.
         """
         classes = self.get_classes()
-        for label, constraint in self._labelled_constraints():
+
+        def _check(constraint: "Constraint", label: str):
             if constraint.context not in classes:
                 errors.append(ValidationIssue(
                     f"{label} '{constraint.name}' references context class "
@@ -3458,29 +3459,28 @@ class DomainModel(Model):
                     constraint,
                 ))
 
-    def _labelled_constraints(self):
-        """Yield ``(label, constraint)`` for every invariant, precondition and postcondition."""
         for constraint in self.__constraints:
-            yield "Constraint", constraint
-        for cls in self.get_classes():
+            _check(constraint, "Constraint")
+        for cls in classes:
             for method in cls.methods:
                 for pre in method.pre:
-                    yield f"Precondition on {cls.name}::{method.name}", pre
+                    _check(pre, f"Precondition on {cls.name}::{method.name}")
                 for post in method.post:
-                    yield f"Postcondition on {cls.name}::{method.name}", post
+                    _check(post, f"Postcondition on {cls.name}::{method.name}")
 
     def _validate_constraint_names(self, warnings: list[str]):
-        """Warn about an OCL constraint that names a property or literal the model does not have.
+        """Warn about an OCL invariant that names a property or literal the model does not have.
 
         No generator can enforce it. An ``OCLConstraint`` holds a parsed tree, whose names were
-        resolved when it was parsed; the text of any other constraint is parsed here.
+        resolved when it was parsed; the text of any other constraint is parsed here. Preconditions and
+        postconditions are left out: the parser does not know the types of their parameters and ``result``.
         """
         # Deferred: the OCL notation is built on this module.
         from besser.BUML.metamodel.ocl.ocl import OCLConstraint
         from besser.BUML.notations.ocl.api import parse_ocl, split_invariants
         from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
-        for label, constraint in sorted(self._labelled_constraints(), key=lambda item: (item[0], item[1].name)):
+        for constraint in sorted(self.__constraints, key=lambda c: c.name):
             if isinstance(constraint, OCLConstraint) or (constraint.language or "").upper() != "OCL":
                 continue
             text = constraint.expression
@@ -3492,8 +3492,8 @@ class DomainModel(Model):
                 except BOCLSyntaxError as error:
                     if error.missing_element is not None:
                         warnings.append(ValidationIssue(
-                            f"{label} '{constraint.name}' of class '{constraint.context.name}' cannot be enforced "
-                            f"by generated code: {error}.",
+                            f"Constraint '{constraint.name}' of class '{constraint.context.name}' cannot be "
+                            f"enforced by generated code: {error}.",
                             constraint, constraint.context,
                         ))
 

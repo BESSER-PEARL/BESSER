@@ -24,8 +24,8 @@ def _library(*expressions, method_pre=None):
         Property("shelf", shelf), Property("books", book, multiplicity=Multiplicity(0, "*")),
     })
     if method_pre:
-        book.add_method(Method("lend", parameters=[Parameter("days", IntegerType)],
-                               pre=[Constraint("lendable", book, method_pre, "OCL")]))
+        book.add_method(Method("follows", parameters=[Parameter("other", book)],
+                               pre=[Constraint("ordered", book, method_pre, "OCL")]))
     return DomainModel("Library", types={book, shelf}, associations={holds}, constraints={
         Constraint(f"c{i}", book, expression, "OCL") for i, expression in enumerate(expressions)
     })
@@ -47,11 +47,11 @@ def test_a_constraint_without_a_header_is_checked_too():
     assert "'pagez'" in warning
 
 
-def test_a_precondition_is_checked_and_may_use_its_parameters():
-    assert not _constraint_warnings(_library(method_pre="context Book::lend(days: int) pre: days < self.pages"))
+def test_a_precondition_on_a_parameter_is_not_reported():
+    """The parser does not know the type of ``other``, so its attributes cannot be checked."""
+    model = _library(method_pre="context Book::follows(other: Book) pre: other.shelf.width > 0")
 
-    [warning] = _constraint_warnings(_library(method_pre="context Book::lend(days: int) pre: days < self.pagez"))
-    assert "Book::lend" in warning and "'pagez'" in warning
+    assert not _constraint_warnings(model)
 
 
 def test_a_constraint_that_resolves_is_not_reported():

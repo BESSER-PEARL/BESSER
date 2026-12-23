@@ -691,7 +691,8 @@ class BAFGenerator(GeneratorInterface):
         env.filters['profile_slug'] = profile_slug
         register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
-        require_agent_identifiers(self.model)
+        if generate_code_assets:
+            require_agent_identifiers(self.model)
         gui_modules = collect_gui_modules(self.model)
         agent_file = f"{self.model.name}.py"
         personalized_agent_path = self.build_generation_path(file_name="personalized_agent_model.py")
@@ -755,8 +756,8 @@ class BAFGenerator(GeneratorInterface):
                             personalized_json_path,
                         )
 
-            if not generate_code_assets:
-                return
+        if not generate_code_assets:
+            return
 
         deployment_component_bindings = None
         if self.deployment_component_metadata and generate_code_assets:

@@ -11,6 +11,7 @@ from besser.BUML.metamodel.state_machine.agent import (
     RAGTextSplitter, RAGVectorStore, SimpleIntentClassifierConfiguration, WebCrawlLLMReply, WebSocketReplyOptions,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body, Condition
+from besser.generators.agents import baf_generator
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 
 # A line break, both quotes, a backslash, and a payload that is code once a quote ends the string.
@@ -138,6 +139,20 @@ def test_state_and_intent_names_must_be_identifiers(tmp_path, name):
     mapping = [{"name": "Ana", "configuration": {}, "user_profile": {}, "agent_model": profile}]
     with pytest.raises(ValueError, match="Intent name"):
         _source(_agent(), tmp_path / "profile", config={"personalizationMapping": mapping})
+
+
+@pytest.mark.parametrize("config", [{"agentLanguage": "french"}, {}])
+def test_personalized_only_accepts_any_name(tmp_path, monkeypatch, config):
+    """Only the generated code needs Python names, but personalizing a diagram with a state called
+    ``whats_up?`` was refused too, and without a personalization setting the agent was rendered anyway."""
+    monkeypatch.setattr(baf_generator, "configure_agent", lambda *args, **kwargs: None)
+    agent = _agent()
+    agent.new_state("whats_up?")
+    agent.new_intent("class", ["hi"])
+    BAFGenerator(agent, output_dir=str(tmp_path), config=config,
+                 generation_mode=GenerationMode.PERSONALIZED_ONLY).generate()
+    exported = {"personalized_agent_model.py", "personalized_agent_model.json"} if config else set()
+    assert {path.name for path in tmp_path.iterdir()} == exported
 
 
 def test_personalization_profile_with_an_apostrophe(tmp_path):

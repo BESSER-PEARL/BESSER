@@ -71,7 +71,8 @@ Check out the BAF documentation for more details on how to use the generated age
 Checks before the agent is returned
 -----------------------------------
 
-``generate()`` raises a ``ValueError`` with the element concerned when:
+When it writes the agent code (every mode but ``PERSONALIZED_ONLY``), ``generate()`` raises a ``ValueError`` with the
+element concerned when:
 
 - the name of a state, intent or entity is not a valid Python identifier, because the agent uses it as a variable;
 - a custom condition has another signature than ``(session)`` or ``(session, params)``, the two BAF accepts

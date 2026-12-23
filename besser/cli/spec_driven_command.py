@@ -367,7 +367,8 @@ def _models(path: str) -> tuple[dict[str, Any], str, list[str]]:
                        f"it reads: {', '.join(_MODEL_ARGUMENTS)})")
 
     reports = [commands._validate_model(model) for models in chosen.values() for model in models]
-    warnings = [f"{report['name']}: {warning}" for report in reports for warning in report["warnings"]]
+    warnings = [*loaded.warnings,
+                *(f"{report['name']}: {warning}" for report in reports for warning in report["warnings"])]
     errors = [*loaded.errors, *(f"{report['name']}: {error}" for report in reports for error in report["errors"])]
     if errors:
         raise commands._Stopped(Result(

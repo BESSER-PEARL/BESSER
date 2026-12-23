@@ -296,11 +296,10 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         return [f"(await execute_{owner.lower()}_{node.method.name}({receiver}.id, {{ {', '.join(param_dict_str)} }}, database))"]
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: RESTGenerationContext) -> list[str]:
-        args = []
+        args = [node.receiver.accept(self, context)[0]]
         for arg in node.arguments:
             args.append(arg.accept(self, context)[0])
-        receiver = node.receiver.accept(self, context)[0]
-        return [f"BAL_{node.function}({receiver}, {', '.join(args)})"]
+        return [f"(await BAL_{node.function}({', '.join(args)}))"]
 
     def visit_ProcedureCall(self, node: ProcedureCall, context: RESTGenerationContext) -> list[str]:
         args = []

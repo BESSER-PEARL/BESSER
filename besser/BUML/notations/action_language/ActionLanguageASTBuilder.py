@@ -469,6 +469,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         elif isinstance(self.__current_type, SequenceType):
             fns = functions_for_sequence_type(self.__current_type)
             fn_type = fns.get(ctx.name.text)
+            self.__current_type = fn_type.return_type if fn_type is not None else None
             return StandardLibCall(receiver, ctx.name.text, fn_type, args)
         else:
             return StandardLibCall(receiver, ctx.name.text, FunctionType(None, AnyType()), args)
@@ -579,6 +580,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         elif isinstance(self.__current_type, SequenceType):
             fns = functions_for_sequence_type(self.__current_type)
             fn_type = fns.get(ctx.name.text)
+            self.__current_type = fn_type.return_type if fn_type is not None else None
             return StandardLibCall(receiver, ctx.name.text, fn_type, args)
         else:
             return StandardLibCall(receiver, ctx.name.text, FunctionType(None, AnyType()), args)

@@ -13,6 +13,7 @@ import dataclasses
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -574,14 +575,20 @@ class _Process:
         self._reader.start()
 
     def _read(self) -> None:
+        # Not through sys.stderr where that is a file: a write its reader does not take would keep it locked, and
+        # besser could neither say anything nor end.
+        try:
+            stderr = open(sys.stderr.fileno(), "w", encoding=sys.stderr.encoding, errors="replace", closefd=False)
+        except (AttributeError, OSError, ValueError):
+            stderr = sys.stderr
         for line in self._popen.stdout:
             self.tail.append(ANSI.sub("", line).rstrip())
             if match := _OLD_DATABASE.search(line):
                 self.old_database = match[1]
             if self.echo:
                 with contextlib.suppress(OSError, ValueError):  # the reader of besser's own output is gone
-                    sys.stderr.write(line)
-                    sys.stderr.flush()
+                    stderr.write(line)
+                    stderr.flush()
 
     @property
     def pid(self) -> int:
@@ -609,6 +616,14 @@ class _Process:
         stop_process_tree(self._popen)
         self._popen.wait()
         self._reader.join(STOPPED_OUTPUT_SECONDS)
+
+
+def _is_full(stream: Any) -> bool:
+    """Whether a write to ``stream`` would wait for its reader (POSIX)."""
+    try:
+        return os.name != "nt" and not select.select([], [stream], [], 0)[1]
+    except (OSError, ValueError):  # not a file, or closed
+        return False
 
 
 def _listens(port: int) -> bool:
@@ -706,7 +721,7 @@ class _Run:
             "answered": False, "output_tail": []})
 
     def say(self, line: str) -> None:
-        if self.said:
+        if self.said and not (self.interrupt.requested and _is_full(sys.stderr)):
             with contextlib.suppress(OSError, ValueError):  # a closed terminal must not prevent the cleaning up
                 print(line, file=sys.stderr, flush=True)
 

@@ -907,6 +907,30 @@ def test_the_containers_are_removed_when_the_terminal_is_gone_or_the_run_is_kill
     assert log.read_text().splitlines()[-1] == "None compose down"
 
 
+@posix_only
+def test_the_containers_are_removed_when_nobody_reads_the_output(tmp_path):
+    """A caller that stopped reading: its pipe is full, and a line written to it is never taken."""
+    port, log = free_port(), tmp_path / "docker.log"
+    script = FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port)
+    write(tmp_path / "bin" / "docker", script.replace(
+        'elif "up" in arguments:', 'elif "up" in arguments:\n    print("a line of the application\\n" * 100000)'))
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    process = start(tmp_path, "web", env={"PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+    with processes.guarded(process.pid, tmp_path, {}):
+        while not log.exists() or "up" not in log.read_text():
+            time.sleep(0.1)
+        time.sleep(2)
+        process.send_signal(signal.SIGTERM)
+        try:
+            process.wait(20)
+        finally:
+            process.kill()
+            process.communicate()
+    assert process.returncode == 0
+    assert log.read_text().splitlines()[-1] == "None compose down"
+
+
 def test_a_port_docker_accepts_and_closes_does_not_serve():
     with socket.socket() as proxy:
         proxy.bind(("127.0.0.1", 0))

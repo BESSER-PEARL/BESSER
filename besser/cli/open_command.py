@@ -72,10 +72,10 @@ def run(args: argparse.Namespace) -> Result:
             return failure("open", f"{path} is editor JSON already, which the editor imports as it is: leave -o out",
                            data=data)
         try:
-            load_models(path)
+            loaded = load_models(path)
         except ModelLoadError as exc:
             return failure("open", str(exc), data=data, cause=exc)
-        result = Result(command="open")
+        result = Result(command="open", warnings=[*loaded.errors, *loaded.warnings])
         data["import_file"] = path.as_posix()
     else:
         try:

@@ -20,8 +20,6 @@ NAME = "image"
 SUMMARY = "a picture of a class diagram, sent to OpenAI (needs OPENAI_API_KEY or BESSER_API_KEY)"
 
 _KEY_VARIABLE = "OPENAI_API_KEY"
-# The longest answer to accept: a diagram of about a hundred classes.
-_MAX_TOKENS = 8000
 
 
 def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False,
@@ -48,7 +46,7 @@ def convert_image(inputs: Sequence[str], output_path: str, dry_run: bool = False
 
     source = Path(inputs[0])
     try:
-        plantuml = request_plantuml(str(source), found[0], max_tokens=_MAX_TOKENS)
+        plantuml = request_plantuml(str(source), found[0])
     except (LLMUpstreamError, ValueError) as exc:
         return failure("convert", f"{source}: {exc}", EXIT_FAILED, data)
     except OSError as exc:

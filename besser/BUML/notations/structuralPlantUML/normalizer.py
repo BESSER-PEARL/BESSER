@@ -2,11 +2,12 @@
 
 The grammar takes one spelling of each construct and has no place for a role name, a default value or a
 third parameter. ``normalize`` reads the diagram line by line, as PlantUML does. It rewrites each line it
-knows into the grammar's spelling and keeps what the grammar has no place for beside it, in ``details``.
+knows into the grammar's spelling and keeps what the grammar has no place for beside it, in the
+``attributes``, ``parameters``, ``ends`` and ``association_classes`` of ``Normalized``.
 A line it does not know goes through as it is, so that the parser reports it with its line and column.
 
 Nothing of the diagram is dropped unsaid: what a B-UML model cannot hold is in ``warnings``, or is a
-``PlantUMLError``. Comments, colours and the direction or style of an arrow say nothing about the model.
+``PlantUMLError``. PlantUML's comments, colours and the direction or style of an arrow say nothing about the model.
 """
 
 from __future__ import annotations
@@ -23,15 +24,20 @@ _PAIR = rf"\(\s*{_REF}\s*,\s*{_REF}\s*\)"
 _MANY = ("*", "n", "N", "m", "M", "many")
 _BOUND = r"(?:\d{1,9}|\*|(?:[nNmM]|many)(?!\w))"
 _MULTIPLICITY = rf"{_BOUND}(?:\s*\.\.\s*{_BOUND})?"
-_TYPE = rf"{NAME}(?:\s*<\s*{NAME}\s*>)?(?:\s*\[[^\]]*\])?\??"
+_OPTIONAL = r"(?:\?|\s*\|\s*(?:None|null)(?!\w))"
+_TYPE = rf"{NAME}(?:\s*<\s*{NAME}\s*>)?(?:\s*\[[^\]]*\])?{_OPTIONAL}?"
 _DEFAULT = r"(?:\s*=\s*(?P<default>.+?))?"
-_PROPERTIES = r'(?:\s*\{(?P<properties>[^{}"]*)\})?'
+# ``{id, min=0} <<PK>>``
+_MARKS = r'(?P<marks>(?:\s*(?:\{(?:[^{}"]|"[^"]*")*\}|<<[^<>]*>>))*)'
+# What people add after the type of a member (``(10,2)``, ``NOT NULL``): not the rest of a type, as in ``Map<A, B>`` or
+# ``java.util.Date``, nor a second attribute, nor the beginning of a block.
+_TAIL = rf"(?P<tail>(?!.*[,;]\s*{NAME}\s*:)(?!.*\{{$)(?:\s+(?![\s:=<\[]|->)|(?=[(,|]|//)).+)"
 
 _CLASSIFIER = re.compile(
     rf"(?P<visibility>[-+#~])?\s*(?P<kind>abstract\s+class|abstract|class|interface|entity|enum)\s+(?P<name>{_REF})"
     rf"(?:\s+as\s+(?P<alias>{_REF}))?(?:\s*(?P<stereotypes><<.*>>))?(?:\s+#\S+)*"
     rf"(?:\s+extends\s+(?P<extends>{_REFS}))?(?:\s+implements\s+(?P<implements>{_REFS}))?"
-    r"\s*(?P<body>\{\s*\}?)?"
+    r"\s*(?P<body>\{(?:(?P<members>.*)\})?)?"
 )
 _STYLE_OF_LINE = r"\[[^\]]*\]"
 _DIRECTION = r"(?:left|right|up|down|le|ri|do|[lrud])"
@@ -46,18 +52,28 @@ _END_LABEL = re.compile(
 )
 _MEMBER_OF = re.compile(rf"(?P<owner>{_REF})\s*:\s*(?P<member>.+)")
 
-_MODIFIER = re.compile(r"(?:\{(?P<modifier>static|classifier|abstract|field|method)\}|(?P<visibility>[-+#~]))\s*")
+# ``*`` marks a mandatory attribute, which every one is whose type does not say otherwise.
+_MODIFIER = re.compile(r"(?:(?P<mark>\{[^{}]*\}|<<[^<>]*>>)|(?P<visibility>[-+#~])|\*(?!\*))\s*")
 _METHOD = re.compile(
-    rf"(?:(?P<type_before>{_TYPE})\s+)?(?P<name>{NAME})\s*\((?P<parameters>.*)\)"
-    rf"\s*(?::\s*(?P<type>{_TYPE}))?{_PROPERTIES}"
+    rf'(?:(?P<type_before>{_TYPE})\s+)?(?P<name>{NAME})\s*\((?P<parameters>(?:"(?:\\.|[^"\\])*"|\([^()]*\)|[^()"])*)\)'
+    rf"\s*(?:(?::|->)\s*(?P<type>{_TYPE}))?{_MARKS}{_TAIL}?"
 )
 # ``name : type``, ``type name`` and ``name``: an attribute, or a parameter.
-_TYPED = tuple(re.compile(rf"(?P<derived>/)?\s*{spelling}{_DEFAULT}{_PROPERTIES}") for spelling in (
-    rf"(?P<name>{NAME})\s*:\s*(?P<type>{_TYPE})", rf"(?P<type>{_TYPE})\s+(?P<name>{NAME})", rf"(?P<name>{NAME})",
-))
-_PARAMETERS = re.compile(r'(?:"(?:\\.|[^"\\])*"|<[^<>]*>|[^,])+')
-_LITERAL = re.compile(rf"(?P<name>{NAME})\s*(?P<value>=.*?|\(.*\))?\s*[,;]?")
-_SEPARATOR = re.compile(r"(--|\.\.|==|__)(?:\s.*\s\1)?")
+_TYPED = tuple(re.compile(rf"(?P<derived>/)?\s*{spelling}{_MARKS}") for spelling in (
+    rf"(?P<name>{NAME})\s*:\s*(?P<type>{_TYPE}){_DEFAULT}", rf"(?P<type>{_TYPE})\s+(?P<name>{NAME}){_DEFAULT}",
+    rf"(?P<name>{NAME}){_DEFAULT}",
+)) + (re.compile(rf"(?P<derived>/)?\s*(?P<name>{NAME})\s*:\s*(?P<type>{_TYPE}){_MARKS}(?:{_DEFAULT}|{_TAIL})"),)
+_ATTRIBUTE_START = re.compile(rf"(?:[-+#~]\s*)?{NAME}\s*:")
+# What stands between the commas and semicolons of a line that are not in quotes or brackets.
+_PARTS = re.compile(r'(?:"(?:\\.|[^"\\])*"|<[^<>]*>|\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}|[^,;])+')
+_LITERAL = re.compile(rf'(?P<sign>[-+#~*])?\s*(?P<quote>")?(?P<name>{NAME})(?(quote)")\s*'
+                      r"(?P<value>[=:].*|\(.*\)|<<.*>>)?")
+_SEPARATOR = re.compile(r"([-.=])\1+(?:.*\1\1|\s[^:(]*)?|__+(?:\s.*)?")
+_ELLIPSIS = re.compile(r"\.{3,}|…")
+_ENUMERATION = re.compile(r"<<\s*enum(?:eration)?\s*>>", re.IGNORECASE)
+_FORMATTING = re.compile(r"\*\*|//|</?[bisuw]>|</?(?:color|size|back|font)\b[^<>]*>", re.IGNORECASE)
+# Not PlantUML, which shows them: a comment after a statement, or one that begins with ``//``. ``//text//`` is italics.
+_COMMENT = re.compile(r"""("[^"]*")|(?:^|(?<=[^\s:=])\s+)//(?!\S*//).*|(?<=[^\s:=])\s+'\s.*""")
 
 # What only says how the diagram is drawn or captioned.
 _STYLE = re.compile(
@@ -224,6 +240,9 @@ class _Normalizer:
     def run(self) -> Normalized:
         numbered = self._diagram()
         for self._line, line in numbered:
+            line = _COMMENT.sub(self._leave_comment_out, line).rstrip(" ;")
+            if not line:
+                continue
             if self._body:
                 self._read_body(line)
             else:
@@ -274,6 +293,12 @@ class _Normalizer:
         if not ended:
             self._set_unclosed("the diagram is not closed: @enduml is missing", len(self._source))
 
+    def _leave_comment_out(self, match: re.Match) -> str:
+        if match[1]:
+            return match[1]
+        self._report("read as comments, left out", match[0].strip())
+        return ""
+
     def _read_start(self, name: str) -> None:
         self._write("@startuml")
         if re.fullmatch(NAME, name):
@@ -311,7 +336,7 @@ class _Normalizer:
             self._read_directive(line)
         elif match := _MEMBER_OF.fullmatch(line):
             self._members.append((self._line, self._refer(match["owner"]), match["member"].strip()))
-        else:
+        elif not self._read_filler(line):
             self._write_unknown(line)
 
     def _read_style(self, match: re.Match, numbered: Iterable[tuple[int, str]]) -> None:
@@ -351,7 +376,13 @@ class _Normalizer:
         self._report("not read, what these files declare is not in the model", f"'{line}'")
 
     def _read_classifier(self, match: re.Match) -> None:
-        kind = " ".join(match["kind"].split())
+        kind, stereotypes = " ".join(match["kind"].split()), match["stereotypes"] or ""
+        next_line = "".join(self._source[self._line:self._line + 1]).strip()
+        # ``<<enumeration>>`` stands after the name, or on the first line of the body.
+        if kind == "class" and (_ENUMERATION.search(stereotypes) or _ENUMERATION.fullmatch(next_line)):
+            kind = "enum"
+        if kind == "enum":
+            stereotypes = _ENUMERATION.sub("", stereotypes).strip()
         name = self._declare(match["name"], match["alias"])
         if kind in ("interface", "entity"):
             self._report("read as abstract classes" if kind == "interface" else "read as classes", f"{kind} {name}")
@@ -360,8 +391,8 @@ class _Normalizer:
         packages = list(filter(None, self._packages))
         if packages and self._declared_in.setdefault(name, packages) != packages:
             self._report("declared in several packages, read as one class", name)
-        if match["stereotypes"]:
-            self._report("stereotypes were left out", f"{match['stereotypes']} of {name}")
+        if stereotypes:
+            self._report("stereotypes were left out", f"{stereotypes} of {name}")
         for general in re.findall(_REF, ",".join(filter(None, (match["extends"], match["implements"])))):
             self._generalizations.append((self._line, self._refer(general), self._refer(match["name"])))
         body = "enum" if kind == "enum" else "class"
@@ -369,10 +400,11 @@ class _Normalizer:
             raise self._error(f"'{name}' is declared as a class and as an enumeration")
         prefix = "abstract " if kind.startswith("abstract") or kind == "interface" else ""
         self._write(f"{prefix}{body} {self._token(name)} {{")
-        if (match["body"] or "{}").strip() == "{":
-            self._body, self._body_name, self._body_line = body, name, self._line
-        else:
-            self._write("}")
+        self._body, self._body_name, self._body_line = body, name, self._line
+        if match["body"] != "{" and (match["body"] or next_line != "{"):
+            for member in _parts(match["members"] or ""):
+                self._read_body(member)
+            self._read_body("}")
 
     def _read_relationship(self, match: re.Match) -> None:
         sides = [match["left"], match["right"]]
@@ -415,48 +447,70 @@ class _Normalizer:
         if line == "}":
             self._body = None
             self._write("}")
+        elif self._read_filler(line) or (line == "{" and self._line == self._body_line + 1):
+            pass
+        elif re.fullmatch(r"<<[^<>]*>>", line):
+            if self._body != "enum" or not _ENUMERATION.fullmatch(line):
+                self._report("stereotypes were left out", f"{line} of {self._body_name}")
+        elif self._body == "enum":
+            for literal in _parts(line):
+                self._read_literal(literal)
+        else:
+            self._read_member(line.rstrip(" ,"), self._body_name)
+
+    def _read_filler(self, line: str) -> bool:
+        """Whether ``line`` is a separator or the ``...`` of a diagram that does not show everything."""
+        if _ELLIPSIS.fullmatch(line):
+            self._report("what an ellipsis stands for is not in the model", line)
         elif _SEPARATOR.fullmatch(line):
             self._report("only about how the diagram is drawn, left out", "a separator")
-        elif self._body == "enum":
-            self._read_literal(line)
         else:
-            self._read_member(line, self._body_name)
+            return False
+        return True
 
     def _read_literal(self, line: str) -> None:
         match = _LITERAL.fullmatch(_compact(line))
         if not match:
             self._write_unknown(line)
             return
+        if match["sign"]:
+            self._report("signs before enumeration literals were left out",
+                         f"{match['sign']} of {self._body_name}.{match['name']}")
         if match["value"]:
             self._report("the values of enumeration literals were left out", f"{self._body_name}.{match['name']}")
         self._write(self._token(match["name"]))
 
     def _read_member(self, line: str, owner: str) -> None:
-        modifiers, visibility, rest = set(), "", line
-        while match := _MODIFIER.match(rest):
-            if match["visibility"] and visibility:
-                break
-            modifiers.add(match["modifier"])
-            visibility = visibility or match["visibility"] or ""
-            rest = rest[match.end():]
-        method = None if "field" in modifiers else _METHOD.fullmatch(rest)
-        attribute = None if method else _first_match(_TYPED, rest)
-        if not method and not attribute:
-            self._write_unknown(line)
+        member = _match_member(line)
+        if not member and (member := _match_member(_FORMATTING.sub("", line))):
+            self._report("only about how the diagram is drawn, left out", "bold, underlined or coloured text")
+        if not member:
+            parts = _parts(line)
+            if len(parts) > 1 and all(map(_ATTRIBUTE_START.match, parts)):
+                for part in parts:
+                    self._read_member(part, owner)
+            else:
+                self._write_unknown(line)
             return
-        name = f"{owner}.{(method or attribute)['name']}"
-        properties = self._properties((method or attribute)["properties"], modifiers, name, bool(method))
-        if method:
-            self._write_method(method, visibility, "abstract" in modifiers, name)
+        match, visibility, marks = member
+        name = f"{owner}.{match['name']}"
+        is_method = "parameters" in match.re.groupindex
+        properties, modifiers = self._read_marks(marks + match["marks"], name, is_method)
+        self._report_tail(match, name)
+        if is_method:
+            self._write_method(match, visibility, "abstract" in modifiers, name)
         else:
-            self._write_attribute(attribute, visibility, properties, name)
+            self._write_attribute(match, visibility, properties, name)
 
-    def _properties(self, text: str | None, modifiers: set, name: str, is_method: bool) -> dict[str, str]:
-        """The properties of ``{id, min=0}`` B-UML holds; a modifier among them joins ``modifiers``."""
-        properties = {}
-        for entry in filter(None, (part.strip() for part in (text or "").split(","))):
+    def _read_marks(self, marks: str, name: str, is_method: bool) -> tuple[dict[str, str], set[str]]:
+        """The properties of ``{id, min=0} <<PK>>`` that B-UML holds, and the modifiers, such as ``static``."""
+        properties, modifiers = {}, set()
+        for stereotype in re.findall(r"<<[^<>]*>>", marks):
+            self._report("stereotypes were left out", f"{stereotype} of {name}")
+        entries = ",".join(re.findall(r"\{([^{}]*)\}", marks)).split(",")
+        for entry in filter(None, (part.strip() for part in entries)):
             key, _, value = (part.strip() for part in entry.partition("="))
-            if key in ("static", "classifier", "abstract"):
+            if key in ("static", "classifier", "abstract", "field", "method"):
                 modifiers.add(key)
             elif key in PROPERTIES and not is_method:
                 properties[key] = value
@@ -466,7 +520,11 @@ class _Normalizer:
             self._report("B-UML has no static members, read as ordinary ones", name)
         if "abstract" in modifiers and not is_method:
             self._report("properties B-UML does not have were left out", f"{{abstract}} of {name}")
-        return properties
+        return properties, modifiers
+
+    def _report_tail(self, match: re.Match, name: str) -> None:
+        if tail := match.groupdict().get("tail"):
+            self._report("the text after a member was left out", f"'{tail.strip()}' of {name}")
 
     def _write_attribute(self, match: re.Match, visibility: str, properties: dict[str, str], name: str) -> None:
         type_ = self._typed(match, name)
@@ -486,14 +544,17 @@ class _Normalizer:
         returns = f" : {self._token(self._single(self._type(written, name), name).name)}" if written else ""
         modifier = "{abstract} " if is_abstract else ""
         parameters = []
-        for text in _PARAMETERS.findall(match["parameters"]):
-            text = text.strip()
-            if not text:
+        for text in _parts(match["parameters"]):
+            if self._read_filler(text):
                 continue
             parameter = _first_match(_TYPED, text)
-            if not parameter or parameter["derived"] or parameter["properties"]:
+            if not parameter or parameter["derived"]:
                 raise self._error(f"the parameter '{text}' of '{name}' is not read: write name : type = default")
             label = f"{name}({parameter['name']})"
+            if parameter["marks"]:
+                self._report("properties and stereotypes of parameters were left out",
+                             f"{parameter['marks'].strip()} of {label}")
+            self._report_tail(parameter, label)
             type_ = self._single(self._typed(parameter, label), label)
             parameters.append(ParameterDetails(parameter["name"], type_, parameter["default"]))
         self._write(f"{visibility} {modifier}{self._token(match['name'])}(){returns}")
@@ -513,8 +574,14 @@ class _Normalizer:
         return TypeUse(type_.name)
 
     def _type(self, text: str, name: str) -> TypeUse:
-        match = re.fullmatch(rf"({NAME})(?:\s*<\s*({NAME})\s*>)?(?:\s*\[([^\]]*)\])?(\?)?", text)
+        match = re.fullmatch(rf"({NAME})(?:\s*<\s*({NAME})\s*>)?(?:\s*\[([^\]]*)\])?({_OPTIONAL})?", text)
         type_name, argument, bounds, optional = match.groups()
+        if not argument and re.fullmatch(NAME, bounds or "") and bounds not in _MANY:
+            if type_name.lower() in (*_COLLECTIONS, "optional"):  # Python's ``List[str]``
+                argument = bounds
+            else:
+                self._report("the text after a member was left out", f"'[{bounds}]' of {name}")
+            bounds = None
         multiplicity = None
         if argument:
             if type_name.lower() not in (*_COLLECTIONS, "optional"):
@@ -669,3 +736,20 @@ def _compact(line: str) -> str:
 
 def _first_match(patterns: Iterable[re.Pattern], text: str) -> re.Match | None:
     return next(filter(None, (pattern.fullmatch(text) for pattern in patterns)), None)
+
+
+def _parts(text: str) -> list[str]:
+    return [part.strip() for part in _PARTS.findall(text) if part.strip()]
+
+
+def _match_member(text: str) -> tuple[re.Match, str, str] | None:
+    """The match of the method or attribute ``text`` writes, its visibility, and the marks before its name."""
+    marks = visibility = ""
+    while match := _MODIFIER.match(text):
+        if match["visibility"] and visibility:
+            break
+        marks += match["mark"] or ""
+        visibility = visibility or match["visibility"] or ""
+        text = text[match.end():]
+    found = (None if "{field}" in marks else _METHOD.fullmatch(text)) or _first_match(_TYPED, text)
+    return (found, visibility, marks) if found else None

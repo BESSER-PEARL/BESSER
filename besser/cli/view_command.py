@@ -127,7 +127,7 @@ def run(args: argparse.Namespace) -> Result:
         models, warnings = _drawn_models(loaded, args.use, one=form != ".html")
     except ModelLoadError as exc:
         return failure("view", str(exc), data=data, cause=exc)
-    warnings = [*loaded.errors, *warnings]
+    warnings = [*loaded.errors, *loaded.warnings, *warnings]
     try:
         drawings = [(model, draw(model.kind, model.model)) for model in models]
     except Exception as exc:  # an invalid model may lack what its diagram shows

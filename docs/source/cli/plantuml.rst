@@ -72,7 +72,8 @@ What an import reads
 
 Besides the spelling above, what people usually write: classes without a body, ``interface`` and
 ``entity``, ``extends`` and ``implements``, quoted names and ``as``, ``String name`` as well as
-``name : String``, ``List<Book>``, arrows with a direction or a colour, ``Book : title : str``, and
+``name : String``, ``List<Book>`` or ``List[Book]``, ``str?`` or ``str | None``, ``class Color <<enumeration>>``,
+arrows with a direction or a colour, ``Book : title : str``, several attributes or literals on one line, and
 classes that appear only in a relationship. ``"many"`` at an end is ``0..*``, as ``"*"`` is.
 
 What B-UML cannot hold is left out or read as something close, and a warning says which with its line:
@@ -86,10 +87,22 @@ What B-UML cannot hold is left out or read as something close, and a warning say
    warning: declared nowhere, added as classes with no attribute: Customer (line 4)
    Converted shop.puml (1 model) to shop.py
 
+So is what stands around a member whose name and type are read: a stereotype, ``(10,2)``, ``NOT NULL``, a
+``// comment``, or a ``...`` for members that are not shown:
+
+.. code-block:: console
+
+   $ besser convert book.puml -o book.py
+   warning: stereotypes were left out: <<PK>> of Book.id (line 3)
+   warning: the text after a member was left out: '(10,2)' of Book.price (line 4)
+   warning: read as comments, left out: // mobile (line 5)
+   warning: what an ellipsis stands for is not in the model: ... (line 6)
+   Converted book.puml (1 model) to book.py
+
 Packages are left out and their classes kept: two classes of one name in two packages are read as one class,
 with a warning. The file is UTF-8 text.
 
-Comments, colours and the direction of an arrow are left out without a warning. An end without a
+PlantUML's own comments, colours and the direction of an arrow are left out without a warning. An end without a
 multiplicity is read as 1, and an end without a role is named after its class.
 
 Anything else is an error with its line, and nothing is written (exit status 2):
@@ -99,5 +112,6 @@ Anything else is an error with its line, and nothing is written (exit status 2):
    $ besser convert broken.puml -o broken.py
    error: broken.puml: line 3: the type 'UUID' of 'Order.id' is neither a primitive type nor a class or enumeration of the diagram
 
-Not read: crow's foot ends (``}|--|{``), type parameters (``class Box<T>``) and PlantUML's preprocessor
+A member whose name or type cannot be read is such an error: ``first name : str``, ``born : java.util.Date``,
+``prices : Map<str, float>``. Not read either: crow's foot ends (``}|--|{``), type parameters (``class Box<T>``) and PlantUML's preprocessor
 (``!define``, ``!if``). ``!include`` is a warning: the other file is not read.

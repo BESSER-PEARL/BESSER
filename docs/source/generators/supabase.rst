@@ -403,8 +403,8 @@ A row without an owner stays hidden from everyone. Once a table has none left, m
 new file, for example ``ALTER TABLE public."employee" ALTER COLUMN "user_id" SET NOT NULL;``.
 
 **Step 3: rename inherited keys, and run the new file.** A subclass that inherits its identifier has it under the
-name the parent gives it, where the table has ``id``. For the user class that matters most: ``handle_new_user``
-inserts into the new name, and without the rename every sign-up fails. Look at the ``PRIMARY KEY`` of each subclass
+name the parent gives it, where the table has ``id``. Without the rename the new file stops with an error; run
+statement by statement it replaces ``handle_new_user`` all the same, and every sign-up fails. Look at the ``PRIMARY KEY`` of each subclass
 in the new file, write a line for each name that differs above the first statement of the file, and run it all as
 one query. Foreign keys follow the rename:
 

@@ -253,6 +253,10 @@ def test_a_model_convert_wrote_beside_the_code_is_written_again(besser, write):
     assert besser(*command).returncode == 0
     again = besser(*command)
     assert again.returncode == 0, again.stderr
+    # Nor is the starter of 'besser init' or 'new' a source file.
+    besser("new", "src/model.py")
+    starter = besser("convert", "--from", "code", "src", "-o", "src/model.py")
+    assert starter.returncode == 0, starter.stderr
 
 
 def test_inputs_convert_cannot_read_are_usage_errors(besser, write, model):

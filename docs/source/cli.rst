@@ -323,7 +323,8 @@ gives every test of the project, such as yours in ``tests/``, the generated
 ``client`` fixture (``from backend.tests.conftest import client``; before the
 first build a test that takes it fails with a line that says to run ``besser
 apply``, and the project's other tests run). That ``conftest.py`` follows the
-``besser.toml`` in place, and a build brings it up to an output that moved: a kept one whose outputs do not generate their tests
+``besser.toml`` in place, and a build points it at an output that got another
+folder. A kept ``besser.toml`` whose outputs do not generate their tests
 gets none, and a note says which option turns them on. So the
 first ``besser apply`` reports the generated tests passing:
 
@@ -1771,7 +1772,8 @@ When the tests fail it prints only the failing tests, then a line starting with
 ``--json`` has the test command in ``errors``), and exits with status 1: pytest's short test
 summary (one line per failing test with its first error line, then the counts,
 preceded by pytest's first ``E`` lines, or by what it says of a module it cannot
-collect, about 600 bytes, when a test module does not import, so the cause and its file are shown), else the lines that
+collect, about 600 bytes, when a test module does not import, so the cause and
+its file are shown), else the lines that
 name a failure (``FAILED``, ``ERROR``, ``FAIL:``, ``not ok``; under unittest's
 ``FAIL:`` and ``ERROR:``, the exception line of its traceback) and the last line,
 else the last 40 lines of the output. Colour codes are removed first. A
@@ -1846,7 +1848,7 @@ the editor's own import still gives each import fresh ids and the current time.
 The project takes the input file's name, so ``besser new`` of the same kind
 under the same file name also writes the same file. An existing output file is overwritten,
 except one ``convert`` reads: the input itself, or a Python file of the folder ``--from code`` reads that
-``convert`` did not write (exit status 2). With ``-`` as the
+is not a B-UML model (exit status 2). With ``-`` as the
 input, the direction follows the output's extension and what standard input
 holds. ``-o`` names a file: a directory there, or a file at one of its parents,
 is exit status 2 (``out/library.json cannot be created: out is a file``).

@@ -569,19 +569,18 @@ def _recorded(folder: str, key: str) -> str | None:
 def move_output(folder: str, output_dir: str, inside: str, generator_name: str) -> None:
     """Move the generated ``folder``, with everything in it, to ``output_dir``; or to its folder ``inside``,
     when ``generator_name`` is a generator that writes the same files there (a web app its backend). The
-    record moves along, so ``regenerate()`` of that generator keeps the edits.
+    record moves along, so ``regenerate()`` of that generator keeps the edits; a folder without one (nothing
+    was generated in it yet) is only moved.
 
     Raises:
         RegenerationError: The record of ``folder`` cannot be used; nothing was moved.
         OSError: The folder cannot be moved.
     """
     record = _load_record(folder, recorded_generator(folder))
-    if record is None:
-        raise RegenerationError(f"{folder} has no {RECORD_FILENAME}.")
     target = os.path.join(output_dir, inside) if inside else output_dir
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
     os.rename(folder, target)
-    if inside:
+    if inside and record is not None:
         _save_record(output_dir, {f"{inside}/{rel}": content for rel, content in record["files"].items()},
                      [f"{inside}/{rel}" for rel in record["binaries"]],
                      [f"{inside}/{rel}" for rel in record["conflicted"]], generator_name)

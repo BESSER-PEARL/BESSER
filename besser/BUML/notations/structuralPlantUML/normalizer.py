@@ -424,7 +424,7 @@ class _Normalizer:
             stereotypes = _ENUMERATION.sub("", stereotypes).strip()
         name = self._declare(match["name"], match["alias"])
         self._out.type_parameters.setdefault(name, set()).update(
-            re.match(NAME, parameter)[0] for parameter in _parts(type_parameters))
+            found[0] for found in map(re.compile(NAME).match, _parts(type_parameters)) if found)
         if kind in ("interface", "entity"):
             self._report("read as abstract classes" if kind == "interface" else "read as classes", f"{kind} {name}")
         if match["visibility"] not in (None, "+"):

@@ -280,6 +280,20 @@ def test_the_change_the_first_screen_advises_makes_the_backend_a_web_app(besser,
     assert (tmp_path / "conftest.py").read_text().endswith("from web_app.backend.tests.conftest import client  # noqa: F401\n")
 
 
+def test_code_written_before_the_first_build_moves_too(besser, write, tmp_path):
+    besser("init")
+    write("backend/extensions.py", "def setup(app):\n    app.get('/hello/')(lambda: 'hi')\n")
+    write("tests/test_mine.py", _WHOSE_BACKEND_TEST)
+
+    advice = besser("model", "add-screen", "Book").stderr
+    _use_web_app(tmp_path)
+    applied = besser("apply", output=None)
+
+    assert advice == _WEB_APP_ADVICE
+    assert applied.returncode == 0 and "; tests: 4 passed" in applied.stdout, applied.stdout + applied.stderr
+    assert not (tmp_path / "backend").exists()
+
+
 def test_what_you_added_to_the_conftest_stays_when_the_backend_moves(besser, write, tmp_path):
     _backend_project_with_a_screen(besser, write, tmp_path)
     conftest = tmp_path / "conftest.py"

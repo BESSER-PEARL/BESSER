@@ -230,6 +230,13 @@ def test_a_second_attribute_with_a_word_before_it_is_not_lost(read, line):
     assert (_attribute(model, "A", "b").type.name, len(model.get_class_by_name("A").attributes)) == ("int", 2)
 
 
+@pytest.mark.parametrize("parameters", ["T, ?", "T, 1", "T,"])
+def test_a_type_parameter_without_a_name(read, parameters):
+    model, _ = read(f"class Page<{parameters}> {{\n  item : T\n}}")
+
+    assert _attribute(model, "Page", "item").type.name == "any"
+
+
 def test_type_parameters_are_left_out_and_said_so(read):
     model, messages = read("""\
         class Page<T> {

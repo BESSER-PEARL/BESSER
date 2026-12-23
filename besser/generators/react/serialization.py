@@ -1298,7 +1298,9 @@ class GuiSerializationMixin:
                 if getattr(getattr(table, "data_binding", None), "domain_concept", None) is entity
             ]
             here = [(scr, table) for scr, table in bound if scr is current]
-            candidates = here or (bound if action == "create" else [])
+            # A record page opens only for a record, so its related tables are not a place to go to
+            elsewhere = [(scr, table) for scr, table in bound if getattr(scr, "record_class", None) is None]
+            candidates = here or (elsewhere if action == "create" else [])
             if candidates:
                 table_screen, table = candidates[0]
                 table_id = table.component_id or table.name

@@ -151,6 +151,19 @@ def test_a_create_button_without_a_table_on_its_page_opens_the_table_page(build_
     assert 'targetPath="/books"' in create
 
 
+def test_a_create_button_does_not_go_to_a_record_page(build_app, jsx):
+    """The route of a record page needs a record: the button ended on the start page."""
+    app = build_app(CLASSES, {
+        "Home": [_crud_button("create", "Add a book")],
+        "Book details": {"route_path": "/book", "record_class": "cls-Book", "components": [_table("table-related")]},
+        "Books": [_table()],
+    })
+
+    create = jsx(app.page("Home"), "CrudButton")
+    assert 'tableId="table-books"' in create
+    assert 'targetPath="/books"' in create
+
+
 def test_a_button_without_an_action_is_reported(build_app, caplog):
     """A button with no action, method or target page still renders, and says so."""
     dead = {"tagName": "button", "attributes": {"id": "refresh", "type": "button"},

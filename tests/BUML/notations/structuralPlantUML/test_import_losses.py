@@ -296,7 +296,7 @@ def test_enumeration_literals_called_like_an_element(tmp_path):
 @pytest.mark.parametrize("body", [
     "x : int; y : int; f(); g() : int",
     "x : int, y : int, f(), g() : int,",
-    "x : int +y : int -f() #g() : int",
+    "x : int +y : int -f() g() : int",
     "\n * x : int\n / y : int\n * f()\n - g() : int;\n",
 ])
 def test_several_members_on_a_line(tmp_path, body):

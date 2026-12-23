@@ -67,7 +67,8 @@ _END_LABEL = re.compile(
 )
 # What a language model adds to a label: ``"1 customer (buyer)"`` has the multiplicity 1.
 _MULTIPLICITY_IN_LABEL = re.compile(rf"(?P<first>{_MULTIPLICITY})(?![\w.])(?P<after>.*)|(?P<before>.*)(?<![\w.])(?P<last>{_MULTIPLICITY})")
-_SIGNED_MEMBER = re.compile(rf"\s+(?=[-+#~]\s*(?:{_WORD})*{NAME}\s*[:(])")
+# Where the next member of a line begins, when no comma says it: at a sign, or at a method after a method.
+_NEXT_MEMBER = re.compile(rf"\s+(?=[-+#~]\s*(?:{_WORD})*{NAME}\s*[:(])|(?<=\))\s+(?={NAME}\()")
 _MEMBER_OF = re.compile(rf"(?P<owner>{_REF})\s*:\s*(?P<member>.+)")
 
 # ``*`` marks a mandatory attribute, which every one is whose type does not say otherwise.
@@ -542,7 +543,7 @@ class _Normalizer:
             elif line.endswith("{") and _match_member(line[:-1].strip()) and ")" in line:
                 method = line[:-1].strip()
             else:
-                members = _SIGNED_MEMBER.split(line) if '"' not in line else [line]
+                members = _NEXT_MEMBER.split(line) if '"' not in line else [line]
                 if len(members) == 1 or not all(map(_match_member, members)):
                     return False
                 for member in members:

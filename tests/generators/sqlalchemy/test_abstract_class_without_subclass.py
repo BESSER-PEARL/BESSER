@@ -44,3 +44,20 @@ def test_an_abstract_class_with_a_subclass_is_written_as_before(tmp_path):
 
     assert run.returncode == 0, run.stderr
     assert "class Party(AbstractConcreteBase, Base):" in code and "__abstract__" not in code
+
+
+def test_an_abstract_class_can_be_queried_first(tmp_path):
+    """Its mapping is only made when the mappers are configured: ``select(Party)`` raised ArgumentError."""
+    SQLAlchemyGenerator(model=_model(with_subclass=True), output_dir=str(tmp_path)).generate()
+    query = ("import os\nos.environ['DATABASE_URL'] = 'sqlite://'\nfrom sql_alchemy import Base, Party, engine\n"
+             "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\nBase.metadata.create_all(engine)\n"
+             "print(Session(engine).scalars(select(Party)).all())")
+    run = subprocess.run([sys.executable, "-c", query], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+
+    assert (run.returncode, run.stdout.strip()) == (0, "[]"), run.stderr
+
+
+def test_only_a_module_with_such_a_class_configures_its_mappers(tmp_path):
+    code, _ = _configure(tmp_path, with_subclass=False)
+
+    assert "registry.configure" not in code

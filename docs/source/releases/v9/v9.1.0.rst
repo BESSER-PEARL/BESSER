@@ -63,6 +63,9 @@ Backends of models with inheritance
   changed or deleted the first of card 1 and cash 1. It now answers 409 until
   ``?type=card`` names one, and its records carry their ``type``. An identifier
   the abstract class declares cannot be used in two subclasses.
+* **An abstract class** was listed, counted and searched with HTTP 500 until a
+  request for another class had come. ``sql_alchemy.py`` now configures its
+  mappers when it is imported, in a model with such a class.
 * **An abstract class with a subclass that is itself specialized** was listed
   with HTTP 500 or with a record twice, and so was one with a subclass that also
   extends a class with a table.

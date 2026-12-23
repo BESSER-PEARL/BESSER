@@ -490,6 +490,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
             deep_unions=self.get_deep_unions(),
+            # Without methods the module is only run for its tables, and may hold a class that cannot be mapped.
+            maps_a_union=methods and any(cls.name in concrete_parents and cls.specializations() for cls in classes),
             linked_to_ancestor=self.get_classes_linked_to_an_ancestor(),
             check_constraints=check_constraints,
             methods=methods,

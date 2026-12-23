@@ -153,7 +153,8 @@ _waiting = []
 _turns = _threading.Lock()
 
 
-async def _take_turn(classes):
+@_types.coroutine
+def _take_turn(classes):
     with _turns:
         if _changing.isdisjoint(classes):
             _changing.update(classes)
@@ -161,7 +162,7 @@ async def _take_turn(classes):
         turn = _Future()
         _waiting.append((classes, turn))
     try:
-        await _asyncio.wrap_future(turn)
+        yield from _asyncio.wrap_future(turn)
     except BaseException:
         if not turn.cancel():  # it had just come
             _end_turn(classes)
@@ -203,7 +204,7 @@ def _with_turns(coroutine, classes):
     try:
         while True:
             try:
-                yield from _take_turn(classes).__await__()
+                yield from _take_turn(classes)
             except _asyncio.CancelledError as error:
                 resume, value = coroutine.throw, error
                 continue
@@ -259,9 +260,10 @@ def awaitable(route):
     return called
 
 
-def run_to_end(coroutine):
-    """The result of a BAL method. It awaits only the functions of this backend, which never wait for the
+def run_to_end(method, *arguments):
+    """The result of ``method``, a BAL method. It awaits only the functions of this backend, which never wait for the
     event loop, so it runs in one go, in the worker thread of its route."""
+    coroutine = method(*arguments)
     try:
         coroutine.send(None)
     except StopIteration as end:

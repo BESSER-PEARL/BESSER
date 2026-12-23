@@ -295,7 +295,7 @@ def {{ class.name | lower }}_{{ clean_name }}(
 
         # What {{ clean_name }} prints is part of the answer
         with printed_output() as _{{ clean_name }}_output:
-            result = {% if awaits %}await {% elif is_coroutine %}run_to_end({% endif %}_{{ clean_name }}_impl(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %}){% if is_coroutine and not awaits %}){% endif %}
+            result = {% if awaits %}await {% elif is_coroutine %}run_to_end({% endif %}_{{ clean_name }}_impl{{ ', ' if is_coroutine and not awaits else '(' }}_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
 
             # Commit DB
             database.commit()

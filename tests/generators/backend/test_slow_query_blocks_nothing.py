@@ -375,9 +375,12 @@ def test_a_request_that_gives_up_waiting_leaves_its_place(tmp_path):
     """Whether it is cancelled before its turn or in the moment it comes."""
     BackendGenerator(_library(), output_dir=str(tmp_path), tests=True).generate()
 
+    async def turn_comes(turns):
+        await turns._take_turn(["Book", "Author"])
+
     async def give_up(turns, just_come):
         await turns._take_turn(["Book"])
-        waiting = asyncio.create_task(turns._take_turn(["Book", "Author"]))
+        waiting = asyncio.create_task(turn_comes(turns))
         await asyncio.sleep(0)
         if just_come:
             turns._end_turn(["Book"])
@@ -385,8 +388,8 @@ def test_a_request_that_gives_up_waiting_leaves_its_place(tmp_path):
         await asyncio.wait([waiting])
         if not just_come:
             turns._end_turn(["Book"])
-        await asyncio.wait_for(turns._take_turn(["Author", "Book"]), _GIVE_UP)
-        turns._end_turn(["Author", "Book"])
+        await asyncio.wait_for(turn_comes(turns), _GIVE_UP)
+        turns._end_turn(["Book", "Author"])
 
     with booted(tmp_path):
         for just_come in (False, True):

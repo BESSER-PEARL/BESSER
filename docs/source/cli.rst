@@ -321,7 +321,8 @@ API tests (the ``tests`` option, see :doc:`generators/backend`),
 ``test = "python -m pytest -q"`` runs them, and a ``conftest.py`` in the folder
 gives every test of the project, such as yours in ``tests/``, the generated
 ``client`` fixture (``from backend.tests.conftest import client``; before the
-first build it says to run ``besser apply``). That ``conftest.py`` follows the
+first build a test that takes it fails with a line that says to run ``besser
+apply``, and the project's other tests run). That ``conftest.py`` follows the
 ``besser.toml`` in place: a kept one whose outputs do not generate their tests
 gets none, and a note says which option turns them on. So the
 first ``besser apply`` reports the generated tests passing:
@@ -330,6 +331,10 @@ first ``besser apply`` reports the generated tests passing:
 
    $ besser apply
    OK: 1 output, 0 failed: [backend] Generated 12 files in backend with the 'backend' generator; tests: 3 passed in 2.20s
+
+In a project that has a ``backend/`` folder of its own (files BESSER did not
+generate), the output goes to ``generated/backend`` instead, and the report says
+so; the same for the folder of another kind's generator.
 
 When the interpreter running ``besser`` lacks ``pytest``, ``fastapi`` or
 ``httpx``, the ``test`` line is written commented out and the report says what
@@ -1583,7 +1588,11 @@ Each output is built as the two commands above build it:
 
 * into a missing or empty directory, as :ref:`besser generate <cli-generate>`;
 * into a directory that holds something, as :ref:`besser regenerate
-  <cli-regenerate>`: the model's changes are merged into the edits made there;
+  <cli-regenerate>`: the model's changes are merged into the edits made there.
+  One that holds other files and no record of generated code is refused (exit
+  status 2): give the output another ``dir``, or adopt the folder if BESSER did
+  generate it. The hand-written file a build loads (``extensions.py``) may be
+  there first;
 * with ``overwrite = true``, as ``besser generate --force``, every time. A
   generator that does not support ``regenerate`` needs it for a second build,
   and the error says so.

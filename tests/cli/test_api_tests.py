@@ -43,7 +43,7 @@ def test_init_generates_the_api_tests_and_apply_runs_them(besser, tmp_path):
     assert 'test = "python -m pytest -q"' in config.splitlines()[1]
     assert "options = { tests = true, uniform_responses = true }" in config
     assert init.stdout.startswith("Set up .: wrote model.py, besser.toml, conftest.py, AGENTS.md")
-    assert (tmp_path / "conftest.py").read_text().endswith("from backend.tests.conftest import client  # noqa: E402,F401\n")
+    assert (tmp_path / "conftest.py").read_text().endswith("from backend.tests.conftest import client  # noqa: F401\n")
     # The starter's Library, Book and Author: written by nobody but besser.
     assert applied.returncode == 0 and _passed(applied) == 3
     assert {path.name for path in (tmp_path / "backend" / "tests").glob("*.py")} == {
@@ -124,15 +124,67 @@ def test_init_without_the_test_packages_leaves_test_commented_and_says_what_to_i
     assert applied.stdout.rstrip("\n").endswith("; tests: none (set 'test' in besser.toml)")
 
 
-def test_the_project_conftest_says_what_to_run_before_the_first_build(besser, tmp_path):
+def test_the_project_conftest_says_what_to_run_before_the_first_build(besser, write, tmp_path):
     besser("init")
+    write("tests/test_library.py", USER_TEST)
     before = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=tmp_path,
                             capture_output=True, text=True, timeout=300, check=False)
 
     assert before.returncode != 0
     assert ("backend/tests/conftest.py (the client fixture) is written by 'besser apply' from the output "
             "'backend' of besser.toml (option tests = true): run it first") in before.stdout + before.stderr
-    assert _passed(besser("apply", output=None)) == 3
+    assert _passed(besser("apply", output=None)) == 4
+
+
+# A project's own backend/, with a file named like a generated one or not, and its test.
+_OWN_BACKENDS = {"same names": ("main_api", "settings"), "other names": ("app", "utils")}
+
+
+@pytest.mark.parametrize("modules", _OWN_BACKENDS.values(), ids=_OWN_BACKENDS)
+def test_init_beside_your_own_backend_leaves_it_yours(modules, besser, write, tmp_path):
+    """Before: .ignore hid the folder from searches, the project's tests stopped on an ImportError, and
+    'besser apply' refused for ever or wrote 15 generated files into it."""
+    for module in modules:
+        write(f"backend/{module}.py", "def handler():\n    return 1\n")
+    write("tests/test_mine.py", f"from backend.{modules[0]} import handler\n\n\ndef test_mine():\n"
+                                "    assert handler() == 1\n")
+
+    init = besser("init", output=None)
+    plain = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                           cwd=tmp_path, capture_output=True, text=True, timeout=300, check=False)
+    applied = besser("apply", output=None)
+
+    assert init.stdout.startswith("Set up .: wrote model.py") and init.stdout.splitlines()[0].endswith(
+        "; the generated code goes to generated/backend/, as backend/ holds your own files.")
+    assert "/backend/*" not in (tmp_path / ".ignore").read_text().splitlines()
+    assert "/generated/backend/*" in (tmp_path / ".ignore").read_text().splitlines()
+    assert "`generated/backend/extensions.py`" in (tmp_path / "AGENTS.md").read_text()
+    assert plain.returncode == 0 and "1 passed" in plain.stdout, plain.stdout + plain.stderr
+    assert _passed(applied) == 4
+    assert {path.stem for path in (tmp_path / "backend").glob("*.*")} == set(modules)
+
+
+@pytest.mark.parametrize("dry_run", [(), ("--dry-run",)])
+def test_build_does_not_generate_into_a_folder_that_holds_your_files(dry_run, besser, write, tmp_path):
+    besser("init")
+    write("backend/app.py", "mine = True\n")
+
+    refused = besser("build", *dry_run, output=None)
+
+    assert refused.returncode == 2
+    assert ("backend holds files (backend/app.py, ...) and no .besser_generated.json: if they are yours, give "
+            "[output.backend] another dir; if BESSER generated them, record them once with the model they came from: "
+            "'besser regenerate backend <that model> -o backend ") in refused.stderr
+    assert [path.name for path in (tmp_path / "backend").iterdir()] == ["app.py"]
+
+
+def test_an_extensions_file_written_before_the_first_build_is_no_obstacle(besser, write, tmp_path):
+    besser("init")
+    write("backend/extensions.py", "def setup(app):\n    app.get('/hello/')(lambda: 'hi')\n")
+    write("tests/test_hello.py", "def test_hello(client):\n    assert client.get('/hello/').json() == 'hi'\n")
+
+    assert "dir = \"backend\"" in (tmp_path / "besser.toml").read_text()
+    assert _passed(besser("apply", output=None)) == 4
 
 
 def test_init_in_a_project_whose_backend_has_no_tests_writes_no_conftest_and_says_how(besser, write, tmp_path):
@@ -156,7 +208,7 @@ def test_init_points_the_conftest_at_the_dir_of_besser_toml(besser, write, tmp_p
                          'dir = "api"\noptions = { tests = true }\n')
     besser("init")
 
-    assert (tmp_path / "conftest.py").read_text().endswith("from api.tests.conftest import client  # noqa: E402,F401\n")
+    assert (tmp_path / "conftest.py").read_text().endswith("from api.tests.conftest import client  # noqa: F401\n")
     applied = besser("apply", output=None)
     assert applied.returncode == 0 and "tests: 3 passed" in applied.stdout, applied.stdout + applied.stderr
 

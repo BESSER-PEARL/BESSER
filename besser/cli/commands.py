@@ -6,6 +6,7 @@ import collections
 import contextlib
 import dataclasses
 import importlib.util
+import itertools
 import json
 import logging
 import os
@@ -686,8 +687,34 @@ def _init_generator(kind: str) -> str | None:
     return _INIT_GENERATOR.get(kind) or STARTERS[kind].generator
 
 
-def _init_config(kind: str, can_test: bool = True) -> str | None:
-    """The ``besser.toml`` of a new project whose model is of ``kind``; None when no generator reads it.
+def _foreign_file(folder: Path, generator_class: type) -> Path | None:
+    """A file in ``folder`` that BESSER did not generate, when it holds one and no record of generated code: the
+    folder is the user's. The hand-written files the generated code loads (``extensions.py``) may be there
+    before the first build; hidden files and caches do not count."""
+    if os.path.lexists(folder / regeneration.RECORD_FILENAME):
+        return None
+    hooks = {getattr(generator_class, name, None) for name in ("extension_file", "frontend_extension_file")}
+    for path in folder.rglob("*"):
+        inside = path.relative_to(folder)
+        if path.is_file() and inside.as_posix() not in hooks \
+                and not any(part.startswith(".") or part == "__pycache__" for part in inside.parts):
+            return path
+    return None
+
+
+def _free_dir(root: Path, generator: str) -> str:
+    """The folder of ``root`` for the output of a new project: named after its ``generator``, or in
+    ``generated/`` when that one holds the user's files."""
+    cls = get_generator(generator).load_class()
+    for name in itertools.chain([generator, f"generated/{generator}"],
+                                (f"generated/{generator}_{number}" for number in itertools.count(2))):
+        if _output_dir_problem(str(root / name)) is None and _foreign_file(root / name, cls) is None:
+            return name
+
+
+def _init_config(kind: str, folder: str | None, can_test: bool = True) -> str | None:
+    """The ``besser.toml`` of a new project whose model is of ``kind``, with its output in ``folder``; None when
+    no generator reads it.
     An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false.
     An output whose generator cannot merge is overwritten, or every build but the first would refuse it."""
     generator = _init_generator(kind)
@@ -699,7 +726,7 @@ def _init_config(kind: str, can_test: bool = True) -> str | None:
             f"{test}   # what 'besser apply' runs after the build\n\n"
             f"[output.{generator}]\n"
             f'generator = "{generator}"\n'
-            f'dir = "{generator}"\n'
+            f'dir = "{folder}"\n'
             + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else "")
             + ("" if get_generator(generator).supports_regenerate else
                "overwrite = true   # a build replaces the files it generates: edits made in them are lost\n"))
@@ -728,17 +755,22 @@ def _fixture_import(config_path: Path) -> tuple[OutputConfig, tuple[str, ...]] |
 
 def _init_conftest(output: OutputConfig, parts: tuple[str, ...]) -> str:
     """The project's ``conftest.py``: every test of the project gets the ``client`` fixture of the API tests
-    ``output`` generates in the folder ``parts``; before they exist it says what writes them."""
+    ``output`` generates in the folder ``parts``; before they exist, a test that takes it says what writes them
+    (and the project's other tests run)."""
     shown = "/".join((*parts, "conftest.py"))
     return ('"""pytest fixtures for the tests of this project. client: a TestClient on the generated API, on an\n'
             'empty temporary database (see the conftest.py it comes from)."""\n'
             "import os\n\n"
+            "import pytest\n\n"
             f"if not os.path.isfile(os.path.join(os.path.dirname(__file__), {', '.join(map(repr, parts))}, "
             "'conftest.py')):\n"
-            f"    raise ImportError(\"{shown} (the client fixture) is written by 'besser apply' from the output \"\n"
-            f"                      \"'{output.name}' of besser.toml (option tests = true): run it first. Changed \"\n"
-            "                      \"that output's dir, or turned the option off? Change this file too.\")\n"
-            f"from {'.'.join(parts)}.conftest import client  # noqa: E402,F401\n")
+            "    @pytest.fixture\n"
+            "    def client():\n"
+            f"        pytest.fail(\"{shown} (the client fixture) is written by 'besser apply' from the output \"\n"
+            f"                    \"'{output.name}' of besser.toml (option tests = true): run it first. Changed \"\n"
+            "                    \"that output's dir, or turned the option off? Change this file too.\", pytrace=False)\n"
+            "else:\n"
+            f"    from {'.'.join(parts)}.conftest import client  # noqa: F401\n")
 
 
 def _builds(kind: str, held: set[str]) -> bool:
@@ -779,7 +811,10 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
     try:
         root.mkdir(parents=True, exist_ok=True)
         missing = _missing_test_packages()
-        planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL), CONFIG_FILENAME: _init_config(kind, not missing),
+        generator = _init_generator(kind)
+        output_dir = _free_dir(root, generator) if generator else None
+        planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL),
+                   CONFIG_FILENAME: _init_config(kind, output_dir, not missing),
                    **STARTERS[kind].files}
         for name, text in planned.items():
             target = root / name
@@ -811,6 +846,8 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
         return failure("init", f"cannot write in {root}: {exc}", EXIT_FAILED, data, cause=exc)
     files.extend(_write_agent_files(root, warnings, notes))
     brief = f"Set up {root.as_posix()}: wrote {', '.join(files) or 'nothing (all up to date)'}"
+    if output_dir != generator and (root / CONFIG_FILENAME).as_posix() in files:
+        brief += f"; the generated code goes to {output_dir}/, as {generator}/ holds your own files"
     if missing and (root / CONFIG_FILENAME).as_posix() in files and conftest is not None:
         # The generated tests are configured but 'test' is commented out: 'besser apply' would fail on an import.
         brief += (f"; to run the generated API tests: pip install {' '.join(missing)}, "
@@ -2137,6 +2174,14 @@ def _build_output(output: OutputConfig, dry_run: bool, rerun: str) -> Result:
                 and spec is not None:
             result.errors.append(f"to overwrite it on every build, set 'overwrite = true' in [output.{output.name}]")
         return result
+    foreign = _foreign_file(folder, spec.load_class())
+    if foreign is not None:
+        adopt = _regenerate_command(spec, None, output.output_dir, assignments, output.use, adopt=True)
+        return failure("regenerate", f"{output.output_dir} holds files ({foreign.as_posix()}, ...) and no "
+                       f"{regeneration.RECORD_FILENAME}: if they are yours, give [output.{output.name}] another dir; "
+                       f"if BESSER generated them, record them once with the model they came from: {adopt}",
+                       data={"generator": output.generator, "model": output.model, "output_dir": output.output_dir,
+                             "dry_run": dry_run})
     return regenerate(output.generator, output.model, output.output_dir, assignments, output.use, dry_run=dry_run,
                       rerun=rerun)
 

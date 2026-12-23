@@ -15,6 +15,7 @@ liability, not a feature.
 import json
 import logging
 import os
+import re
 import urllib.request
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
@@ -258,14 +259,19 @@ def _advertised_window(model: str) -> int | None:
     return (_CATALOG or {}).get(model)
 
 
+# Mistral's dated API ids ("devstral-small-2507"). Not in ``is_hosted_model_id``: pricing asks that
+# about a self-hosted route, where a dated name without a tag may be a local checkout.
+_MISTRAL_DATED_ID_RE = re.compile(r"(?:labs-)?(?:mistral|devstral)[a-z0-9.-]*-\d{4}")
+
+
 def _measured_window(model_lower: str) -> int | None:
     """The ``_SMALL_CONTEXT_WINDOWS`` row of a self-hosted model, or None.
 
     Every row was measured on a self-hosted server. A vendor's own id of the same family
-    ("Qwen/Qwen3-30B-A3B-Instruct-2507", "devstral-latest") is served with the vendor's window,
-    and clamping it would compact constantly for no reason.
+    ("Qwen/Qwen3-30B-A3B-Instruct-2507", "devstral-latest", "devstral-small-2507") is served with the
+    vendor's window, and clamping it would compact constantly for no reason.
     """
-    if is_hosted_model_id(model_lower):
+    if is_hosted_model_id(model_lower) or _MISTRAL_DATED_ID_RE.fullmatch(model_lower):
         return None
     return next((window for marker, window in _SMALL_CONTEXT_WINDOWS if marker in model_lower), None)
 

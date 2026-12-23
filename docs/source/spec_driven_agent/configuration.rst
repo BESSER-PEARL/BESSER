@@ -319,7 +319,7 @@ Context and token budgets
   ``qwen3``, ``qwen4``, ``devstral``, ``mistral-small``, ``mistral-7b`` tags) are
   clamped to that window minus the reserve, below both values regardless. A
   vendor's own id of the same family (``devstral-latest``,
-  ``mistral-small-latest``, ``Qwen/...``) is not.
+  ``mistral-small-latest``, ``devstral-small-2507``, ``Qwen/...``) is not.
 - ``TIKTOKEN_CACHE_DIR`` -- Where ``tiktoken`` keeps the ``cl100k_base`` file
   the compaction threshold counts tokens with. The Docker images fetch it at
   build time into ``/opt/tiktoken-cache``. Elsewhere it is downloaded on first

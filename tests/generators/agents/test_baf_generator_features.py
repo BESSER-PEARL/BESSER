@@ -393,6 +393,10 @@ def test_an_ordering_is_false_while_the_variable_is_not_set(tmp_path):
     assert [condition(SimpleNamespace(get=values.get)) for values in ({}, {"age": 17}, {"age": 18})] == [
         False, False, True]
     assert condition.__name__ == "age ge 18"  # what BAF logs, also when the comparison raises
+    # The editor keeps every target as text, and an answer of the user is text too: 18 >= '18' raised, '9' >= '18' was true.
+    for value, target, expected in [(18, "18", True), (9, "18", False), ("9", 18, False), ("9", "18", False),
+                                    ("b", "a", True), ("soon", 18, False)]:
+        assert module["_variable_matches"]("age", operator.ge, target)(SimpleNamespace(get={"age": value}.get)) is expected
     # == and != never raise: an unset variable equals no target, so != is true ("not signed in yet"). A comparison
     # with None asks whether it is set.
     assert "start.when_variable_matches_operation('role', operator.ne, 'guest').go_to(member)" in code

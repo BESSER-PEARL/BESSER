@@ -543,10 +543,16 @@ from baf.library.entity.base_entities import {{ entity.name }}
 {% if not helpers.variable_matches and compares_variables(agent_model) %}
 {% set helpers.variable_matches = true %}
 def _variable_matches(var_name, operation, target):
-    """The condition that a session variable compares to ``target``: false while the variable is not set."""
+    """The condition that a session variable compares to ``target``, as numbers when both are, '18' included: false
+    while the variable is not set."""
     def condition(session: Session):
         value = session.get(var_name)
-        return value is not None and operation(value, target)
+        if value is None:
+            return False
+        try:
+            return operation(float(value), float(target))
+        except (TypeError, ValueError):  # not two numbers
+            return isinstance(value, str) == isinstance(target, str) and operation(value, target)
     condition.__name__ = f"{var_name} {operation.__name__} {target}"  # what BAF logs
     return condition
 

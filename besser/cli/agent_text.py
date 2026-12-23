@@ -147,6 +147,8 @@ def _describe_state(state: Any, agent: Agent) -> dict[str, Any]:
 
 # A custom condition: the editor gives it a name of its own.
 _CONDITION_NAME = re.compile(r"\bwhen \w+\(\)")
+# The editor keeps a target as text; the generated agent orders '18' as the number 18.
+_ORDERED_TEXT = re.compile(r"( [<>]=? )'(-?\d+(?:\.\d+)?)'")
 
 
 def lost_in(before: StateMachine, after: StateMachine) -> list[str]:
@@ -167,7 +169,8 @@ def lost_in(before: StateMachine, after: StateMachine) -> list[str]:
 
 
 def _way(transition: dict[str, str]) -> str:
-    return f"-> {transition['to']} {_CONDITION_NAME.sub('when a condition holds', transition['trigger'])}"
+    trigger = _ORDERED_TEXT.sub(r"\1\2", _CONDITION_NAME.sub("when a condition holds", transition["trigger"]))
+    return f"-> {transition['to']} {trigger}"
 
 
 def _short(text: str, width: int = 100) -> str:

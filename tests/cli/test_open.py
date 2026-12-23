@@ -124,13 +124,14 @@ def test_no_link_writes_a_file_to_import(change, reason, pushed, capsys):
 
 def test_no_link_when_the_editor_would_import_a_part(pushed, capsys, monkeypatch):
     model, _, served = pushed
-    shutil.copyfile(STARTERS / "object.py", model)  # two models and no Project
-    git(model.parent, "commit", "-q", "-a", "-m", "objects")
+    with model.open("a", encoding="utf-8") as file:  # a second domain model and no Project
+        file.write('\nother = DomainModel(name="Other", types={Class(name="Shelf")})\n')
+    git(model.parent, "commit", "-q", "-a", "-m", "two models")
     commit = git(model.parent, "rev-parse", "HEAD")
     git(model.parent, "update-ref", "refs/remotes/origin/main", commit)
     served[f"https://raw.githubusercontent.com/acme/shop/{commit}/my%20models/library.py"] = model.read_bytes()
     status, result = run(capsys, model)
-    assert status == 0 and "the editor" in result["no_link"] and result["import_file"]
+    assert status == 0 and "import only a part" in result["no_link"] and result["import_file"]
 
 
 def test_a_file_outside_git(tmp_path, capsys, monkeypatch):

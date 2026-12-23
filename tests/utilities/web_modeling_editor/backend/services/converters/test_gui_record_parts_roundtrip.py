@@ -166,6 +166,13 @@ EXPECTED = {
 }
 
 
+def _project(gui):
+    return json_to_buml_project(ProjectInput(id="p", type="BesserProject", name="p", createdAt="2026-12-23", diagrams={
+        "ClassDiagram": [{"id": "domain", "title": "Domain", "model": CLASS_DIAGRAM}],
+        "GUINoCodeDiagram": [{"id": "gui", "title": "GUI", "model": gui}],
+    }))
+
+
 def _through_python(project, tmp_path):
     """The GUI and class diagram after an export of ``project`` to Python code and an import of it."""
     path = tmp_path / "project.py"
@@ -198,10 +205,7 @@ def test_json_model_json(keep_editor_settings):
 
 @pytest.mark.parametrize("keep_editor_settings", [True, False])
 def test_json_model_python_json(keep_editor_settings, tmp_path):
-    project = json_to_buml_project(ProjectInput(id="p", type="BesserProject", name="p", createdAt="2026-12-23", diagrams={
-        "ClassDiagram": [{"id": "domain", "title": "Domain", "model": CLASS_DIAGRAM}],
-        "GUINoCodeDiagram": [{"id": "gui", "title": "GUI", "model": PROJECT}],
-    }))
+    project = _project(PROJECT)
     if not keep_editor_settings:
         _forget_editor_settings(next(model for model in project.models if isinstance(model, GUIModel)))
 
@@ -293,7 +297,7 @@ def _table_on_record_page(record_class, **attributes):
     return _element(_read({"pages": [page, _page("home")]}), "t")
 
 
-@pytest.mark.parametrize("record_class, bound, reference, expected", [
+context_ends = pytest.mark.parametrize("record_class, bound, reference, expected", [
     ("cls-Author", "cls-Book", "books", ("books", "wrote")),
     # An end without a role is named by the class it leads to, as in a lookup column
     ("cls-Publisher", "cls-Book", "Book", ("book", "published")),
@@ -305,10 +309,38 @@ def _table_on_record_page(record_class, **attributes):
     ("cls-Category", "cls-Category", "children", ("children", "tree")),
     ("cls-Category", "cls-Category", "parent", ("parent", "tree")),
 ])
+
+
+@context_ends
 def test_the_context_end_is_found(record_class, bound, reference, expected):
     end = _table_on_record_page(record_class, data_source=bound, context_end=reference).data_binding.context_end
 
     assert (end.name, end.owner.name) == expected
+
+
+@context_ends
+def test_the_context_end_survives_python_code(record_class, bound, reference, expected, tmp_path):
+    table = _component("table", "t", data_source=bound, context_end=reference)
+    gui, class_diagram = _through_python(
+        _project({"pages": [_page("record", table, record_class=record_class), _page("start")]}), tmp_path)
+
+    end = _element(_read(gui, class_diagram), "t").data_binding.context_end
+    stored = next(component["attributes"]["context-end"] for page in gui["pages"]
+                  for component in page["frames"][0]["component"].get("components", []))
+    edge = next(edge for edge in class_diagram["edges"] if edge["data"]["name"] == expected[1])
+
+    assert (end.name, end.owner.name) == expected
+    # The editor offers the ends by role: the stored text has to be one of them
+    assert stored in (edge["data"]["sourceRole"], edge["data"]["targetRole"])
+
+
+def test_lookup_columns_follow_each_end_of_a_class_linked_to_itself():
+    columns = [{"columnType": "lookup", "label": end, "field": end, "lookupEntity": "cls-Category", "lookupField": "label"}
+               for end in ("children", "parent")]
+
+    table = _table_on_record_page(None, data_source="cls-Category", columns=columns)
+
+    assert [column.path.name for column in table.columns] == ["children", "parent"]
 
 
 @pytest.mark.parametrize("record_class, reference", [

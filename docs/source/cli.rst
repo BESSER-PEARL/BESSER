@@ -844,8 +844,9 @@ name one of each).
    * - ``add-constraint CLASS EXPRESSION [--name NAME]``
      - An OCL invariant on the class (``context ... inv`` is added when the
        expression does not start with it), named ``<class>_rule_<n>`` without
-       ``--name``. It must parse against the model
-       (see :ref:`OCL constraints <cli-ocl>`). The line says whether a
+       ``--name``. It must parse against the model and be a condition, not a
+       number or a text (see :ref:`OCL constraints <cli-ocl>`); quote it, since
+       a shell reads ``<`` and ``>`` itself. The line says whether a
        generated backend enforces it, by the generators' own rules: in the
        request schemas (422 on create and update), when a change is
        committed (a rule that reads related objects), or not at all, which

@@ -31,9 +31,11 @@ above leave the same kind of trace comment in the generated file (see
 """
 
 import ast
+import logging
 import re
 from typing import Optional, Dict, Any, List
 from antlr4 import InputStream, CommonTokenStream
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
@@ -45,6 +47,8 @@ from besser.BUML.metamodel.ocl.ocl import (
     StringLiteralExpression, BooleanLiteralExpression,
     DateLiteralExpression, InfixOperator
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +177,7 @@ def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
         constraint (``{'skipped': True}``). Never returns broken Python.
     """
     constraint_name = getattr(constraint, 'name', None)
-    expression = constraint.expression
+    expression = blank_comments(constraint.expression)
     body = _extract_expression_body(expression)
 
     if not body or _is_untranslatable(body):
@@ -189,6 +193,16 @@ def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
 
     if result is None:
         return {'skipped': True}
+
+    # The regex parsers take any ``self.<name>``: a validator on a name the class does not have
+    # stops the generated module from importing.
+    context = constraint.context
+    features = {feature.name for feature in context.all_attributes() | context.all_association_ends()}
+    unknown = sorted(rule_attributes(result) - features)
+    if unknown:
+        reason = f"'{context.name}' has no attribute or association end '{unknown[0]}'"
+        logger.warning("OCL constraint '%s' is not enforced: %s", constraint_name, reason)
+        return {'skipped': True, 'reason': reason}
 
     return _finalize_result(result, constraint_name)
 
@@ -237,7 +251,7 @@ def get_constraints_for_class(
         result['constraint'] = constraint  # what the generated validator traces back to
         if result.get('skipped'):
             result['comment_lines'] = _format_unenforced_comment(
-                constraint.name, constraint.expression, _NOT_TRANSPILABLE_REASON
+                constraint.name, constraint.expression, result.get('reason', _NOT_TRANSPILABLE_REASON)
             )
         if 'validator_name' in result:
             result['validator_name'] = _unique_name(
@@ -399,7 +413,7 @@ def _parse_with_antlr(constraint, domain_model) -> Optional[Dict[str, Any]]:
     Returns None when the parser errors out or the tree yields nothing usable.
     """
     try:
-        input_stream = InputStream(constraint.expression)
+        input_stream = InputStream(blank_comments(constraint.expression))
 
         lexer = BOCLLexer(input_stream)
         lexer.removeErrorListeners()
@@ -474,7 +488,7 @@ def _extract_from_operation(op_exp: OperationCallExpression) -> Optional[Dict[st
 
     for arg in args:
         if isinstance(arg, PropertyCallExpression):
-            property_name = arg.property.name
+            return None  # ``self.dept.budget``: a field of another class
         elif isinstance(arg, InfixOperator):
             operator = arg.get_infix_operator()
         elif isinstance(arg, IntegerLiteralExpression):
@@ -891,8 +905,8 @@ def _is_safe_expression(expression: str, allow_self: bool) -> bool:
             if node.id == 'self' and not allow_self:
                 return False
         elif isinstance(node, ast.Attribute):
-            # Only single-level attribute access on a white-listed name.
-            if not isinstance(node.value, ast.Name):
+            # Only single-level attribute access on a white-listed name; ``v`` is a field's value, not a record.
+            if not isinstance(node.value, ast.Name) or node.value.id == 'v':
                 return False
         elif isinstance(node, ast.Call):
             func = node.func

@@ -2,6 +2,7 @@ import datetime
 import re
 from typing import Union
 from besser.BUML.metamodel.structural import (
+    Class,
     NamedElement,
     Property,
     Type,
@@ -509,6 +510,7 @@ class ObjectModel(NamedElement):
         warnings: list[str] = []
 
         self._validate_unique_object_names(errors)
+        self._validate_classifiers(errors)
         self._validate_links(errors)
         self._validate_multiplicities(errors)
         self._validate_enum_values(errors)
@@ -532,6 +534,29 @@ class ObjectModel(NamedElement):
                 ))
             else:
                 seen_names[obj_name] = obj
+
+    def _validate_classifiers(self, errors: list[str]):
+        """Validate that no object is of an abstract class, and that its slots are attributes of its class."""
+        for obj in sorted(self.__objects, key=lambda o: o.name_):
+            cls = obj.classifier
+            if not isinstance(cls, Class):
+                continue
+            if cls.is_abstract:
+                concrete = sorted(c.name for c in cls.all_specializations() if not c.is_abstract)
+                hint = f" Use one of its concrete subclasses, such as '{concrete[0]}'." if concrete else ""
+                errors.append(ValidationIssue(
+                    f"Object '{obj.name_}' is an instance of the abstract class '{cls.name}', "
+                    f"which cannot have instances.{hint}",
+                    obj,
+                ))
+            attributes = cls.all_attributes()
+            for slot in obj.slots:
+                if slot.attribute not in attributes:
+                    errors.append(ValidationIssue(
+                        f"Object '{obj.name_}' has a value for the attribute '{slot.attribute.name}', "
+                        f"which its class '{cls.name}' does not have.",
+                        obj,
+                    ))
 
     def _validate_links(self, errors: list[str]):
         """Validate that each link is well-formed and typed correctly."""

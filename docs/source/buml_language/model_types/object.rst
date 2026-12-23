@@ -59,6 +59,13 @@ The following example shows how to create object instances from a structural mod
 
     object_model = ObjectModel(name="TestInstances", instances={john})
 
+Validation
+----------
+
+``ObjectModel.validate()`` compares the objects with their classes. It reports two objects with
+one name, an object of an abstract class, a value for an attribute the class does not have, an
+unknown enumeration literal, and links that break the ends or multiplicities of their association.
+
 Supported Notations (additional)
 ---------------------------------
 

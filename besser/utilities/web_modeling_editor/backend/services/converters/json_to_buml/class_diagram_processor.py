@@ -30,6 +30,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     absolute_bounds, node_data,
 )
 from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
@@ -916,7 +917,7 @@ def _ocl_box_to_full_text(
         if on_rejection is not None:
             on_rejection(code, reason)
 
-    if raw.lstrip().lower().startswith("context"):
+    if blank_comments(raw).lstrip().lower().startswith("context"):
         return raw
 
     legacy_kind = ocl_row.get("kind")

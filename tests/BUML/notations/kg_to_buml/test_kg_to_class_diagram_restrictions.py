@@ -360,3 +360,26 @@ def test_exported_cardinality_keeps_the_attribute_type_on_reimport(tmp_path: Pat
     model = kg_to_class_diagram(owl_file_to_knowledge_graph(str(exported))).domain_model
     types = {a.type.name for c in model.get_classes() for a in c.attributes if a.name == "p"}
     assert types == {"float"}
+
+
+def test_negative_decimal_bounds_keep_the_invariant(tmp_path):
+    """The parser refused ``-90.0`` and the whole invariant was dropped, with its positive bound."""
+    ttl = """
+    @prefix : <http://ex.org/> .
+    @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+    @prefix owl: <http://www.w3.org/2002/07/owl#> .
+    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+    :Place a owl:Class .
+    :latitude a owl:DatatypeProperty ; rdfs:domain :Place ; rdfs:range
+        [ a rdfs:Datatype ; owl:onDatatype xsd:decimal ;
+          owl:withRestrictions ( [ xsd:minInclusive -90.0 ] [ xsd:maxInclusive 90.0 ] ) ] .
+    """
+    result = kg_to_class_diagram(owl_file_to_knowledge_graph(_write_ttl(tmp_path, ttl)))
+    assert any("v >= -90.0 and v <= 90.0" in c.expression for c in result.domain_model.constraints)
+
+
+@pytest.mark.parametrize("value, xsd_range", [("-2.5", "decimal"), ("-2.5", None), ("-3", "integer")])
+def test_has_value_with_a_negative_number(tmp_path, value, xsd_range):
+    _, bodies = _restricted_order(tmp_path, f"owl:hasValue {value}", xsd_range)
+    assert any(f"->includes({value})" in body for body in bodies)

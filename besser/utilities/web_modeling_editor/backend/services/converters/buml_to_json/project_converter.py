@@ -592,7 +592,7 @@ def _build_project_from_single_diagram(
 
     next_id_scope()
     try:
-        diagram_type, model = single_diagram_to_json(content, diagram_type, warnings)
+        diagram_type, model = single_diagram_to_json(content, diagram_type, warnings, warnings)
     except (SyntaxError, ValueError, TypeError) as e:
         raise ValueError(
             f"Failed to parse single-diagram BUML file (detected as {diagram_type}): {e}"

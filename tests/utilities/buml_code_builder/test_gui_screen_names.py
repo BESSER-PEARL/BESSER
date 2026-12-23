@@ -192,6 +192,9 @@ def test_an_agent_keeps_its_states_when_one_of_its_guis_cannot_be_read(module, r
         model = diagram["model"]
     else:
         model = agent_buml_to_json(content, warnings)
+        as_project = []
+        project_to_json(content, as_project)
+        assert as_project == warnings, "the file imported as a project says the same"
 
     imported = process_agent_diagram({"title": "bot", "model": model})
     assert [(state.name, len(state.body.actions)) for state in imported.states] == [("start", 1)]

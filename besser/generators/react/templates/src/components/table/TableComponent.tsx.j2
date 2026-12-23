@@ -1617,8 +1617,8 @@ export const TableComponent: React.FC<Props> = ({
                           }}
                         />
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))", cursor: "pointer" }}>
+                          {/* No mark for a required one: unchecked is an answer too */}
                           {col.label}
-                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
                         </label>
                       </div>
                     );

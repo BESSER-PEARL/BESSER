@@ -4,7 +4,8 @@ The grammar takes one spelling of each construct and has no place for a role nam
 third parameter. ``normalize`` reads the diagram line by line, as PlantUML does. It rewrites each line it
 knows into the grammar's spelling and keeps what the grammar has no place for beside it, in the
 ``attributes``, ``parameters``, ``ends`` and ``association_classes`` of ``Normalized``.
-A line it does not know goes through as it is, so that the parser reports it with its line and column.
+A line it does not know goes through as it is, so that the parser reports it with its line and column, or is a
+``PlantUMLError`` when the caller asks for that.
 
 Nothing of the diagram is dropped unsaid: what a B-UML model cannot hold is in ``warnings``, or is a
 ``PlantUMLError``. PlantUML's comments, colours and the direction or style of an arrow say nothing about the model.
@@ -44,6 +45,7 @@ _CLASSIFIER = re.compile(
     rf"(?:\s+extends\s+(?P<extends>{_REFS}))?(?:\s+implements\s+(?P<implements>{_REFS}))?"
     r"\s*(?P<body>\{(?:(?P<members>.*)\})?)?"
 )
+_NEXT_CLASSIFIER = re.compile(r"(?:abstract|class|interface|entity|enum)\s.*\{")
 # A statement before its body or its label, and the type parameters in it: ``Page<T>``, ``Box<T extends Comparable<T>>``.
 _HEAD = re.compile(r'(?:"[^"]*"|[^"{:])*')
 _TYPE_PARAMETERS = re.compile(
@@ -202,7 +204,8 @@ def normalize(text: str, pass_unknown_on: bool = True) -> Normalized:
 
     Args:
         text: The diagram.
-        pass_unknown_on: Leave a line it does not know to the parser, instead of raising for it.
+        pass_unknown_on: Leave a line it does not know to the parser. False raises for it, and lets a class whose
+            ``}`` is missing end where the next one begins.
 
     Raises:
         PlantUMLError: There is no diagram, or it holds something that cannot be read.
@@ -268,6 +271,9 @@ class _Normalizer:
             line = _COMMENT.sub(self._leave_comment_out, line).rstrip(" ;")
             if not line:
                 continue
+            if self._body and not self._pass_unknown_on and _NEXT_CLASSIFIER.fullmatch(line):
+                self._report("not closed, ends where the next one begins", self._body_name)
+                self._read_body("}")
             if self._body:
                 self._read_body(line)
             else:

@@ -1,3 +1,4 @@
+import re
 import warnings
 
 from antlr4 import CommonTokenStream, InputStream, ParseTreeWalker
@@ -12,6 +13,8 @@ from .PlantUMLParser import PlantUMLParser
 
 # A file with one mistake often reports many: the first ones are where to look.
 _MAX_SYNTAX_ERRORS_SHOWN = 5
+# The end of a line that opens a block, a comment after it included.
+_OPENS_BLOCK = re.compile(r"\{\s*(?:(?:'|//).*)?$")
 
 
 class _SyntaxErrors(ErrorListener):
@@ -100,9 +103,8 @@ def _end_of_block(lines: list[str], start: int) -> int:
     """The index of the line that closes the block the line ``start`` opens; ``start`` when it opens none."""
     depth = 0
     for index in range(start, len(lines)):
-        line = lines[index].strip()
-        depth += line.endswith("{") - line.startswith("}")
-        if depth == 0:
+        depth += bool(_OPENS_BLOCK.search(lines[index])) - lines[index].lstrip().startswith("}")
+        if depth <= 0:  # below 0: the line ``start`` is a '}' itself
             return index
     return start
 

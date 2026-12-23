@@ -545,6 +545,19 @@ enum Empty {}}
         read_plantuml(str(path))
 
 
+@pytest.mark.parametrize("unread", [
+    "enum Genre {}}\n  NOVEL\n}", "}", "class a.B { ' the book\n  name : str\n}", "class a.B { // the book\n  name : str\n}",
+    "class a.B\n{\n  name : str\n}", "enum E {\n  X\n)",
+])
+def test_what_follows_a_line_left_out_is_read(unread):
+    model, _ = read_plantuml_leniently(
+        f"@startuml\nclass A\n{unread}\nclass C {{\n  name : str\n}}\nclass D {{\n  size : int\n}}\nC -- D : has\n@enduml")
+
+    assert {cls.name: [attribute.name for attribute in cls.attributes] for cls in model.get_classes()} == {
+        "A": [], "C": ["name"], "D": ["size"]}
+    assert [association.name for association in model.associations] == ["has"]
+
+
 @pytest.mark.parametrize("text, message", [
     ("no diagram", "line 1: no diagram found"),
     ("@startuml\nclass a.B {\n  x : int\n}\nfoo bar\n@enduml", "line 2: 'class a.B {' is not read (with its block, up to line 4); line 5: 'foo bar' is not read"),

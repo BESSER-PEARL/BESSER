@@ -466,7 +466,7 @@ model = DomainModel(
 def test_remove_parent_keeps_the_class(write, change, refused, besser, tmp_path):
     write("model.py", WITH_PARENTS)
 
-    assert change("remove-parent", "Author", "Person") == "model.py: Author is no longer a Person"
+    assert change("remove-parent", "Author", "Person") == "model.py: Author is no longer a Person and no longer has name"
     after = (tmp_path / "model.py").read_text()
     assert _changed_lines(WITH_PARENTS, after) == (
         ["    generalizations={book_is_work, Generalization(general=person, specific=author)},"],
@@ -475,7 +475,7 @@ def test_remove_parent_keeps_the_class(write, change, refused, besser, tmp_path)
             "remove it (besser model remove coded)") in refused("remove-parent", "Book", "Work")
     assert "Author is no direct Person (its parents: none)" in refused("remove-parent", "Author", "Person")
     change("remove", "coded")
-    assert change("remove-parent", "Book", "Work") == "model.py: Book is no longer a Work"
+    assert change("remove-parent", "Book", "Work") == "model.py: Book is no longer a Work and no longer has code"
     text = (tmp_path / "model.py").read_text()
     assert "book_is_work" not in text and "    generalizations=set(),\n" in text
     assert besser("info", "model.py", "--class", "Book", "--json").json["classes"][0]["parents"] == []
@@ -557,7 +557,7 @@ def test_the_gui_tables_follow_each_in_place_change(besser, change, tmp_path):
         "remove-parent Book Work\n"))
 
     assert line == ("model.py: changed Book.pages from int to float?=0; changed Book.authors (book_authors) from "
-                    "[1..*] to [*]; made Work abstract; Book is no longer a Work; its columns of Work from table "
+                    "[1..*] to [*]; made Work abstract; Book is no longer a Work and no longer has code; its columns of Work from table "
                     "book_table")
     text = path.read_text()
     # The column of the retyped attribute stays; the one of what Book no longer inherits goes.
@@ -687,7 +687,47 @@ def test_remove_parent_drops_the_inherited_columns_add_screen_and_add_parent_wro
 
     line = change("remove-parent", "Book", "Work")
 
-    assert line == "model.py: Book is no longer a Work; its columns of Work from table book_table, novel_table"
+    assert line == ("model.py: Book is no longer a Work and no longer has code; its columns of Work from table "
+                    "book_table, novel_table")
     assert "field=work_code" not in (tmp_path / "model.py").read_text()
     assert besser("validate", "model.py", "--ocl").returncode == 0
     assert besser("generate", "web_app", "model.py", "-o", "out").returncode == 0
+
+
+def test_remove_parent_takes_the_cards_and_charts_that_show_what_was_inherited(besser, change, tmp_path):
+    """Before: they stayed, on an attribute the class no longer has, and nothing said so; nor did a column that
+    follows an end to the class, or method code."""
+    assert besser("init", "--kind", "gui").returncode == 0
+    change("batch", stdin="add-class Work code:str price:float\nadd-parent Book Work\nadd-class Shelf row:int --screen\n"
+                          "add-association shelf_book shelves:Shelf[*] first:Book[0..1]\nadd-column Shelf first.code\n"
+                          "add-association work_shelf works:Work[*] place:Shelf[0..1]\n"
+                          "add-page Stats\nadd-card Stats Total sum:Book.price\n"
+                          "add-card Stats Cheap count:Book --where 'price < 3'\nadd-chart Stats Codes count:Book --by code\n"
+                          "add-card Stats Works sum:Work.price\nadd-card Stats Pages sum:Book.pages\n")
+    change("add-method", "Book", "tag() -> str", "--code", "def tag(self):\n    return self.code")
+
+    result = besser("model", "remove-parent", "Book", "Work", output=None)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        "model.py: Book is no longer a Work and no longer has code, price, place; its columns of Work from table "
+        "book_table, shelf_table; and chart 'Codes', card 'Cheap', card 'Total' of screen Stats")
+    assert "the code of method Book.tag still uses code" in result.stderr
+    info = besser("info", "model.py").stdout
+    assert "card 'Works'" in info and "card 'Pages'" in info and "'Cheap'" not in info
+    assert besser("validate", "model.py").returncode == 0
+    assert besser("generate", "web_app", "model.py", "-o", "out").returncode == 0
+
+
+def test_an_attribute_the_filter_of_a_table_names_is_not_removed(besser, change, refused, tmp_path):
+    assert besser("init", "--kind", "gui").returncode == 0
+    change("batch", stdin="add-class Work code:str\nadd-parent Book Work\n")
+    path = tmp_path / "model.py"
+    text = path.read_text(encoding="utf-8")
+    bound = "book_table.data_binding = DataBinding(domain_concept=book)"
+    assert bound in text
+    path.write_text(text.replace(bound, bound[:-1] + ", filter_expression=\"code == 'A'\")"), encoding="utf-8")
+
+    for arguments in (("remove", "Work.code"), ("remove-parent", "Book", "Work")):
+        assert "the filter of table book_table of screen Books has a condition on code: change it first" \
+            in refused(*arguments)

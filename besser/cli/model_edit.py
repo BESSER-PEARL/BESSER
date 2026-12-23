@@ -1470,58 +1470,78 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
 
 def _rename_in_filters(editor: ModelEditor, element: Any,
                        new: str) -> tuple[str, Callable[[list[Any]], str | None] | None]:
-    """Rename an attribute, or an enumeration literal, in the filters of the cards and charts that name it
-    (``pages > 100 and genre == 'NOVEL'``, see ``_filter_expression``): only as the attribute of a
-    condition on its class, or as the value compared with an attribute of its enumeration. Returns what
-    changed, for the summary, and the check that the reloaded GUI models hold it (None: nothing changed)."""
+    """Rename an attribute, or an enumeration literal, in the filters of the cards, charts and tables that name
+    it (see ``_renamed_filter``). Returns what changed, for the summary, and the check that the reloaded GUI
+    models hold it (None: nothing changed)."""
     if not isinstance(element, (Property, EnumerationLiteral)):
         return "", None
-    changed, wanted = [], []
-    for _, metric in _metrics(editor):
-        binding = getattr(metric, "data_binding", None)
-        concept = binding.domain_concept if binding is not None else None
-        expression = binding.filter_expression if binding is not None else None
-        if not expression or not isinstance(concept, Class):
-            continue
-        conditions = []
-        for part in re.split(r"\s+and\s+", expression.strip()):
-            match = _CONDITION.match(part.strip())
-            attribute = next((a for a in concept.all_attributes() if match and a.name == match["field"]), None)
-            if attribute is None:
-                conditions.append(part)
-            elif attribute is element:
-                conditions.append(f"{new} {match['op']} {match['value'].strip()}")
-            elif isinstance(element, EnumerationLiteral) and attribute.type is element.owner \
-                    and match["value"].strip().strip("'\"") == element.name:
-                conditions.append(f"{attribute.name} {match['op']} '{new}'")
-            else:
-                conditions.append(part)
-        renamed = " and ".join(conditions)
-        if renamed == expression:
-            continue
-        call = editor.call_of(metric)
-        texts = [keyword_.value for node in (ast.walk(call) if call is not None else ()) if isinstance(node, ast.Call)
-                 for keyword_ in node.keywords if keyword_.arg == "filter_expression"
-                 and isinstance(keyword_.value, ast.Constant) and keyword_.value.value == expression]
-        if len(texts) != 1:
-            editor.warnings.append(f"the filter of {_metric_text(metric)} still names {element.name}: "
+    changed, wanted, written = [], [], set()
+    for screen, shown, binding in _filters(editor):
+        expression = binding.filter_expression
+        renamed = _renamed_filter(binding, element, new)
+        texts = _filter_texts(editor, binding) if renamed != expression else []
+        if renamed != expression and not texts:
+            editor.warnings.append(f"the filter of {_metric_text(shown)} still names {element.name}: "
                                    f"{editor.path.name} does not write it where a command can change it; "
                                    f"make it {_q(renamed)} by hand")
-            continue
-        editor.src.replace(editor.src.start(texts[0]), editor.src.end(texts[0]),
-                           _string_code(editor.src.segment(texts[0]), expression, renamed))
-        changed.append(_metric_text(metric))
-        wanted.append((metric.name, renamed))
+        elif renamed != expression:
+            changed.append(_metric_text(shown))
+        for text in texts:  # one text may be found from several bindings of a class with the same filter
+            if editor.src.start(text) not in written:
+                written.add(editor.src.start(text))
+                editor.src.replace(editor.src.start(text), editor.src.end(text),
+                                   _string_code(editor.src.segment(text), expression, renamed))
+        if screen is not None:
+            wanted.append(renamed if texts else expression)
     if not changed:
         return "", None
+    changed = list(dict.fromkeys(changed))
 
     def gui_check(guis: list[Any]) -> str | None:
-        held = {element_.name: element_.data_binding.filter_expression for gui in guis for screen in _screens(gui)
-                for element_ in _contents(screen) if isinstance(element_, (MetricCard, Chart))}
-        missed = [name for name, expression in wanted if held.get(name) != expression]
-        return f"the filter of {', '.join(missed)} did not follow" if missed else None
+        held = [binding.filter_expression for _, _, binding in _filters_shown(guis)]
+        return None if sorted(held) == sorted(wanted) else f"the filter of {', '.join(changed)} did not follow"
 
     return f"; filter of {', '.join(changed)} follow{'s' if len(changed) == 1 else ''}", gui_check
+
+
+def _renamed_filter(binding: DataBinding, element: Any, new: str) -> str:
+    """The filter of ``binding`` with ``element`` renamed: only as the attribute of a condition on its class, or
+    as the value compared with an attribute of its enumeration. The rest stays as it is spelled."""
+    text, attributes = binding.filter_expression, {a.name: a for a in binding.domain_concept.all_attributes()}
+    spans, start = [], 0
+    for end, following in [*(found.span() for found in _CONDITION_BREAK.finditer(text)), (len(text), len(text))]:
+        condition = text[start:end]
+        start, begin = following, start + len(condition) - len(condition.lstrip())
+        match = _CONDITION.match(condition.strip())
+        attribute = attributes.get(match["field"]) if match else None
+        if attribute is None:
+            continue
+        if attribute is element:
+            spans.append((begin, begin + len(element.name) - 1))
+        elif isinstance(element, EnumerationLiteral) and attribute.type is element.owner \
+                and match["value"].strip("'\"") == element.name:
+            value = begin + match.start("value") + match["value"].index(element.name)
+            spans.append((value, value + len(element.name) - 1))
+    return _replace_tokens(text, spans, new)
+
+
+def _filter_texts(editor: ModelEditor, binding: DataBinding) -> list[ast.Constant]:
+    """Where the file writes the filter of ``binding``: in a ``DataBinding`` of its class, or in the
+    ``build_data_binding`` of a converted file, which names the class."""
+    found = []
+    for call in ast.walk(editor.src.tree):
+        if _callee(call) == "DataBinding":
+            concept = argument(call, DataBinding.__init__, "domain_concept")
+            of_class = isinstance(concept, ast.Name) and editor.namespace.get(concept.id) is binding.domain_concept
+        elif _callee(call) == "build_data_binding" and len(call.args) > 1:
+            of_class = getattr(call.args[1], "value", None) == binding.domain_concept.name
+        else:
+            continue
+        text = _constructor_keyword(call, "filter_expression")
+        if of_class and text is not None and isinstance(text.value, ast.Constant) \
+                and text.value.value == binding.filter_expression:
+            found.append(text.value)
+    return found
 
 
 def _rename_in_gui(editor: ModelEditor, element: Any, old: str, new: str) -> str:
@@ -2157,27 +2177,19 @@ def _refuse_literal_in_constraints(editor: ModelEditor, literals: Sequence[Enume
 
 
 def _refuse_literal_in_filters(editor: ModelEditor, literals: Sequence[EnumerationLiteral]) -> None:
-    """Refuse removing ``literals`` the filter of a card or chart compares to: it would keep no object."""
+    """Refuse removing ``literals`` the filter of a card, chart or table compares to: it would keep no object."""
     for literal in literals:
-        users = []
-        for screen, metric in _metrics(editor):
-            # The editor writes the filters of a chart in its series.
-            bindings = [shown.data_binding for shown in (metric, *getattr(metric, "series", ()))]
-            if any(_compares_to(binding, literal) for binding in bindings if binding is not None):
-                users.append(_metric_text(metric) + (f" of screen {screen.name}" if screen is not None else ""))
+        users = {_metric_text(shown) + (f" of screen {screen.name}" if screen is not None else "")
+                 for screen, shown, binding in _filters(editor) if _filter_names(binding, literal)}
         if users:
             raise EditError(f"the filter of {', '.join(sorted(users))} compares to {literal.owner.name}.{literal.name}: "
                             "change it first, or remove the card or chart (besser model remove-card, remove-chart)")
 
 
-def _compares_to(binding: DataBinding, literal: EnumerationLiteral) -> bool:
-    """Whether the filter of ``binding`` compares an attribute of the enumeration of ``literal`` to it."""
-    if not isinstance(binding.domain_concept, Class):
-        return False
-    of_type = {a.name for a in binding.domain_concept.all_attributes() if a.type is literal.owner}
-    conditions = map(_CONDITION.match, _CONDITION_BREAK.split((binding.filter_expression or "").strip()))
-    return any(match["field"] in of_type and match["value"].strip().strip("'\"") == literal.name
-               for match in conditions if match)
+def _filter_names(binding: DataBinding, element: Any) -> bool:
+    """Whether the filter of ``binding`` has a condition on the attribute ``element``, or compares to that literal."""
+    return bool(binding.filter_expression) and isinstance(binding.domain_concept, Class) \
+        and _renamed_filter(binding, element, f"{element.name}_") != binding.filter_expression
 
 
 # ── changing an element in place ─────────────────────────────────────────────
@@ -2528,7 +2540,12 @@ def remove_parent(editor: ModelEditor, class_name: str, parent: str) -> Edited:
         parents = ", ".join(sorted(p.name for p in cls.parents())) or "none"
         raise EditError(f"{class_name} is no direct {parent} (its parents: {parents})")
     below = [cls, *sorted(cls.all_specializations(), key=lambda c: c.name)]
-    before = {id(member): member for c in below for member in (*c.all_attributes(), *c.all_association_ends())}
+
+    def members() -> dict[Class, list[Property]]:
+        return {c: [*(attribute for owner in _lineage(c) for attribute in sort_by_timestamp(owner.attributes)),
+                    *sorted(c.all_association_ends(), key=lambda end: end.name)] for c in below}
+
+    before = members()
 
     def detach() -> None:
         cls._delete_generalization(generalization)
@@ -2540,12 +2557,13 @@ def remove_parent(editor: ModelEditor, class_name: str, parent: str) -> Edited:
 
     detach()
     try:
-        kept = {id(member) for c in below for member in (*c.all_attributes(), *c.all_association_ends())}
+        after = members()
     finally:
         attach()
-    lost = [member for key, member in before.items() if key not in kept]
+    # What each class no longer has: one that specializes the parent in another way too keeps its attributes.
+    lost = {c: [member for member in before[c] if member not in after[c]] for c in below}
     held = sorted(f"{_object_name(obj)} ({slot.attribute.name})" for _, obj in _objects(editor)
-                  if obj.classifier in below for slot in obj.slots if slot.attribute in lost)
+                  for slot in obj.slots if slot.attribute in lost.get(obj.classifier, ()))
     if held:
         raise EditError(f"object {', '.join(held)} holds a value of an attribute {class_name} has from {parent}: "
                         "change the objects first")
@@ -2562,27 +2580,47 @@ def remove_parent(editor: ModelEditor, class_name: str, parent: str) -> Edited:
         raise EditError(f"cannot find where {class_name} is made a {parent} in {editor.path.name}; edit it by hand")
     if index is not None:
         editor.src.remove_items(literal, items, {index})
-    # A table of the class (or of a subclass) shows no column of what it no longer has.
+    # No table shows a column of what its class, or the object it looks up, no longer has.
     tables = []
-    for table in _tables_inheriting(editor, cls):
-        located = _column_items(editor, table)
-        drop = {i for i, (column, _, _) in enumerate(located or ()) if any(_columns_of(column, m) for m in lost)}
-        if located is None and any(_columns_of(column, m) for column in table.columns for m in lost):
+    for table in editor.tables():
+        gone = [column for column in table.columns if any(
+            _columns_of(column, member) for member in lost.get(_bound_class(table), ())) or (
+            isinstance(column, LookupColumn) and column.field in lost.get(column.path.type, ()))]
+        located = _column_items(editor, table) if gone else None
+        if gone and located is None:
             raise EditError(f"table {table.name} has a column of what {class_name} has from {parent}: "
                             "remove it by hand first")
-        if drop:
-            editor.src.remove_items(located[0][2], _items(located[0][2]), drop)
+        if gone:
+            editor.src.remove_items(located[0][2], _items(located[0][2]),
+                                    {i for i, (column, _, _) in enumerate(located) if column in gone})
             tables.append(table.name)
+    # ... and a card or chart computed from it goes, as when the attribute is removed.
+    drops: dict[int, tuple[ast.AST, set[int]]] = {}
+    removed_vars: list[str] = []
+    metrics = [(screen, metric) for screen, metric in _metrics(editor) if any(
+        _reads(binding, member) for binding in _data_bindings(metric)
+        for member in lost.get(binding.domain_concept, ()))]
+    for _, metric in metrics:
+        _remove_gui_element(editor, metric, drops, removed_vars)
+    _refuse_in_table_filters(editor, lost)
+    _drop_items(editor, drops, removed_vars, f"what shows an attribute {class_name} has from {parent}")
+    for method in _methods_with_code(editor):
+        used = [member.name for member in lost.get(method.owner, ()) if _in_method_code(editor, method, member)[0]]
+        if used:
+            editor.warnings.append(f"the code of method {editor.describe(method)} still uses {', '.join(used)}")
     summary = f"{class_name} is no longer a {parent}"
+    if lost[cls]:
+        summary += f" and no longer has {', '.join(member.name for member in lost[cls])}"
     if tables:
         summary += f"; its columns of {parent} from table {', '.join(tables)}"
+    summary += _metrics_removed(metrics)
 
     def check(model: DomainModel) -> str | None:
         found = model.get_class_by_name(class_name)
         return None if found is not None and parent not in {p.name for p in found.parents()} \
             else f"{class_name} is still a {parent}"
 
-    return Edited(editor.finish(), summary, check)
+    return Edited(editor.finish(), summary, check, editor.warnings)
 
 
 def _generalizes(editor: ModelEditor, item: ast.AST, specific: Class, general: Class) -> bool:
@@ -2685,6 +2723,8 @@ def remove(editor: ModelEditor, path: str) -> Edited:
                and _computed_from(metric, [item for item in outer if isinstance(item, Class)], removed_properties)]
     for _, metric in metrics:
         _remove_gui_element(editor, metric, drops, removed_vars)
+    if element in removed_properties:
+        _refuse_in_table_filters(editor, {cls: removed_properties for cls in editor.model.get_classes()})
     column_tables = []
     # Any table may show them: a column of another class's table follows an end to the attribute.
     for table in editor.tables():
@@ -2710,10 +2750,7 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         summary += f"; and {', '.join(named_gui)}"
     if column_tables:
         summary += f"; its column from table {', '.join(column_tables)}"
-    for screen in dict.fromkeys(screen for screen, _ in metrics):
-        shown = ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
-        summary += f"; and {shown}" + (f" of screen {screen.name}" if screen is not None else "")
-    summary += main_pages
+    summary += _metrics_removed(metrics) + main_pages
     for method in _methods_with_code(editor):
         if method not in members and method is not element:
             used = [editor.describe(item).strip("'") for item in dict.fromkeys([element, *outer, *members])
@@ -3190,8 +3227,9 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
     editor.add_to_literal(literal, screen_var)
     # The title when it is not the name: 'Deal lines' is the screen DealLines, and the answer must show it took.
     titled = "" if title == screen_name else f" titled '{title}'"
+    no_add = f"; no button to add one, as {class_name} is abstract" if cls.is_abstract else ""
     summary = (f"added screen {screen_name}{titled} at {route} (table of {class_name}: "
-               f"{', '.join(a.name for a in attributes)}{f'; {rows} rows a page' if rows else ''}; {reached})")
+               f"{', '.join(a.name for a in attributes)}{f'; {rows} rows a page' if rows else ''}{no_add}; {reached})")
 
     def gui_check(guis: list[Any]) -> str | None:
         shown = [screen for gui in guis for screen in _screens(gui) if screen.name == screen_name and any(
@@ -3827,30 +3865,68 @@ def _metrics(editor: ModelEditor) -> list[tuple[Screen | None, Any]]:
     return list(found.values())
 
 
+def _data_bindings(shown: Any) -> list[DataBinding]:
+    """What a card, chart or table takes its data from. The editor writes the bindings of a chart in its series."""
+    bindings = [element.data_binding for element in (shown, *(getattr(shown, "series", None) or ()))]
+    return [binding for binding in bindings if binding is not None]
+
+
+def _filters(editor: ModelEditor) -> list[tuple[Screen | None, Any, DataBinding]]:
+    """The bindings on a class that have a filter, each with the card, chart or table it is of, and its screen
+    (None: held by a variable only)."""
+    return [*_filters_shown(editor.gui_models()),
+            *((None, shown, binding) for screen, shown in _metrics(editor) if screen is None
+              for binding in _filtered(shown))]
+
+
+def _filters_shown(guis: Sequence[Any]) -> list[tuple[Screen, Any, DataBinding]]:
+    """``_filters`` of the screens of ``guis``: each element once, whatever the screens that show it."""
+    found = {id(element): (screen, element) for gui in guis for screen in reversed(_screens(gui))
+             for element in _contents(screen) if isinstance(element, (MetricCard, Chart, Table))}
+    return [(screen, shown, binding) for screen, shown in found.values() for binding in _filtered(shown)]
+
+
+def _filtered(shown: Any) -> list[DataBinding]:
+    return [binding for binding in _data_bindings(shown)
+            if binding.filter_expression and isinstance(binding.domain_concept, Class)]
+
+
 def _metric_text(element: Any) -> str:
-    """A card, chart or link as a summary names it: ``card 'Paid'``."""
+    """A card, chart, table or link as a summary names it: ``card 'Paid'``."""
     if isinstance(element, MetricCard):
         return f"card '{element.metric_title}'"
+    if isinstance(element, Table):
+        return f"table {element.name}"
     return f"link '{element.label}'" if isinstance(element, Link) else f"chart '{element.title}'"
+
+
+def _metrics_removed(metrics: Sequence[tuple[Screen | None, Any]]) -> str:
+    """The cards and charts that went, by screen, for a summary."""
+    return "".join(
+        "; and " + ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
+        + (f" of screen {screen.name}" if screen is not None else "")
+        for screen in dict.fromkeys(screen for screen, _ in metrics))
+
+
+def _reads(binding: DataBinding, attribute: Property) -> bool:
+    """Whether ``binding`` sums or groups by ``attribute``, or its filter has a condition on it."""
+    return attribute in (binding.data_field, binding.label_field) or _filter_names(binding, attribute)
 
 
 def _computed_from(element: Any, classes: Sequence[Class], properties: Sequence[Property]) -> bool:
     """Whether the card or chart ``element`` is computed from one of ``classes`` or ``properties``: it
     counts the class, sums or groups by the attribute, or keeps the objects that meet a condition on it."""
-    binding = getattr(element, "data_binding", None)
-    if binding is None:
-        return False
-    concept = binding.domain_concept
-    if any(concept is cls for cls in classes):
-        return True
-    if any(field is attribute for field in (binding.data_field, binding.label_field) for attribute in properties):
-        return True
-    # A filter names its attributes as text: "pages > 100 and lent == false" (see _filter_expression).
-    conditions = [_CONDITION.match(part.strip()) for part in re.split(r"\s+and\s+", binding.filter_expression or "")]
-    fields = {condition["field"] for condition in conditions if condition}
-    return isinstance(concept, Class) and any(
-        attribute.name in fields and any(attribute is own for own in concept.all_attributes())
-        for attribute in properties)
+    return any(binding.domain_concept in classes or any(_reads(binding, attribute) for attribute in properties)
+               for binding in _data_bindings(element))
+
+
+def _refuse_in_table_filters(editor: ModelEditor, gone: dict[Class, list[Property]]) -> None:
+    """Refuse when the filter of a table has a condition on an attribute its class is to have no more."""
+    for screen, shown, binding in _filters(editor):
+        names = [member.name for member in gone.get(binding.domain_concept, ()) if _filter_names(binding, member)]
+        if names and isinstance(shown, Table):
+            raise EditError(f"the filter of table {shown.name} of screen {screen.name} has a condition on "
+                            f"{', '.join(names)}: change it first")
 
 
 # What remove-card, remove-chart and remove-link remove: the element's class, and how its title is read.

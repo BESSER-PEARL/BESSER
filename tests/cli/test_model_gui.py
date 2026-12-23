@@ -1067,6 +1067,23 @@ def test_what_a_hand_written_page_shows_is_removed_where_it_is_written(write, ch
     assert besser("validate", "model.py").returncode == 0
 
 
+def test_the_page_of_an_abstract_class_has_no_button_to_add_one(starter, change, app):
+    """Before: its table had an Add button, and the backend, which creates no object of an abstract class,
+    answered it 405. The page lists, edits and deletes the objects of the subclasses."""
+    line = change("add-class", "Item", "name:str", "--abstract", "--screen")
+    assert "(table of Item: name; no button to add one, as Item is abstract; " in line
+    change("add-class", "Disk", "tracks:int", "--parent", "Item", "--screen")
+
+    pages, _, out = app()
+
+    assert '"canCreate": false' in pages["Items"] and "canCreate" not in pages["Disks"] + pages["Books"]
+    assert '"actionButtons": true' in pages["Items"]
+    table = (out / "frontend/src/components/table/TableComponent.tsx").read_text(encoding="utf-8")
+    assert "{resolvedOptions.actionButtons && resolvedOptions.canCreate && <button" in table
+    routes = (out / "backend/routers/item.py").read_text(encoding="utf-8")
+    assert '@router.post("/item/"' not in routes and '@router.put("/item/{item_id}/"' in routes
+
+
 def test_a_rename_follows_into_the_filters_of_cards_and_charts(starter, change, besser, app):
     change("batch", stdin="set-enum Genre NOVEL ESSAY\n"
                           "add-attribute Book genre:Genre lent:bool\n"
@@ -1119,26 +1136,62 @@ def test_a_literal_a_filter_compares_to_is_not_removed(starter, change, besser):
     change("remove", "Genre.NOVEL")
 
 
-def test_a_literal_the_filter_of_a_series_compares_to_is_not_removed(besser, tmp_path):
-    """The editor keeps the filter of a chart in its series, in any spelling the pages read."""
-    (tmp_path / "model.py").write_text('''\
-from besser.BUML.metamodel.gui import BarChart, DataBinding, GUIModel, Module, Screen, Series
-from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, EnumerationLiteral, Property
+# Filters as the web editor writes them: in the series of a chart, in any spelling the pages read, and on a table.
+SERIES = '''\
+from besser.BUML.metamodel.gui import BarChart, DataBinding, FieldColumn, GUIModel, Module, Screen, Series, Table
+from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, EnumerationLiteral, Property, StringType
 
 stage = Enumeration(name="Stage", literals={EnumerationLiteral(name="WON"), EnumerationLiteral(name="LOST")})
-deal = Class(name="Deal", attributes={Property(name="stage", type=stage)})
+deal_stage = Property(name="stage", type=stage)
+deal_note = Property(name="note", type=StringType)
+deal = Class(name="Deal", attributes={deal_stage, deal_note})
 sales = DomainModel(name="Sales", types={deal, stage})
-chart = BarChart(name="won", title="Won", series=[Series(name="won", label="Won", styling=None, data_binding=DataBinding(
-    domain_concept=deal, filter_expression="stage=WON"))])
+won_binding = DataBinding(domain_concept=deal, label_field=deal_stage, filter_expression="stage=WON")
+chart = BarChart(name="won", title="Won", series=[
+    Series(name="won", label="Won", styling=None, data_binding=won_binding),
+    Series(name="open", label="Open", styling=None, data_binding=DataBinding(
+        domain_concept=deal, label_field=deal_stage, filter_expression="note != 'WON', stage != 'WON'")),
+])
+deals = Table(name="deals", title="Deals", columns=[FieldColumn(label="Stage", field=deal_stage)],
+              data_binding=DataBinding(domain_concept=deal, filter_expression="stage=WON"))
 gui = GUIModel(name="App", package="", versionCode="1", versionName="1", description="", modules={
-    Module(name="main", screens={Screen(name="Home", description="", is_main_page=True, view_elements={chart})})})
-''', encoding="utf-8")
+    Module(name="main", screens={Screen(name="Home", description="", is_main_page=True, view_elements={chart, deals})})})
+'''
 
+
+@pytest.fixture(params=["written", "converted"])
+def series(request, besser, tmp_path):
+    """The model of SERIES, as written by hand and as the editor's export is converted to a ``.py`` file."""
+    path = tmp_path / "model.py"
+    path.write_text(SERIES, encoding="utf-8")
+    if request.param == "converted":
+        assert besser("convert", "model.py", "-o", "model.json").returncode == 0
+        assert besser("convert", "model.json", "-o", "model.py").returncode == 0
+    return path
+
+
+def test_a_literal_the_filter_of_a_series_or_table_compares_to_is_not_removed(besser, series):
     refused = besser("model", "remove", "Stage.WON")
 
     assert refused.returncode == 2, refused.stdout
-    assert "the filter of chart 'Won' of screen Home compares to Stage.WON" in refused.stderr
+    assert "the filter of chart 'Won' of screen Home, table " in refused.stderr.replace("home", "Home")
+    assert "compares to Stage.WON: change it first" in refused.stderr
     assert besser("model", "remove", "Stage.LOST").returncode == 0
+
+
+def test_a_rename_follows_into_the_filters_of_a_series_and_a_table(change, series):
+    """Before: a renamed literal or attribute left them comparing to the old name, so the chart was empty."""
+    for arguments in (("Stage.WON", "CLOSED"), ("Deal.stage", "phase")):
+        line = change("rename", *arguments)
+        assert "chart 'Won'" in line and "table " in line and line.endswith(" follow"), line
+    text = series.read_text(encoding="utf-8").replace("\\'", "'")
+    assert re.findall(r'filter_expression="(.*?)"', text).count("phase=CLOSED") == 2
+    # A text attribute compared to the same word, and the spelling, stay.
+    assert "note != 'WON', phase != 'CLOSED'" in text
+
+
+def test_a_chart_whose_series_filters_on_a_removed_attribute_goes(change, series):
+    assert "chart 'Won'" in change("remove", "Deal.note")
 
 
 @pytest.mark.parametrize("arguments, said", [

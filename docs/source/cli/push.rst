@@ -41,8 +41,9 @@ For a folder generated without one, name it:
     besser push ana/shop out/api --model library.py --create
 
 It is written to ``buml/`` in the repository, not in your folder. A ``.py`` model is executed to load it.
-Elements the repository's model already has keep their ids, and class, state machine and agent diagrams the
-places they were given in the editor.
+Elements the repository's model already has keep their ids, and diagrams the places they were given in the
+editor, so a diagram arranged or a page edited there meanwhile is merged with your change. The places in the repository also win over those a ``.py`` model states
+(``layout``, in a BPMN, component or deployment diagram): move such a diagram in the editor.
 A push without a model sends the code and warns that the editor cannot open the repository.
 
 What is never sent
@@ -95,6 +96,12 @@ Without that record, as in a new copy of the folder, files are only added: a pus
 different file is refused. The record is of the last push alone: after ``--branch next``, a push to the
 default branch has none until ``next`` is merged. ``--pull-request`` proposes the change instead: it pushes
 to a new branch (``--branch`` names it) and opens a pull request to the default branch.
+
+A repository holds the application of one folder. When another folder of the project was pushed to it
+(the project first, then its ``app`` output, or the output first), the push is refused, as it would add
+the application a second time beside the first; ``--dry-run`` warns of it. Push the first folder again, or
+move its ``.besser_github_source.json`` into the new one: the next push then puts the new folder in the
+place of the first.
 
 A file that has the name of a folder of the repository, or the reverse, is refused, with
 ``--pull-request`` too, unless your last push sent what is there: the push would delete it.

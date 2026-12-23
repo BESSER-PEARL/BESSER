@@ -859,7 +859,8 @@ name one of each).
        several) that shows a table of the class: a column per attribute,
        inherited ones first, labelled after it in words (``workEmail``: "Work
        email"), with pagination and the buttons that add, edit and
-       delete an object. The screen is named after ``TITLE`` (default: the
+       delete an object. The page of an abstract class lists the objects of its subclasses, without the
+       button to add one: the backend creates them as their own class. The screen is named after ``TITLE`` (default: the
        plural of the class, ``Publishers``, ``Shelves``, ``People``; a name
        already plural or uncountable, ``News``, is kept), which is also its heading, and
        goes in the first module. Its address is ``--route`` (default: the
@@ -948,8 +949,8 @@ name one of each).
        screen has, and ``remove-page`` of the main page, name this command.
    * - ``set-enum NAME LITERAL...``
      - Creates the enumeration, or makes these its literals. A literal that
-       is an attribute's default, or that a
-       constraint compares to, is not removed.
+       is an attribute's default, or that a constraint or the filter of a
+       card, chart or table compares to, is not removed.
    * - ``rename PATH NEW_NAME [--keep-pages]``
      - Renames the domain model or the GUI model itself by its name, when no
        element has that name (``rename Library Shop``: the API's title and
@@ -978,8 +979,8 @@ name one of each).
        but for case keeps all of its titles (heading, tables, buttons too), and a warning
        says so. The route of such a screen follows too when it was derived
        from its name, as does its link in a menu. With ``--keep-pages`` the
-       pages keep their titles, column labels and routes. The ``--where``
-       filter of a card or a chart names its attributes and literals as
+       pages keep their titles, column labels and routes. The filter
+       of a card, a chart (its series too) or a table names its attributes and literals as
        text: a renamed attribute or literal is renamed there too, with or
        without ``--keep-pages`` (the line says "filter of card 'Paid'
        follows"), and only where it is the attribute of a condition on its
@@ -992,9 +993,9 @@ name one of each).
      - Removes the element. A class goes with its associations,
        generalizations and constraints; an association end with its
        association. An attribute or end a constraint navigates, or a literal
-       an attribute's default is or a constraint
+       an attribute's default is or a constraint or a filter
        compares to, is not removed: the message names the
-       constraint or the attribute. An attribute's columns go with it (in
+       constraint, the attribute or what has the filter. An attribute's columns go with it (in
        its subclasses' tables too); a
        class's tables go with it, with the screens that show nothing else and
        the buttons that open them. When the main screen goes, the first screen
@@ -1032,9 +1033,11 @@ name one of each).
        specializes it.
    * - ``remove-parent CLASS PARENT``
      - Removes the generalization that makes the class a ``PARENT``; the
-       classes stay. The columns of what the class no longer inherits leave
-       the tables of the class and its subclasses. Refused when a constraint
-       or an object uses what it inherited.
+       classes stay. The line names the attributes and association ends the class
+       no longer has. Their columns leave the tables, as do the cards and charts of the
+       class and its subclasses computed from them, and a warning names each method whose
+       code still uses one. Refused when a constraint, an object or the filter of a table
+       uses what it inherited.
    * - ``batch [FILE]``
      - The operations of ``FILE`` (``-``, the default, reads standard input),
        one per line as written after ``besser model``; blank lines and ``#``
@@ -1787,7 +1790,10 @@ collect, about 600 bytes, when a test module does not import, so the cause and
 its file are shown), else the lines that
 name a failure (``FAILED``, ``ERROR``, ``FAIL:``, ``not ok``; under unittest's
 ``FAIL:`` and ``ERROR:``, the exception line of its traceback) and the last line,
-else the last 40 lines of the output. Colour codes are removed first. A
+else the last 40 lines of the output. Colour codes are removed first. Two outputs with
+``tests = true`` cannot share a pytest run (their modules have the same names; with
+``--import-mode=importlib`` the second suite would test the first backend): ``build`` warns, with what
+to change in ``besser.toml``. A
 conflict left by the build says to resolve the markers, then run ``besser apply``
 again.
 
@@ -1909,6 +1915,17 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
      - (name it; a directory)
      - Python code: its SQLAlchemy models, Django models, Pydantic models and
        dataclasses, as a domain model. The sources are parsed, not run.
+       The length of a text is kept (``String(80)``, ``CharField(max_length=80)``,
+       ``Field(max_length=80)``), except 255 on a Django field and on a SQLAlchemy
+       primary key or unique column: BESSER writes it there for a text without a
+       maximum length. Defaults that are a value, unique columns (as an OCL ``isUnique``
+       constraint), the names relationships give both ends and ``cascade="all, delete-orphan"``
+       (a composition) are kept. A key the server assigns (an integer key named ``id`` or
+       ``..._id``, an identity column, a generated UUID) is no attribute: the generated code has its
+       own ``id``. A natural key (a text, a ``year``, ``autoincrement=False``) stays the id of its
+       class. What the model has no place for is named in one warning per kind: check constraints,
+       unique constraints over several columns, computed defaults, deletes that cascade, properties
+       and methods, the values of enumeration literals, routes, table names.
 
 .. code-block:: console
 

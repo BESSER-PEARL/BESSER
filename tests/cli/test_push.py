@@ -622,6 +622,72 @@ def test_a_model_change_keeps_the_ids_and_the_layout_of_the_repository(github, p
     assert "isbn" in {row["name"] for row in nodes(after)["Book"]["data"]["attributes"]}
 
 
+@pytest.mark.parametrize("kind, diagram, old, new", [
+    ("object", "ObjectDiagram", "pages=412", "pages=413"),
+    ("nn", "NNDiagram", "rate=0.2", "rate=0.3"),
+    ("bpmn", "BPMN", 'name="Ship order"', 'name="Send order"'),
+    ("component", "ComponentDiagram", 'name="PaymentGateway"', 'name="PayGateway"'),
+    ("uml_deployment", "DeploymentDiagram", 'Artifact(name="web_ui"', 'Artifact(name="web_page"'),
+])
+def test_a_diagram_arranged_in_the_editor_meanwhile_keeps_its_places(github, project, push, kind, diagram, old, new):
+    """Before: only class, state machine and agent diagrams did. The push of any other conflicted with an
+    arrangement made in the editor, or was refused from a new copy of the folder."""
+    path = "buml/diagrams.json"
+    assert push("diagram.py", "--kind", kind, command="new").status == 0
+    assert push("ana/shop", "app", "--model", "diagram.py", "--create").status == 0
+    repo = github.repos["ana/shop"]
+    saved = json.loads(texts(github, repo)[path])
+
+    def places(document):
+        nodes = document["project"]["diagrams"][diagram][0]["model"]["nodes"]
+        return {node["id"]: node["position"] for node in nodes}
+
+    for place in places(saved).values():
+        place["x"] += 1000
+    github.commit_files(repo, {path: json.dumps(saved, indent=2)}, "Arranged in the editor")
+    text = (project / "diagram.py").read_text(encoding="utf-8")
+    assert old in text
+    (project / "diagram.py").write_text(text.replace(old, new), encoding="utf-8")
+
+    result = push("ana/shop", "app", "--model", "diagram.py")
+
+    assert (result.status, result.json["status"]) == (0, "merged"), result.error
+    files = texts(github, repo)
+    assert places(json.loads(files[path])) == places(saved)
+    assert new.partition("=")[2].strip('"') in files[path]
+
+    # A new copy of the folder, which has no record of a push, was refused: its diagram was another version.
+    (project / "app" / ".besser_github_source.json").unlink()
+    again = push("ana/shop", "app", "--model", "diagram.py")
+    assert again.status == 0, again.error
+    assert places(json.loads(texts(github, repo)[path])) == places(saved)
+
+
+def test_a_page_edited_in_the_editor_meanwhile_is_merged(github, project, push):
+    """Before: any change of the GUI gave the frame of every page another id, a conflict with every page edited."""
+    path = "buml/diagrams.json"
+    assert push("app.py", "--kind", "gui", command="new").status == 0
+    assert push("ana/shop", "app", "--model", "app.py", "--create").status == 0
+    repo = github.repos["ana/shop"]
+    saved = json.loads(texts(github, repo)[path])
+
+    def pages(document):
+        return {page["name"]: page["frames"][0] for page in
+                document["project"]["diagrams"]["GUINoCodeDiagram"][0]["model"]["pages"]}
+
+    pages(saved)["Books"]["component"]["style"] = {"color": "red"}
+    github.commit_files(repo, {path: json.dumps(saved, indent=2)}, "Coloured in the editor")
+    text = (project / "app.py").read_text(encoding="utf-8")
+    (project / "app.py").write_text(text.replace('content="Authors"', 'content="Writers"'), encoding="utf-8")
+
+    result = push("ana/shop", "app", "--model", "app.py")
+
+    assert (result.status, result.json["status"]) == (0, "merged"), result.error
+    after = pages(json.loads(texts(github, repo)[path]))
+    assert after["Books"] == pages(saved)["Books"]
+    assert after["Authors"]["id"] == pages(saved)["Authors"]["id"] and "Writers" in json.dumps(after["Authors"])
+
+
 def test_the_pages_of_an_app_still_name_its_classes_after_a_model_change(github, project, push):
     """A page refers to its class by id, so the ids of both have to move together."""
     (project / "besser.toml").write_text(CONFIG.replace("library.py", "app.py"), encoding="utf-8")
@@ -634,8 +700,7 @@ def test_the_pages_of_an_app_still_name_its_classes_after_a_model_change(github,
 
     assert push("ana/shop", "app", "--model", "app.py").status == 0
     after = set(EDITOR_ID.findall(texts(github, repo)["buml/diagrams.json"]))
-    # Only the frame of a page that shows the new attribute is a new one.
-    assert {held for held in before - after if not held.startswith("frame-")} == set()
+    assert before - after == set()
 
 
 def test_commits_made_since_are_merged(github, project, push, pushed):
@@ -889,3 +954,50 @@ def test_the_command_line_starts_without_the_editor_backend():
             "sys.exit(any(name in sys.modules for name in ('asyncio', 'httpx', 'fastapi', "
             "'besser.utilities.web_modeling_editor.backend')))")
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+# ── another folder of the project ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("first, second, twice, dropped", [
+    (".", "app", "main.py", "app/main.py"), ("app", ".", "app/main.py", "main.py")])
+def test_another_folder_of_the_project_does_not_add_the_application_again(
+        github, project, push, first, second, twice, dropped):
+    """Before: the repository then held app/main.py and main.py, and nothing said so."""
+    assert push("ana/shop", first, "--create").status == 0
+    repo = github.repos["ana/shop"]
+    head = github.ref(repo, "main")
+    (project / "app" / "main.py").write_text("print('changed since')\n", encoding="utf-8")
+
+    dry = push("ana/shop", second, "--dry-run")
+    refused = [push("ana/shop", second, *arguments) for arguments in ((), ("--pull-request",))]
+
+    assert dry.status == 0 and "a second time" in dry.warnings
+    for result in refused:
+        assert result.status == 1 and "was pushed to ana/shop before" in result.error
+        assert f"besser push ana/shop {first}" in result.error
+    assert github.ref(repo, "main") == head and not repo.pulls
+
+    # What the message says puts the folder in the place of the other one.
+    os.replace(project / first / ".besser_github_source.json", project / second / ".besser_github_source.json")
+    assert push("ana/shop", second).status == 0
+    files = texts(github, repo)
+    assert twice in files and dropped not in files
+
+
+def test_the_web_app_of_a_project_is_not_added_beside_its_backend(github, project, push):
+    (project / "besser.toml").write_text(
+        'model = "library.py"\n\n[output.api]\ngenerator = "backend"\ndir = "api"\n', encoding="utf-8")
+    for folder in ("api", "web/backend"):
+        assert push("backend", "library.py", "-o", folder, command="generate").status == 0
+    (project / "docs").mkdir()
+    (project / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    assert push("ana/shop", "api", "--create").status == 0
+
+    result = push("ana/shop", "web", "--model", "library.py")
+    assert result.status == 1 and "besser push ana/shop api" in result.error
+    # Other code is added beside it, and the same application can go to a repository or a branch of its own.
+    assert push("ana/shop", "docs", "--model", "library.py").status == 0
+    assert push("ana/web", "web", "--model", "library.py", "--create").status == 0
+    github.create_repo("other", files={"notes.md": "mine\n"})
+    assert push("ana/other", "web", "--model", "library.py").status == 0

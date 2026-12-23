@@ -296,3 +296,42 @@ def test_a_lone_quantum_circuit_survives_the_editor_json(besser):
     assert besser("convert", "bell.py", "-o", "bell.json").returncode == 0
     back = besser("info", "bell.json", "--json").json["models"]
     assert [(model["kind"], model["counts"]["operations"]) for model in back] == [("quantum", 4)]
+
+
+def test_python_code_gives_an_api_that_numbers_its_objects_and_the_import_says_what_it_left_out(
+        besser, write, tmp_path):
+    """Before: the generated API asked the client for the key, and the routes and checks went without a word."""
+    (tmp_path / "src").mkdir()
+    write("src/models.py", '''
+from sqlalchemy import CheckConstraint, ForeignKey, String
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+class Base(DeclarativeBase):
+    pass
+
+class Ticket(Base):
+    __tablename__ = "tickets"
+    __table_args__ = (CheckConstraint("hours >= 0"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(20), unique=True)
+    hours: Mapped[int] = mapped_column(default=1)
+    comments: Mapped[list["Comment"]] = relationship(back_populates="ticket", cascade="all, delete-orphan")
+
+class Comment(Base):
+    __tablename__ = "comments"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    text: Mapped[str]
+    ticket_id: Mapped[int] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"))
+    ticket: Mapped[Ticket] = relationship(back_populates="comments")
+''')
+
+    run = besser("convert", "src", "-o", "model.py", "--from", "code", "--json")
+
+    assert run.json["warnings"] == ["check constraints were left out: Ticket (hours >= 0)",
+                                    "table names were left out: the generated code makes a new database"]
+    assert besser("validate", "model.py", "--ocl").returncode == 0
+    assert besser("generate", "backend", "model.py", "-o", "api").returncode == 0
+    create = (tmp_path / "api" / "pydantic_classes.py").read_text(encoding="utf-8")
+    assert "hours: int = 1" in create and "    id: int" not in create
+    tables = (tmp_path / "api" / "sql_alchemy.py").read_text(encoding="utf-8")
+    assert "String_(20), unique=True" in tables and 'cascade="all, delete-orphan"' in tables

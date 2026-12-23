@@ -337,3 +337,24 @@ def test_apply_says_why_pytest_could_not_collect_a_module(besser, write):
     assert failed.returncode == 1
     assert failed.stdout.startswith("import file mismatch:\nimported module 'test_same' has this __file__ attribute:\n")
     assert "\nERROR two/test_same.py\n" in failed.stdout
+
+
+def test_a_second_output_with_tests_is_a_warning_that_says_how_to_go_on(besser, tmp_path):
+    """Before: only pytest's 'import file mismatch', which names neither besser.toml nor a way out."""
+    assert besser("init").returncode == 0
+    assert besser("model", "add-screen", "Book").returncode == 0
+    config = tmp_path / "besser.toml"
+    second = ('\n[output.app]\ngenerator = "web_app"\ndir = "web_app"\n'
+              'options = { tests = true, uniform_responses = true }\n')
+    config.write_text(config.read_text(encoding="utf-8") + second, encoding="utf-8")
+
+    build = besser("build", "--json")
+
+    warning = next(text for text in build.json["warnings"] if "cannot run in one pytest run" in text)
+    assert "backend and app" in warning and "remove [output.backend] and its folder" in warning
+    # The other way out keeps both, and the fixture of the project follows the one that has tests.
+    config.write_text(config.read_text(encoding="utf-8").replace("tests = true", "tests = false", 1), encoding="utf-8")
+    applied = besser("apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert "one pytest run" not in applied.stderr
+    assert "from web_app.backend.tests.conftest import client" in (tmp_path / "conftest.py").read_text()

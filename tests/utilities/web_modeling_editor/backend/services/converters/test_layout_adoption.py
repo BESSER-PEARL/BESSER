@@ -279,8 +279,8 @@ def test_a_project_keeps_the_ids_of_every_diagram_and_the_references_between_the
         book = next(node["id"] for node in model["nodes"] if node["data"]["name"] == "Book")
         return {"id": f"{prefix}-project", "diagrams": {
             "ClassDiagram": [{"id": f"{prefix}-classes", "title": "Library", "model": model}],
-            "ObjectDiagram": [{"id": f"{prefix}-objects", "title": "Example",
-                               "model": {"type": "ObjectDiagram", "nodes": [{"id": str(uuid.uuid4()), "classId": book}]}}],
+            "KnowledgeGraphDiagram": [{"id": f"{prefix}-graph", "title": "Example",
+                               "model": {"type": "KnowledgeGraphDiagram", "nodes": [{"id": str(uuid.uuid4()), "classId": book}]}}],
             "NNDiagram": []}}
 
     existing = project("old", laid_out(library_model()))
@@ -288,5 +288,5 @@ def test_a_project_keeps_the_ids_of_every_diagram_and_the_references_between_the
     assert adopt_project(existing, project("new", library_model())) == existing
 
     changed = adopt_project(existing, project("new", library_model(extra_class="Rack")))
-    assert changed["diagrams"]["ObjectDiagram"] == existing["diagrams"]["ObjectDiagram"]
+    assert changed["diagrams"]["KnowledgeGraphDiagram"] == existing["diagrams"]["KnowledgeGraphDiagram"]
     assert _ids(existing["diagrams"]["ClassDiagram"][0]["model"])[0] < _ids(changed["diagrams"]["ClassDiagram"][0]["model"])[0]

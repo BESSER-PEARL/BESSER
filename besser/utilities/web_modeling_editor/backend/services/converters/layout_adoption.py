@@ -35,6 +35,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 # BPMN, Component and Deployment diagrams keep their layout through B-UML already.
 LAYOUT_ADOPTION_DIAGRAM_TYPES = frozenset({"ClassDiagram", "AgentDiagram", "StateMachineDiagram"})
 
+# The types ``adopt_project`` lays out: also those whose .py file may hold a layout, as one written by hand has none.
+_PROJECT_LAYOUT_TYPES = LAYOUT_ADOPTION_DIAGRAM_TYPES | {
+    "ObjectDiagram", "BPMNDiagram", "ComponentDiagram", "DeploymentDiagram", "NNDiagram"}
+
 # Space left between a placed node and its neighbours, in canvas pixels (the grid gap of the converters).
 PLACEMENT_GAP = 60
 # How many rings of slots around a neighbour are tried before a new node goes right of the diagram.
@@ -452,7 +456,8 @@ def adopt_project(existing: Dict[str, Any], imported: Dict[str, Any]) -> Dict[st
     project as it was saved before; neither is modified.
 
     A diagram is matched by type and title. The references between diagrams (a page to its class) follow the ids.
-    A diagram of a type ``adopt_layout`` does not handle keeps its ids when only its ids differ.
+    A diagram of another type, and a page of a GUI, keeps its ids when only its ids differ; the frame of a page
+    always keeps its own.
     """
     pairs = [(old, new) for diagram_type, diagrams in imported["diagrams"].items()
              for new in _entries(diagrams)
@@ -461,9 +466,12 @@ def adopt_project(existing: Dict[str, Any], imported: Dict[str, Any]) -> Dict[st
     ids = {imported.get("id"): existing.get("id"), **{new.get("id"): old.get("id") for old, new in pairs}}
     models = {}
     for old, new in pairs:
-        if new["model"].get("type") in LAYOUT_ADOPTION_DIAGRAM_TYPES and isinstance(old["model"].get("nodes"), list):
+        if new["model"].get("type") in _PROJECT_LAYOUT_TYPES and isinstance(old["model"].get("nodes"), list):
             models[id(new)], report = adopt_layout(old["model"], new["model"])
             ids.update(report["ids"])
+    parts = [part for old, new in pairs if id(new) not in models for part in _parts(old["model"], new["model"])]
+    for before, after in parts:
+        ids.update(zip(_frame_ids(after), _frame_ids(before)))
     ids = {new: old for new, old in ids.items() if new and old}
     result = {**imported, "diagrams": {
         diagram_type: [{**entry, "model": models.get(id(entry), entry["model"])} if id(entry) in models else entry
@@ -471,12 +479,24 @@ def adopt_project(existing: Dict[str, Any], imported: Dict[str, Any]) -> Dict[st
         for diagram_type, diagrams in imported["diagrams"].items()}}
     result = _replace_ids(result, ids)
     same = {}
-    for old, new in pairs:
-        if id(new) not in models:
-            before, after = json.dumps(old["model"]), json.dumps(_replace_ids(new["model"], ids))
-            if EDITOR_ID.sub("", before) == EDITOR_ID.sub("", after):
-                same.update(zip(EDITOR_ID.findall(after), EDITOR_ID.findall(before)))
+    for old, new in parts:
+        before, after = json.dumps(old), json.dumps(_replace_ids(new, ids))
+        if EDITOR_ID.sub("", before) == EDITOR_ID.sub("", after):
+            same.update(zip(EDITOR_ID.findall(after), EDITOR_ID.findall(before)))
     return _replace_ids(result, same)
+
+
+def _parts(old: Dict[str, Any], new: Dict[str, Any]) -> List[Tuple[dict, dict]]:
+    """What of two models is compared on its own: the pages of a GUI, matched by id, else the whole model."""
+    if not isinstance(old.get("pages"), list) or not isinstance(new.get("pages"), list):
+        return [(old, new)]
+    pages = {page["id"]: page for page in old["pages"] if isinstance(page, dict) and page.get("id")}
+    return [(pages[page["id"]], page) for page in new["pages"] if isinstance(page, dict) and page.get("id") in pages]
+
+
+def _frame_ids(page: Dict[str, Any]) -> List[Any]:
+    frames = page.get("frames")
+    return [frame.get("id") for frame in frames if isinstance(frame, dict)] if isinstance(frames, list) else []
 
 
 def _entries(diagrams: Any) -> List[dict]:

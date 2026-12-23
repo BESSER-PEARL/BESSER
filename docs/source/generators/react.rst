@@ -113,7 +113,9 @@ Dynamic data tables with:
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)
-  and ``rowActions`` (``[{label, onClick(row)}]``, extra buttons per row). A
+  ``rowActions`` (``[{label, onClick(row)}]``, extra buttons per row) and ``canCreate``
+  (``false`` hides the Add button; generated for a table of an abstract class, whose
+  objects the backend creates as one of its subclasses). A
   table that sets none renders as before.
 
 MethodButton

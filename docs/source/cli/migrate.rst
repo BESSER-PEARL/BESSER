@@ -65,8 +65,9 @@ What it refuses
 - a file another program is writing to.
 
 A table the model does not have, such as one of your own, is left as it is with a warning, unless ``--drop`` names
-it. The database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another
-file: rename the old one first.
+it. A table that changes is copied into a new one, without the indexes you added to it: a warning names each. The
+database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
+the old one first.
 
 Another database than SQLite
 ----------------------------

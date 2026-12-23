@@ -550,6 +550,9 @@ class _Migration:
                                                "lower(tbl_name) = lower(:name)"), {"name": name}).scalar():
                 raise _Refused(f"the table {name} has a trigger, which 'besser migrate' would lose: drop it first, and "
                                "create it again after")
+            for index in self._other_indexes(name):
+                self.warnings.append(f"the index {index} of {self.model.label(name)} is not in the model, and was "
+                                     "dropped: create it again if you need it")
             with self.op.batch_alter_table(name, recreate="always",
                                            copy_from=self.model.tables[name].to_metadata(sa.MetaData())):
                 pass
@@ -558,6 +561,24 @@ class _Migration:
         for name in tables:
             for index in self.model.tables[name].indexes:
                 index.create(self.connection)
+
+    def _other_indexes(self, table: str) -> list[str]:
+        """The indexes of ``table`` in the database that the model has nothing like. One of a column that is gone is
+        left out: the changes name the column."""
+        import sqlalchemy as sa
+
+        model = self.model.tables[table]
+        kept = {column.name for column in model.columns}
+        same = {(tuple(column.name for column in index.columns), bool(index.unique)) for index in model.indexes}
+        others = []
+        for name, unique, partial in self.connection.execute(sa.text(
+                "SELECT name, \"unique\", partial FROM pragma_index_list(:table) WHERE origin = 'c' ORDER BY name"),
+                {"table": table}).all():
+            columns = tuple(self.connection.execute(  # None for an expression
+                sa.text("SELECT name FROM pragma_index_info(:name) ORDER BY seqno"), {"name": name}).scalars())
+            if (partial or (columns, bool(unique)) not in same) and (len(columns) > 1 or columns[0] in {None, *kept}):
+                others.append(name)
+        return others
 
     def _drop_tables(self, removed: Sequence[Table]) -> None:
         for table in removed:

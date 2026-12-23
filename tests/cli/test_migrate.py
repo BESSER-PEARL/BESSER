@@ -483,6 +483,30 @@ def test_a_rule_that_changed_reaches_the_table(shop):
         assert refused["errors"][0].startswith(f"{DATABASE}: ")
 
 
+def test_an_index_the_model_does_not_have_is_named_when_it_is_dropped(shop):
+    def generate(name, *attributes):
+        author, volume = Class("Author"), book(text("title"), *attributes, name=name)
+        shop.generate(author, volume, associations=[link("writes", ("author", author), ("books", volume))])
+
+    generate("Book", number("pages"), text("note", is_optional=True))
+    shop.fill("INSERT INTO author VALUES (1)",
+              "INSERT INTO book (id, title, pages, author_id) VALUES (1, 'Emma', 9, 1)",
+              "CREATE UNIQUE INDEX by_title ON book (title)", "CREATE INDEX ix_book_title ON book (title)",
+              "CREATE INDEX by_both ON book (title, pages)", "CREATE INDEX by_lower ON book (lower(title))",
+              "CREATE INDEX long_ones ON book (author_id) WHERE pages > 500", "CREATE INDEX by_note ON book (note)")
+    generate("Volume", number("pages"))
+
+    result = shop.migrate("--rename", "Book=Volume")
+    assert result["exit_code"] == 0, result
+    # Not the index of author_id, which the model has, nor that of the dropped column.
+    assert result["warnings"] == [
+        f"the index {name} of Volume is not in the model, and was dropped: create it again if you need it"
+        for name in ("by_both", "by_lower", "by_title", "ix_book_title", "long_ones")]
+    assert shop.sql("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL") == [
+        ("ix_volume_author_id",)]
+    assert shop.migrate()["warnings"] == []
+
+
 @pytest.mark.parametrize("arguments, said", [
     (["--rename", "Boook=Volume"], "the database has no table of Boook"),
     (["--rename", "Book.titel=name"], "there is no column titel in the database that the model has as name"),

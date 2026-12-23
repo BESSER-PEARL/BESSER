@@ -2771,12 +2771,12 @@ class DomainModel(Model):
         self._validate_constraints(errors)
         self._validate_circular_inheritance(errors)
         self._validate_attribute_shadowing(errors, hierarchy)
-        self._validate_inherited_attribute_clashes(errors, hierarchy)
-        self._validate_member_name_collisions(errors, hierarchy)
+        self._validate_member_name_collisions(errors, warnings, hierarchy)
         self._validate_unique_end_names(errors, hierarchy)
         self._validate_identifier_names(errors)
         self._validate_attribute_types(errors)
         self._validate_enumeration_defaults(errors)
+        self._validate_inherited_attribute_clashes(warnings, hierarchy)
         self._validate_mandatory_cycles(warnings)
         self._validate_duplicate_associations(warnings)
         self._validate_attribute_end_collisions(warnings, hierarchy)
@@ -3519,11 +3519,12 @@ class DomainModel(Model):
                         attr, cls,
                     ))
 
-    def _validate_inherited_attribute_clashes(self, errors: list[str], hierarchy: _ValidationHierarchy):
-        """Validate that the parents of a class do not bring it two attributes of the same name.
+    def _validate_inherited_attribute_clashes(self, warnings: list[str], hierarchy: _ValidationHierarchy):
+        """Warn when the parents of a class bring it two attributes of the same name.
 
         Reported on the class that joins the parents only. An attribute reached along two paths (a diamond)
-        is one attribute.
+        is one attribute. Not an error: Pydantic, JSON Schema and RDF generate correctly from it, and the
+        knowledge graph conversion builds it for two restrictions on one data property.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             lineages = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
@@ -3536,13 +3537,16 @@ class DomainModel(Model):
             for name, owners in sorted(declared.items()):
                 if len(owners) > 1 and not any(lineage.issuperset(owners) for lineage in lineages):
                     listed = " and ".join(f"'{owner}'" for owner in sorted(owner.name for owner in owners))
-                    errors.append(ValidationIssue(
-                        f"Class '{cls.name}' inherits more than one attribute named '{name}', from {listed}. "
-                        f"Rename one of them, or move the attribute to a common parent class.",
+                    warnings.append(ValidationIssue(
+                        f"Inherited attributes share a name: class '{cls.name}' inherits more than one attribute "
+                        f"named '{name}', from {listed}. The generated Python, Java, SQLAlchemy and Django code "
+                        f"does not work with both. If they mean the same, move the attribute to a common parent "
+                        f"class; otherwise rename one of them.",
                         cls,
                     ))
 
-    def _validate_member_name_collisions(self, errors: list[str], hierarchy: _ValidationHierarchy):
+    def _validate_member_name_collisions(self, errors: list[str], warnings: list[str],
+                                         hierarchy: _ValidationHierarchy):
         """Validate that a method does not share its name with an attribute or association end of the class.
 
         Generated code reaches both through the same name, so one of them wins
@@ -3550,19 +3554,22 @@ class DomainModel(Model):
         self.check_in`` subtracts two methods instead of two dates.
 
         Inherited members count too. A clash is reported on the class where the
-        two meet, not again on its subclasses.
+        two meet, not again on its subclasses. An inherited method or an inherited
+        association end gives a warning: only the outputs that carry methods lose a member.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             inherited = [{parent} | hierarchy.ancestors(parent) for parent in hierarchy.parents(cls)]
-            lineage = {cls}.union(*inherited)
+            lineage = sorted({cls}.union(*inherited), key=lambda c: (c is not cls, c.name))
             if not any(owner.methods for owner in lineage):
                 continue
+            # Inherited ends last: only the first clash of a name is reported, and an error goes first.
+            members = [(attr, owner) for owner in lineage for attr in owner.attributes]
+            members += [(end, owner) for owner in lineage for end in owner.association_ends()]
             features: dict[str, list[tuple[Property, Class]]] = {}
-            for owner in lineage:
-                for feature in owner.attributes | owner.association_ends():
-                    features.setdefault(feature.name, []).append((feature, owner))
+            for feature, owner in members:
+                features.setdefault(feature.name, []).append((feature, owner))
             reported = set()
-            for method_class in sorted(lineage, key=lambda c: (c is not cls, c.name)):
+            for method_class in lineage:
                 for method in sorted(method_class.methods, key=lambda m: m.name):
                     name = method.name
                     for feature, feature_class in features.get(name, ()):
@@ -3571,15 +3578,23 @@ class DomainModel(Model):
                         reported.add(name)
                         if method_class is cls:
                             clash = f"defines method '{name}' with the name of one of its attributes or association ends"
+                            if feature_class is cls or feature in feature_class.attributes:
+                                errors.append(ValidationIssue(
+                                    f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
+                                    f"under that name.",
+                                    method, cls,
+                                ))
+                                continue
                         elif feature_class is cls:
                             clash = (f"has an attribute or association end '{name}' with the name of a method "
                                      f"it inherits from '{method_class.name}'")
                         else:
                             clash = (f"inherits a method '{name}' from '{method_class.name}' and an attribute or "
                                      f"association end of that name from '{feature_class.name}'")
-                        errors.append(ValidationIssue(
-                            f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
-                            f"under that name.",
+                        warnings.append(ValidationIssue(
+                            f"Inherited member name clash: class '{cls.name}' {clash}. Objects of the generated "
+                            f"Python, SQLAlchemy, Django and backend classes can only carry one of them under that "
+                            f"name. Rename one of them.",
                             method if method_class is cls else feature, cls,
                         ))
 

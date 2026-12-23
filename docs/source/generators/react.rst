@@ -82,14 +82,17 @@ Dynamic data tables with:
   ``mailto`` addresses only) or a picture
 - The result of a formula column (``ExpressionColumn``, such as ``price * quantity``),
   empty when a value is missing. The formula is read, never run as code
-- A search box when there is more than one page of rows (``Table.searchable``), a start
-  order (``sort_field``, ``sort_direction``) and a click on a row that opens its record
-  page (``row_screen``)
+- A search box when there is more than one page of rows (``Table.searchable``). It finds a
+  number as shown and as typed: ``1393`` finds "$1,393.00"
+- A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
+  record page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
   open one. A record added there starts related to it, and a row of a many-to-many
   relation is taken off the list, not deleted
 - When the records cannot be loaded, the title stays and a button tries again
 - Pagination
+- Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
+  dialogs and the column filters
 - A "Download CSV" button: the rows the filters keep, on all pages and in the order
   shown, with the model's columns. Dates, times and numbers are written as the API
   sends them, other values as the cells show them, and a text a spreadsheet would run
@@ -109,12 +112,15 @@ Dynamic data tables with:
   focus and gives it back, Tab stays inside it, and a refused save marks the
   fields to correct and moves to the first one. Closing it by Escape or × asks
   before discarding what was entered, and a click beside it then does nothing.
-  A row is selected with Enter or Space as well as with a click
+  A row is selected with Enter or Space as well as with a click. Where a click
+  opens the record's page and a button (update, delete or an instance method) needs a
+  selected row of the table, the rows start with a radio button to select them
 - Support for all relationship types (1:1, 1:N, N:M)
 - Lookup fields for related entities; the Add/Edit dialog offers only the
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
   as the Pydantic generator), so the non-owning side of a 1:1 association
-  has no field whose value the backend would drop
+  has no field whose value the backend would drop. A related record is named by
+  the attribute of the table's first column of that relation
 - Display-only form fields: a ``formColumns`` entry with ``"readOnly": true``
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
   required, and is left out of the POST/PUT body (the server owns the value)

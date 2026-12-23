@@ -112,7 +112,7 @@ def test_the_options_are_opt_in(build_app):
     assert "useState<Record<string, string>>(() => ({ ...(options?.initialFilters ?? {}) }))" in table
     assert 'resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.' in table
     assert table.count("resolvedOptions.rowActions.length > 0 &&") == 2
-    assert 'if (target && navigate && !(event.target as HTMLElement).closest("button, a"))' in table
+    assert 'if (target && navigate && !(event.target as HTMLElement).closest("button, a, .table-select"))' in table
     # The generated page sets none of them.
     page = app.page("Tasks")
     assert not re.search(r"rowLink|initialFilters|emptyText|rowActions", page)

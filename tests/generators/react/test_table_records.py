@@ -1,8 +1,13 @@
 """What a table does with its records: formulas, formats, search, start order, row click, related records."""
 import json
+import os
 import re
 
 import pytest
+
+from besser.generators.react import ReactGenerator
+from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram, process_gui_diagram
+from tests.generators.react.conftest import class_diagram, gui_json
 
 CLASSES = {
     "Shop": [("name", "str"), ("city", "str")],
@@ -67,6 +72,18 @@ def test_a_formula_column_shows_the_result(values):
     assert dict(zip(formulas, results)) == formulas
 
 
+def test_the_app_calculates_the_formulas_the_editor_accepts(values):
+    """The editor took "+price * 2", and the column was empty in the app. Its tests have a copy of the cases
+    (packages/webapp/.../gui/__tests__/formula_cases.json)."""
+    with open(os.path.join(os.path.dirname(__file__), "formula_cases.json"), encoding="utf-8") as handle:
+        cases = json.load(handle)
+    row = json.dumps({"cost": 12.5, "minutes": 30, "note": "a"})
+    results = values(f"{json.dumps(cases)}.map((item: any) => evaluateFormula(item.formula, {row}) !== null)")
+
+    assert {case["formula"]: result for case, result in zip(cases, results)} == {
+        case["formula"]: case["ok"] for case in cases}
+
+
 def test_a_formula_column_sorts_filters_and_exports(values):
     column = {"field": "Total", "label": "Total", "columnType": "expression", "expression": "price * stock", "type": "float"}
     rows = [{"id": 1, "price": 3, "stock": 3}, {"id": 2, "price": 10, "stock": 1}, {"id": 3, "price": None, "stock": 1}]
@@ -95,10 +112,11 @@ def test_the_search_reads_what_the_cells_show(values):
             {"id": 2, "price": 7, "due": None, "shop": None}]
     columns = [{"field": "price", "type": "float", "format": "currency"}, {"field": "due", "type": "date"},
                {"field": "shop", "columnType": "lookup", "lookupField": "name"}]
-    found = values(f"['1,234.50', ' NORTH ', 'Mar', '7', 'west', ''].map((text) => "
+    # An amount is found as it is shown and as it is typed
+    found = values(f"['1,234.50', '1234.5', ' NORTH ', 'Mar', '7', 'west', ''].map((text) => "
                    f"searchRows({json.dumps(rows)}, {json.dumps(columns)}, text).map((row) => row.id))")
 
-    assert found == [[1], [1], [1], [2], [], [1, 2]]
+    assert found == [[1], [1], [1], [1], [2], [], [1, 2]]
 
 
 def test_the_values_of_several_related_records_are_formatted_one_by_one(values):
@@ -150,11 +168,12 @@ def test_a_header_colour_the_user_chose_is_passed_on(build_app):
     assert page.count('"headerColor"') == 1 and '"headerColor": "#fde68a"' in page
 
 
-def test_text_on_a_header_can_be_read(build_app, run_ts):
-    table = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS).file("components", "table", "TableComponent.tsx")
-    colours = run_ts(_function(table, "const textColorOn = ") + '\nconsole.log(JSON.stringify('
-                     '["#fde68a", "#ffffff", "#1e293b", "#2563eb", "teal"].map(textColorOn)));')
-    assert colours == ["#0f172a", "#0f172a", "#ffffff", "#ffffff", "#ffffff"]
+def test_text_on_a_header_can_be_read(values):
+    """The colour picker of the editor stores a half-transparent cream as rgba(), which got white text."""
+    dark, light = "#0f172a", "#ffffff"
+    expected = {"#fde68a": dark, "#ffffff": dark, "#1e293b": light, "#2563eb": light, "teal": light,
+                "rgba(246,243,229,0.5)": dark, "rgba(0, 0, 0, 0.1)": dark, "rgba(30,41,59,0.9)": light}
+    assert dict(zip(expected, values(f"{json.dumps(list(expected))}.map(textColorOn)"))) == expected
 
 
 def test_a_row_opens_its_record_page(build_app, run_ts, ts_function):
@@ -174,6 +193,35 @@ def test_a_row_opens_its_record_page(build_app, run_ts, ts_function):
         ' target({ rowScreenPath: "/product", rowLink: "/own/" }, ["id"], { id: 7 })]));',
     ]), name="snippet.mts")
     assert paths == ["/product/7", "/product/A%231", None, "/own/7"]
+
+
+def test_a_row_that_opens_a_page_can_still_be_selected_for_a_button(tmp_path):
+    """A click on a row left the page, so a button that runs on the selected row could not be used."""
+    classes = class_diagram(CLASSES, ASSOCIATIONS)
+    classes["nodes"][1]["data"]["methods"] = [
+        {"id": method, "name": method, "visibility": "public", "attributeType": "any", "implementationType": "code",
+         "code": f"def {method}({parameter}):\n    return 1\n", "parameters": []}
+        for method, parameter in (("ship", "self"), ("ship_all", "session"))]
+    domain = process_class_diagram({"title": "Domain", "model": classes})
+
+    def selects(button, **attributes):
+        """Whether the table has a column to select a row in."""
+        gui = gui_json({
+            "Products": [_table(**attributes), {"type": "action-button", "attributes": {
+                "id": "b", "data-instance-source": "products", **button}}],
+            "Product": {"record_class": "cls-Product", "components": []},
+        })
+        ReactGenerator(model=domain, gui_model=process_gui_diagram(gui, classes, domain), output_dir=str(tmp_path)).generate()
+        return '"selectRows": true' in (tmp_path / "src" / "pages" / "Products.tsx").read_text(encoding="utf-8")
+
+    ship, ship_all = ({"data-action-type": "run-method", "data-method-class": "cls-Product", "data-method": method}
+                      for method in ("ship", "ship_all"))
+    delete, create = ({"data-action-type": action, "data-entity-class": "cls-Product"} for action in ("delete", "create"))
+    opens = {"row_screen": "page:page-product"}
+    assert selects(ship, **opens) and selects(delete, **opens)
+    # A click selects the row, or no button needs one
+    assert not selects(ship)
+    assert not selects(ship_all, **opens) and not selects(create, **opens)
 
 
 def _context(app, page_name):

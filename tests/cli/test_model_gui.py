@@ -276,8 +276,30 @@ def test_add_screen_is_refused_when_it_cannot_be_made(besser, write, starter):
     assert "Tag has no attribute, own or inherited, for its table to show: add one first" in refused(
         "add-screen", "Tag")
     write("model.py", DOMAIN_ONLY)
-    assert "model.py has no GUI model to add a screen to" in refused("add-screen", "Book")
-    assert "has no GUI model" in refused("add-class", "Shelf", "name:str", "--screen")
+    assert "model.py has no GUI model: its first page adds one (besser model add-screen CLASS" in refused("add-menu")
+
+
+def test_the_first_page_adds_the_gui_model(besser, change, app, tmp_path):
+    """Before: "a project made with 'besser init --kind gui' has one", so a project started without pages had to
+    be started again, or its GUIModel written by hand."""
+    assert besser("init").returncode == 0
+    first = besser("model", "add-screen", "Book")
+    assert first.stdout.startswith("model.py: added GUI model library_gui; added screen Books at /books (table of Book: ")
+    assert "no output of besser.toml builds the pages" in first.stderr and 'generator = "web_app"' in first.stderr
+    assert change("add-page", "Overview", "--route", "/home", "--main").startswith("model.py: added page Overview")
+    assert besser("validate", "model.py").returncode == 0
+    pages, _, _ = app()
+    assert _columns(pages["Books"]) == ["Title", "Pages", "Release"] and "Overview" in pages
+
+
+@pytest.mark.parametrize("arguments, page", [
+    (("add-class", "Shelf", "name:str", "--screen"), "screen Shelves (main page), /shelves"),
+    (("add-page", "Overview"), "screen Overview (main page), /overview"),
+])
+def test_the_first_page_of_a_project_file_joins_its_project(besser, change, arguments, page):
+    assert besser("new", "model.py", "--kind", "project").returncode == 0
+    assert "added GUI model library_gui; " in change(*arguments)
+    assert page in besser("info", "model.py").stdout
 
 
 def test_a_hand_written_gui_model_follows_its_class(write, change, app, tmp_path):

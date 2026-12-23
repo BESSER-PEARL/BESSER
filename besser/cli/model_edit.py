@@ -2829,12 +2829,23 @@ def _gui_model(editor: ModelEditor) -> Any:
     named = [gui for gui in guis if gui.names & set(editor.use)]
     guis = named or guis
     if not guis:
-        raise EditError(f"{editor.path.name} has no GUI model to add a screen to (a project made with "
-                        "'besser init --kind gui' has one)")
+        raise EditError(f"{editor.path.name} has no GUI model: its first page adds one (besser model add-screen CLASS, "
+                        "or add-page TITLE)")
     if len(guis) > 1:
         raise EditError(f"{editor.path.name} holds {len(guis)} GUI models; name one with --use "
                         f"({', '.join(gui.name for gui in guis)})")
     return guis[0].model
+
+
+def new_gui_code(editor: ModelEditor) -> tuple[str, str]:
+    """A GUI model for the domain model, without a screen: its variable and its code."""
+    name = editor.model.name
+    var = editor.free_name(f"{_snake(name)}_gui")
+    return var, (f"# The GUI model: the pages of the application, which show the classes above\n"
+                 f"{var} = {editor._gui('GUIModel')}(\n"
+                 f"    name={_q(f'{name}App')}, package=\"\", versionCode=\"1\", versionName=\"1.0\", "
+                 f"description={_q(f'The pages of {name}')},\n"
+                 f"    modules={{{editor._gui('Module')}(name={_q(f'{_snake(name)}_module')}, screens=set())}},\n)\n")
 
 
 def _clashing_screen(screens: Sequence[Screen], name: str, description: str | None,

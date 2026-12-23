@@ -2546,16 +2546,19 @@ def _agent_refusals(agent: Agent) -> list[str]:
         logging.disable(level)
 
 
-def _agent_not_built(path: Path) -> list[str]:
-    """A warning when ``besser.toml`` has no output that builds the agent just added to the file at ``path``."""
+def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
+    """A warning when ``besser.toml`` has no output that builds the model of ``kind`` just added to the file at
+    ``path``: ``what`` it is, and the ``generator`` to build it with."""
     try:
         outputs = load_config(CONFIG_FILENAME)
     except ConfigError:
         return []
-    if any(output.generator == "agent" and Path(output.model).resolve() == path.resolve() for output in outputs):
+    readers = {spec.id for spec in all_generators() if kind in spec.models}
+    if any(output.generator in readers and Path(output.model).resolve() == path.resolve() for output in outputs):
         return []
-    return [f"no output of {CONFIG_FILENAME} builds the agent; add:\n  [output.agent]\n  generator = \"agent\"\n"
-            "  dir = \"agent\""]
+    options = f"\n  options = {_INIT_OPTIONS[generator]}" if generator in _INIT_OPTIONS else ""
+    return [f"no output of {CONFIG_FILENAME} builds {what}; add:\n  [output.{generator}]\n  "
+            f"generator = \"{generator}\"\n  dir = \"{generator}\"{options}"]
 
 
 def _cut(line: str, width: int = 140) -> str:
@@ -2647,7 +2650,9 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
         before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []
         warnings += [problem for problem in loose_ends(loaded_model.model) if problem not in before]
     if any(operation.name == "add-agent" for operation in operations):
-        warnings += _agent_not_built(path)
+        warnings += _not_built(path, "agent", "the agent", "agent")
+    if all_after.of_kind("gui") and not loaded_before.of_kind("gui"):
+        warnings += _not_built(path, "gui", "the pages (web_app: the backend and the React pages)", "web_app")
     warnings += [f"still invalid: {error}" for error in errors_after]
     # What a generator refused before the change and still does: the change was not the cause.
     warnings += [*refused, *check_warnings]

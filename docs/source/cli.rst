@@ -843,8 +843,9 @@ name one of each).
        made and shows it; without a menu, a button on the main page opens it.
        The line names the title when it is not the screen's name
        (``added screen DealLines titled 'Deal lines'``).
-       Refused when the file has
-       no GUI model, the class has no attribute (own or inherited), a screen shows it already, or
+       The first page of a file without a GUI model adds the model too, and a
+       warning gives the lines to add when no output of ``besser.toml`` builds
+       it. Refused when the class has no attribute (own or inherited), a screen shows it already, or
        a screen has its route or name but for case (the app's routes ignore case) or
        would have the same page file but for case (the React generator names
        it after the title, ``OrderLines`` -> ``Orderlines.tsx``, ``Order_lines``

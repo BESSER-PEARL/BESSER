@@ -87,6 +87,11 @@ Dynamic data tables with:
   is sent
 - A confirmation prompt before a row's delete icon removes the record
 - Backend validation error display (keeps modal open on error)
+- The dialog can be used with the keyboard and a screen reader: it takes the
+  focus and gives it back, Tab stays inside it, and a refused save marks the
+  fields to correct and moves to the first one. Closing it by Escape or × asks
+  before discarding what was entered, and a click beside it then does nothing.
+  A row is selected with Enter or Space as well as with a click
 - Support for all relationship types (1:1, 1:N, N:M)
 - Lookup fields for related entities; the Add/Edit dialog offers only the
   relationships the backend ``<Entity>Create`` schema accepts (the same rule

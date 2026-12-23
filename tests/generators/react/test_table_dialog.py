@@ -234,3 +234,65 @@ def test_a_double_click_on_save_sends_one_request(build_app, run_ts, ts_function
     # Adding and editing share the guarded handler, and the button shows the save is running.
     assert "await axios.post(url, processedValues);" in form and "await axios.put(fullUrl, processedValues);" in form
     assert 'type="submit" disabled={saving}' in form and "{saving ? 'Saving...' :" in form
+
+
+DIALOG_STUBS = """
+const log: string[] = []; let answer = true;
+const setShowModal = (shown: boolean) => log.push(shown ? "open" : "closed");
+const linkAttrValues = {}; let formValues: any = { name: "" };
+const openedValuesRef = { current: JSON.stringify([formValues, linkAttrValues]) };
+const stops = ["first", "middle", "close"].map((name) => ({ name, focus: () => log.push(`focus ${name}`) }));
+const dialogRef: any = { current: { querySelectorAll: () => stops, contains: (node: any) => stops.includes(node) } };
+const window = { confirm: (text: string) => { log.push(text); return answer; } };
+const document: any = { activeElement: null };
+const key = (name: string, shiftKey = false): any => ({ key: name, shiftKey, preventDefault: () => {} });
+"""
+
+
+def _dialog_log(run_ts, ts_function, table, script):
+    functions = "\n".join(ts_function(table, start) for start in (
+        "  const closeAfterAsking = ", "  const handleDialogKey = "))
+    unsaved = next(line for line in table.splitlines() if "const hasUnsavedChanges = " in line)
+    return run_ts(f"{DIALOG_STUBS}\n{unsaved}\n{functions}\n{script}\nconsole.log(JSON.stringify(log));\n")
+
+
+def test_closing_the_dialog_does_not_lose_what_was_entered(build_app, run_ts, ts_function):
+    """Escape, or one click beside the dialog, closed it and dropped everything typed."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = _dialog_log(run_ts, ts_function, table, """
+handleDialogKey(key("Escape"));
+formValues = { name: "typed" };
+answer = false; handleDialogKey(key("Escape"));
+answer = true; handleDialogKey(key("Escape"));
+""")
+
+    assert log == ["closed", "Discard what you entered?", "Discard what you entered?", "closed"]
+    flat = _flat(table)
+    assert "onClick={() => { if (!hasUnsavedChanges()) { setShowModal(false); } }} style={{ position: \"fixed\"" in flat
+
+
+def test_the_tab_key_stays_in_the_dialog(build_app, run_ts, ts_function):
+    """Tab walked through the page the dialog covers before it reached the first field."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    log = _dialog_log(run_ts, ts_function, table, """
+for (const [active, shift] of [[stops[2], false], [stops[0], true], [stops[1], false], [{}, false]] as any[]) {
+  document.activeElement = active;
+  handleDialogKey(key("Tab", shift));
+}
+""")
+
+    assert log == ["focus first", "focus close", "focus first"]
+
+
+def test_the_dialog_and_its_errors_are_announced(build_app, run_ts, ts_function):
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    flat = _flat(table)
+
+    assert 'role="dialog" aria-modal="true" aria-labelledby={`${id}-dialog-title`}' in flat
+    assert "<h4 id={`${id}-dialog-title`}" in flat and '{validationError && ( <div role="alert"' in flat
+    # Every control of a field that can be required or refused, the association class's included.
+    assert flat.count("{...controlState(`modal-input-${col.field}`, col.required)}") == 3
+    assert flat.count("{...controlState(linkInputId, linkField.required)}") == 2
+    states = run_ts('const invalidFields = ["a"];\n' + ts_function(table, "  const controlState = ")
+                    + '\nconsole.log(JSON.stringify([controlState("a", true), controlState("b", false)]));\n')
+    assert states == [{"aria-required": True, "aria-invalid": True}, {}]

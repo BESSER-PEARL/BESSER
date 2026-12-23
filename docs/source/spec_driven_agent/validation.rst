@@ -399,10 +399,12 @@ The delivered server is read from the output
   named location, a variable, a block such as ``if`` inside the location), a
   ``rewrite``, an environment-variable template (``${...}``), or a source that
   is a folder or not in the build context. It is unknown too when the app
-  reads ``VITE_API_URL`` and the image build gets a value for it (the compose
-  file the Spec-Driven Agent writes passes ``http://localhost:8000``; the web
-  app generator's passes none): the check's own build had none, so its calls
-  are not the delivered app's.
+  reads ``VITE_API_URL`` and the image build gets a value for it: the check's
+  own build had none, so its calls are not the delivered app's. The compose file
+  the Spec-Driven Agent writes passes none to an app that falls back to the host
+  the page was opened on (a ``http://localhost:8000`` in the app's code is
+  rewritten to that), and ``http://localhost:8000`` to any other; the web app
+  generator's passes none.
 - Any other path the build does not hold gets ``index.html`` (``GET``) or 405
   (another method), as nginx's ``try_files $uri /index.html`` does. When the
   delivery is unknown (no image and none the scaffold repair writes, or one of

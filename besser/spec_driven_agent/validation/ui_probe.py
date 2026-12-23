@@ -510,7 +510,8 @@ def _address_findings(label: str, project: str, port: int, routes: list[str], sc
         f"{API_ROUTE_PREFIX} {label} no data request of the {len(screens)} opened screen(s) reached the backend: they "
         f"asked {address} for {_listed([' '.join(call) for call in calls], 5)}, routes of the app's own backend. That "
         f"address exists only on some networks, so in any other browser no screen gets data. Make every request use "
-        f"import.meta.env.VITE_API_URL || 'http://localhost:{port}' unless the user has set another address in the app. "
+        f"import.meta.env.VITE_API_URL || `http://${{window.location.hostname}}:{port}` (the host the page was opened "
+        "on: on a phone, localhost is the phone) unless the user has set another address in the app. "
         f"If the request asks for {address} by default, keep it, but as VITE_API_URL of the build (.env.production), "
         "not in the code."
         for address, calls in called.items()

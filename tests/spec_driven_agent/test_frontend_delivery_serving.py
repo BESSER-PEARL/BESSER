@@ -214,7 +214,9 @@ def test_an_absolute_base_app_gets_no_forwarding_and_keeps_vite_api_url(tmp_path
     assert "import.meta.env.VITE_API_URL" in (frontend / "src" / "api.js").read_text(encoding="utf-8")
     readme = (tmp_path / "README.md").read_text(encoding="utf-8")
     assert "The web app reads the API address from `VITE_API_URL`" in readme
-    assert "VITE_API_URL: http://localhost:8000" in (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
+    # The image is built without an address, so the check's own build calls what the delivered app calls.
+    assert "        VITE_API_URL:\n" in (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
+    assert delivered_api_routes(str(tmp_path), str(frontend)).known
 
 
 def test_the_readme_of_a_proxied_app_does_not_claim_it_reads_vite_api_url(tmp_path):
@@ -699,7 +701,8 @@ def test_screens_that_all_ask_a_private_address_are_a_blocker(tmp_path, monkeypa
         "screen api route: [frontend] no data request of the 3 opened screen(s) reached the backend: they asked "
         f"{PRIVATE} for GET /statistics, GET /note/, routes of the app's own backend. That address exists only on "
         "some networks, so in any other browser no screen gets data. Make every request use "
-        "import.meta.env.VITE_API_URL || 'http://localhost:8000' unless the user has set another address in the app. "
+        "import.meta.env.VITE_API_URL || `http://${window.location.hostname}:8000` (the host the page was opened on: "
+        "on a phone, localhost is the phone) unless the user has set another address in the app. "
         f"If the request asks for {PRIVATE} by default, keep it, but as VITE_API_URL of the build (.env.production), "
         "not in the code.")
     assert user_sentence(finding) == "The app's screens get no data: their requests do not reach its backend."

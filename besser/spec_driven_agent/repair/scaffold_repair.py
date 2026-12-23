@@ -248,6 +248,14 @@ _API_BASE_OPTION_RE = _re.compile(
     r"(?P<lead>\bbaseURL[ \t]*:[ \t]*)" + _LOCALHOST_BASE
 )
 
+# The same address as the fallback of the variable: ``import.meta.env.VITE_API_URL || 'http://localhost:8000'``.
+_API_BASE_FALLBACK_RE = _re.compile(
+    r"(?P<read>\bimport\.meta\.env\.VITE_API_URL)(?P<or>\s*(?:\|\||\?\?)\s*)" + _LOCALHOST_BASE
+)
+# What a rewritten address falls back to: on a phone, ``localhost`` is the phone.
+_PAGE_HOST_BASE = "`{scheme}://${{window.location.hostname}}:8000{path}`"
+_PAGE_HOST_FALLBACK_RE = _re.compile(r"\bVITE_API_URL\s*\|\|\s*`https?://\$\{[^`]*\bhostname\b[^`]*\}")
+
 # A build or test config beside package.json runs in Node, where ``import.meta.env`` is undefined.
 _NODE_CONFIG_RE = _re.compile(r"\.config\.[cm]?[jt]s$")
 
@@ -412,6 +420,15 @@ def _dockerignore_for(dockerfile: str, vite_folders: tuple = ()) -> str:
             extra.extend((f"!{prefix}.env", f"!{prefix}.env.*"))
     return "\n".join((*extra, *_DOCKERIGNORE_ALWAYS)) + "\n"
 
+# The build argument of ``_COMPOSE_TEMPLATE``, and the one of an app that finds the API by itself
+# (``_calls_page_host``): an address here would send a phone that opens the app to itself.
+_COMPOSE_LOCALHOST = "        VITE_API_URL: http://localhost:8000\n"
+_COMPOSE_PAGE_HOST = """\
+        # Without a value: the one of the shell that runs docker compose. When it is not set there,
+        # the app calls port 8000 of the host it was opened on.
+        VITE_API_URL:
+"""
+
 _COMPOSE_TEMPLATE = """\
 services:
   backend:
@@ -428,7 +445,7 @@ services:
       context: ./{frontend}
       dockerfile: Dockerfile
       args:
-        VITE_API_URL: http://localhost:8000
+""" + _COMPOSE_LOCALHOST + """\
     ports:
       - "3000:3000"
     depends_on:
@@ -704,22 +721,32 @@ def _vite_out_dir(frontend_dir: str) -> str:
 
 
 def _rewrite_api_base(frontend_dir: str) -> list:
-    """Read the API base from VITE_API_URL, keeping the literal as fallback.
+    """Read the API base from VITE_API_URL, falling back to port 8000 of the host the page was opened on.
 
     A hardcoded ``http://localhost:8000`` means a busy port 8000 can only be
-    worked around by editing delivered source, and a container build has no
-    way to point the bundle anywhere else at all. Browser source only: ``src``
+    worked around by editing delivered source, a container build has no
+    way to point the bundle anywhere else at all, and a phone that opens the app calls
+    itself, as it does with ``VITE_API_URL || 'http://localhost:8000'``. Browser source only: ``src``
     when the project has one, and never a tool's config beside package.json. The variable holds the
-    server's address, so a path in the literal stays outside the fallback.
+    server's address, so a path in a hardcoded address stays outside the fallback.
     """
     changed = []
 
+    def _page_host(match, path=""):
+        return _PAGE_HOST_BASE.format(scheme=match.group("origin").partition(":")[0], path=path)
+
     def _sub(match):
         quote = match.group("q")
-        base = f"(import.meta.env.VITE_API_URL || {quote}{match.group('origin')}{quote})"
+        base = f"(import.meta.env.VITE_API_URL || {_page_host(match)})"
         if match.group("path"):
             base = f"({base} + {quote}{match.group('path')}{quote})"
         return match.group("lead") + base
+
+    def _sub_fallback(match):
+        fallback = _page_host(match, match.group("path") or "")
+        if "??" in match.group("or"):  # an image built without the variable leaves it empty, not undefined
+            return f"({match.group('read')} || {fallback})"
+        return match.group("read") + match.group("or") + fallback
 
     source_dir = os.path.join(frontend_dir, "src")
     for folder, files in _iter_project_dirs(source_dir if os.path.isdir(source_dir) else frontend_dir):
@@ -733,11 +760,10 @@ def _rewrite_api_base(frontend_dir: str) -> list:
             if "localhost:8000" not in original and "127.0.0.1:8000" not in original:
                 continue
             updated = original
-            # Idempotent: a line that already reads the env var has
-            # `import.meta.env` between `=` and the literal, so `lead`
-            # cannot match it.
+            # Idempotent: what is written holds no localhost address.
             for pattern in (_API_BASE_DECL_RE, _API_BASE_OPTION_RE):
                 updated = pattern.sub(_sub, updated)
+            updated = _API_BASE_FALLBACK_RE.sub(_sub_fallback, updated)
             if updated != original and _write_text(path, updated):
                 changed.append(os.path.relpath(path, frontend_dir).replace("\\", "/"))
     return changed
@@ -1023,11 +1049,18 @@ class ApiRoutes(NamedTuple):
     why: str = ""         # when not known although something serves the build: why the check cannot say
 
 
+def _compose_texts(backend_dir: str, frontend_dir: str) -> tuple[str, str]:
+    """BESSER's compose file as the app's code needs it now, and its other form."""
+    fixed = _COMPOSE_TEMPLATE.format(backend=os.path.basename(backend_dir), frontend=os.path.basename(frontend_dir))
+    page_host = fixed.replace(_COMPOSE_LOCALHOST, _COMPOSE_PAGE_HOST)
+    return (page_host, fixed) if _calls_page_host(frontend_dir) else (fixed, page_host)
+
+
 def _besser_compose(output_dir: str, frontend_dir: str) -> bool:
     """The compose file is BESSER's, unchanged: its ``backend`` service is the one nginx forwards to."""
     backend_dir = _find_backend_dir(output_dir)
-    return backend_dir is not None and _read_text(os.path.join(output_dir, "docker-compose.yml")) == \
-        _COMPOSE_TEMPLATE.format(backend=os.path.basename(backend_dir), frontend=os.path.basename(frontend_dir))
+    return backend_dir is not None and \
+        _read_text(os.path.join(output_dir, "docker-compose.yml")) in _compose_texts(backend_dir, frontend_dir)
 
 
 def _besser_frontend_dockerfile(output_dir: str, frontend_dir: str, dockerfile: str) -> bool:
@@ -1065,7 +1098,8 @@ def _image_api_url(output_dir: str, frontend_dir: str) -> str:
     path = os.path.join(frontend_dir, "Dockerfile")
     dockerfile = _read_text(path)
     if not dockerfile:
-        return "docker-compose.yml" if _deployment_plan(output_dir, frontend_dir) is not None else ""
+        given = _deployment_plan(output_dir, frontend_dir) is not None and not _calls_page_host(frontend_dir)
+        return "docker-compose.yml" if given else ""
     if _re.search(r"""(?m)^\s*(?:ARG|ENV)\s+VITE_API_URL\s*=\s*["']?[^\s"'$]""", dockerfile):
         return "its Dockerfile"
     if _re.search(r"(?m)^\s*ARG\s+VITE_API_URL\b", dockerfile) and \
@@ -1360,9 +1394,20 @@ def _ensure_deployment_files(output_dir: str, frontend_dir: str, manifest: dict,
                    _BACKEND_DOCKERFILE_TEMPLATE.format(cmd=cmd)):
         repairs.append(f"{backend_name}/Dockerfile")
     if _write_text(os.path.join(output_dir, "docker-compose.yml"),
-                   _COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name)):
+                   _compose_texts(backend_dir, frontend_dir)[0]):
         repairs.append("docker-compose.yml")
     return repairs
+
+
+def _update_compose(output_dir: str, frontend_dir: str) -> list:
+    """Bring BESSER's own compose file, unchanged since, to the form the app's code needs now."""
+    if not _besser_compose(output_dir, frontend_dir):
+        return []
+    path = os.path.join(output_dir, "docker-compose.yml")
+    needed = _compose_texts(_find_backend_dir(output_dir), frontend_dir)[0]
+    if _read_text(path) == needed or not _write_text(path, needed):
+        return []
+    return ["docker-compose.yml (the web app's API address)"]
 
 
 def _reads_api_url(frontend_dir: str) -> bool:
@@ -1371,6 +1416,19 @@ def _reads_api_url(frontend_dir: str) -> bool:
             if fname.endswith(_FRONTEND_SOURCE_EXT) and "VITE_API_URL" in _read_text(os.path.join(folder, fname)):
                 return True
     return False
+
+
+def _calls_page_host(frontend_dir: str) -> bool:
+    """Whether the app finds the API by itself: it reads ``VITE_API_URL``, and each time falls back to
+    the host the page was opened on. Its image needs no address."""
+    reads = fallbacks = 0
+    for folder, files in _iter_project_dirs(frontend_dir):
+        for fname in files:
+            if fname.endswith(_FRONTEND_SOURCE_EXT) and not fname.endswith(".d.ts"):
+                text = _without_comments(_read_text(os.path.join(folder, fname)))
+                reads += len(_re.findall(r"\bVITE_API_URL\b", text))
+                fallbacks += len(_PAGE_HOST_FALLBACK_RE.findall(text))
+    return 0 < reads == fallbacks
 
 
 def _api_url_fallback(frontend_dir: str) -> str:
@@ -1387,9 +1445,11 @@ def _api_url_fallback(frontend_dir: str) -> str:
 def _readme_api_section(frontend_dir: str, frontend_name: str, module: str) -> str:
     """How the web app finds the API: ``VITE_API_URL``, the dev proxy and nginx, or "" when neither."""
     if _reads_api_url(frontend_dir):
-        fallback = _api_url_fallback(frontend_dir)
-        return _README_API_URL_SECTION.format(
-            module=module, frontend=frontend_name, fallback=f" and falls back to\n`{fallback}`" if fallback else "")
+        address = _api_url_fallback(frontend_dir)
+        fallback = f" and falls back to\n`{address}`" if address else ""
+        if _calls_page_host(frontend_dir):
+            fallback = ". Without one it\ncalls port 8000 of the host it was opened on"
+        return _README_API_URL_SECTION.format(module=module, frontend=frontend_name, fallback=fallback)
     rules, _ = _vite_proxy_rules(frontend_dir)
     if not rules:
         return ""
@@ -1408,15 +1468,14 @@ def _two_service_readme(output_dir: str, app_name: str):
     for frontend_dir, manifest in _find_vite_react_frontends(output_dir):
         frontend_name = os.path.basename(frontend_dir)
         if (os.path.dirname(os.path.abspath(frontend_dir)) == os.path.abspath(output_dir)
-                and _read_text(os.path.join(output_dir, "docker-compose.yml"))
-                == _COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name)):
+                and _besser_compose(output_dir, frontend_dir)):
             entry_file, starts_server = entry
             module = entry_file[:-3]
             return _README_TEMPLATE.format(
                 title=_app_title(output_dir, os.path.join(backend_dir, entry_file), app_name),
                 backend=backend_name, frontend=frontend_name, module=module,
                 start=(f"python {entry_file}" if starts_server
-                       else f"python -m uvicorn {module}:app --port 8000"),
+                       else f"python -m uvicorn {module}:app --host 0.0.0.0 --port 8000"),
                 dev_address=_dev_server_address(frontend_dir, manifest),
                 api_section=_readme_api_section(frontend_dir, frontend_name, module))
     return None
@@ -1644,6 +1703,7 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
             repairs.append(f"{label}{rel}: API base reads VITE_API_URL")
 
         repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
+        repairs.extend(_update_compose(output_dir, frontend_dir))
         repairs.extend(_ensure_frontend_server(output_dir, frontend_dir, label))
     repairs.extend(_ensure_dockerignores(output_dir))
     repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name, own_readmes))

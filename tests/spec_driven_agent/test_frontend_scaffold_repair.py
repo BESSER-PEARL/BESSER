@@ -55,6 +55,9 @@ _API_JS = (
     "export const list = (e) => fetch(`${BASE_URL}/${e}/`).then(r => r.json());\n"
 )
 
+# On a phone, ``localhost`` is the phone: the app calls the host it was opened on.
+_PAGE_HOST = "`http://${window.location.hostname}:8000`"
+
 _MAIN_API_PY = (
     "from fastapi import FastAPI\n"
     "app = FastAPI()\n"
@@ -121,7 +124,7 @@ def test_api_base_reads_vite_api_url(tmp_path):
     ensure_frontend_scaffold(str(tmp_path))
     api = (frontend / "src" / "api.js").read_text(encoding="utf-8")
     assert api.startswith(
-        "const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000');")
+        f"const BASE_URL = (import.meta.env.VITE_API_URL || {_PAGE_HOST});")
 
 
 def test_api_base_rewrite_handles_axios_and_skips_interpolations(tmp_path):
@@ -132,9 +135,76 @@ def test_api_base_rewrite_handles_axios_and_skips_interpolations(tmp_path):
     ))
     ensure_frontend_scaffold(str(tmp_path))
     api = (frontend / "src" / "api.js").read_text(encoding="utf-8")
-    assert "baseURL: (import.meta.env.VITE_API_URL || 'http://localhost:8000')" in api
+    assert f"baseURL: (import.meta.env.VITE_API_URL || {_PAGE_HOST})" in api
     # Rewriting a template literal would drop the ${id}, so it is left alone.
     assert "fetch(`http://localhost:8000/order/${id}/`)" in api
+
+
+def test_an_app_that_falls_back_to_localhost_falls_back_to_the_pages_host(tmp_path):
+    """Models write this themselves. Opened from a phone, such an app called the phone."""
+    frontend = _flat_app(tmp_path, api_js=(
+        "const A = import.meta.env.VITE_API_URL || 'http://localhost:8000';\n"
+        'const B = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000/api").replace(/x/, "");\n'
+        "const C = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';\n"
+        "const D = import.meta.env.VITE_API_URL || 'https://api.example.com';\n"
+    ))
+    ensure_frontend_scaffold(str(tmp_path))
+
+    assert (frontend / "src" / "api.js").read_text(encoding="utf-8").splitlines() == [
+        f"const A = import.meta.env.VITE_API_URL || {_PAGE_HOST};",
+        f'const B = (import.meta.env.VITE_API_URL || {_PAGE_HOST[:-1]}/api`).replace(/x/, "");',
+        # An image built without the variable leaves it empty, which ?? takes for an address.
+        f"const C = (import.meta.env.VITE_API_URL || {_PAGE_HOST});",
+        "const D = import.meta.env.VITE_API_URL || 'https://api.example.com';",
+    ]
+    assert ensure_frontend_scaffold(str(tmp_path)) == []
+
+
+def _image_api_address(root):
+    yaml = pytest.importorskip("yaml")
+    compose = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+    return compose["services"]["frontend"]["build"]["args"]["VITE_API_URL"]
+
+
+def test_the_image_of_an_app_that_finds_its_api_gets_no_address(tmp_path):
+    """The compose file fixed http://localhost:8000 in every image, so the app failed on a phone."""
+    frontend = _flat_app(tmp_path, api_js="// The API: VITE_API_URL or this computer\n" + _API_JS)
+    (frontend / "src" / "vite-env.d.ts").write_text(
+        "interface ImportMetaEnv { readonly VITE_API_URL?: string }\n", encoding="utf-8")
+    ensure_frontend_scaffold(str(tmp_path))
+
+    assert _image_api_address(tmp_path) is None  # Docker Compose passes on what the shell sets
+    readme = (tmp_path / "README.md").read_text(encoding="utf-8")
+    assert "from `VITE_API_URL`. Without one it\ncalls port 8000 of the host it was opened on. If port 8000" in readme
+
+
+@pytest.mark.parametrize("api_js", [
+    "export const API = import.meta.env.VITE_API_URL;\n",
+    "export const API = import.meta.env.VITE_API_URL || '';\n",
+    _API_JS + "export const raw = import.meta.env.VITE_API_URL;\n",
+])
+def test_the_image_of_an_app_that_needs_an_address_keeps_it(tmp_path, api_js):
+    _flat_app(tmp_path, api_js=api_js)
+    ensure_frontend_scaffold(str(tmp_path))
+
+    assert _image_api_address(tmp_path) == "http://localhost:8000"
+
+
+def test_the_compose_file_of_an_earlier_run_follows_the_code(tmp_path):
+    frontend = _flat_app(tmp_path, api_js="export const API = import.meta.env.VITE_API_URL || '';\n")
+    ensure_frontend_scaffold(str(tmp_path))
+    before = (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
+    (frontend / "src" / "api.js").write_text(_API_JS, encoding="utf-8")
+
+    assert "docker-compose.yml (the web app's API address)" in ensure_frontend_scaffold(str(tmp_path))
+    assert _image_api_address(tmp_path) is None
+    assert ensure_frontend_scaffold(str(tmp_path)) == []
+
+    # One that was edited is its author's.
+    edited = before.replace("3000:3000", "3001:3000")
+    (tmp_path / "docker-compose.yml").write_text(edited, encoding="utf-8")
+    ensure_frontend_scaffold(str(tmp_path))
+    assert (tmp_path / "docker-compose.yml").read_text(encoding="utf-8") == edited
 
 
 def test_a_path_in_the_api_address_survives_the_rewrite(tmp_path):
@@ -150,11 +220,11 @@ def test_a_path_in_the_api_address_survives_the_rewrite(tmp_path):
     ensure_frontend_scaffold(str(tmp_path))
     api = (frontend / "src" / "api.js").read_text(encoding="utf-8")
     assert api.splitlines()[1:] == [
-        "const DOCTORS = ((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/doctor/');",
-        'export const API = ((import.meta.env.VITE_API_URL || "http://localhost:8000") + "/api/v1");',
-        "let root = ((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/');",
+        f"const DOCTORS = ((import.meta.env.VITE_API_URL || {_PAGE_HOST}) + '/doctor/');",
+        f'export const API = ((import.meta.env.VITE_API_URL || {_PAGE_HOST}) + "/api/v1");',
+        f"let root = ((import.meta.env.VITE_API_URL || {_PAGE_HOST}) + '/');",
         "export const api = axios.create({baseURL: "
-        "((import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000') + '/api')});",
+        f"((import.meta.env.VITE_API_URL || {_PAGE_HOST}) + '/api')}});",
     ]
     assert ensure_frontend_scaffold(str(tmp_path)) == []
 
@@ -175,7 +245,7 @@ def test_browser_source_named_like_a_config_gets_the_configurable_address(tmp_pa
     ensure_frontend_scaffold(str(tmp_path))
 
     assert source.read_text(encoding="utf-8") == (
-        "export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000');\n")
+        f"export const API_URL = (import.meta.env.VITE_API_URL || {_PAGE_HOST});\n")
 
 
 @pytest.mark.parametrize("has_src", [True, False])
@@ -229,7 +299,7 @@ def test_writes_compose_dockerfiles_and_readme(tmp_path):
     compose = (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
     assert "context: ./backend" in compose and "context: ./frontend" in compose
     # Vite inlines VITE_* at build time, so the image needs it as a build arg.
-    assert "VITE_API_URL: http://localhost:8000" in compose
+    assert "      args:\n" in compose and "        VITE_API_URL:\n" in compose
 
     assert 'CMD ["python", "main_api.py"]' in (
         tmp_path / "backend" / "Dockerfile").read_text(encoding="utf-8")
@@ -423,7 +493,8 @@ def test_readme_starts_a_backend_that_does_not_run_itself_with_uvicorn(tmp_path)
         "from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
     readme = _readme(tmp_path)
 
-    assert "python -m uvicorn server:app --port 8000" in readme
+    # On the network, as the container and a backend that runs itself: a phone calls it at the computer's address.
+    assert "python -m uvicorn server:app --host 0.0.0.0 --port 8000" in readme
     assert "python server.py" not in readme and "main_api" not in readme
 
 

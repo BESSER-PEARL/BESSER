@@ -2,6 +2,7 @@
 import ast
 import json
 import os
+import re
 
 import pytest
 
@@ -247,3 +248,12 @@ def test_a_line_joins_the_known_averages_over_empty_periods(app):
 def test_the_legend_of_a_map_stays_readable_on_a_dark_page(app):
     source = app(map_component()).file("components", "runtime", "MapBlock.tsx")
     assert '"background:white;color:' in source  # it would inherit the light text of the theme
+
+
+def test_a_chart_without_data_takes_only_the_room_of_its_message(app):
+    """It kept the 400 px of a drawing below one line of text; the height of the design stays for the others."""
+    block = app(chart("bar-chart", {})).file("components", "runtime", "ChartBlock.tsx")
+
+    (style,) = re.findall(r"style=\{\{\n(.*?)\}\}", block, re.S)
+    assert style.index('minHeight: "400px"') < style.index("...styles") < style.index(
+        '...(!bound.length && { height: "auto", minHeight: 0 })')

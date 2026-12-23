@@ -387,11 +387,12 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
     file = _compose_file(request.folder)
     if file is None:
         return None
+    parts = ("run each part in a terminal of its own: "
+             + " and ".join(f"'besser run {shell_quoted(path.as_posix())}'" for path in without_docker))
     if request.port:
-        raise _CannotRun(f"{what} takes no --port: its ports are in {file.as_posix()}")
-    instead = ("; without Docker, run each part in a terminal of its own: "
-               + " and ".join(f"'besser run {shell_quoted(path.as_posix())}'" for path in without_docker)
-               if without_docker else "")
+        raise _CannotRun(f"{what} takes no --port: its ports are in {file.as_posix()}"
+                         + (f"; to give one, {parts}" if without_docker else ""))
+    instead = f"; without Docker, {parts}" if without_docker else ""
     try:
         docker = _tool("docker", f"{what} needs Docker")
         config = subprocess.run([docker, "compose", "config", "--format", "json"], cwd=request.folder, check=False,

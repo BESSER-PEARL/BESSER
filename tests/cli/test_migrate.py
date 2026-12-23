@@ -308,6 +308,20 @@ def test_the_literals_the_model_lost_are_asked_for(shop):
     assert shop.sql("SELECT genre FROM book") == [("HISTORY",)]
 
 
+def test_a_literal_two_classes_use_is_named_once_in_the_command(shop):
+    def generate(*literals):
+        genre = Enumeration("Genre", {EnumerationLiteral(name) for name in literals})
+        shop.generate(book(Property("genre", genre)), book(Property("genre", genre), name="Film"), enumerations=[genre])
+
+    generate("FICTION", "SCIENCE")
+    shop.fill("INSERT INTO book VALUES (1, 'SCIENCE')")
+    shop.fill("INSERT INTO film VALUES (1, 'SCIENCE')")
+    generate("FICTION", "HISTORY")
+
+    errors = shop.migrate()["errors"]
+    assert len(errors) == 3 and errors[-1].count("--rename Genre.SCIENCE=LITERAL") == 1
+
+
 def family(shop, *subclasses, parent="Book"):
     """Generate ``parent`` with ``subclasses``, each (name, attribute)."""
     top = book(text("title"), name=parent)

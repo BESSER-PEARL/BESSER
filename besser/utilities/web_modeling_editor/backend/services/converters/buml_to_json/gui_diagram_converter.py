@@ -343,7 +343,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     component_type = getattr(element, "component_type", None) or _infer_component_type(
         element
     )
-    tag_name = getattr(element, "tag_name", None)
+    tag_name = getattr(element, "tag_name", None) or ("button" if isinstance(element, Button) else None)
     classes = _serialize_classes(getattr(element, "css_classes", None))
     attributes = _normalize_attributes(dict(getattr(element, "custom_attributes", {}) or {}))
     component_id = getattr(element, "component_id", None) or _generate_id(

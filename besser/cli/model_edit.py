@@ -70,7 +70,7 @@ from besser.BUML.metamodel.structural import (
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.cli.loading import LoadedModels, ModelLoadError, load_python_text
-from besser.cli.ocl_check import invariant_text
+from besser.cli.ocl_check import invariant_text, not_a_condition
 from besser.utilities import sort_by_timestamp
 
 STRUCTURAL_MODULE = "besser.BUML.metamodel.structural"
@@ -1454,6 +1454,14 @@ def add_constraint(editor: ModelEditor, class_name: str, expression: str, name: 
     expression = expression.strip()
     if not expression.startswith("context "):
         expression = f"context {class_name} inv {name}: {expression}"
+    try:
+        given = not_a_condition(expression, parse_ocl(expression, editor.model, context_class=cls).ast)
+    except Exception:  # does not parse: the check of the changed model says why
+        given = None
+    if given:
+        raise EditError(f"'{expression.split(':', 1)[1].strip()}' is not a condition: it uses {given} where true or "
+                        "false is expected. Quote the whole expression, a shell reads < and > itself: "
+                        f"add-constraint {class_name} \"self.pages > 0\"")
     code = (f"{editor._structural('Constraint')}(name={_q(name)}, context={editor.type_code(cls.name)}, "
             f"expression={_q(expression)}, language=\"OCL\")")
     editor.add(editor.model, "constraints", code, lambda: editor.free_name(name), need_var=False, separate=True)
@@ -3220,6 +3228,7 @@ _PAGE_CLASSES = ("max-w-5xl", "mx-auto", "px-6", "py-6")
 _HEADING_CLASSES = ("text-2xl", "font-bold", "text-slate-900", "mb-4")
 _CARDS_CLASSES = ("grid", "grid-cols-1", "md:grid-cols-3", "gap-4", "mb-4")
 _PANEL_CLASSES = ("bg-white", "rounded-xl", "shadow", "p-4", "mb-4")
+_BUTTON_CLASSES = ("mx-6", "mb-4", "px-4", "py-2", "rounded-lg", "bg-blue-700", "text-white", "text-sm", "font-medium")
 _LINK_CLASSES = ("inline-block", "mb-4", "text-blue-700", "underline")
 
 
@@ -3577,6 +3586,9 @@ def _linked_attribute(cls: Class, path: str, why: str) -> tuple[Property, Proper
     ends = {end.name: end for end in cls.all_association_ends()}
     if end_name not in ends or not attribute_name:
         to_one = sorted(name for name, end in ends.items() if end.multiplicity.max == 1)
+        if isinstance(cls, AssociationClass) and end_name in {end.name for end in cls.association.ends}:
+            raise EditError(f"'{path}' leads out of the association class {cls.name}, which pages do not follow: "
+                            f"give {cls.name} an attribute of its own for it")
         raise EditError(f"'{path}' is not end.attribute of {cls.name}: write an association end that leads to "
                         f"one object ({', '.join(to_one) or 'it has none'}), then an attribute of its class")
     end = ends[end_name]
@@ -3894,7 +3906,8 @@ def _button_code(editor: ModelEditor, button: str, screen_var: str, screen_name:
         f"    name={_q(button)}, component_id={_q(button)}, description={_q('Go to the ' + title.lower())}, "
         f"label={_q(title)},\n"
         f"    buttonType={editor._gui('ButtonType')}.CustomizableButton, "
-        f"actionType={editor._gui('ButtonActionType')}.Navigate, targetScreen={screen_var},\n)\n"
+        f"actionType={editor._gui('ButtonActionType')}.Navigate, targetScreen={screen_var},\n"
+        f"    {_classes(_BUTTON_CLASSES)},\n)\n"
         f"{button}.events = {{{editor._gui('Event')}(name={_q(button + '_click')}, actions={{\n"
         f"    {editor._gui('Transition')}(name={_q('go_to_' + _snake(screen_name))}, "
         f"target_screen={screen_var}),\n}})}}\n"

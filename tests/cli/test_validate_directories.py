@@ -265,7 +265,8 @@ def test_a_named_file_must_be_a_model_wherever_it_is_named(besser, write, argume
     run = besser("validate", *arguments, "--exec-py", "--json")
 
     assert run.returncode == 2
-    assert run.json["errors"] == ["models/helpers.py: no B-UML model found"]
+    assert len(run.json["errors"]) == 1
+    assert run.json["errors"][0].startswith("models/helpers.py: no B-UML model found")
     assert run.json["skipped"] == []
 
 

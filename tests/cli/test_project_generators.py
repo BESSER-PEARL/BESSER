@@ -177,7 +177,7 @@ def test_the_configuration_of_another_folder_brings_its_generators(project, bess
     (tmp_path / "project").mkdir()
     for name in ("besser.toml", "library.py", "tools"):
         (tmp_path / name).rename(tmp_path / "project" / name)
-    for spelling in (["-c", "project/besser.toml"], ["--conf=project/besser.toml"], ["-cproject/besser.toml"]):
+    for spelling in (["-c", "project/besser.toml"], ["--config=project/besser.toml"], ["-cproject/besser.toml"]):
         built = besser("build", *spelling, output=None)
         assert built.returncode == 0, built.stdout + built.stderr
     assert (tmp_path / "project" / "out" / "Book.txt").is_file()

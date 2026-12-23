@@ -312,3 +312,43 @@ def test_a_gui_is_converted_with_the_classes_it_shows(besser):
     alone = besser("convert", "app.py", "-o", "app.json", "--use", "library_gui")
     assert alone.returncode == 2 and "name that one with --use too (library_model (DomainModel))" in alone.stderr
     assert besser("convert", "app.py", "-o", "app.json", "--use", "library_gui", "--use", "library_model").returncode == 0
+
+
+@pytest.mark.parametrize("kind", ["domain", "object", "gui", "agent", "state_machine", "quantum", "nn", "bpmn",
+                                  "uml_deployment", "component", "kg", "project"])
+def test_a_second_round_trip_writes_the_same_json(kind, besser, tmp_path):
+    """The buttons of a GUI gained a tag, which gave every element another id."""
+    besser("new", "model.py", "--kind", kind, "--no-agent-files")
+    besser("convert", "model.py", "-o", "first.json")
+    besser("convert", "first.json", "-o", "again.py")
+    besser("convert", "again.py", "-o", "second.json")
+    assert (tmp_path / "second.json").read_text() == (tmp_path / "first.json").read_text()
+
+
+def test_a_deployment_keeps_its_relationships_through_the_editor(besser, tmp_path):
+    """The two artifacts nested in nodes gained a relationship each: 4 became 6."""
+    besser("new", "model.py", "--kind", "uml_deployment", "--no-agent-files")
+    besser("convert", "model.py", "-o", "model.json")
+
+    def relationships(name):
+        model = next(model.model for model in load_models(tmp_path / name).models if model.kind == "uml_deployment")
+        return sorted((type(r).__name__, r.source.name, r.target.name) for r in model.relationships)
+
+    assert relationships("model.json") == relationships("model.py")
+    for name in ("model.py", "model.json"):
+        assert besser("generate", "docker_compose", name, "-o", name.replace(".", "_")).returncode == 0
+    composes = [(tmp_path / folder / "docker-compose.yml").read_text() for folder in ("model_py", "model_json")]
+    assert composes[0] == composes[1]
+
+
+@pytest.mark.parametrize("kind, lost", [
+    ("bpmn", "the name of the process 'Order handling'"),
+    ("gui", "package 'org.example.app'; the name of the module 'library_module'; "
+            "the description of to_books"),
+])
+def test_a_name_the_editor_does_not_show_is_a_warning(kind, lost, besser):
+    besser("new", "model.py", "--kind", kind, "--no-agent-files")
+    [warning] = besser("convert", "model.py", "-o", "model.json", "--json").json["warnings"]
+    assert warning.endswith(f"the editor's diagram has no place for it: {lost}")
+    besser("convert", "model.json", "-o", "again.py")
+    assert "has no place" not in " ".join(besser("convert", "again.py", "-o", "b.json", "--json").json["warnings"])

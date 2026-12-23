@@ -161,7 +161,7 @@ class _Migration:
         self.warnings: list[str] = []
         self.problems: list[str] = []
         # The arguments that answer the problems.
-        self.asked: list[str] = []
+        self.asked: list[tuple[str, ...]] = []
         # (table, column) -> the value its empty rows get.
         self.values: dict[tuple[str, str], Any] = {}
         # Columns whose values have to be read back: their type changed.
@@ -229,7 +229,8 @@ class _Migration:
 
     def ask(self, problem: str, *arguments: str) -> None:
         self.problems.append(problem)
-        self.asked += arguments
+        if arguments not in self.asked:  # an enumeration two classes use is asked of each
+            self.asked.append(arguments)
 
     def removed_tables(self, differences: Sequence[tuple]) -> list[Table]:
         return sorted((entry[1] for entry in differences if entry[0] == "remove_table"), key=lambda table: table.name)
@@ -404,7 +405,7 @@ class _Migration:
         given = [word for old, new in self.answers.renames.items() for word in ("--rename", f"{old}={new}")]
         given += [word for path in self.answers.drops for word in ("--drop", path)]
         given += [word for path, value in self.answers.values.items() for word in ("--set", f"{path}={value}")]
-        return _command_line([*base, *given, *self.asked])
+        return _command_line([*base, *given, *(word for answer in self.asked for word in answer)])
 
     def raise_problems(self, base: Sequence[str]) -> None:
         if self.problems:
@@ -644,7 +645,7 @@ class _Migration:
         self.check_keys()
         for table in self.removed_tables(differences):
             self.answers.drop(self.old_label(table.name))
-        if self.answers.renames or "--rename" in self.asked:
+        if self.answers.renames or any("--rename" in answer for answer in self.asked):
             raise _Refused(*self.problems, "--rename is for an SQLite file: rename in the database first (ALTER TABLE "
                            "book RENAME TO volume; ALTER TABLE book RENAME COLUMN title TO name), then run this for "
                            "the rest")

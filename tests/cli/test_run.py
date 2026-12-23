@@ -828,6 +828,8 @@ def test_missing_tools_are_named(tmp_path, monkeypatch, capsys):
     message = error_of(capsys, str(tmp_path / "web"))
     assert message.startswith("the web app needs Docker, and 'docker' is not on the PATH; without Docker, ")
     assert "web/backend'" in message and "web/frontend'" in message
+    message = error_of(capsys, str(tmp_path / "web"), "--port", "9000")
+    assert "takes no --port" in message and "web/backend'" in message
 
 
 # 'docker compose' as far as run uses it: it logs its arguments, and 'up' serves the published port.

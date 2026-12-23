@@ -230,7 +230,8 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                     "inherited_attributes, methods, ends, inherited_ends, constraints, "
                                                     "backend_endpoints, backend_code and pages (the screens with a "
                                                     "table of the class); backend_passwords (the attributes no "
-                                                    "answer carries) when there are any; generators (id -> label -> texts) when "
+                                                    "answer carries) and backend_links (how a request gives a link "
+                                                    "of an association class) when there are any; generators (id -> label -> texts) when "
                                                     "a generator of the project describes the class"},
     },
     "model": {

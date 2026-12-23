@@ -306,7 +306,7 @@ def test_a_screen_asked_for_as_a_class_is_called_a_screen(besser):
     assert besser("init", "--kind", "gui").returncode == 0
     run = besser("info", "model.py", "--class", "Books")
     # Before: "model.py has no class named 'Books' (it has: Author, Book)", and the next call searched for it.
-    assert run.returncode == 1
+    assert run.returncode == 2
     assert "'Books' is a screen (/Books), not a class: 'besser info model.py' lists what each screen shows" in run.stderr
 
 
@@ -346,3 +346,19 @@ def test_the_operations_that_replace_a_starter_replace_it(besser, kind):
     removals = re.findall(r"remove \w+", out.split("'besser model batch' with ")[1].split(" (")[0])
     run = besser("model", "batch", "-", stdin="\n".join(removals))
     assert run.returncode == 0, run.stderr
+
+
+def test_a_generator_that_refuses_the_model_is_not_offered(besser, tmp_path):
+    besser("new", "model.py", "--kind", "nn")
+    assert besser("info", "model.py", "--json").json["generators"] == ["pytorch", "tensorflow"]
+    assert besser("generate", "forecaster", "model.py", "-o", "out").returncode != 0
+
+    (tmp_path / "series.py").write_text("""
+from besser.BUML.metamodel.nn import NN, Configuration, LinearLayer
+net = NN(name="net")
+net.add_layer(LinearLayer(name="l1", actv_func="relu", in_features=10, out_features=8))
+net.add_layer(LinearLayer(name="l2", in_features=8, out_features=3))
+net.add_configuration(Configuration(batch_size=4, epochs=1, learning_rate=0.01, optimizer="adam",
+                                    loss_function="mse", metrics=["mae"]))
+""", encoding="utf-8")
+    assert "forecaster" in besser("info", "series.py", "--json").json["generators"]

@@ -72,6 +72,7 @@ book_screen = Screen(
 to_books = Button(
     name="to_books", component_id="to_books", description="Go to the books", label="Books",
     buttonType=ButtonType.CustomizableButton, actionType=ButtonActionType.Navigate, targetScreen=book_screen,
+    css_classes=["mx-6", "mb-4", "px-4", "py-2", "rounded-lg", "bg-blue-700", "text-white", "text-sm", "font-medium"],
 )
 to_books.events = {Event(name="to_books_click", actions={Transition(name="go_to_books", target_screen=book_screen)})}
 author_screen.view_elements.add(to_books)

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Sequence
 
 from besser.cli.files import write_file
+from besser.cli.kind_guide import kind_guide
 from besser.utilities.three_way_merge import lf, same_text, with_endings_of
 
 AGENTS_FILENAME = "AGENTS.md"
@@ -201,17 +202,21 @@ def guide_text(gui: bool = False, tests: bool = True, uniform_responses: bool = 
     return text
 
 
-def guide_for(generated: "Sequence[GeneratedDir]") -> str:
+def guide_for(generated: "Sequence[GeneratedDir]", kinds: Sequence[str] = ()) -> str:
     """The guide of a project with the outputs ``generated``: an option counts as on unless an output that
     has it leaves it off. An output whose generator brings its own guide is described by that text, with
-    ``{dir}`` as the output's folder; the guide to BESSER's backend and web app stays for the others."""
-    own = list(dict.fromkeys(
-        output.guide.replace("{dir}", output.path).rstrip("\n") + "\n" for output in generated if output.guide))
-    generated = [output for output in generated if not output.guide]
-    if own and not generated:
-        return "\n".join(own)
-    text = _builtin_guide(generated)
-    return "\n".join([text, *own]) if own else text
+    ``{dir}`` as the output's folder; one that is no web application by the guide of its kind of model.
+    Without outputs, the guide of ``kinds``. The guide to BESSER's backend and web app stays for the others."""
+    own = [output.guide.replace("{dir}", output.path).rstrip("\n") + "\n" for output in generated if output.guide]
+    web = [output for output in generated if not output.guide and not output.kinds]
+    # The guide to the backend covers the other outputs of its class diagram.
+    plain = [output for output in generated if output.kinds and not (web and output.kinds == ("domain",))]
+    of_kinds = kind_guide(list(dict.fromkeys(kind for output in plain for kind in output.kinds)) or
+                          ([] if generated else kinds), [output.path for output in plain])
+    texts = [of_kinds] if of_kinds else []
+    if web or not (own or texts):
+        texts.insert(0, _builtin_guide(web))
+    return "\n".join(dict.fromkeys([*texts, *own]))
 
 
 def _builtin_guide(generated: "Sequence[GeneratedDir]") -> str:
@@ -259,6 +264,8 @@ class GeneratedDir:
     unknown: bool = False
     # The file of the output's frontend that is the user's (``GeneratorInterface.frontend_extension_file``).
     frontend_extension_file: str | None = None
+    # The kinds of model of an output that is no web application (a script, a file, a deployment).
+    kinds: tuple[str, ...] = ()
 
 
 def _block_pattern(begin: str, end: str) -> re.Pattern[str]:

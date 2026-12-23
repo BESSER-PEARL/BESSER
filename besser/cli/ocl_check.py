@@ -30,6 +30,16 @@ OCL_PREFIX = "OCL constraint"
 _OCL_EXTRA = 'pip install "besser[ocl]"'
 # A message of ``check_ocl_constraint``: an optional marker ("❌", "OCL"), the label, the rest.
 _CHECKER_MESSAGE = re.compile(r"^\S*?\s*(\[[^\]]*\])\s*(.*)$", re.DOTALL)
+# What an operation of the parser's tree gives when it is no truth value ('Size' of a text or a collection).
+# The tree types every operation Boolean. First, Last and the calls of a method it does not know are left out:
+# what they give is not known.
+_GIVES = {**dict.fromkeys(("+", "-", "*", "/", "Size", "Sum"), "a number"),
+          **dict.fromkeys(("ALLInstances", "UNION", "INTERSECTION", "ASSET", "APPEND", "PREPEND", "SUBSEQUENCE",
+                           "SUBORDEREDSET", "SYMMETRICDIFFERENCE", "select", "reject", "collect", "closure"),
+                          "a collection"),
+          "OCLASTYPE": "an object"}
+_INVARIANT = re.compile(r"\s*context\s+\w+\s+inv\b", re.IGNORECASE)
+_TAKES_CONDITIONS = ("and", "or", "xor", "implies", "not", "forAll", "exists")
 # An error of ``parse_problems``: the constraint's name, its class.
 _PARSE_ERROR = re.compile(rf"^{OCL_PREFIX} '([^']*)' on (\S+) does not parse: ")
 
@@ -91,6 +101,43 @@ def invariant_text(constraint: Any) -> str:
     return f"context {constraint.context.name} inv {constraint.name}: {expression}"
 
 
+def _not_true_or_false(node: Any) -> str | None:
+    """What the parsed OCL expression ``node`` gives when that is certainly not true or false ("a number");
+    None for a condition, and for an expression whose type the parser does not tell."""
+    # pylint: disable=import-outside-toplevel
+    from besser.BUML.metamodel.ocl.ocl import (
+        BooleanLiteralExpression, IfExp, LiteralExpression, LoopExp, OperationCallExpression, PropertyCallExpression,
+        VariableExp,
+    )
+    from besser.BUML.metamodel.structural import AnyType, BooleanType, Class, Enumeration, PrimitiveDataType
+
+    if isinstance(node, IfExp):
+        return _not_true_or_false(node.thenExpression) or _not_true_or_false(node.elseCondition)
+    if isinstance(node, (LoopExp, OperationCallExpression)):
+        operation = node.name if isinstance(node, LoopExp) else node.operation
+        if operation in _TAKES_CONDITIONS:
+            operands = node.body if isinstance(node, LoopExp) else node.arguments
+            return next(filter(None, map(_not_true_or_false, operands)), None)
+        return _GIVES.get(operation)
+    if isinstance(node, LiteralExpression):
+        return None if isinstance(node, BooleanLiteralExpression) else "a value"
+    if isinstance(node, VariableExp):
+        return "an object" if node.name == "self" else None
+    if isinstance(node, PropertyCallExpression):
+        given = node.property.type
+        if isinstance(given, Class):
+            return "a collection" if node.property.multiplicity.max > 1 else "an object"
+        if isinstance(given, (PrimitiveDataType, Enumeration)) and given not in (BooleanType, AnyType):
+            return f"a value of type {given.name}"
+    return None
+
+
+def not_a_condition(text: str, node: Any) -> str | None:
+    """What the invariant ``text``, parsed as ``node``, uses in place of a condition; None when it is one. An
+    ``init`` is no invariant: its value has the type of its attribute."""
+    return _not_true_or_false(node) if _INVARIANT.match(text) else None
+
+
 def parse_problems(domain_model: Any) -> tuple[list[str], list[str]]:
     """The OCL invariants of ``domain_model`` that do not parse against the model, as (errors, warnings).
 
@@ -107,7 +154,11 @@ def parse_problems(domain_model: Any) -> tuple[list[str], list[str]]:
         if str(constraint.language).upper() != "OCL" or not isinstance(constraint.context, Class):
             continue
         try:
-            parse_ocl(invariant_text(constraint), domain_model, context_class=constraint.context)
+            text = invariant_text(constraint)
+            given = not_a_condition(text, parse_ocl(text, domain_model, context_class=constraint.context).ast)
+            if given:
+                warnings.append(f"{OCL_PREFIX} '{constraint.name}' on {constraint.context.name} is not a condition: "
+                                f"it uses {given} where true or false is expected")
         except (BOCLSyntaxError, ValueError) as exc:
             reason = " ".join(str(exc).split())
             errors.append(f"{OCL_PREFIX} '{constraint.name}' on {constraint.context.name} does not parse: {reason}")

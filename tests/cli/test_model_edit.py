@@ -586,6 +586,49 @@ def test_a_constraint_that_does_not_parse_against_the_model_is_refused(besser, p
     assert "model.py not changed: the change makes the model invalid" in run.stderr
 
 
+@pytest.mark.parametrize("expression, uses", [
+    ("self.pages", "a value of type int"),  # what is left of: add-constraint Book self.pages > 0
+    ("self.title", "a value of type str"),
+    ("self.pages + 1", "a number"),
+    ("self.authors->size()", "a number"),
+    ("self.authors->select(a | a.name = '')", "a collection"),
+    ("self.available and self.pages", "a value of type int"),
+    ("if self.available then self.pages else 1 endif", "a value of type int"),
+])
+def test_an_invariant_that_is_no_condition_is_refused(besser, project, expression, uses):
+    besser("model", "add-attribute", "Book", "available:bool")
+    before = project()
+    run = besser("model", "add-constraint", "Book", expression)
+    assert run.returncode == 2 and project() == before, run.stdout
+    assert f"'{expression}' is not a condition: it uses {uses} where true or false is expected" in run.stderr
+    assert 'add-constraint Book "self.pages > 0"' in run.stderr
+
+
+@pytest.mark.parametrize("expression", [
+    "self.available", "available", "not self.available", "true", "self.anything", "self.fits()",
+    "self.available implies self.pages > 0", "self.authors->forAll(a | a.name <> '')", "self.authors->notEmpty()",
+    "self.authors->exists(a | a.active)", "self.authors->first().active", "self.oclIsTypeOf(Book)",
+    "if self.available then self.pages > 0 else self.available endif",
+])
+def test_an_invariant_that_is_a_condition_is_taken(besser, project, expression):
+    batch = ('add-attribute Book available:bool anything:any\nadd-attribute Author active:bool\n'
+             'add-method Book "fits() -> bool"\n')
+    assert besser("model", "batch", "-", stdin=batch).returncode == 0
+    run = besser("model", "add-constraint", "Book", expression)
+    assert run.returncode == 0 and "is not a condition" not in run.stdout + run.stderr, run.stderr
+
+
+def test_validate_warns_of_an_invariant_that_is_no_condition(besser, write):
+    write("model.py", LIBRARY_MODEL.replace("library_model = DomainModel(", '''
+from besser.BUML.metamodel.structural import Constraint
+rule = Constraint(name="odd", context=book, language="OCL", expression="self.pages")
+library_model = DomainModel(constraints={rule}, '''))
+    run = besser("validate", "model.py")
+    assert run.returncode == 0
+    assert ("OCL constraint 'odd' on Book is not a condition: it uses a value of type int where true or false is "
+            "expected") in run.stdout
+
+
 def test_validate_and_apply_refuse_a_constraint_that_names_no_member(besser, write, tmp_path):
     write("model.py", LIBRARY_MODEL.replace("library_model = DomainModel(", '''
 from besser.BUML.metamodel.structural import Constraint

@@ -54,28 +54,30 @@ That's a working REST API with a database, CRUD endpoints and validation, genera
 
 **From the command line:** the same install gives you the `besser` command, for a terminal, a CI job or a coding agent ([docs](https://besser.readthedocs.io/en/latest/cli.html)):
 
-    besser new model.py                             # a starter model to edit (--kind: state_machine, gui, bpmn, ...)
-    besser schema domain                            # the B-UML classes and arguments to write it with
-    besser validate model.py --json                 # errors and warnings of a B-UML model
-    besser validate models/ --ocl                   # every editor export in a folder, with OCL constraints
+    besser init                                     # a starter project in an empty folder: model.py, besser.toml, ...
+    besser schema domain                            # the B-UML classes and arguments to write a model with
     besser info model.py                            # its classes and the generators that read it
-    besser model add-attribute Book isbn:str?       # change the model in place: add, rename, remove, ...
-    besser generators                               # every generator and its options
-    besser generate backend model.py -o library_api # run one, print the files it wrote
-    besser regenerate backend model.py -o library_api   # after a model change: keeps your hand edits
+    besser model add-attribute Book "isbn:str?"     # change the model in place: add, rename, remove, ...
+    besser validate model.py --json                 # its errors and warnings
     besser build                                    # every output listed in besser.toml, edits kept
-    besser convert model.py -o model.json           # B-UML <-> editor project
-    besser convert diagram.plantuml -o model.py     # import PlantUML, draw.io, CSV, RDF/OWL, SDMX, Python code
+    besser run --install --check                    # start what was built, see that it answers (without --check: use it)
+    besser generators                               # every generator and its options
+    besser generate sqlalchemy model.py -o tables   # run one, print the files it wrote
+    besser regenerate sqlalchemy model.py -o tables # after a model change: keeps your hand edits
+    besser convert model.py -o models/library.json  # B-UML <-> editor project
+    besser validate models/ --ocl                   # every editor export in a folder, with OCL constraints
+    besser convert model.py -o model.plantuml       # export a diagram
+    besser convert model.plantuml -o imported.py    # import PlantUML, draw.io, CSV, RDF/OWL, SDMX, Python code
     besser view model.py -o model.html              # draw it (also .mmd, .svg); besser open: in the web editor
-    besser run library_api                          # start what was generated (--check: only verify that it starts)
     besser push me/library --create                 # put the project on GitHub (pip install "besser[github]")
     eval "$(besser completion bash)"                # tab completion (bash, zsh, fish)
 
-A chatbot is a model too: `besser init --kind agent` starts one, and the same command adds its intents, states, replies and LLMs.
+A chatbot is a model too, and the same command adds its intents, states, replies and LLMs.
 
-    besser model add-intent opening_hours "When are you open?" "What are your hours?"
-    besser model add-state hours --reply "We are open from 9:00 to 18:00."
-    besser model add-transition idle hours --intent opening_hours
+    besser init chatbot --kind agent && cd chatbot
+    besser model add-intent renew_loan "Can I keep my book longer?" "Renew my loan"
+    besser model add-state renewal --reply "Your loan is renewed for two weeks."
+    besser model add-transition idle renewal --intent renew_loan
     besser apply                                    # validate, generate, keep your edits
 
 Every other kind of model is changed the same way (`besser schema operations` lists the changes). With your own API key, `besser spec-driven run --model model.py --spec "..." -o app` lets a language model write what the model does not say; no other command calls one, except `convert --from image`.

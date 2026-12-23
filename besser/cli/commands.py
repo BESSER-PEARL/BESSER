@@ -18,7 +18,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
 
+from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
+from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.cli import loading
@@ -90,6 +92,7 @@ from besser.cli.summary import (
     describe_class,
     describe_model,
     summary_lines,
+    view_elements,
 )
 from besser.generators import regeneration
 from besser.generators.generator_interface import GeneratorInterface
@@ -160,6 +163,9 @@ def _validate_model(loaded: LoadedModel) -> dict[str, Any]:
     report["errors"].extend(str(error) for error in outcome.get("errors", []))
     report["warnings"].extend(str(warning) for warning in outcome.get("warnings", []))
     if loaded.kind == "domain":
+        if not loaded.model.get_classes():
+            report["warnings"].append("it has no class: what is generated from it has nothing in it (add one with "
+                                      "'besser model add-class NAME name:type')")
         # Generators read the constraints, so one that names nothing of the model breaks the output.
         ocl_errors, ocl_warnings = parse_problems(loaded.model)
         report["errors"].extend(ocl_errors)
@@ -493,7 +499,8 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     hint = _starter_hint(model_path, loaded)
     if hint:
         lines.append(hint)
-    runnable = [spec.id for spec in all_generators() if all(loaded.of_kind(kind) for kind in spec.models)]
+    runnable = [spec.id for spec in all_generators() if all(loaded.of_kind(kind) for kind in spec.models)
+                and _can_generate(spec, loaded)]
     generators_line = (f"Generators that read {'these models' if len(models) > 1 else 'this model'}: "
                        f"{', '.join(runnable) or 'none'}")
     return Result(
@@ -501,6 +508,19 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
         # A coding agent reads the model, not the list of generators besser.toml already chose from.
         text="\n".join([*lines, generators_line]), brief="\n".join(lines), text_is_result=True,
     )
+
+
+def _can_generate(spec: GeneratorSpec, loaded: LoadedModels) -> bool:
+    """Whether the generator takes the file's models (``GeneratorInterface.check_model``): the forecaster reads
+    a neural network, but not every one. Yes when it cannot be asked, and without asking where that takes
+    long: the generators of a class diagram (their imports) and of an agent (it writes the agent)."""
+    if {"domain", "agent"} & set(spec.models) or spec.category == _PROJECT:
+        return True
+    try:
+        models, _ = _models_for(spec, loaded)
+        return not spec.load_class().check_model(*(models[kind].model for kind in spec.models))
+    except Exception:  # generate reports it
+        return True
 
 
 def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own: Sequence[_OwnGenerator] = (),
@@ -516,9 +536,9 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
                    if class_name in (screen.name, screen.description, getattr(screen, "route_path", None))]
         if screens:
             return failure("info", f"'{class_name}' is a screen ({screens[0].route_path or screens[0].name}), not a "
-                                   f"class: 'besser info {loaded.path}' lists what each screen shows", EXIT_FAILED, data)
+                                   f"class: 'besser info {loaded.path}' lists what each screen shows", data=data)
         return failure("info", f"{loaded.path} has no class named '{class_name}' (it has: {', '.join(known) or 'none'})",
-                       EXIT_FAILED, data)
+                       data=data)
     warnings: list[str] = []
     entries = []
     for model, cls in found:
@@ -600,6 +620,8 @@ def _generated_dirs(config_path: Path, built: bool = False) -> list[GeneratedDir
         try:
             spec = get_generator(output.generator)
             cls = spec.load_class() if built or spec.category != _PROJECT else None
+            kinds = () if cls is None or cls.extension_file or spec.category in ("web_framework", "frontend") \
+                or getattr(cls, "agent_guide", None) else spec.models
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
             cls = None
         if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
@@ -610,7 +632,7 @@ def _generated_dirs(config_path: Path, built: bool = False) -> list[GeneratedDir
               for name in ("tests", "uniform_responses")}
         dirs.append(GeneratedDir(path, cls.extension_file, "gui" in spec.models, on["tests"], on["uniform_responses"],
                                  guide if isinstance(guide, str) and guide.strip() else None,
-                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None)))
+                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None), kinds=kinds))
     return dirs
 
 
@@ -820,6 +842,9 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
     data: dict[str, Any] = {"folder": folder, "kind": kind or DEFAULT_KIND}
     if kind is not None and kind not in STARTERS:
         return failure("init", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
+    if root.exists() and not root.is_dir():
+        return failure("init", f"{root.as_posix()} is a file: init takes the project's folder (default: the current "
+                               f"one), and keeps a {_INIT_MODEL} that is there", data=data)
     files: list[str] = []
     notes: list[str] = []
     warnings: list[str] = []
@@ -902,11 +927,15 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
 
 def guide() -> Result:
     """The guide a coding agent needs to work in a BESSER project: what 'new' and 'init' write to AGENTS.md
-    in the current folder (the lines on the GUI model when an output of its besser.toml reads one)."""
+    in the current folder (the lines on the GUI model when an output of its besser.toml reads one). Without a
+    besser.toml, the kind is read off model.py, which is not executed."""
+    model = Path("model.py")
+    source = model.read_text(encoding="utf-8", errors="replace") if model.is_file() else ""
+    kinds = [kind for kind, root in loading.MODEL_KINDS if re.search(rf"\b{root.__name__}\(", source)]
     generated = _generated_dirs(Path(CONFIG_FILENAME))
     not_read = [output.path for output in generated if output.unknown]
     # What a generator of the project says of its output is in AGENTS.md since the last build, which ran it.
-    known = guide_for(generated)
+    known = guide_for(generated, [] if "domain" in kinds else kinds)
     text = not_read and written_guide(Path()) or known
     notes = [f"the guide does not say how the generator of {', '.join(not_read)} works: 'besser build', which runs it, "
              f"adds that to {AGENTS_FILENAME}"] if not_read and text == known else []
@@ -1889,10 +1918,34 @@ def write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     return warnings + _lost_parts(loaded, output_path, text)
 
 
+def _lost_of_process(model: BPMNModel, written: BPMNModel) -> list[str]:
+    """``lost_elements``, and the name of a process: the editor's diagram names a pool, not the process in it."""
+    names = {process.name for process in written.processes}
+    return lost_elements(model, written) + [f"the name of the process {process.name!r}" for process
+                                            in sort_by_timestamp(model.processes) if process.name not in names]
+
+
+def _lost_of_gui(model: GUIModel, written: GUIModel) -> list[str]:
+    """What a GUI model says of itself that no page of the editor shows."""
+    def names_and_descriptions(gui: GUIModel) -> tuple[set[str], set[tuple[str, str]]]:
+        return ({module.name for module in gui.modules},
+                {(element.name, element.description) for module in gui.modules for screen in module.screens
+                 for element in view_elements(screen) if element.description})
+
+    # The editor's version of every model is 1.0.
+    lost = [f"{name} {value!r}" for name in ("package", "versionCode", "versionName")
+            for value in [getattr(model, name)] if str(value).removesuffix(".0") not in ("", "1")
+            and value != getattr(written, name)]
+    (modules, described), (kept, still_described) = names_and_descriptions(model), names_and_descriptions(written)
+    lost += [f"the name of the module {name!r}" for name in sorted(modules - kept)]
+    return lost + [f"the description of {name}" for name, _ in sorted(described - still_described)]
+
+
 def _lost_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
     """A warning per model that holds what the editor's diagram does not, read back from it: what the states of an
-    agent or a state machine do, and the elements ``besser model add-element`` adds."""
-    lost_of = {"agent": lost_in, "state_machine": lost_in, **dict.fromkeys(ELEMENT_KINDS, lost_elements)}
+    agent or a state machine do, the elements ``besser model add-element`` adds, and names no diagram shows."""
+    lost_of = {"agent": lost_in, "state_machine": lost_in, **dict.fromkeys(ELEMENT_KINDS, lost_elements),
+               "bpmn": _lost_of_process, "gui": _lost_of_gui}
     models = [model for kind in lost_of for model in loaded.of_kind(kind)]
     if not models:
         return []

@@ -104,7 +104,7 @@ start a project ('init' writes model.py, besser.toml and the rules for a coding 
 
 then, again and again:
   besser info model.py                         the model and the API's routes, in place of reading files
-  besser model add-attribute Deal score:int=0  change the model without reading or patching model.py
+  besser model add-attribute Book score:int=0  change the model without reading or patching model.py
   besser apply                                 after each change: validate, build, run the tests
   besser run --check                           start the application, see that it answers, stop it
   besser run --chat                            talk to a generated agent in the terminal
@@ -121,68 +121,77 @@ without a project:
 """
 
 
+# tests/cli/test_help_examples.py runs each block as a shell script on the starter of the kind it names.
 _MODEL_EDIT_EXAMPLES = """\
 attributes are name:type, name:type? (optional), "name:str(50)" or name:type=default; types as 'besser info'
 prints them (str, int, float, bool, date, datetime, time, timedelta, any) or an enumeration of
 the model (a link to a class is an association); an association end is role:Class[multiplicity]
-([1], [0..1], [*], [1..*]).
+([1], [0..1], [*], [1..*]). Quote what holds ? * [ ] < or >: a shell reads them itself.
 
-examples:
-  besser model add-class Invoice number:str total:float paid:bool=false
-  besser model add-attribute Contact source:str? phone:str
-  besser model add-attribute Contact email:str --unique        (also set-attribute; add-class ... --unique email)
-  besser model add-association invoice_customer invoices:Invoice[*] customer:Contact[1]
-  besser model add-association-class Enrollment students:Student[*] courses:Course[*] grade:int?
-  besser model set-enum Stage LEAD WON LOST
-  besser model add-method Deal "discount(rate:float) -> float" --code "def discount(self, rate): ..."
-  besser model add-constraint Deal "self.amount >= 0" --name amount_positive
-  besser model add-parent Customer Party
-  besser model rename Customer Account          (also Class.attribute, Enum.LITERAL, association,
-                                                 association.end)
-  besser model remove Contact.phone
-  besser model add-screen Invoice --title Bills (a page with a table of the class, in the GUI model)
-  besser model add-class Tag label:str --screen (a class and its page)
-  besser model add-menu                         (a menu with a link to every page, on every page)
-  besser model add-column Invoice customer.name --label Customer   (a column of a related object)
-  besser model order-columns Invoice number customer.name          (these columns first in its tables)
-  besser model add-page Overview --route /home --main              (a page for cards and charts)
-  besser model add-card Overview "Paid" sum:Invoice.total --where "paid == true"
-  besser model add-chart Overview "Invoices by status" count:Invoice --by status
-  besser model remove-card Overview "Paid"      (also remove-chart, remove-link; remove-page Overview)
-  besser model set-title Overview "Sales overview"              (a page's title; its name and route stay)
-  besser model set-main Overview                (the page the app opens on)
-  besser model batch - <<'EOF'                  (several changes, one write)
-  besser model set-attribute Book.pages :int?=0 (type, ? and default in place; = drops the default)
-  besser model set-multiplicity book_authors.authors "[*]"   (also Class.end)
-  besser model set-abstract Party true
-  besser model remove-parent Customer Party     (the class stays)
+a class diagram and its pages (besser new model.py --kind gui):
+  besser model add-class Loan number:str fee:float paid:bool=false
+  besser model add-attribute Book "isbn:str?" shelf:str
+  besser model add-attribute Book "code:str" --unique              # also set-attribute; add-class ... --unique code
+  besser model add-association loan_book "loans:Loan[*]" "book:Book[1]"
+  besser model add-association-class Review "reviewed:Book[*]" "reviewers:Author[*]" "stars:int?"
+  besser model set-enum Genre NOVEL POETRY ESSAY
+  besser model add-method Book "age(year:int) -> int" --code "def age(self, year): ..."
+  besser model add-constraint Book "self.pages > 0" --name pages_positive
+  besser model add-class Person name:str --abstract
+  besser model rename Book.shelf location       # also a class, Enum.LITERAL, association, association.end
+  besser model remove Author.name
+  besser model add-parent Author Person
+  besser model add-screen Loan --title Lending  # a page with a table of the class, in the GUI model
+  besser model add-class Tag label:str --screen # a class and its page
+  besser model add-menu                         # a menu with a link to every page, on every page
+  besser model add-column Loan book.title --label Book             # a column of a related object
+  besser model order-columns Loan number book.title                # these columns first in its tables
+  besser model add-page Overview --route /home --main              # a page for cards and charts
+  besser model add-card Overview "Paid" sum:Loan.fee --where "paid == true"
+  besser model add-chart Overview "Loans by payment" count:Loan --by paid
+  besser model remove-card Overview "Paid"      # also remove-chart, remove-link; remove-page Overview
+  besser model set-title Overview "Library overview"               # a page's title; its name and route stay
+  besser model set-main Books                   # the page the app opens on
+  besser model set-attribute Book.pages ":int?=0"                  # type, ? and default in place; = drops the default
+  besser model set-multiplicity book_authors.authors "[*]"         # also Class.end
+  besser model set-abstract Person false
+  besser model remove-parent Author Person      # the class stays
+  besser model batch - <<'EOF'                  # several changes, one write
+  add-attribute Loan "due:date?"
+  add-attribute Tag color:str
+EOF
 
-a conversational agent (besser new agent.py --kind agent, or add-agent to a file without one):
-  besser model add-intent opening_hours "When are you open?" "What are your hours?"
-  besser model add-state hours --reply "We are open from 9:00 to 18:00."
-  besser model add-transition idle hours --intent opening_hours
-  besser model add-transition hours idle        (no trigger: at once, after the reply)
+a conversational agent (besser new model.py --kind agent, or add-agent to a file without one):
+  besser model add-intent renew_loan "Can I keep my book longer?" "Renew my loan"
+  besser model add-state renewal --reply "Your loan is renewed for two weeks."
+  besser model add-transition idle renewal --intent renew_loan
+  besser model add-transition renewal idle      # no trigger: at once, after the reply
   besser model set-reply idle "Sorry, I did not understand." --fallback
   besser model add-llm gpt-4o-mini --provider openai
+  besser model add-state advice
   besser model add-reply advice "You are a friendly librarian." --as llm
-  besser model add-transition idle adult --when "age >= 18"      (a variable of the session)
-  besser model add-tool --code "$(cat find_book.py)"             (a function reasoning states call)
+  besser model add-transition welcome advice --when "age >= 18"    # a variable of the session
+  besser model add-tool --code "def find_book(title: str): ..." --description "Finds a book by its title."
   besser model add-reasoning-state helper --prompt "Help the user find a book."
-  besser model rename hours opening             (also remove; state.x or intent.x when two share a name)
+  besser model rename renewal extension         # also remove; state.x or intent.x when two share a name
 
-a state machine (besser new machine.py --kind state_machine, or add-state-machine to a file without one):
+a state machine (besser new model.py --kind state_machine, or add-state-machine to a file without one):
   besser model add-state refunded --final
-  besser model add-transition paid refunded --event refund_sent            (an event of the file, or a new one)
-  besser model add-transition paid cancelled --event order_cancelled --condition refund_allowed
-  besser model add-transition checked paid --condition "def in_time(session, params): ..."
-  besser model add-transition draft created     (no trigger: at once)
-  besser model set-body paid --code "def send_invoice(session): ..."       (--fallback: when something fails)
-  besser model rename parcel_sent shipped_out   (also remove; state.x or event.x when two share a name)
+  besser model add-transition paid refunded --event refund_sent    # an event of the file, or a new one
+  besser model add-transition shipped cancelled --event order_cancelled --condition refund_allowed
+  besser model add-transition created paid --condition "def prepaid(session, params): ..."
+  besser model add-state returned
+  besser model add-transition returned refunded                    # no trigger: at once
+  besser model set-body paid --code "def send_invoice(session): ..."       # --fallback: when something fails
+  besser model rename parcel_sent shipped_out   # also remove; state.x or event.x when two share a name
 
-an object, bpmn, feature, component, uml_deployment, deployment, kg, nn or quantum model:
+an object, bpmn, feature, component, uml_deployment, deployment, kg, nn or quantum model
+('besser schema KIND' lists the classes); a process (besser new model.py --kind bpmn):
   besser model add-element Task "Pack order" task_type=manual
-  besser model connect "Ship order" "Pack order"                 (remove "Ship order:Pack order")
-  besser model set-element "Pack order" task_type=user           (also rename, remove)
+  besser model connect "Ship order" "Pack order"                   # remove "Ship order:Pack order"
+  besser model set-element "Pack order" task_type=user             # also rename, remove
+
+a neural network (besser new model.py --kind nn):
   besser model add-element DropoutLayer drop rate=0.5 --before output
 """
 
@@ -242,14 +251,14 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     ],
     "add-association": [
         (("name",), {"help": "the association name"}),
-        (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. invoices:Invoice[*]"}),
-        (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. customer:Contact[1]"}),
+        (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. loans:Loan[*]"}),
+        (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. book:Book[1]"}),
         (("--composite",), {"action": "store_true", "help": "the first end is the whole, the second its parts"}),
     ],
     "add-association-class": [
         (("name",), {"help": "the class name; its association takes it in lower case"}),
-        (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. students:Student[*]"}),
-        (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. courses:Course[*]"}),
+        (("first",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. reviewed:Book[*]"}),
+        (("second",), {"metavar": "END", "help": "role:Class[multiplicity], e.g. reviewers:Author[*]"}),
         (("attributes",), {"nargs": "*", "metavar": "ATTRIBUTE", "help": "name:type, name:type? or name:type=default"}),
     ],
     "add-method": [
@@ -259,7 +268,7 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
     ],
     "add-constraint": [
         (("class_name",), {"metavar": "CLASS", "help": "the context class"}),
-        (("expression",), {"help": "the OCL invariant, e.g. 'self.amount >= 0'"}),
+        (("expression",), {"help": "the OCL invariant, e.g. 'self.pages > 0'"}),
         (("--name",), {"help": "the constraint name (default: <class>_rule_<n>)"}),
     ],
     "add-screen": [
@@ -537,7 +546,11 @@ class _Parser(argparse.ArgumentParser):
     """An ``ArgumentParser`` that raises instead of exiting, so ``--json`` can report a usage error.
 
     A command's parser is named ``besser <command>``: its error names the command and points to its help.
+    An option is written in full: a shortened one (``--forc``) would do what its author may not have meant.
     """
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
 
     def error(self, message: str):
         raise _UsageError(f"{message} (see '{self.prog} --help')", self.prog.partition(" ")[2])
@@ -911,8 +924,11 @@ def _parse(parser: argparse.ArgumentParser, argv: List[str]) -> argparse.Namespa
     """``argv`` parsed; an unknown option is reported by the parser of the command it was given to."""
     args, unknown = parser.parse_known_args(argv)
     if unknown := _take_options(getattr(args, "operation", None), args, unknown):
+        operation = getattr(args, "operation", None)
         command_parser = _subparsers(parser).choices.get(args.command, parser)
-        command_parser.error(_unrecognized(getattr(args, "operation", None), args, unknown, argv))
+        if operation:
+            command_parser = _subparsers(command_parser).choices[operation]
+        command_parser.error(_unrecognized(operation, args, unknown, argv))
     return args
 
 

@@ -102,6 +102,13 @@ def test_the_script_parses_in_its_shell(besser, tmp_path, shell):
     assert check.returncode == 0, check.stderr
 
 
+def test_the_bash_script_needs_no_builtin_of_bash_4(besser):
+    """macOS's /bin/bash is 3.2; CI's is 5, where test_bash_completes cannot tell."""
+    script = "\n".join(line for line in besser("completion", "bash").stdout.splitlines()
+                       if not line.startswith("#"))
+    assert "mapfile" not in script and "readarray" not in script and "local -n" not in script
+
+
 # Each line typed so far (the last word is the one being completed), and the completions bash offers.
 BASH_CASES = [
     (["besser", "gen"], ["generators", "generate"]),

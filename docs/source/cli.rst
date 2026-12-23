@@ -410,6 +410,10 @@ generated tests and gives the project's own tests a ``client`` fixture, and
 what the ``backend`` generator's API answers, so that an agent needs neither
 the generated code nor this documentation. The guide follows ``besser.toml``:
 
+* a project without a web application (a neural network, a quantum circuit, a
+  process, a deployment, Python classes, ...) gets a guide of under 1 KB for its
+  kind of model instead: how to read, change, build and run it;
+
 * it names the project's file for hand-written backend code by its path
   (``web_app/backend/extensions.py``), when the project has one such file;
 
@@ -888,8 +892,9 @@ name one of each).
    * - ``add-constraint CLASS EXPRESSION [--name NAME]``
      - An OCL invariant on the class (``context ... inv`` is added when the
        expression does not start with it), named ``<class>_rule_<n>`` without
-       ``--name``. It must parse against the model
-       (see :ref:`OCL constraints <cli-ocl>`). The line says whether a
+       ``--name``. It must parse against the model and be a condition, not a
+       number or a text (see :ref:`OCL constraints <cli-ocl>`); quote it, since
+       a shell reads ``<`` and ``>`` itself. The line says whether a
        generated backend enforces it, by the generators' own rules: in the
        request schemas (422 on create and update), when a change is
        committed (a rule that reads related objects), with a unique column
@@ -2054,7 +2059,8 @@ Both directions reuse the editor's converters, so they share their limits:
 * What a diagram cannot draw is not in the JSON: a state machine transition's
   condition (``with_condition``), the names of a quantum circuit's registers
   (the editor has one of qubits, ``q``, and one of classical bits, ``c``), a
-  BPMN lane whose process is in no pool, an agent's configuration properties.
+  BPMN lane whose process is in no pool, the name of a BPMN process, an agent's
+  configuration properties, a GUI model's package, version and module names.
   A warning names the elements that are lost. Keep the ``.py`` file as the
   source when a model uses them.
 

@@ -165,6 +165,14 @@ def test_batch_adds_a_class_its_association_and_its_screen(starter, change, app)
     assert _columns(pages["BookReviews"]) == ["Stars"]
 
 
+def test_a_button_to_a_page_looks_like_one(starter, change, app):
+    # Without classes, Tailwind shows a button as plain text: two of them read "AuthorsBooks".
+    change("add-page", "Home", "--main")
+    pages, _ = app()
+    buttons = [line for page in pages.values() for line in page.splitlines() if "<button id=" in line]
+    assert len(buttons) == 3 and all("bg-blue-700" in line and "px-4" in line for line in buttons)
+
+
 def test_remove_a_class_removes_its_screen_and_the_buttons_to_it(starter, change, app):
     line = change("remove", "Book")
     assert line == ("model.py: removed Book and association book_authors; and table book_table, screen Books, "
@@ -1259,7 +1267,7 @@ def test_a_title_written_without_quotes_is_shown_quoted(starter, besser, argumen
     assert refused.returncode == 2, refused.stderr
     if os.name == "nt":
         said = said.replace("'", '"')  # the quotes of its shells
-    assert refused.stderr.startswith(f"error: {said} 'besser model --help')"), refused.stderr
+    assert refused.stderr.startswith(f"error: {said} 'besser model {arguments[0]} --help')"), refused.stderr
     # A line of a batch is answered the same way.
     line = " ".join(f"'{word}'" if " " in word else word for word in arguments)
     refused = besser("model", "batch", "-", stdin=f"add-menu\n{line}\n")

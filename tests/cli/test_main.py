@@ -1,5 +1,6 @@
 """The ``besser`` entry points, ``--version``, ``--help`` and usage errors."""
 
+import argparse
 import configparser
 import importlib
 import json
@@ -316,3 +317,49 @@ def test_help_shows_the_commands_after_the_build_in_its_examples(besser):
     text = besser("--help").stdout
     for command in ("run", "view", "open", "push", "spec-driven"):
         assert f"\n  besser {command} " in text
+
+
+def _parsers(parser):
+    yield parser
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for subparser in action.choices.values():
+                yield from _parsers(subparser)
+
+
+def test_an_option_is_written_in_full(besser, model, tmp_path):
+    run = besser("new", model, "--forc")
+    assert run.returncode == 2 and "unrecognized arguments: --forc (see 'besser new --help')" in run.stderr
+    assert (tmp_path / model).read_text(encoding="utf-8") == LIBRARY_MODEL
+    assert all(not parser.allow_abbrev for parser in _parsers(build_parser()))
+
+
+def test_a_left_over_word_of_an_operation_points_to_the_operation_help(besser, model):
+    run = besser("model", "-f", model, "add-screen", "Book", "Author")
+    assert run.returncode == 2
+    assert run.stderr == "error: unrecognized arguments: Author (see 'besser model add-screen --help')\n"
+
+
+def test_an_unknown_name_is_a_usage_error(besser, model):
+    run = besser("info", model, "--class", "Bok")
+    assert run.returncode == 2 and "has no class named 'Bok' (it has: Book, Library)" in run.stderr
+
+
+def test_init_says_that_it_takes_a_folder(besser, model):
+    run = besser("init", model)
+    assert run.returncode == 2 and "is a file: init takes the project's folder" in run.stderr
+
+
+def test_a_state_for_a_file_with_neither_an_agent_nor_a_state_machine(besser, model):
+    run = besser("model", "-f", model, "add-state", "x")
+    assert run.returncode == 2
+    assert "besser model add-agent NAME or besser model add-state-machine NAME" in run.stderr
+    # Another kind of model still starts in a file of its own.
+    assert "besser new FILE --kind KIND" in besser("model", "-f", model, "add-element", "Task", "x").stderr
+
+
+def test_a_model_without_classes_is_a_warning(besser, write):
+    empty = write("empty.py", "from besser.BUML.metamodel.structural import DomainModel\nm = DomainModel(name='M')\n")
+    for command in (("validate", empty), ("generate", "backend", empty, "-o", "out")):
+        run = besser(*command)
+        assert run.returncode == 0 and "it has no class" in run.stdout + run.stderr

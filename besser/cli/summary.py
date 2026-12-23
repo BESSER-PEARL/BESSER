@@ -173,12 +173,12 @@ def _domain_details(model: DomainModel) -> dict[str, Any]:
     }
 
 
-def _view_elements(container: Any) -> list[Any]:
+def view_elements(container: Any) -> list[Any]:
     """The view elements of a screen or container, at any depth, in name order."""
     found = []
     for element in sorted(getattr(container, "view_elements", None) or (), key=lambda e: e.name):
         found.append(element)
-        found.extend(_view_elements(element))
+        found.extend(view_elements(element))
     return found
 
 
@@ -218,7 +218,7 @@ def _gui_screens(model: Any) -> list[dict[str, Any]]:
     screens = []
     for module in sorted(model.modules, key=lambda m: m.name):
         for screen in sorted(module.screens, key=lambda s: s.name):
-            elements = _view_elements(screen)
+            elements = view_elements(screen)
             screens.append({
                 "name": screen.name,
                 "route": screen.route_path,
@@ -449,6 +449,7 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
         "constraints": [f"{constraint.name}: {invariant_body(constraint.expression)}"
                         for constraint in sorted(model.constraints, key=lambda c: c.name) if constraint.context is cls],
         "backend_endpoints": class_endpoints(cls, model) if backend else [],
+        **({"backend_links": links} if backend and (links := _link_bodies(model, cls)) else {}),
         "backend_code": [f"sql_alchemy.{cls.name} (table {cls.name.lower()})", f"pydantic_classes.{cls.name}Create",
                          "database.get_db"] if backend else [],
         **({"backend_passwords": passwords} if backend and passwords else {}),
@@ -456,6 +457,23 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
         **({"generators": {generator: {label: list(texts) for label, texts in labels.items()}
                            for generator, labels in described.items()}} if described else {}),
     }
+
+
+def _link_bodies(model: DomainModel, cls: Any) -> list[str]:
+    """How a request gives the links of ``cls`` that carry attributes (an association class), and where a rule on
+    them belongs: ``Order`` with items over ``Line``, and ``Line`` itself."""
+    texts = []
+    for link in sort_by_timestamp(model.types):
+        if not isinstance(link, AssociationClass):
+            continue
+        values = "".join(f', "{attribute.name}": ...' for attribute in sort_by_timestamp(link.attributes))
+        ends = sorted(link.association.ends, key=lambda end: end.name)
+        texts += [f'{end.opposite_end().type.name} body: "{end.name}": [{{"target": <{end.type.name} id>{values}}}]'
+                  for end in ends if cls is link or end.opposite_end().type in {cls, *cls.all_parents()}]
+        if texts and (cls is link or any(end.type in {cls, *cls.all_parents()} for end in ends)):
+            texts.append(f"a rule on these links listens to sql_alchemy.{link.name} ("
+                         + ", ".join(f"{end.name}_id" for end in ends) + ")")
+    return texts
 
 
 def _attribute(attribute: Any) -> dict[str, Any]:
@@ -484,6 +502,7 @@ def class_lines(entry: dict[str, Any]) -> list[str]:
         values = compact_routes(entry[key]) if key == "backend_endpoints" else entry[key]
         if values:
             lines.append(f"  {label}: {', '.join(values)}")
+    lines.extend(f"  backend links: {text}" for text in entry.get("backend_links", []))
     if entry.get("backend_passwords"):
         lines.append(f"  {_password_line(entry['backend_passwords'])}")
     for generator, labels in entry.get("generators", {}).items():

@@ -898,6 +898,21 @@ def test_an_association_class_from_a_class_to_itself_is_refused(enrolled, refuse
     assert applied.returncode == 0, applied.stdout + applied.stderr
 
 
+def test_the_link_body_info_shows_is_the_one_the_backend_takes(enrolled, besser, write):
+    line = '  backend links: {}: [{{"target": <{} id>, "grade": ...}}]'
+    of_class = {name: besser("info", "model.py", "--class", name).stdout for name in ("Student", "Enrollment", "Author")}
+    assert line.format('Student body: "courses"', "Course") in of_class["Student"]
+    assert "Course body" not in of_class["Student"] and "Course body" in of_class["Enrollment"]
+    assert "listens to sql_alchemy.Enrollment (courses_id, students_id)" in of_class["Student"]
+    assert "backend links" not in of_class["Author"]
+
+
+def test_a_chart_out_of_an_association_class_says_what_to_do(enrolled, refused):
+    assert ("'courses.title' leads out of the association class Enrollment, which pages do not follow: give Enrollment "
+            "an attribute of its own") in refused("add-chart", "Overview", "Grades", "count:Enrollment",
+                                                  "--by", "courses.title")
+
+
 @pytest.mark.parametrize("removed, line", [
     ("Enrollment", "removed Enrollment and association enrollment, constraint enrollment_rule_1"),
     ("enrollment", "removed enrollment and association class Enrollment, constraint enrollment_rule_1"),

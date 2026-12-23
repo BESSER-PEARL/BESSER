@@ -296,3 +296,21 @@ def test_a_port_in_use_is_an_error_not_an_exit():
         taken.listen()
         with pytest.raises(RuntimeError, match="could not listen"):
             asyncio.run(serve_llm_proxy(app, taken.getsockname()[1]))
+
+
+def test_the_gateway_gets_one_session_id_per_key_and_other_upstreams_get_none():
+    """From 2026-12-23 the gateway answers 400 ``session_id_required`` to a completion without one."""
+    seen = []
+    keys = {"slot-a": Upstream("https://api.commandcode.ai/provider/v1", SecretStr("sk-a")), SLOT_TOKEN: UPSTREAM}
+
+    async def go():
+        async with _proxy(_recording(seen), upstream_for=keys.get) as client:
+            for token in ("slot-a", "slot-a", SLOT_TOKEN):
+                await client.post("/v1/chat/completions", content=REQUEST_BODY,
+                                  headers={"Authorization": f"Bearer {token}"})
+
+    asyncio.run(go())
+
+    first, second, other = (request.headers.get("CommandCode-Session-Id") for request, _ in seen)
+    assert first and first == second
+    assert other is None

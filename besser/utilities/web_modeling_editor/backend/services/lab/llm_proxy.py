@@ -15,7 +15,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable, Iterator, Optional
 
@@ -65,6 +66,8 @@ class Upstream:
     #: Whether it takes ``response_format: {"type": "json_object"}``; Anthropic's endpoint answers 400 to it. The
     #: agent's prompts ask for JSON in words too, so the field is left out there.
     json_object: bool = True
+    #: The session id of the requests sent with this key: the Command Code gateway answers 400 without one.
+    session_id: str = field(default_factory=lambda: uuid.uuid4().hex, compare=False)
 
 
 def _without_json_object(body: bytes) -> bytes:
@@ -155,6 +158,8 @@ def create_llm_proxy_app(*, upstream_for: Callable[[str], Optional[Upstream]], m
         headers.append(("authorization", f"Bearer {target.api_key.get_secret_value()}"))
         client: httpx.AsyncClient = request.app.state.upstream
         url = httpx.URL(f"{target.base_url.rstrip('/')}/{path}", query=request.url.query.encode())
+        if url.host == "api.commandcode.ai":
+            headers.append(("CommandCode-Session-Id", target.session_id))
         outgoing = client.build_request("POST", url, headers=headers, content=content)
         try:
             upstream = await client.send(outgoing, stream=True)

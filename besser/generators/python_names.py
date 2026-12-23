@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
-from besser.generators.structural_utils import get_foreign_keys, get_pk_py_types
+from besser.generators.structural_utils import get_foreign_keys, get_pk_py_types, holds_required_key
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +161,25 @@ def without_repetitions(model: DomainModel) -> DomainModel:
                  if (link.general.name, link.specific.name) in generalizations]:
         reduced.remove_generalization(link)
     return reduced
+
+
+def with_required_ends_navigable(model: DomainModel) -> DomainModel:
+    """``model`` with the ends a new record must name made navigable. Returns ``model`` itself when there is none.
+
+    A class that holds the foreign key of a mandatory end cannot be created without it, whatever the direction
+    the model gives the association, so the backend reads and writes that end like a navigable one.
+    """
+    fkeys = get_foreign_keys(model)
+    required = {(end.owner.name, end.name) for association in model.associations for end in association.ends
+                if not end.is_navigable and holds_required_key(end, fkeys)}
+    if not required:
+        return model
+    served = copy.deepcopy(model)
+    for association in served.associations:
+        for end in association.ends:
+            if (association.name, end.name) in required:
+                end.is_navigable = True
+    return served
 
 
 def _foreign_key_attributes(model: DomainModel) -> list[tuple[Class, Property, str]]:

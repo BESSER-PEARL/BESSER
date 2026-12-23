@@ -24,7 +24,7 @@ from besser.generators.backend.api_generator import (
     clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
 )
 from besser.generators.backend.nn_methods import collect_nn_modules
-from besser.generators.python_names import discriminator_name, python_safe_model
+from besser.generators.python_names import discriminator_name, python_safe_model, with_required_ends_navigable
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -139,6 +139,7 @@ class _Relations:
 
 class _ContractBuilder:
     def __init__(self, model: DomainModel, http_methods):
+        model = with_required_ends_navigable(model)
         self.model = model
         self.http_methods = set(http_methods or ALL_HTTP_METHODS)
         self.classes = sorted(model.get_classes(), key=lambda c: c.name)

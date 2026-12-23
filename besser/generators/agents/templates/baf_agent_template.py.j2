@@ -537,8 +537,21 @@ from baf.library.entity.base_entities import {{ entity.name }}
 {% endfor %}
 {% endif %}
 
+{% set helpers = namespace(variable_matches=false) %}
 {% macro render_custom_condition_functions(agent_model, suffix=None) %}
 {% if agent_model and agent_model.states %}
+{% if not helpers.variable_matches and compares_variables(agent_model) %}
+{% set helpers.variable_matches = true %}
+def _variable_matches(var_name, operation, target):
+    """The condition that a session variable compares to ``target``: false while the variable is not set."""
+    def condition(session: Session):
+        value = session.get(var_name)
+        return value is not None and operation(value, target)
+    condition.__name__ = f"{var_name} {operation.__name__} {target}"  # what BAF logs
+    return condition
+
+
+{% endif %}
 {% set suffix_part = '_' ~ suffix if suffix else '' %}
 {% set rendered = namespace(names=[]) %}
 {% for state in agent_model.states %}
@@ -1056,7 +1069,11 @@ _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition
 {% endif %}
 {% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and (not transition.event) and is_class(primary_condition, 'VariableOperationMatcher') %}
+{% if needs_set_variable(primary_condition) %}
+{{ state_name }}.when_condition(_variable_matches('{{ primary_condition.var_name }}', operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }})).go_to({{ dest_name }})
+{% else %}
 {{ state_name }}.when_variable_matches_operation('{{ primary_condition.var_name }}', operator.{{ primary_condition.operation.__name__ }}, {{ primary_condition.target | python_repr }}).go_to({{ dest_name }})
+{% endif %}
 {% elif transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'FileTypeMatcher') %}
 {{ state_name }}.when_file_received({% if primary_condition.allowed_types %}{% if is_type(primary_condition.allowed_types, 'list') %}[{% for t in primary_condition.allowed_types %}{{ t | string | tojson }}{% if not loop.last %}, {% endif %}{% endfor %}]{% else %}{{ primary_condition.allowed_types | string | tojson }}{% endif %}{% endif %}).go_to({{ dest_name }})
 {% elif transition_conditions|length == 1 and primary_condition and transition.event and is_class(primary_condition, 'FormSubmitMatcher') %}

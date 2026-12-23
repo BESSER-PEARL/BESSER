@@ -13,6 +13,7 @@ from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
 from .current_link import mark_current_links
+from .menu_button import add_menu_buttons
 from .routes import page_route
 from .serialization import readable_name
 
@@ -51,7 +52,7 @@ _RESERVED_COMPONENT_NAMES = frozenset({
     "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton",
     "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
-    "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider",
+    "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
 })
 
 
@@ -133,6 +134,7 @@ class PageBuilderMixin:
             # A record page is in no menu: the mark its menu was stored with (the list it belongs to) stays
             if not page.get("record_class"):
                 mark_current_links(page.get("components") or [], page.get("route_path"))
+            add_menu_buttons(page.get("components") or [])
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
@@ -216,6 +218,8 @@ class PageBuilderMixin:
             used = [name for name in names if name in context.imports]
             if used:
                 imports.append(f'import {{ {", ".join(used)} }} from "../components/runtime/{module}";')
+        if "MenuButton" in context.imports:
+            imports.append("import { MenuButton } from \"../components/runtime/MenuButton\";")
         if "CrudButton" in context.imports:
             imports.append("import { CrudButton } from \"../components/runtime/CrudButton\";")
 
@@ -432,13 +436,22 @@ class PageBuilderMixin:
             context.imports.add("MenuExtras")
             item_lines.append(f"{indent_str}    <MenuExtras {list_item_style.replace('style=', 'itemStyle=', 1)} />")
             items_jsx = "\n".join(item_lines)
+            button = ""
+            if node.get("menu_button"):
+                context.imports.add("MenuButton")
+                button = f"{indent_str}  <MenuButton />\n"
             return (
                 f"{indent_str}<nav{props}>\n"
+                + button +
                 f"{indent_str}  <ul {menu_list_style}>\n"
                 + items_jsx
                 + f"\n{indent_str}  </ul>\n"
                 + f"{indent_str}</nav>"
             )
+
+        if comp_type == "menu-button":
+            context.imports.add("MenuButton")
+            return f"{indent_str}<MenuButton />"
 
         # Data List
         if comp_type == "data-list":
@@ -693,9 +706,9 @@ class PageBuilderMixin:
             if self._is_link(element):
                 links.append(element)
                 return True
-            # The spaces between the links are no content
-            children = [child for child in element.get("children") or []
-                        if child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip()]
+            # The spaces between the links are no content, nor is the button that opens them
+            children = [child for child in element.get("children") or [] if child.get("type") != "menu-button"
+                        and (child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip())]
             return bool(children) and element.get("type") == "container" and all(map(only_links, children))
 
         if not only_links(node):

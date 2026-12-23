@@ -497,7 +497,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
             elif prop_type.name in base_classes:
                 the_type = base_classes[prop_type.name]
 
-            if prop.multiplicity.max > 1:
+            # an attribute is stored as one value, whatever its multiplicity
+            if isinstance(prop_type, Class) and prop.multiplicity.max > 1:
                 the_type = SequenceType(the_type)
             self.__current_type = the_type
         else:
@@ -534,7 +535,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
             elif prop_type.name in base_classes:
                 the_type = base_classes[prop_type.name]
 
-            if prop.multiplicity.max > 1:
+            # an attribute is stored as one value, whatever its multiplicity
+            if isinstance(prop_type, Class) and prop.multiplicity.max > 1:
                 the_type = SequenceType(the_type)
             self.__current_type = the_type
         else:

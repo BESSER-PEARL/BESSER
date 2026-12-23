@@ -1,7 +1,9 @@
 """Models whose methods are written in BAL, and calls to them on a generated backend."""
-from besser.BUML.metamodel.structural import BooleanType, IntegerType, Method, MethodImplementationType, StringType
+from besser.BUML.metamodel.structural import (
+    BooleanType, FloatType, IntegerType, Method, MethodImplementationType, StringType,
+)
 
-_BAL_NAMES = {None: "nothing", BooleanType: "bool", IntegerType: "int", StringType: "str"}
+_BAL_NAMES = {None: "nothing", BooleanType: "bool", FloatType: "float", IntegerType: "int", StringType: "str"}
 
 
 def add_bal_method(owner, name, returns, body, parameters=()):

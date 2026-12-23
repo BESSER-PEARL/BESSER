@@ -1,8 +1,7 @@
 import os
 import logging
 import re
-import anyio
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, event, inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
@@ -116,23 +115,6 @@ def get_db():
         raise
     finally:
         db.close()
-
-
-_writes = anyio.Lock()
-
-
-async def one_write_at_a_time(request: Request):
-    """Dependency of every generated router: the requests that can change data take turns.
-
-    A method reads a value and writes it back (``stock = stock - 1``): two at the same time would read
-    the same value, and one of the changes would be lost. The requests wait here on the event loop,
-    not in a worker thread, so the ones that only read go on meanwhile.
-    """
-    if request.method in ("GET", "HEAD", "OPTIONS"):
-        yield
-    else:
-        async with _writes:
-            yield
 
 
 def integrity_error_detail(exc) -> str:

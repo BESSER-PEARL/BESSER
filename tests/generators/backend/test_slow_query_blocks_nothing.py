@@ -174,7 +174,7 @@ def test_writes_that_wait_for_their_turn_leave_the_reads_alone(tmp_path):
             thread.start()
         try:
             assert waiting.wait(_GIVE_UP)
-            turns, deadline = sys.modules["database"]._writes, time.monotonic() + _GIVE_UP
+            turns, deadline = sys.modules["bal_stdlib"]._writes, time.monotonic() + _GIVE_UP
             while turns.statistics().tasks_waiting < len(writes) - 1 and time.monotonic() < deadline:
                 time.sleep(0.01)
             assert client.get("/student/count/").json() == {"count": 0}

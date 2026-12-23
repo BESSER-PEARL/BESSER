@@ -126,12 +126,30 @@ def rows_by_key(query, key, keys):
 
 ############################################
 #
-#   Running a method
+#   Running a request
 #
 ############################################
 from inspect import iscoroutinefunction as _iscoroutinefunction
 
+import anyio as _anyio
+from fastapi import Request as _Request
 from fastapi.concurrency import run_in_threadpool as _run_in_threadpool
+
+_writes = _anyio.Lock()
+
+
+async def one_write_at_a_time(request: _Request):
+    """Dependency of every generated router: the requests that can change data take turns.
+
+    A method reads a value and writes it back (``stock = stock - 1``): two at the same time would read
+    the same value, and one of the changes would be lost. The requests wait here on the event loop,
+    not in a worker thread, so the ones that only read go on meanwhile.
+    """
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        yield
+    else:
+        async with _writes:
+            yield
 
 
 async def call_route(route, *args, **kwargs):

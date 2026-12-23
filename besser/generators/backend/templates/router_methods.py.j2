@@ -22,7 +22,7 @@ from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
 {% if underscore_types %}
 from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
-from database import get_db, one_write_at_a_time
+from database import get_db
 from bal_stdlib import *
 
 router = APIRouter(dependencies=[Depends(one_write_at_a_time)])

@@ -56,7 +56,7 @@ from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
 {% if underscore_types %}
 from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
-from database import get_db, integrity_error_detail, one_write_at_a_time
+from database import get_db, integrity_error_detail
 from bal_stdlib import *
 {# The client-supplied password fields of the class (see is_password_field): PUT takes them in
     <Class>Update, optional and ignored, so a read-then-PUT round trip works without them. #}

@@ -108,7 +108,7 @@ class Lambda(nn.Module):
         {% trace element_of(modules_details, module_name), "sub_nn" %}self.{{ module_name[:-3] }} = nn.Sequential(
             {%- for subnn_key, subnn_value in module_details.items() %}
                 {%- if subnn_key not in ["in_out_variable", "subnn_input", "subnn_output"] %}
-                    {%- if "op" in subnn_key %}
+                    {%- if subnn_key.endswith("_op") %}
             {% trace element_of(module_details, subnn_key), "tensorop" %}{{ subnn_value[0] }},{% endtrace %}
                     {%- else %}
             {% trace element_of(module_details, subnn_key), "layer" %}{{ subnn_value[0].split('=', 1)[1].strip() }},{% endtrace %}

@@ -269,6 +269,8 @@ answer = true; handleDialogKey(key("Escape"));
     assert log == ["closed", "Discard what you entered?", "Discard what you entered?", "closed"]
     flat = _flat(table)
     assert "onClick={() => { if (!hasUnsavedChanges()) { setShowModal(false); } }} style={{ position: \"fixed\"" in flat
+    # A reopened dialog is reset before it is painted: until then it held the last record's values as unsaved.
+    assert "useLayoutEffect(() => { if (showModal) { setValidationError(" in flat
 
 
 def test_the_tab_key_stays_in_the_dialog(build_app, run_ts, ts_function):

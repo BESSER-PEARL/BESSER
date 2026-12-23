@@ -1,4 +1,4 @@
-import React, { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import React, { CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { API_BASE_URL } from "../../api/generated/client";
 import { createPortal } from "react-dom";
@@ -543,8 +543,8 @@ export const TableComponent: React.FC<Props> = ({
     return { "aria-required": required || undefined, "aria-invalid": invalidFields.includes(controlId) || undefined };
   };
 
-  // Reset form values when modal opens
-  useEffect(() => {
+  // Reset form values when modal opens, before it is painted: it must not show the last record's values
+  useLayoutEffect(() => {
     if (showModal) {
       setValidationError("");
       setInvalidFields([]);

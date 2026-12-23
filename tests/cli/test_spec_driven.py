@@ -505,6 +505,13 @@ def test_a_paid_endpoint_is_priced_and_a_local_one_is_free(no_run, monkeypatch):
 
 # The only modules of the command that may import what calls a model.
 _MAY_ASK_A_MODEL = {"spec_driven_command.py", "image_import.py"}
+# What the others import of these for another purpose: a request to the editor's render server or to GitHub, and
+# the list of the files that are not part of an app.
+_MAY_REQUEST = {
+    "view_command.py": {"requests"}, "open_command.py": {"requests"},
+    "push_command.py": {"httpx", "besser.spec_driven_agent.pipeline.constants",
+                        "besser.spec_driven_agent.pipeline.constants.is_excluded_output_file"},
+}
 _ASKS_A_MODEL = ("besser.llm", "besser.spec_driven_agent", "besser.utilities.image_to_buml", "openai", "anthropic",
                  "requests", "httpx", "urllib.request", "besser.BUML.notations.kg_to_buml.llm_cleanup",
                  "besser.BUML.notations.mockup_to_structural", "besser.BUML.notations.mockup_to_buml")
@@ -518,7 +525,7 @@ def test_only_two_modules_of_the_command_import_what_asks_a_model():
                 imported.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.update({node.module, *(f"{node.module}.{alias.name}" for alias in node.names)})
-        asking = {name for name in imported if name.startswith(_ASKS_A_MODEL)}
+        asking = {name for name in imported if name.startswith(_ASKS_A_MODEL)} - _MAY_REQUEST.get(path.name, set())
         assert not asking or path.name in _MAY_ASK_A_MODEL, f"{path.name} imports {asking}"
 
 
@@ -548,10 +555,11 @@ def test_the_other_commands_ask_no_model_though_keys_are_set(project, capsys, mo
         ["generate", "agent", "agent.py", "-o", "bot"], ["generate", "backend", "model.py", "-o", "api"],
         ["generate", "web_app", "gui.py", "-o", "web"], ["regenerate", "python", "model.py", "-o", "py"], ["convert", "model.py", "-o", "model.json"],
         ["model", "add-class", "Shelf", "--file", "model.py"], ["completion", "bash"],
+        ["view", "model.py", "-o", "model.mmd"], ["open", "model.py"], ["push", "ana/library", ".", "--dry-run"],
     ]
     # A new command is added here, or to those that may ask one ("spec-driven"); mcp has its own test, and
-    # init, build and apply run what the others run.
-    assert every - {command[0] for command in commands} == {"spec-driven", "mcp", "init", "build", "apply"}
+    # init, build and apply run what the others run; run starts the generated app, in a process of its own.
+    assert every - {command[0] for command in commands} == {"spec-driven", "mcp", "init", "build", "apply", "run"}
     for command in commands:
         assert main(command) == 0, (command, capsys.readouterr().err)
     assert main(["convert", "board.png", "-o", "b.py"]) == 2

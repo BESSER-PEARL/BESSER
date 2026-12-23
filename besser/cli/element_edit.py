@@ -1558,10 +1558,8 @@ def _edge_code(editor: ElementEditor, cls: type, source: Any, target: Any, value
     return code
 
 
-def rename(editor: ElementEditor, path: str, new_name: str, keep_pages: bool = False) -> Edited:
+def rename(editor: ElementEditor, path: str, new_name: str) -> Edited:
     """Rename an element, its variable and what refers to it by name."""
-    if keep_pages:
-        raise EditError("--keep-pages is for a class of a domain model")
     inventory = editor.inventory
     element = inventory.find(path)
     cls, old, identity = type(element), _name(element), _identity(type(element))

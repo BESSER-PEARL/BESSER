@@ -273,3 +273,15 @@ def test_a_reader_that_closes_the_pipe_early_gets_the_command_s_exit_status_and_
 
     assert process.returncode == 0, stderr
     assert "BrokenPipeError" not in stderr and "Exception ignored" not in stderr
+
+
+def test_ctrl_c_ends_a_command_with_one_line_not_a_traceback(monkeypatch, capsys):
+    def stopped(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("besser.cli.commands.generators", stopped)
+
+    assert main(["generators", "--json"]) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["errors"] == ["stopped with Ctrl-C"] and json.loads(printed.out)["command"] == "generators"
+    assert "Traceback" not in printed.err

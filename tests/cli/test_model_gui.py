@@ -65,18 +65,19 @@ def change(besser):
 
 @pytest.fixture
 def app(besser, tmp_path):
-    """Validate model.py, generate the web_app from it into a new folder, and return its pages (name -> text)
-    and its App.tsx."""
+    """Validate model.py, generate the web_app from it (or its frontend, ``react``) into a new folder, and return
+    its pages (name -> text) and its App.tsx."""
     count = iter(range(100))
 
-    def run():
+    def run(generator="web_app"):
         assert besser("validate", "model.py").returncode == 0
         out = f"out{next(count)}"
-        generated = besser("generate", "web_app", "model.py", "-o", out)
+        source = tmp_path / out / ("frontend/src" if generator == "web_app" else "src")
+        generated = besser("generate", generator, "model.py", "-o", out)
         assert generated.returncode == 0, generated.stdout + generated.stderr
         pages = {path.stem: path.read_text(encoding="utf-8")
-                 for path in (tmp_path / out / "frontend" / "src" / "pages").glob("*.tsx")}
-        return pages, (tmp_path / out / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8"), tmp_path / out
+                 for path in (source / "pages").glob("*.tsx")}
+        return pages, (source / "App.tsx").read_text(encoding="utf-8"), tmp_path / out
     return run
 
 
@@ -375,7 +376,7 @@ def test_a_screen_whose_route_differs_only_in_case_is_refused(besser, starter, c
     # Before: the table was titled BOOKs and the rest kept Boxes: one page, two names.
     assert renamed.stderr == ("warning: screen Boxes keeps its titles, as do its heading, tables and the buttons "
                               "that open it: BOOKs would be the route or page file of screen Books (they ignore case)\n")
-    pages, routes, _ = app()
+    pages, routes, _ = app("react")  # a backend is refused: its tables ignore case too
     assert '<Route path="/boxes"' in routes and "/BOOKS" not in routes
     assert 'title="Boxes"' in pages["Boxes"] and '{"Boxes"}' in pages["Boxes"] and "BOOKs" not in pages["Boxes"]
     assert '"Boxes"' in pages["Authors"] and "BOOKs" not in pages["Authors"]  # the button that opens it

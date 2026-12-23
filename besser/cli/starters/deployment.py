@@ -38,14 +38,14 @@ library_app = Application(
 )
 
 # Container: the application at run time, with the most resources it may use
-library_container = Container(name="library", application=library_app,
+library_container = Container(name="web", application=library_app,
                               resources_limit=Resources(cpu=500, memory=512))
 
 # Deployment: how many replicas of its containers the cluster keeps running
-library_deployment = Deployment(name="library", replicas=2, containers={library_container})
+library_deployment = Deployment(name="backend", replicas=2, containers={library_container})
 
 # Service: exposes the application's port (target_port) outside the cluster, here behind a load balancer
-library_service = Service(name="library", port=80, target_port=8000, type=ServiceType.lb,
+library_service = Service(name="frontend", port=80, target_port=8000, type=ServiceType.lb,
                           protocol=Protocol.tcp, application=library_app)
 
 # Region and zones: where the cluster runs, by the provider's own identifiers
@@ -53,7 +53,7 @@ europe_west = Region(name="europe-west1", zones={Zone(name="europe-west1-b")})
 
 # Cluster: a managed Kubernetes cluster of a cloud provider, with what is deployed on it
 library_cluster = PublicCluster(
-    name="library",
+    name="production",
     services={library_service},
     deployments={library_deployment},
     regions={europe_west},

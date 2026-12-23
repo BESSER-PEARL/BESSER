@@ -162,8 +162,8 @@ def test_the_deployment_starter_comes_with_the_settings_its_generator_reads(bess
     assert created.json["files"] == ["infra/model.py", "infra/cluster.conf"]
     settings = (tmp_path / "infra" / "cluster.conf").read_text()
     assert settings.startswith('project = "my-gcp-project"')
-    assert run.returncode == 0 and "out/google_library/cluster.tf" in run.json["files"]
-    cluster = (tmp_path / "out" / "google_library" / "cluster.tf").read_text()
+    assert run.returncode == 0 and "out/google_production/cluster.tf" in run.json["files"]
+    cluster = (tmp_path / "out" / "google_production" / "cluster.tf").read_text()
     assert settings in cluster and 'region      = "europe-west1"' in cluster
 
 
@@ -184,14 +184,14 @@ def test_cluster_settings_in_place_are_kept_unless_forced(besser, write, tmp_pat
 def test_init_of_a_deployment_builds_again_after_its_settings_change(besser, write, tmp_path):
     init = besser("init", "infra", "--kind", "deployment", "--json")
     built = besser("build", "-c", "infra/besser.toml", "--json")
-    write("infra/terraform/google_library/terraform.tfstate", "{}")  # what Terraform keeps there
+    write("infra/terraform/google_production/terraform.tfstate", "{}")  # what Terraform keeps there
     write("infra/cluster.conf", 'project = "ours"\n')
     # The terraform generator cannot merge: without 'overwrite' the second build refused the folder.
     again = besser("build", "-c", "infra/besser.toml", "--json")
 
     assert init.json["files"][:3] == ["infra/model.py", "infra/besser.toml", "infra/cluster.conf"]
     assert built.returncode == again.returncode == 0, built.stdout + again.stdout
-    output = tmp_path / "infra" / "terraform" / "google_library"
+    output = tmp_path / "infra" / "terraform" / "google_production"
     assert 'project = "ours"' in (output / "cluster.tf").read_text()
     assert (output / "terraform.tfstate").is_file()
 
@@ -204,7 +204,7 @@ def test_missing_cluster_settings_are_an_error_that_says_where_they_are_looked_f
 
     assert run.returncode == dry_run.returncode == 2
     assert run.json["errors"] == dry_run.json["errors"] == [
-        "cluster 'library' reads its provider settings from its config_file 'cluster.conf', which does not exist "
+        "cluster 'production' reads its provider settings from its config_file 'cluster.conf', which does not exist "
         f"(looked for {tmp_path.resolve() / 'infra' / 'cluster.conf'}); write it, with: project = \"my-gcp-project\""]
     assert not (tmp_path / "out").exists()
 
@@ -238,7 +238,7 @@ def test_only_the_terraform_generator_needs_the_cluster_settings(besser, write, 
     run = besser("build", "--json")
 
     assert run.returncode == 0, run.stdout
-    assert (tmp_path / "out" / "names.txt").read_text() == "library"
+    assert (tmp_path / "out" / "names.txt").read_text() == "production"
 
 
 def test_a_cluster_of_a_provider_without_templates_is_not_asked_for_settings(besser, tmp_path):
@@ -250,7 +250,7 @@ def test_a_cluster_of_a_provider_without_templates_is_not_asked_for_settings(bes
 
     assert run.returncode == 1
     [error] = run.json["errors"]
-    assert "Unsupported provider 'Azure' for cluster 'library'" in error and "cluster.conf" not in error
+    assert "Unsupported provider 'Azure' for cluster 'production'" in error and "cluster.conf" not in error
 
 
 def test_quiet_and_verbose_write_the_model_and_print_nothing_on_standard_error(besser, tmp_path):

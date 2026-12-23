@@ -101,7 +101,7 @@ Bodies take the attributes (a date `"2024-01-31"`, an enumeration a literal's na
 empty); an unknown id is 400 (404 in a list). An object is `{attributes, "id", "<end>_id" per to-one end}`;
 `GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
 per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
-constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
+constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only checks that it starts); it never alters a
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 """
 
@@ -163,13 +163,13 @@ _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: se
 '''
 _UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
 per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. An OCL
-constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
+constraint is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only checks that it starts); it never alters a
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 '''
 _NOT_UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end:
 `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `POST` and `PUT` answer
 the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. An OCL constraint
-is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. Run `python main_api.py` in its folder (`PORT`, `DATABASE_URL`); it never alters a
+is enforced (422) when `add-constraint` says so; write the others in `extensions.py`. `besser run` starts it (`--check`: only checks that it starts); it never alters a
 table: after a model change delete its SQLite file (`data/*.db` there) before running it, or it answers 500.
 '''
 

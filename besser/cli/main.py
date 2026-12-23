@@ -543,8 +543,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument(
         "-q", "--quiet", action="store_true", default=argparse.SUPPRESS,
-        help="print only errors and the output of completion, generators, guide, info, new --list, schema and --version "
-             "(and, with --strict, the warnings that fail the run)",
+        help="print only errors and the output of completion, generators, guide, info, new --list, open, schema, "
+             "view without -o and --version (and, with --strict, the warnings that fail the run)",
     )
     common.add_argument(
         "-v", "--verbose", action="store_true", default=argparse.SUPPRESS,
@@ -1054,10 +1054,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         argv.insert(first, "model")
     parser = build_parser()
     as_json = "--json" in argv
+    command = ""
     set_verbosity(NORMAL)
     try:
         args = _parse(parser, argv)
         as_json = getattr(args, "json", False)
+        command = args.command or ""
         set_verbosity(_verbosity(args))
         # --quiet also mutes the warnings BESSER logs, which would otherwise reach standard error.
         logging.disable(logging.WARNING if getattr(args, "quiet", False) else logging.NOTSET)
@@ -1069,6 +1071,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         result = _run(args, parser)
     except _UsageError as exc:
         result = failure(exc.command, str(exc))
+    except KeyboardInterrupt:
+        result = failure(command, "stopped with Ctrl-C", EXIT_FAILED)
     except Exception as exc:
         # A defect in BESSER, not in the input: the traceback is what a bug report needs.
         traceback.print_exc()

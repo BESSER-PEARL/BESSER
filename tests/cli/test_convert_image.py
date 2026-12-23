@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+from besser.BUML.metamodel.structural import Class
+from besser.cli.loading import load_models
 from besser.cli.main import main
 
 KEY = "sk-test-0123456789abcdefghij"
@@ -205,13 +207,22 @@ def test_a_refused_key_is_a_failure_that_does_not_show_it(openai, picture, capsy
 @pytest.mark.parametrize("line", [
     "class Book {\n title: str\n}\nimport os; os.system('touch pwned')",
     "class Book\"); __import__('os').system('touch pwned') # {\n title: str\n}",
-    "class Book {\n title: str = \"\"\"; open('pwned', 'w')\n}",
 ])
 def test_code_in_the_answer_is_refused(openai, picture, tmp_path, capsys, line):
     openai.answer = _Response(f"@startuml\n{line}\n@enduml")
 
     assert convert(capsys, picture, "--from", "image", "-o", "model.py")[0] == 1
     assert [path.name for path in tmp_path.iterdir()] == ["board.png"]
+
+
+def test_code_in_a_default_value_is_a_text_of_the_model(openai, picture, tmp_path, capsys):
+    text = "\"\"\"; open('pwned', 'w')"
+    openai.answer = _Response(f"@startuml\nclass Book {{\n title: str = {text}\n}}\n@enduml")
+
+    assert convert(capsys, picture, "--from", "image", "-o", "model.py")[0] == 0
+    [book] = [kind for kind in load_models("model.py").of_kind("domain")[0].model.types if isinstance(kind, Class)]
+    assert [attribute.default_value for attribute in book.attributes] == [text]
+    assert not (tmp_path / "pwned").exists()
 
 
 def test_the_written_model_calls_only_the_metamodel(openai, picture, tmp_path, capsys):

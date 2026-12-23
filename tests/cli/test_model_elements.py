@@ -227,8 +227,8 @@ def test_removing_an_element_takes_its_edges_along(edit, folder, tmp_path, style
 
 
 @pytest.mark.parametrize("kind, operation, message", [
-    ("deployment", "remove library_app", "Container 'library_container' uses Application 'library_app' (application): "
-     "give it another with 'besser model set-element library_container application=...'"),
+    ("deployment", "remove library", "Container 'web' uses Application 'library' (application): "
+     "give it another with 'besser model set-element web application=...'"),
     ("uml_deployment", "remove Database", "the artifact 'postgres' of library_deployment packages it"),
     ("feature", "remove EReader", "'EReader' is the root of the feature model"),
     ("quantum", "remove q", "Measurement would act on qubit 0, and the circuit has none"),
@@ -400,7 +400,7 @@ def test_a_file_with_two_kinds_finds_the_model_an_operation_is_for(edit, tmp_pat
     ("nn", "set-element conv1 name=c", "'conv1' is renamed with 'besser model rename conv1 NEW'"),
     ("nn", "connect conv1 pool1", "a nn model has no edges"),
     ("quantum", "connect HadamardGate PauliXGate", "a quantum model has no edges"),
-    ("deployment", "connect library_service library_app", "e.g. set-element SERVICE application=NAME"),
+    ("deployment", "connect frontend library", "e.g. set-element SERVICE application=NAME"),
     ("object", "add-element Book x pages=many", "pages=many: write a whole number"),
     ("object", "add-element Book x release=soon", "release=soon: write a date, e.g. 2026-01-31"),
     ("object", "add-element Shelf x", "'Shelf' is not a class of the domain model (it has: Book, Library)"),
@@ -586,13 +586,13 @@ def test_what_the_metamodel_refuses_is_a_wrong_value(refused):
 def test_an_on_premises_cluster_holds_the_nodes_it_is_given(edit, tmp_path):
     code, _, err, text = edit(
         starter_source("deployment", "model.py"),
-        "add-element OnPremises own regions=europe_west1 hypervisor=kvm",
+        "add-element OnPremises own regions=europe-west1 hypervisor=kvm",
         "add-element EdgeNode n1 public_ip=1.1.1.1 private_ip=10.0.0.1 os=linux storage=5 processor=x64 "
         "resources.cpu=1 resources.memory=2 --in own")
     assert code == 0, err
     cluster = named(model_of(text, "deployment", tmp_path).clusters)["own"]
     assert [node.name for node in cluster.nodes] == ["n1"]
-    assert [region.name for region in cluster.regions] == ["europe_west1"]
+    assert [region.name for region in cluster.regions] == ["europe-west1"]
     assert (cluster.networks, cluster.subnets) == (set(), set())
 
 

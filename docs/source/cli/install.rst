@@ -90,4 +90,4 @@ command runs. When it is missing, nothing is generated and the exit status is 2:
 .. code-block:: console
 
    $ besser generate terraform infra/model.py -o out2
-   error: cluster 'library' reads its provider settings from its config_file 'cluster.conf', which does not exist (looked for /work/infra/cluster.conf); write it, with: project = "my-gcp-project"
+   error: cluster 'production' reads its provider settings from its config_file 'cluster.conf', which does not exist (looked for /work/infra/cluster.conf); write it, with: project = "my-gcp-project"

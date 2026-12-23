@@ -138,6 +138,8 @@ The generator refuses:
 - a class named like the request schema of another one (``BookCreate`` beside ``Book``);
 - a literal that Python enumerations reserve, such as ``mro`` or ``__init__``;
 - a class that specializes two classes with a table, since a table extends only one other;
+- a class that specializes a class with a table and an abstract one that declares an identifier, since its table
+  would have two keys;
 - an attribute ``id`` of a class whose parent has a table, since the class inherits that key.
 
 .. _backend-api-tests:
@@ -437,6 +439,25 @@ How the model shapes these endpoints:
   /{entity}/`` and no bulk create): records are created through the concrete
   subclasses. Its other endpoints read, change, link and delete the records of
   its subclasses.
+* An abstract class without parents or associations has no table, and each of its
+  direct subclasses numbers its records itself: card 1 and cash 1 are both
+  payment 1. Its answers therefore carry the class of each record as ``type``
+  (``"type": "card"``, the lowercase class name, which is also the path of its
+  own routes; ``type_`` when an attribute is called ``type``). ``GET``, ``PUT``
+  and ``DELETE /payment/{id}/``, ``DELETE /payment/bulk/`` and
+  ``POST /payment/{id}/methods/{method}/`` accept that value as the optional
+  query parameter ``type``. An id that several subclasses have answers 409
+  without it, and the message names the candidates. A method parameter whose
+  type is such a class takes the id, or ``{"id": 1, "type": "card"}``. When the
+  abstract class declares the identifier, creating a record with one that
+  another subclass already uses answers 409.
+* The request body of a class has the ends it can **navigate**, and also an end
+  it cannot navigate when every record must have one and the class holds the
+  foreign key: no record could be created without it. An optional end that is
+  not navigable stays out of the body.
+* A **text identifier with a** ``/`` cannot be used in a path: the server reads
+  ``a%2Fb`` as two segments and answers 404. Such a record can be found with
+  ``GET /{entity}/search/`` and deleted with ``DELETE /{entity}/bulk/``.
 * The **search filters** are the text, number and boolean attributes of the
   class and its parents, except derived attributes (their stored value is not
   kept up to date by the generated code) and **stored secrets**.

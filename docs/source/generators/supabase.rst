@@ -259,7 +259,8 @@ Known limitations
    UUIDs anyway.
 
 2. **Reachable means per-user.** Any class reachable from the user-root via
-   associations gets a ``user_id`` and per-user RLS. This catches genuinely
+   associations, its own or inherited, gets a ``user_id`` and per-user RLS, and
+   so does every subclass of such a class or of the user-root. This catches genuinely
    per-user data but also incorrectly tags shared catalog data (e.g., a global
    ``Ingredient`` table linked into the graph) as per-user.
 
@@ -292,7 +293,11 @@ Known limitations
    logged. Plain binary 1:1, 1:N, and M:N associations are all supported.
 
 6. **Inheritance is flattened.** No polymorphic discriminator column;
-   parent and child classes become independent tables.
+   parent and child classes become independent tables. The table of a subclass
+   has the columns, the key and the foreign keys it inherits. A record is in the
+   table of its own class only, so a foreign key or junction table of the parent
+   class cannot refer to a record of a subclass: associate the subclass itself
+   when you need that.
 
 7. **No ``created_at`` / ``updated_at`` columns.** Add them as attributes on
    your model if you want them; the generator doesn't inject audit columns
@@ -322,6 +327,22 @@ the new columns. The cleanest re-run is to drop the schema first:
         CASCADE;
     DROP FUNCTION IF EXISTS public.handle_new_user() CASCADE;
     DROP TYPE IF EXISTS "unit";
+
+To keep the data, change the tables by hand and run the new file afterwards. For
+a subclass table generated before version 9.1.0, which has no owner, no
+policies and none of the inherited columns:
+
+.. code-block:: sql
+
+    -- Closes the table until its rows have an owner.
+    ALTER TABLE public."employee" ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE public."employee"
+        ADD COLUMN "name" TEXT,
+        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
+    -- UPDATE public."employee" SET "name" = ..., "user_id" = ...;
+    ALTER TABLE public."employee"
+        ALTER COLUMN "name" SET NOT NULL,
+        ALTER COLUMN "user_id" SET NOT NULL;
 
 The ``CASCADE`` on ``handle_new_user`` also removes its trigger on
 ``auth.users``, releasing the lock that can make full-script re-runs slow.

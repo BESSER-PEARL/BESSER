@@ -118,6 +118,21 @@ def test_function_gates_come_back_with_height_and_content():
     assert [_describe(op)[2:] for op in _circuit(back).operations] == [_describe(op)[2:] for op in circuit.operations]
 
 
+def _import(*operations, qubits=4):
+    circuit = QuantumCircuit("Circuit", qubits=qubits)
+    for operation in operations:
+        circuit.add_operation(operation)
+    return quantum_circuit_to_editor_json(circuit)
+
+
+def test_imported_metadata_names_the_editors_gate_type():
+    """A SWAP over other wires was written with the type 'Swap', which the editor does not know: it drew the gate on
+    two adjacent wires and saved it so."""
+    back = _import(SwapGate(0, 2), SwapGate(3, 1, [0]), quantum.ParametricGate("V", [1, 2], 1.5), qubits=4)
+    assert back["gateMetadata"] == {
+        "0_0": {"type": "SWAP", "height": 3}, "1_1": {"type": "SWAP", "height": 3}, "2_1": {"type": "X^½", "height": 2}}
+
+
 @pytest.mark.parametrize("operation", [QFTGate([0, 2]), QFTGate([1, 2, 3])])
 def test_a_gate_the_editor_cannot_draw_is_an_error(operation):
     """A gate on wires that are not adjacent became one gate per wire."""

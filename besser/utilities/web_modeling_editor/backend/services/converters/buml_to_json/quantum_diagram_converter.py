@@ -18,7 +18,9 @@ from besser.BUML.metamodel.quantum.quantum import (
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.quantum_symbols import editor_symbol
+from besser.utilities.web_modeling_editor.backend.services.converters.quantum_symbols import (
+    editor_gate_type, editor_symbol,
+)
 
 # Gates written as one cell on each of their wires.
 _ONE_CELL_PER_WIRE = (RXXGate, RYYGate, RZZGate, RZXGate, BellGate, iSwapGate, SqrtSwapGate)
@@ -83,8 +85,8 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
     col = [1] * num_qubits
 
     # Get the gate symbol
-    gate_type = _get_gate_symbol(op)
-    symbol = editor_symbol(gate_type)
+    symbol = editor_symbol(_get_gate_symbol(op))
+    gate_type = editor_gate_type(symbol)
 
     # Place controls
     for i, ctrl_qubit in enumerate(op.control_qubits):

@@ -28,7 +28,8 @@ class SupabaseGenerator(GeneratorInterface):
       - FK columns are UUIDs that reference the key column of their target.
       - The user-root class (default: the one named "User") is materialized as
         ``public.<name>`` mirroring ``auth.users`` via a ``handle_new_user``
-        trigger.
+        trigger. That trigger inserts only the key, so the other columns of
+        the table are nullable whatever their multiplicity.
       - Any class reachable from the user-root via associations gets a
         denormalized ``user_id UUID`` column referencing ``public.<user_root>``,
         and RLS policies keyed on ``auth.uid() = user_id``. Association FKs
@@ -194,7 +195,8 @@ class SupabaseGenerator(GeneratorInterface):
                         f'"{attr_name}" UUID PRIMARY KEY DEFAULT gen_random_uuid()'
                     )
             else:
-                null_clause = "" if attr.is_optional else " NOT NULL"
+                # handle_new_user inserts the key alone: a mandatory column would refuse every sign-up.
+                null_clause = "" if attr.is_optional or is_user_root else " NOT NULL"
                 cols.append(f'"{attr_name}" {self._pg_type(attr)}{null_clause}')
             elements.append((attr, "attribute"))
 
@@ -277,6 +279,7 @@ class SupabaseGenerator(GeneratorInterface):
         Yield ``(table, column, references, nullable, association)`` for each association
         FK to emit via ALTER TABLE. Suppresses FKs pointing AT the user-root
         because the denormalized ``user_id`` already covers that relationship.
+        An FK the user-root holds is nullable, like its other columns.
         """
         for assoc in self.model.associations:
             if len(assoc.ends) != 2:
@@ -297,7 +300,7 @@ class SupabaseGenerator(GeneratorInterface):
                 self._safe_ident(fk_class_name.lower()),
                 self._safe_ident(f"{fk_end_name}_id"),
                 self._references(target_cls),
-                target_end.multiplicity.min == 0,
+                target_end.multiplicity.min == 0 or (user_root is not None and fk_class_name == user_root.name),
                 assoc,
             )
 

@@ -90,6 +90,9 @@ Two terms used throughout:
   ``SET search_path = ''`` (defense in depth against search-path injection).
   The insert uses ``ON CONFLICT (<key>) DO NOTHING`` so re-runs and admin
   pre-seeding don't break signup.
+- Every other column, foreign keys included, is nullable, also for a required
+  attribute: the trigger creates the row with only its key, and the app fills
+  in the profile after the sign-up.
 - RLS enabled with all four policies (``SELECT`` / ``INSERT`` / ``UPDATE`` /
   ``DELETE``), each ``TO authenticated`` and keyed on
   ``(SELECT auth.uid()) = <key>``.
@@ -164,7 +167,7 @@ the following (abbreviated for brevity):
     -- auth.users. See Known limitations #3.
     CREATE TABLE IF NOT EXISTS public."user" (
         "id" UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-        "display_name" TEXT NOT NULL
+        "display_name" TEXT  -- nullable: the trigger inserts only the key
     );
 
     -- per-user table, with denormalized user_id and its index

@@ -62,3 +62,18 @@ def test_the_trigger_and_the_policies_use_the_key_of_the_user_table(custom_keys)
     policies = re.findall(r'CREATE POLICY "user_\w+" ON public\."user"\n(.*?);', custom_keys, re.DOTALL)
     assert len(policies) == 4
     assert all('((SELECT auth.uid()) = "userId")' in policy for policy in policies)
+
+
+def test_the_user_table_accepts_a_row_with_only_its_key(tmp_path):
+    """The sign-up trigger inserts only the key, so a required ``name`` or a mandatory company on ``User``
+    refused every registration with "null value in column ... violates not-null constraint"."""
+    user = _class("User", "id", Property("name", StringType), Property("nick", StringType, is_optional=True))
+    company, note = _class("Company", "id", Property("title", StringType)), _class("Note", "id")
+    sql = _sql(tmp_path, [user, company, note], [
+        _association("Employs", ("company", company, 1, 1), ("staff", user, 0, "*")),
+        _association("Files", ("folder", company, 1, 1), ("notes", note, 0, "*"))])
+    assert _table(sql, "user") == {
+        "id": "UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE", "name": "TEXT", "nick": "TEXT"}
+    added = dict(re.findall(r'ALTER TABLE public\."(\w+)"\n    ADD COLUMN IF NOT EXISTS "\w+" UUID( NOT NULL)?', sql))
+    assert added == {"user": "", "note": " NOT NULL"}
+    assert _table(sql, "company")["title"] == "TEXT NOT NULL"

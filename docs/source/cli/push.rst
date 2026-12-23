@@ -19,7 +19,7 @@ repository: *Contents* on a fine-grained token (*Pull requests* for ``--pull-req
 .. code-block:: console
 
     $ besser push ana/shop --create --render
-    Sending 66 files to ana/shop (new, private), branch main
+    Sending 66 files to ana/shop (new, private), its default branch
     Pushed to https://github.com/ana/shop, branch main: 66 files added or changed
     To deploy it on Render, open https://render.com/deploy?repo=https://github.com/ana/shop
     Left out:

@@ -89,7 +89,7 @@ def test_create_makes_a_private_repository_the_editor_opens(github, project, pus
             ".besser/project.json"} == set(files)
     assert set(result.json["sent"]) == set(files)
     assert result.json["url"] == "https://github.com/ana/shop"
-    assert "Sending 7 files to ana/shop (new, private), branch main" in result.stderr
+    assert "Sending 7 files to ana/shop (new, private), its default branch" in result.stderr
     assert "BESSER-Origin: cli" in last_message(github, repo)
     # The block of the README links the model, and names no record a push of the CLI does not send.
     assert "?buml=https://github.com/ana/shop/blob/main/buml/domain_model.py" in files["README.md"]
@@ -106,6 +106,16 @@ def test_create_makes_a_private_repository_the_editor_opens(github, project, pus
 def test_public_makes_a_public_repository(github, project, push):
     assert push("ana/shop", "--create", "--public").status == 0
     assert github.repos["ana/shop"].private is False
+
+
+def test_a_new_repository_keeps_the_default_branch_of_the_account(github, project, push, monkeypatch):
+    create = github.create_repo
+    monkeypatch.setattr(github, "create_repo", lambda name, **options: create(name, default_branch="trunk", **options))
+    result = push("ana/shop", "--create")
+    assert (result.status, result.json["branch"]) == (0, "trunk"), result.error
+    repo = github.repos["ana/shop"]
+    assert github.out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads") == "trunk"
+    assert "blob/trunk/buml/domain_model.py" in texts(github, repo)["README.md"]
 
 
 def test_a_missing_repository_is_an_error_that_names_create(github, project, push):
@@ -549,6 +559,6 @@ def test_a_missing_package_names_the_extra(github, project, push, monkeypatch):
 
 def test_the_command_line_starts_without_the_editor_backend():
     code = ("import sys; from besser.cli.main import build_parser; build_parser(); "
-            "sys.exit(any(name in sys.modules for name in ('httpx', 'fastapi', "
+            "sys.exit(any(name in sys.modules for name in ('asyncio', 'httpx', 'fastapi', "
             "'besser.utilities.web_modeling_editor.backend')))")
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

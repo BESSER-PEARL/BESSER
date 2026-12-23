@@ -176,6 +176,9 @@ def _holds_only_text(component: Dict[str, Any]) -> bool:
 
 # Elements whose own text the browser does not draw in place
 _WITHOUT_TEXT = {"table", "thead", "tbody", "tfoot", "tr", "row", "ul", "ol", "select", "datalist"}
+# Elements the browser draws in a line, by tag or by the editor's type
+_INLINE = {"a", "abbr", "action-button", "b", "button", "code", "em", "i", "image", "img", "link", "small",
+           "span", "strong", "sub", "sup", "u"}
 
 
 def _loose_text_content(node: Dict[str, Any], parent: Dict[str, Any]) -> str:
@@ -186,7 +189,16 @@ def _loose_text_content(node: Dict[str, Any], parent: Dict[str, Any]) -> str:
     if parent_kinds & _WITHOUT_TEXT or _has_template_placeholder(text):
         return ""
     in_text = "a" in parent_kinds or is_text_element(parent.get("type"), parent.get("tagName"))
-    return text if in_text or text.strip() else ""
+    return text if in_text or text.strip() or _separates_words(node, parent) else ""
+
+
+def _separates_words(node: Dict[str, Any], parent: Dict[str, Any]) -> bool:
+    """Whether the text node stands between two elements of one line, where a space shows."""
+    siblings = parent["components"]
+    index = next(i for i, sibling in enumerate(siblings) if sibling is node)
+    beside = siblings[max(index - 1, 0):index] + siblings[index + 1:index + 2]
+    return len(beside) == 2 and all(
+        _INLINE & {str(sibling.get(key) or "").lower() for key in ("tagName", "type")} for sibling in beside)
 
 
 def is_traced_component(component: Dict[str, Any]) -> bool:

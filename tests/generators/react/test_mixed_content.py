@@ -76,6 +76,15 @@ def test_text_beside_other_elements_is_kept_in_place(build_app, tmp_path, compon
     assert _html(_again(app.gui_model, tmp_path), "mix") == expected
 
 
+def test_a_space_between_a_link_and_a_button_is_kept(build_app, tmp_path):
+    button = {"type": "action-button", "attributes": {"id": "go", "button-label": "Go"}}
+    app = build_app(CLASSES, {"Home": [_el("div", _el("a", "About", attributes={"href": "/about"}), " ", button,
+                                           " ", _el("p", "Block"), element_id="row")], "About": []})
+    for page in (app.page("Home"), _again(app.gui_model, tmp_path)):
+        assert re.search(r'</a>\s*\{" "\}\s*<button', page)
+        assert page.count('{" "}') == 1
+
+
 def test_a_line_break_is_drawn(build_app):
     app = build_app(CLASSES, {"Home": [_el("p", "One", {"tagName": "br"}, "Two", element_id="lines")]})
     assert '<p id="lines">{"One"}<br />{"Two"}</p>' in app.page("Home")

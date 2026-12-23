@@ -873,3 +873,37 @@ def test_a_default_is_applied_by_sqlite_to_a_row_that_leaves_the_column_out(tmpd
     finally:
         conn.close()
     assert row == (7, "it's", 0, "2024-01-02", -1.5)
+
+
+# --------------------------------------------------------------------------- #
+# A default and a value range on the same attribute: the DEFAULT clause and the CHECK both come out
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_a_default_is_written_next_to_a_value_range(tmpdir, dialect):
+    attr = Property(name="attr", type=IntegerType, min_value=0, max_value=7)
+    attr.default_value = 2
+    model = DomainModel(name="M", types={Class(name="Class1", attributes={attr})})
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    ddl = _read_sql(tmpdir, dialect)
+    assert "DEFAULT 2" in _column_line(ddl, "attr")
+    assert "CHECK (attr >= 0 AND attr <= 7)" in ddl
+
+
+@pytest.mark.parametrize("default", [2, "2", 0, "0"])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
+def test_an_editor_default_with_a_value_range_is_written_as_a_default_clause(tmpdir, dialect, default):
+    """The editor sends ``defaultValue`` with ``minValue`` / ``maxValue``; the converter keeps all three."""
+    from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
+        process_class_diagram,
+    )
+
+    diagram = {"title": "M", "model": {"version": "4.0.0", "type": "ClassDiagram", "edges": [], "nodes": [{
+        "id": "c1", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+        "data": {"name": "Class1", "methods": [], "attributes": [{
+            "id": "a1", "name": "attr", "attributeType": "int", "visibility": "public",
+            "defaultValue": default, "minValue": 0, "maxValue": 7}]}}]}}
+    model = process_class_diagram(diagram)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    ddl = _read_sql(tmpdir, dialect)
+    assert f"DEFAULT {default}" in _column_line(ddl, "attr")
+    assert "CHECK (attr >= 0 AND attr <= 7)" in ddl

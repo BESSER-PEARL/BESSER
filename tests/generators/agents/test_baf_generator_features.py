@@ -347,7 +347,7 @@ def test_a_reply_calls_its_llm_by_the_variable_that_holds_it(tmp_path, name, var
 
     compile(code, "namer.py", "exec")
     assert f"{variable} = LLMOllama(" in code
-    assert f"{variable}.predict(" in code and f"{variable}.chat(" in code and f"llm={variable}" in code
+    assert f"{variable}.predict(" in code and f"_chat({variable}, session)" in code and f"llm={variable}" in code
 
 
 @pytest.mark.parametrize("target, literal", [(18, "18"), (0.5, "0.5"), (True, "True"), ("it's", '"it\'s"'), ("18", "'18'")])
@@ -402,6 +402,80 @@ def test_an_ordering_is_false_while_the_variable_is_not_set(tmp_path):
     assert "start.when_variable_matches_operation('role', operator.ne, 'guest').go_to(member)" in code
     assert "start.when_variable_matches_operation('role', operator.eq, 'guest').go_to(guest)" in code
     assert "start.when_variable_matches_operation('role', operator.eq, None).go_to(unknown)" in code
+
+
+def test_a_chat_reply_sends_the_message_and_the_conversation_without_a_monitoring_database(tmp_path):
+    """BAF reads the conversation from that database only: without one, the LLM got no message of the user at all."""
+    from types import SimpleNamespace
+
+    from besser.BUML.metamodel.state_machine.agent import LLMChatReply
+
+    agent = Agent("chatter")
+    agent.new_llm("gpt-4o-mini", provider="openai")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[LLMChatReply(prompt="Be kind")]))
+    code = _generate(agent, tmp_path)
+    assert "message = _chat(default_llm, session, 'Be kind')" in code
+
+    asked, variables = [], {}
+    llm = SimpleNamespace(num_previous_messages=1, chat=lambda **given: "from the database",
+                          predict=lambda **given: asked.append(given) or f"answer {len(asked)}")
+    database = SimpleNamespace(connected=False)
+    module = {"Session": object, "agent": SimpleNamespace(_monitoring_db=database)}
+    exec(re.search(r"def _chat\(.*?return message\n", code, re.S).group(), module)
+    for text in ("Hello", "And now?"):
+        session = SimpleNamespace(event=SimpleNamespace(message=text), get=variables.get, set=variables.__setitem__)
+        module["_chat"](llm, session, "Be kind")
+
+    assert [(given["message"], given["system_message"]) for given in asked] == [
+        ("Hello", "Be kind"),
+        ("And now?", "Be kind\n\nThe conversation so far:\nUser: Hello\nAssistant: answer 1")]
+    # With the database and a number of messages set, BAF's own way.
+    database.connected, llm.num_previous_messages = True, 5
+    assert module["_chat"](llm, session) == "from the database"
+
+
+def test_an_agent_with_a_speech_reply_has_a_voice(tmp_path):
+    """Only the configuration of the output modality made one: the reply raised KeyError: 'en' and said nothing."""
+    from besser.BUML.metamodel.state_machine.agent import WebSocketReplySpeech
+
+    agent = Agent("speaker")
+    state = agent.new_state("start", initial=True)
+    assert "OpenAIText2Speech(agent" not in _generate(agent, tmp_path / "silent")
+    state.set_fallback_body(Body("start_fallback", actions=[WebSocketReplySpeech("Hello")]))
+    assert 'tts = OpenAIText2Speech(agent=agent, model_name="gpt-4o-mini-tts")' in _generate(agent, tmp_path / "speaks")
+
+
+def test_a_rag_starts_without_documents_and_holds_each_once_after_two_starts(tmp_path, monkeypatch):
+    """Chroma refuses an empty list, so a new agent stopped at its start; and each start added the PDFs again to the
+    store kept from the last one, until copies of one text were all that was found."""
+    import runpy
+
+    from besser.BUML.metamodel.state_machine.agent import RAGReply, RAGTextSplitter, RAGVectorStore
+
+    agent = Agent("reader")
+    agent.new_llm("gpt-4o-mini", provider="openai")
+    agent.new_rag(name="rules", vector_store=RAGVectorStore(embedding_provider="ollama"),
+                  splitter=RAGTextSplitter(splitter_type="recursive_character", chunk_size=1000, chunk_overlap=100),
+                  llm_name="gpt-4o-mini")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[RAGReply("rules")]))
+    _generate(agent, tmp_path)
+
+    rag = pytest.importorskip("baf.nlp.rag.rag")
+    pytest.importorskip("chromadb")
+    from langchain_community.embeddings import OllamaEmbeddings
+    from langchain_core.documents.base import Document
+
+    monkeypatch.setattr(OllamaEmbeddings, "embed_documents", lambda self, texts: [[1.0, 0.0] for _ in texts])
+    monkeypatch.setattr(rag, "PyPDFLoader", lambda path: type("Loader", (), {
+        "load": lambda self: [Document(page_content="Ten cents a day.")]})())
+    monkeypatch.chdir(tmp_path)
+
+    def documents():
+        return runpy.run_path(str(tmp_path / "reader.py"))["rules"].vector_store.get()["documents"]
+
+    assert documents() == []
+    (tmp_path / "rules" / "fines.pdf").write_bytes(b"%PDF-1.4")
+    assert documents() == documents() == ["Ten cents a day."]
 
 
 @pytest.mark.parametrize("options, reason", [

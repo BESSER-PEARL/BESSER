@@ -237,7 +237,7 @@ platform = None
 {% if has_speech_input %}
 stt = OpenAISpeech2Text(agent=agent, model_name="whisper-1")
 {% endif %}
-{% if has_speech_output %}
+{% if has_speech_output or uses_action('WebSocketReplySpeech') %}
 tts = OpenAIText2Speech(agent=agent, model_name="gpt-4o-mini-tts")
 {% endif %}
 
@@ -295,8 +295,10 @@ tts = OpenAIText2Speech(agent=agent, model_name="gpt-4o-mini-tts")
     num_previous_messages={{ rag.num_previous_messages if rag.num_previous_messages is not none else 0 }}{% if rag.use_hybrid_rag %},
     bm25_weight={{ rag.bm25_weight if rag.bm25_weight is not none else 0.6 }}{% endif %}
 )
-# Place your documents (PDF, TXT, etc.) in the './{{ rag_slug | py_str }}' folder before running.
-if os.path.exists('./{{ rag_slug | py_str }}'):
+# Place your PDF documents in the './{{ rag_slug | py_str }}' folder before running. They are indexed anew at each
+# start: the vector store is kept between runs, and would hold them once per run.
+if os.path.exists('./{{ rag_slug | py_str }}') and any(name.endswith('.pdf') for name in os.listdir('./{{ rag_slug | py_str }}')):
+    {{ rag_var }}.clear()
     {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
 
 {% endfor %}
@@ -614,6 +616,22 @@ def _variable_equals(var_name, operation, target):
 {% endfor %}
 {% endif %}
 
+{% if uses_action('LLMChatReply') %}
+def _chat(llm, session: Session, system_message: str = None) -> str:
+    """The answer of ``llm`` to the user, with the conversation so far. BAF reads ``num_previous_messages`` of it from
+    the monitoring database (``db.monitoring`` in config.yaml); without them, the session keeps the last turns."""
+    if llm.num_previous_messages > 1 and agent._monitoring_db is not None and agent._monitoring_db.connected:
+        return llm.chat(session=session, system_message=system_message)
+    turns = session.get('chat_turns') or []
+    system = [system_message] if system_message else []
+    if turns:
+        system.append('The conversation so far:\n' + '\n'.join(turns))
+    message = llm.predict(message=session.event.message, session=session, system_message='\n\n'.join(system) or None)
+    session.set('chat_turns', [*turns, f'User: {session.event.message}', f'Assistant: {message}'][-20:])
+    return message
+
+
+{% endif %}
 ##############################
 # STATES
 ##############################
@@ -837,12 +855,12 @@ router_initial_state.when_variable_matches_operation('user_profile', operator.eq
     {% if action.prompt %}
     {% if action.system_prompt_use_session_vars %}
     {{ assign_text('_chat_sys', action.prompt, true) | trim | indent(4) }}
-    message = {{ llm_ns.name }}.chat(session=session, system_message=_chat_sys)
+    message = _chat({{ llm_ns.name }}, session, _chat_sys)
     {% else %}
-    message = {{ llm_ns.name }}.chat(session=session, system_message='{{ action.prompt | py_str }}')
+    message = _chat({{ llm_ns.name }}, session, '{{ action.prompt | py_str }}')
     {% endif %}
     {% else %}
-    message = {{ llm_ns.name }}.chat(session=session)
+    message = _chat({{ llm_ns.name }}, session)
     {% endif %}
     {% if a2a %}
     _a2a_record_result(session, message)

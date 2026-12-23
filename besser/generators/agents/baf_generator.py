@@ -601,6 +601,13 @@ class BAFGenerator(GeneratorInterface):
         def is_type(obj, type_name: str):
             return type(obj).__name__ == type_name
 
+        def uses_action(name: str) -> bool:
+            """Whether a state of the agent, or of a personalized variant of it, runs an action of this class."""
+            mappings = self.config.get('personalizationMapping') if isinstance(self.config, dict) else None
+            agents = [self.model, *(mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])]
+            return any(is_class(action, name) for agent in agents if agent for state in agent.states
+                       for body in (state.body, state.fallback_body) if body for action in body.actions)
+
         def replace_agent_session_with_session_in_signature(func: Method) -> str:
             if func:
                 # Replace 'AgentSession' with 'Session' in the code
@@ -663,6 +670,7 @@ class BAFGenerator(GeneratorInterface):
         env.globals['body_function_name'] = body_function_name
         env.globals['session_typed'] = session_typed
         env.globals['needs_set_variable'] = needs_set_variable
+        env.globals['uses_action'] = uses_action
         env.globals['equals_a_value'] = equals_a_value
         env.globals['any_condition'] = any_condition
         # Shared helper so generated identifiers match the code builder and are

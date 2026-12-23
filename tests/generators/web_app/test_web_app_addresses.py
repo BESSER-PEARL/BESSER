@@ -106,8 +106,9 @@ def _chat_address(app, tmp_path, agent, env):
                      "choose()", PHONE, env)
 
 
-def _dev_server(app, tmp_path, **env):
-    """The app's Vite config, and the variables ``npm run dev`` started with ``env`` gives the app.
+def _dev_server(app, tmp_path, *, computer="my-mac", **env):
+    """The app's Vite config on a ``computer`` of that name, and the variables ``npm run dev`` started with ``env``
+    gives the app.
 
     Runs vite.config.ts itself, with stand-ins for the packages it imports."""
     project = tmp_path / "started" / "frontend"
@@ -126,7 +127,9 @@ def _dev_server(app, tmp_path, **env):
     (project / "package.json").write_text('{"type": "module"}', encoding="utf-8")
     shutil.copy(app / "docker-compose.yml", project.parent)
     (project / "start.mjs").write_text(
-        'import config from "./vite.config.ts";\n'
+        'import os from "node:os";\nimport { syncBuiltinESMExports } from "node:module";\n'
+        f"os.hostname = () => {json.dumps(computer)};\nsyncBuiltinESMExports();\n"
+        'const { default: config } = await import("./vite.config.ts");\n'
         'const added = config.plugins.map((plugin) => plugin.config?.({}, { mode: "development" })?.define ?? {});\n'
         "console.log(JSON.stringify({ server: config.server, define: Object.assign({}, ...added) }));\n",
         encoding="utf-8")
@@ -210,11 +213,17 @@ def test_no_source_file_of_the_frontend_fixes_localhost(app):
     assert fixed == []
 
 
-def test_the_dev_server_is_reachable_from_the_network(app, tmp_path):
-    """By the computer's address, or by its name in the network (http://my-mac.local:3000)."""
-    server, _ = _dev_server(app, tmp_path)
+@pytest.mark.parametrize("name, names", [
+    ("My-Mac.local", ["my-mac.local", "my-mac"]),
+    ("DESKTOP-7", ["desktop-7", "desktop-7"]),
+    ("my-mac.example.org", ["my-mac.example.org", "my-mac"]),
+])
+def test_the_dev_server_is_reachable_from_the_network(app, tmp_path, name, names):
+    """By the computer's address, or by its own name in the network: http://my-mac.local:3000 or http://my-mac:3000.
+    Other names stay refused, and a browser sends a name in small letters."""
+    server, _ = _dev_server(app, tmp_path, computer=name)
 
-    assert server == {"port": 3000, "host": True, "allowedHosts": [".local"]}
+    assert server == {"port": 3000, "host": True, "allowedHosts": [".local", *names]}
 
 
 def test_the_compose_file_fixes_no_address_and_passes_the_shells_api_url_on(app):
@@ -242,6 +251,25 @@ def test_the_compose_file_is_valid_whatever_an_agent_is_called(named_app):
     agent_urls = _compose_arguments(named_app)["VITE_AGENT_URLS"]
     assert "$" not in agent_urls.replace("$$", "")
     assert list(json.loads(agent_urls.replace("$$", "$"))) == NAMES
+
+
+def test_agents_whose_names_differ_only_in_capitals_each_start(tmp_path):
+    """The README sent both to the folder of the first, and Compose refused the file: 'my_bot_agent already defined'."""
+    yaml = pytest.importorskip("yaml")
+    names = ["My_Bot", "my_bot", "my_bot_2"]
+    app = _generate(tmp_path, *names)
+    services = yaml.safe_load(_read(app, "docker-compose.yml"))["services"]
+    commands = [block for block in _readme_commands(app) if block.startswith("cd agents/")]
+
+    assert list(services) == ["frontend", "backend", "my_bot_agent", "my_bot_2_agent", "my_bot_2_2_agent"]
+    assert services["frontend"]["depends_on"] == list(services)[1:]
+    for name, service, command in zip(names, list(services.values())[2:], commands):
+        folder = app / service["build"]["context"]
+        # By listing it: a file system may take my_bot.py for My_Bot.py.
+        assert f"{name}.py" in os.listdir(folder)
+        assert service["command"] == ["python", f"{name}.py"]
+        assert (folder / service["build"]["dockerfile"]).is_file()
+        assert command.startswith(f"cd agents/{folder.name}\n") and command.endswith(f'\npython "{name}.py"\n')
 
 
 def _config_after(command, agent_dir):
@@ -327,6 +355,35 @@ def test_the_spec_driven_agent_finds_nothing_wrong_with_the_frontends_imports(ap
     from besser.spec_driven_agent.validation.frontend_resolution import collect_frontend_resolution_issues
 
     assert collect_frontend_resolution_issues(str(app)) == []
+
+
+def _imported_files(source):
+    return re.findall(r'^(?:import|export) .*? from "(\./[^"]+)";', source, re.MULTILINE)
+
+
+def test_an_app_without_screens_opens(tmp_path):
+    """Its App.tsx imported ./pages/Home and ./data/ui_components.json, which nobody writes: the page stayed blank."""
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    gui = GUIModel(name="Empty", package="", versionCode="1", versionName="1.0", modules=set(), description="")
+    WebAppGenerator(DomainModel(name="Catalogue", types={book}), gui, output_dir=str(tmp_path)).generate()
+    src = tmp_path / "frontend" / "src"
+    imported = _imported_files((src / "App.tsx").read_text(encoding="utf-8"))
+
+    assert imported
+    for path in imported:
+        assert any((src / f"{path}{ending}").is_file() for ending in ("", ".tsx", ".ts")), path
+
+
+def test_the_types_of_a_model_without_classes_are_a_module(app, tmp_path):
+    """client.ts imports types.ts. TypeScript refuses the import of a file that exports nothing."""
+    gui = GUIModel(name="Empty", package="", versionCode="1", versionName="1.0", modules=set(), description="")
+    WebAppGenerator(DomainModel(name="Empty"), gui, output_dir=str(tmp_path)).generate()
+
+    def exports(folder):
+        return re.findall(r"^export .*", _read(folder, "frontend", "src", "api", "generated", "types.ts"), re.MULTILINE)
+
+    assert [line.split(";")[0] for line in exports(tmp_path)] == ["export {}"]
+    assert exports(app) and not any("{}" in line for line in exports(app))
 
 
 def test_the_documentation_gives_the_commands_of_the_readme(tmp_path):

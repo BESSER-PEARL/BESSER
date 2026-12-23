@@ -1,9 +1,8 @@
 {% if 'AgentComponent' in used_components %}
 import { existsSync, readFileSync } from "node:fs";
-import { defineConfig, loadEnv, type Plugin } from "vite";
-{% else %}
-import { defineConfig } from "vite";
 {% endif %}
+import { hostname } from "node:os";
+import { defineConfig{% if 'AgentComponent' in used_components %}, loadEnv, type Plugin{% endif %} } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -22,13 +21,16 @@ const agentPorts: Plugin = {
 };
 
 {% endif %}
+const computer = hostname().toLowerCase();
+
 export default defineConfig({
   plugins: [react(), tailwindcss(){% if 'AgentComponent' in used_components %}, agentPorts{% endif %}],
   server: {
     port: 3000,
-    // Listen on the network too, so a phone can open the app, at the computer's address or its name (my-mac.local)
+    // Listen on the network too, so a phone can open the app, at the computer's address or its name
+    // (http://my-mac:3000, http://my-mac.local:3000)
     host: true,
-    allowedHosts: [".local"],
+    allowedHosts: [".local", computer, computer.split(".")[0]],
   },
   build: {
     outDir: "build",

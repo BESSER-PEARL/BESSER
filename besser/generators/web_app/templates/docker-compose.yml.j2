@@ -1,5 +1,7 @@
+{% from 'agent_macros.j2' import folder %}
 {# A Compose service name takes ASCII letters, digits, "." "_" and "-" only: an agent named "Café" is called by its place. #}
-{% macro service(agent, place) %}{% set slug = agent | agent_slug %}{{ slug ~ '_agent' if slug.isascii() else 'agent-' ~ place }}{% endmacro %}
+{% macro service(place) %}{% set name = folder(agent_models, place - 1) %}{{ name ~ '_agent' if name.isascii() else 'agent-' ~ place }}{% endmacro %}
+{% set slugs = agent_models | map('agent_slug') | list %}
 services:
   frontend:
     build:
@@ -20,7 +22,7 @@ services:
     depends_on:
       - backend
 {% for agent in agent_models %}
-      - {{ service(agent, loop.index) }}
+      - {{ service(loop.index) }}
 {% endfor %}
 
   backend:
@@ -36,20 +38,27 @@ services:
 {% if agent_models %}
     depends_on:
 {% for agent in agent_models %}
-      - {{ service(agent, loop.index) }}
+      - {{ service(loop.index) }}
 {% endfor %}
 {% endif %}
 
 {% for agent in agent_models %}
-  {{ service(agent, loop.index) }}:
+  {{ service(loop.index) }}:
     build:
-      context: ./agents/{{ agent | agent_slug }}
+      context: ./agents/{{ folder(agent_models, loop.index0) }}
+{% set slug = agent | agent_slug %}
+{% if slugs.count(slug) == 1 and folder(agent_models, loop.index0) == slug %}
       dockerfile: Dockerfile
+{% else %}
+      # Agents whose names differ only in capitals or punctuation share one Dockerfile, which starts the last one.
+      dockerfile: ../{{ slug }}/Dockerfile
+    command: ["python", {{ (agent.name ~ '.py') | tojson | replace('$', '$$') }}]
+{% endif %}
     ports:
       - "{{ 8765 + loop.index0 }}:8765"
       - "{{ 5000 + loop.index0 }}:5000"
     volumes:
-      - {{ service(agent, loop.index) }}_data:/app/data
+      - {{ service(loop.index) }}_data:/app/data
 {% if link_agent_database %}
       # The backend's database volume: db1 in this agent's config.yaml is
       # {{ webapp_db_mount }}/{{ name }}.db, the file the backend serves.
@@ -62,5 +71,5 @@ services:
 volumes:
   sqlite_data:
 {% for agent in agent_models %}
-  {{ service(agent, loop.index) }}_data:
+  {{ service(loop.index) }}_data:
 {% endfor %}

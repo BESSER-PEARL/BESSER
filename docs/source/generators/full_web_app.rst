@@ -419,8 +419,8 @@ for the second, and so on. Install the agent first, as its ``readme.txt`` says.
    npm install
    npm run dev
 
-It prints the address for a phone as ``Network``. A phone can also use the computer's ``.local`` name
-(``http://my-mac.local:3000``).
+It prints the address for a phone as ``Network``. A phone can also use the computer's name in the network
+(``http://my-mac:3000`` or ``http://my-mac.local:3000``).
 
 
 Customization

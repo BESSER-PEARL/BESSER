@@ -666,6 +666,16 @@ def test_a_rename_or_removal_names_the_hand_written_code_left_behind(starter, be
             "  web_app/backend/extensions.py:5: app.get('/book/count2/')(lambda: Book.pages)\n") in removed.stderr
 
 
+def test_another_model_file_is_no_hand_written_code(starter, besser, write):
+    """The guide says to change every line the warning prints: an agent would edit an unrelated model."""
+    assert besser("new", "other.py").returncode == 0
+    write("generators/titles.py", "from besser.BUML.metamodel.structural import DomainModel\n\n\n"
+                                  "def titles(model: DomainModel):\n    return model.get_class_by_name('Book')\n")
+    renamed = besser("model", "rename", "Book", "Volume")
+    assert renamed.stderr == ("warning: hand-written code still names Book, on these lines:\n"
+                              "  generators/titles.py:5: return model.get_class_by_name('Book')\n")
+
+
 
 @pytest.mark.skipif(os.name != "nt", reason="an MSYS shell rewrites arguments on Windows only")
 def test_a_route_rewritten_by_git_bash_is_read_as_typed(starter, change, monkeypatch):

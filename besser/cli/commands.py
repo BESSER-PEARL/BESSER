@@ -2477,10 +2477,19 @@ _SKIPPED_FOLDERS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dis
 _MAX_LEFT_BEHIND = 20
 
 
+def _is_other_model(text: str, model_module: str) -> bool:
+    """Whether ``text`` is a B-UML model file (it builds a model) that takes nothing from ``model_module``: its
+    elements are its own, whatever their names."""
+    models = "|".join(model_class.__name__ for _, model_class in loading.MODEL_KINDS)
+    return bool(re.search(r"^from besser\.BUML\.metamodel\b", text, re.M)
+                and re.search(rf"^\w[^\n]*=\s*({models})\(", text, re.M)
+                and not re.search(rf"^(from|import) {re.escape(model_module)}\b", text, re.M))
+
+
 def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]:
     """One warning per rename or removal whose old name hand-written code still uses: the files and lines,
     so that nobody has to search for them. Generated files (those a ``.besser_generated.json`` records)
-    and the model file are not hand-written code."""
+    and model files, this one or another, are not hand-written code."""
     names = []
     for operation in operations:
         if operation.name in ("rename", "remove"):
@@ -2507,9 +2516,11 @@ def _left_behind(model_path: Path, operations: Sequence[Operation]) -> list[str]
             if file.resolve() in generated or file.resolve() == model_path.resolve():
                 continue
             with contextlib.suppress(OSError, UnicodeDecodeError):
+                text = file.read_text(encoding="utf-8")
+                if _is_other_model(text, model_path.stem):
+                    continue
                 found += [f"{file.relative_to(root).as_posix()}:{number}: {_cut(line.strip())}"
-                          for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1)
-                          if pattern.search(line)]
+                          for number, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
         if found:
             # The lines themselves: with only their numbers, the next thing done was to print them.
             more = [f"and {len(found) - _MAX_LEFT_BEHIND} more lines"] if len(found) > _MAX_LEFT_BEHIND else []

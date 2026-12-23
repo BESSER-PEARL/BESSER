@@ -314,7 +314,8 @@ async function launchBrowser() {
     // The deployed frontend and API origins are unknown here, so CORS is not judged.
     "--disable-web-security",
     // Same result with or without a network: nothing outside this machine is reached.
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1",
+    // The scratch servers bind IPv4 only: localhost must not select an unrelated IPv6 service.
+    "--host-resolver-rules=MAP localhost 127.0.0.1, MAP *.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--window-size=1280,800", ...cfg.browser_args, "about:blank",
   ];
   const child = spawn(cfg.browser, args, { stdio: ["ignore", "ignore", "pipe"] });

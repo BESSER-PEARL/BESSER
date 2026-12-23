@@ -384,7 +384,9 @@ started for this check and whose path exactly matches a collection declaring
 both ``POST`` and ``GET``. Same-origin API paths are mapped through the
 app's delivered proxy rules, including a removed prefix. A separate local
 backend port works when the check successfully bound that port; an occupied
-port is never trusted merely because the bundle names it. Browser writes are
+port is never trusted merely because the bundle names it. Browser resolution
+of local names is pinned to IPv4 loopback, where the scratch servers bind, so
+``localhost`` cannot select another service on IPv6 at the same port. Browser writes are
 intercepted before they leave the page: screen loads, field changes and
 openers allow no writes, and submission allows only those collection POSTs.
 A blocked request is reported as not checked. Downloads are disabled.

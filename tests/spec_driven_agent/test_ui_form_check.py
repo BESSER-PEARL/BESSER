@@ -340,3 +340,42 @@ for (const b of document.querySelectorAll('button[type=button]')) b.onclick = ()
     assert "request has no 'pages'" in issue
     assert _classify_issue(issue).severity == 'warning'
     assert any('not checked: some create forms' in issue for issue in report['issues'])
+
+
+@needs_browser
+def test_localhost_does_not_send_writes_to_an_ipv6_neighbour(tmp_path, monkeypatch):
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    writes = []
+
+    class Neighbour(BaseHTTPRequestHandler):
+        def do_POST(self):
+            writes.append(self.path)
+            self.send_response(201)
+            self.end_headers()
+            self.wfile.write(b'{}')
+
+        def log_message(self, *args):
+            pass
+
+    class IPv6Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        server = IPv6Server(('::1', 0), Neighbour)
+    except OSError:
+        pytest.skip('IPv6 loopback unavailable')
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        port = server.server_port
+        report, audit = _safety_app(tmp_path, _create_page(f'http://localhost:{port}/book/'), monkeypatch, [port])
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    assert writes == []
+    assert [(r['method'], r['path']) for r in audit if r['method'] != 'GET'] == [('POST', '/book/')]
+    assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True

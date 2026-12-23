@@ -1919,7 +1919,8 @@ def test_a_push_reads_and_writes_the_tree_off_the_event_loop(github, monkeypatch
 
 
 def test_a_cancelled_push_waits_for_its_thread_then_removes_its_directory(github, monkeypatch):
-    """A thread cannot be stopped: a directory removed under it would be written again and stay."""
+    """Guards ``_in_thread``; no earlier version failed here. A thread cannot be stopped: with a plain
+    ``asyncio.to_thread`` a directory removed under it would be written again and stay."""
     github.create_repo("shop", files={"src/app.py": "print('v1')\n"})
     imported = _import("ana", "shop")
     entry = asyncio.run(current_runtime().registry.get(imported["run_id"]))

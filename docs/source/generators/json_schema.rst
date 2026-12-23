@@ -140,6 +140,18 @@ The ``json_schema.json`` file containing the JSON Schema will be generated in th
 folder. This schema will include definitions for all the classes (NRCellCU, NRCellDU, BWP, UE, PDUSession, SynchronizationSignal, TDD) and enumerations (communicationType) defined in your model.
 
 This schema can now be used by any JSON Schema validator to ensure that the JSON objects conform to the model's structure and constraints.
+In the schema of a class:
+
+- **Types**: ``int``, ``float``, ``bool`` and ``str`` are ``integer``, ``number``, ``boolean`` and ``string``. The other
+  types are strings with a ``format``: ``date``, ``date-time`` (``datetime``), ``time`` and ``duration`` (``timedelta``,
+  such as ``PT1H30M``). Most validators check a format only when asked to. An attribute of type ``any`` accepts every value.
+- **Mandatory attributes** are listed in ``required``, except those with a default value and derived ones. Association
+  ends are never required, whatever their multiplicity: an end holds the whole other object, so two classes that require
+  each other would describe an object that never ends.
+- **Value ranges** (``min_value`` and ``max_value``) become ``minimum`` and ``maximum``.
+- **Default values** become ``default``. A default that is no value of the attribute's type stops the generation with a message.
+
+The OCL constraints of the model are not part of the schema.
 
 Smart Data Models Generation
 -----------------------------

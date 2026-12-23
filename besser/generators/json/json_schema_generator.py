@@ -1,13 +1,17 @@
+import ast
 import logging
 import os
 import json
 import re
+from datetime import timedelta
 from besser.BUML.metamodel.structural import (
-    DomainModel, IntegerType, StringType, Class,
+    DomainModel, IntegerType, Class,
     BooleanType, FloatType, DateType,
-    DateTimeType, TimeType,
+    DateTimeType, TimeType, Enumeration,
 )
 from besser.generators import GeneratorInterface
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
+from besser.generators.default_literals import InvalidDefaultValueError, enum_default, python_default
 from besser.generators.generator_interface import path_inside
 from besser.generators.json.json_trace import JsonTraceBuilder, write_json_traced
 from besser.utilities import sort_by_timestamp
@@ -27,9 +31,11 @@ class JSONSchemaGenerator(GeneratorInterface):
         mode (str, optional): The generation mode, either 'regular' or 'smart_data'. Defaults to 'regular'.
     """
 
-    # B-UML primitive name -> JSON Schema type (regular mode)
+    # B-UML primitive name -> JSON Schema type; None: a value of any type
     TYPES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean",
-             "date": "string", "datetime": "string"}
+             "date": "string", "datetime": "string", "time": "string", "timedelta": "string", "any": None}
+    # B-UML primitive name -> format of the string that holds the value
+    FORMATS = {"date": "date", "datetime": "date-time", "time": "time", "timedelta": "duration"}
 
     regenerable = True
 
@@ -46,30 +52,40 @@ class JSONSchemaGenerator(GeneratorInterface):
             property_type: The B-UML type to map.
 
         Returns:
-            tuple: (type, format) where format is None if not applicable
+            tuple: (type, format), each None if not applicable
         """
-        # Check if it's an enumeration instance
-        if hasattr(property_type, '__class__') and property_type.__class__.__name__ == 'Enumeration':
+        if isinstance(property_type, Enumeration):
             return "string", None
+        return self.TYPES.get(property_type.name, "string"), self.FORMATS.get(property_type.name)
 
-        # For BUML types, they are usually type objects/classes, not instances
-        # Check the actual type or class name
-        if property_type == IntegerType or (hasattr(property_type, '__name__') and property_type.__name__ == 'IntegerType'):
-            return "integer", None
-        elif property_type == StringType or (hasattr(property_type, '__name__') and property_type.__name__ == 'StringType'):
-            return "string", None
-        elif property_type == BooleanType or (hasattr(property_type, '__name__') and property_type.__name__ == 'BooleanType'):
-            return "boolean", None
-        elif property_type == FloatType or (hasattr(property_type, '__name__') and property_type.__name__ == 'FloatType'):
-            return "number", None
-        elif property_type == DateTimeType or (hasattr(property_type, '__name__') and property_type.__name__ == 'DateTimeType'):
-            return "string", "date-time"
-        elif property_type == DateType or (hasattr(property_type, '__name__') and property_type.__name__ == 'DateType'):
-            return "string", "date"
-        elif property_type == TimeType or (hasattr(property_type, '__name__') and property_type.__name__ == 'TimeType'):
-            return "string", "time"
-        else:
-            return "string", None
+    @staticmethod
+    def _json_default(attr):
+        """The default of ``attr`` as the JSON value its schema accepts.
+
+        Raises:
+            InvalidDefaultValueError: If the default is no value of the attribute's type.
+        """
+        owner = f"{attr.owner.name}.{attr.name}" if attr.owner else attr.name
+        type_name = attr.type.name
+
+        def convert(raw):
+            if isinstance(attr.type, Enumeration):
+                enum_default(raw, type_name, members=attr.type.literals, owner=owner)
+                return str(raw).strip().removeprefix(f"{type_name}.")
+            if type_name in TEMPORAL_TYPES:
+                value = temporal_default(raw, type_name, owner=owner)
+                return f"PT{value.total_seconds():.15g}S" if isinstance(value, timedelta) else value.isoformat()
+            if type_name in ("int", "float", "bool", "str"):
+                literal = python_default(raw, type_name, owner=owner)
+                if literal in ("nan", "inf", "-inf"):
+                    raise InvalidDefaultValueError(f"default value {raw!r} for {owner}: JSON has no such number")
+                return ast.literal_eval(literal)
+            return raw if isinstance(raw, (bool, int, float, str)) else str(raw)
+
+        raw = attr.default_value
+        if attr.multiplicity.max > 1:
+            return [convert(item) for item in (raw if isinstance(raw, (list, tuple)) else [raw])]
+        return convert(raw)
 
     def _get_property_description(self, attr, prop_type):
         """
@@ -123,7 +139,7 @@ class JSONSchemaGenerator(GeneratorInterface):
         # Process class attributes
         for attr in sort_by_timestamp(class_def.attributes):
             prop_type, prop_format = self._get_property_type(attr.type)
-            prop_def = {"type": prop_type}
+            prop_def = {"type": prop_type} if prop_type else {}
 
             if prop_format is not None:
                 prop_def["format"] = prop_format
@@ -230,7 +246,6 @@ class JSONSchemaGenerator(GeneratorInterface):
 
         ``trace`` optionally collects which part of the schema each element is rendered into."""
         enumerations = sorted(self.model.get_enumerations(), key=lambda e: e.name)
-        enum_names = {enum.name for enum in enumerations}
 
         def ref(name):
             return {"$ref": f"#/definitions/{name}"}
@@ -250,13 +265,24 @@ class JSONSchemaGenerator(GeneratorInterface):
                 generalization = next((g for g in class_def.generalizations if g.general is parent), None)
                 if generalization is not None:
                     local.append((generalization, "generalization", ("allOf", parents.index(parent))))
+            required = []
             for attr in sort_by_timestamp(class_def.attributes):
-                if attr.type.name in enum_names:
+                if isinstance(attr.type, (Class, Enumeration)):
                     prop_def = ref(attr.type.name)
                 else:
-                    prop_def = {"type": self.TYPES.get(attr.type.name, attr.type.name)}
+                    keywords = zip(("type", "format"), self._get_property_type(attr.type))
+                    prop_def = {keyword: value for keyword, value in keywords if value}
+                if attr.value_range_constraint() is not None:
+                    bounds = {"minimum": attr.min_value, "maximum": attr.max_value}
+                    prop_def.update({keyword: bound for keyword, bound in bounds.items() if bound is not None})
                 if attr.multiplicity.max > 1:
                     prop_def = {"type": "array", "items": prop_def}
+                if has_default(attr):
+                    if "$ref" in prop_def:
+                        prop_def = {"allOf": [prop_def]}  # draft-07 ignores what stands beside a $ref
+                    prop_def["default"] = self._json_default(attr)
+                elif not (attr.is_optional or attr.is_derived or isinstance(attr.type, Class)):
+                    required.append(attr.name)
                 properties[attr.name] = prop_def
                 claim(properties_path + (attr.name,), (attr, "attribute"))
             for end in sort_by_timestamp(class_def.association_ends()):
@@ -266,13 +292,15 @@ class JSONSchemaGenerator(GeneratorInterface):
                         {"type": "array", "items": end_def} if end.multiplicity.max > 1 else end_def
                     )
                     claim(properties_path + (end.name,), (end.owner, "association"), (end, "association_end"))
+                    # An end holds the whole other object, which may hold this one: it is never required.
+                    required = [name for name in required if name != end.name]
             for child in sorted(class_def.specializations(), key=lambda c: c.name):
                 properties[child.name] = ref(child.name)
                 claim(properties_path + (child.name,))
             if trace is not None:
                 trace_by_class[class_def.name] = local
             return {"allOf": [ref(parent.name) for parent in parents]
-                    + [{"type": "object", "properties": properties, "required": []}]}
+                    + [{"type": "object", "properties": properties, "required": required}]}
 
         trace_by_class = {}
         classes = {c.name: class_schema(c) for c in self.model.classes_sorted_by_inheritance()}
@@ -561,6 +589,8 @@ class JSONSchemaGenerator(GeneratorInterface):
             return "2025-06-25"
         elif attr.type == TimeType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'TimeType'):
             return "08:00:00Z"
+        elif attr.type.name == "timedelta":
+            return "PT8H"
         else:  # StringType or default
             return f"example-{attr.name}"
 
@@ -641,6 +671,8 @@ def get_example_value(prop, details):
             return "2023-10-01T12:00:00Z"
         elif fmt == 'time':
             return "14:30:00Z"
+        elif fmt == 'duration':
+            return "PT8H"
         else:
             return f"example-{prop}"
 

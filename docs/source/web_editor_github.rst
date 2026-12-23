@@ -272,7 +272,9 @@ way is used as follows:
 
 * The editor sent a synced commit: a deploy holding any model commit that is not
   part of it, whoever made it, is passed over for an older one, and the model
-  merge keeps the change.
+  merge keeps the change. It is used after all when the editor's model already
+  holds everything that deploy changed since the synced commit: a deploy of this
+  project whose model was not saved to GitHub first.
 * The editor sent none: a deploy holding someone else's model commit is passed
   over in the same way. For the account's own deploys nothing tells a removed
   element from one added in another browser. When the deployed model has elements

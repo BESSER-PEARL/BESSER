@@ -267,6 +267,22 @@ def _each_diagram(export: dict) -> Iterator[tuple[str, dict]]:
                 yield diagram_type, diagram
 
 
+def holds_changes(before: dict, theirs: dict, ours: dict) -> bool:
+    """Whether the diagrams of ``ours`` hold everything ``theirs`` changed since ``before``: merging them adds nothing."""
+    def models(export: dict) -> dict:
+        found = {}
+        for diagram_type, diagram in _each_diagram(export):
+            found.setdefault(diagram_type, []).append({"id": diagram.get("id"), "model": diagram.get("model")})
+        return found
+
+    # Compared as stored: the repo copy has its credentials redacted.
+    own = models(redact_credentials(ours, yaml_fields=AGENT_CONFIG_YAML_FIELDS)[0])
+    try:
+        return merge_documents(models(before), own, models(theirs)) == own
+    except (MergeConflict, RecursionError):
+        return False
+
+
 def missing_elements(theirs: dict, ours: dict) -> list[str]:
     """The names of what the diagrams of ``theirs`` hold and those of ``ours`` do not, compared by id.
 

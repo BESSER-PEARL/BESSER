@@ -464,6 +464,39 @@ def test_a_class_deployed_from_another_browser_after_the_last_sync_is_kept(githu
     assert (again["success"], again["status"]) == (True, "merged")
 
 
+@pytest.mark.parametrize("deployed_before", [True, False])
+def test_a_deploy_of_what_the_editor_holds_is_a_base_though_never_synced(github, deploy, deployed_before):  # noqa: F811
+    """The editor released before this one deployed a class nobody had saved, and remembered neither the deploy nor
+    a new sync. That deploy is not another browser's: all it changed is in the editor's model."""
+    repo = github.create_repo("library", files={**repo_model.model_files(_envelope()), "README.md": "# Ours\n"})
+    synced = github.ref(repo, "main")
+    if deployed_before:
+        deploy("webapp", base=synced)
+    loan = _with_class(CLASS_DIAGRAM_MODEL, "Loan")
+    assert deploy("webapp", CODE.replace("8000", "8100"), model=loan, base=synced)["success"]
+    github.commit_files(repo, {"notes.md": "x\n"}, "Notes", author="ben")
+
+    again = deploy("webapp", CODE.replace("8000", "9000"), model=_with_class(loan, "Shelf"), base=synced)
+
+    assert _app(github) == CODE.replace("8000", "9000")
+    assert _saved_classes(github, repo) == {"Author", "Book", "Loan", "Shelf"}
+    assert (again["success"], "notes.md" in github.files(repo)) == (True, True)
+
+
+def test_a_class_renamed_in_another_browser_keeps_its_name(github, deploy):  # noqa: F811
+    first = deploy("webapp", use_existing=False)
+    renamed = json.loads(json.dumps(CLASS_DIAGRAM_MODEL))
+    book = next(node for node in renamed["nodes"] if node["data"].get("name") == "Book")
+    book["data"]["name"] = "Volume"
+    code = CODE.replace("'Library'", "'Volumes'")
+    deploy("webapp", code, model=renamed, base=first["commit_sha"], deploys=[first["own_commit_sha"]])
+
+    assert deploy("webapp", CODE.replace("8000", "9000"), base=first["commit_sha"])["status"] == "merged"
+
+    assert _saved_classes(github, _repo(github)) == {"Author", "Volume"}
+    assert _app(github) == code.replace("8000", "9000")
+
+
 def test_with_nothing_remembered_a_class_only_the_repository_has_waits_for_a_pull_request(github, deploy):  # noqa: F811
     first = deploy("webapp", use_existing=False)
     code = _deploy_member_from_another_browser(deploy, first)
@@ -593,6 +626,15 @@ def _page(*components):
 ])
 def test_the_elements_a_model_lacks_are_named(theirs, ours, names):
     assert repo_model.missing_elements(_model_with(theirs), _model_with(ours)) == names
+
+
+@pytest.mark.parametrize("diagrams", [
+    [{"id": ["d1"], "model": {}}], [{"id": "d1", "model": {"nodes": [{"id": []}]}}], {"id": 5}, "x"])
+def test_a_malformed_model_holds_no_known_changes(diagrams):
+    ours = _model_with({"nodes": _nodes("book")})
+    broken = {"project": {"diagrams": {"ClassDiagram": diagrams}}}
+    assert repo_model.holds_changes(ours, broken, ours) is False
+    assert repo_model.holds_changes(broken, _model_with({"nodes": _nodes("cart")}), ours) is False
 
 
 def test_a_diagram_a_model_lacks_is_named_unless_it_is_empty():

@@ -96,6 +96,7 @@ async def find_deploy_base(
     # Seen from a deploy with a model change this editor never loaded, the editor's model would remove
     # that change. An older deploy leaves it to the merge.
     loaded = await _model_commits(github, owner, repo, synced) if synced else {}
+    saved = await repo_model.read_project_file(github, owner, repo, repo_model.MODEL_FILE, synced) if synced else None
     commits = await github.get_commits(owner, repo, path=TRACE_DIRNAME, ref=head, per_page=_HISTORY_COMMITS)
     for commit in [c for c in commits if _deploy_run_id(c["message"])][:_MAX_DEPLOYS_READ]:
         sha = commit["sha"]
@@ -103,14 +104,18 @@ async def find_deploy_base(
         if written is None or not await _is_same_project(github, owner, repo, sha, export):
             continue
         in_deploy = await _model_commits(github, owner, repo, sha)
+        if synced and in_deploy.keys() <= loaded.keys():
+            return DeployBase(head, synced, synced, sha, written)
+        deployed = await repo_model.read_project_file(github, owner, repo, repo_model.MODEL_FILE, sha)
+        if deployed is None:
+            continue
         if synced:
-            if in_deploy.keys() <= loaded.keys():
-                return DeployBase(head, synced, synced, sha, written)
+            # Editors before 9.1 remembered no deploy, not even their own of a model nobody had saved.
+            if saved is not None and repo_model.holds_changes(saved, deployed, export):
+                return DeployBase(head, sha, sha, sha, written)
         elif all((login or "").lower() == owner.lower() for login in in_deploy.values()):
             # Nothing says what this editor loaded: what it lacks may come from another browser of this account.
-            deployed = await repo_model.read_project_file(github, owner, repo, repo_model.MODEL_FILE, sha)
-            if deployed is not None:
-                return DeployBase(head, sha, sha, sha, written, repo_model.missing_elements(deployed, export))
+            return DeployBase(head, sha, sha, sha, written, repo_model.missing_elements(deployed, export))
     return DeployBase(head, synced, synced)
 
 

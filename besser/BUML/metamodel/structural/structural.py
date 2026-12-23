@@ -2943,10 +2943,14 @@ class DomainModel(Model):
         """``{class: classes it needs to exist before it can be created}``.
 
         An end with ``min >= 1`` says every instance of the classes at the
-        OTHER ends must already be linked to at least one instance of this
-        end's type — so those classes depend on this one.
+        OTHER ends must be linked to at least one instance of this end's type.
+        Those classes depend on this one when the link is made as they are
+        created (:meth:`_linked_at_creation`).
         """
         needs: dict[str, set[str]] = {}
+        link_associations = {
+            type_.association.name for type_ in self.types if isinstance(type_, AssociationClass)
+        }
         for association in self.__associations:
             ends = list(association.ends)
             if len(ends) < 2:
@@ -2957,21 +2961,40 @@ class DomainModel(Model):
                 for other in ends:
                     if other is end:
                         continue
+                    if len(ends) == 2 and not self._linked_at_creation(
+                            end, other, association.name in link_associations):
+                        continue
                     needs.setdefault(other.type.name, set()).add(end.type.name)
         return needs
+
+    @staticmethod
+    def _linked_at_creation(end: Property, other: Property, has_association_class: bool) -> bool:
+        """Whether the generated APIs create an object at ``other`` with its mandatory link to ``end``.
+
+        One association stores a link once, so a link both ends require is made with one of the two
+        objects, and the other exists before it: in a one-to-many, the object on the many side (a line
+        names its order, and an order is created without lines); in a one-to-one required on both ends,
+        the object of the first class by name, which holds the foreign key
+        (``generators/structural_utils.get_foreign_keys``). Both objects of a many-to-many name theirs.
+        """
+        if end.multiplicity.max > 1:
+            return end.is_navigable and (other.multiplicity.max > 1 or has_association_class)
+        if has_association_class:
+            return False
+        if other.multiplicity.max == 1 and other.multiplicity.min > 0 and end.type.name != other.type.name:
+            return other.type.name < end.type.name
+        return True
 
     def _validate_mandatory_cycles(self, warnings: list[str]):
         """Flag a set of classes that can never be instantiated.
 
-        Example: ``Booking`` requires at least one ``ReservedRoom`` (1..*)
-        while ``ReservedRoom`` requires exactly one ``Booking`` (1..1), through
-        two DIFFERENT associations — so no per-association check sees it, and
-        the generated API cannot create either class. A self-association with
-        a mandatory end is the same defect with a cycle of length one.
+        Example: ``Booking`` requires a ``Guest`` and ``Guest`` requires a
+        ``Booking``, through two DIFFERENT associations — so no per-association
+        check sees it, and the generated API cannot create either class. A
+        many-to-many with ``1..*`` on both ends and a self-association with a
+        mandatory end are the same defect.
 
-        A WARNING, not an error: an association with 1..1 on both ends is
-        legal UML and BESSER's own ``user_reference_domain_model`` ships three
-        of them (Input/Output/Interaction_Modality, Knowledge/Topic), so the
+        A WARNING, not an error: such a model is legal UML, so the
         general metamodel validator must not reject it. It is fatal only when
         the model is about to be turned into a CRUD API, which is where the
         Spec-Driven Agent promotes this to a blocker.
@@ -2996,8 +3019,9 @@ class DomainModel(Model):
                             + " -> ".join(cycle + [nxt])
                             + ". Each class requires an instance of the next "
                             "before it can be created, so none of them can be "
-                            "created first and the generated API cannot "
-                            "construct any of them. Relax one of the "
+                            "created first: the generated API refuses to create "
+                            "them, or creates one without its required link "
+                            "where the cycle holds a one-to-one. Relax one of the "
                             "association ends in the cycle to an optional "
                             "multiplicity (0..1 or 0..*).",
                             *(self.get_class_by_name(name) for name in cycle),

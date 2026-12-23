@@ -511,6 +511,11 @@ How the model shapes these endpoints:
   field filled. An optional one accepts any value. A ``str`` attribute is stored as
   long text: unbounded on PostgreSQL and SQLite, up to 64 KB on MySQL, 4000
   characters on Oracle (see :doc:`alchemy`).
+* An association end with a **lower bound of 1** is required by ``POST``: a to-one end on the side that holds
+  the foreign key, and a many-to-many end (a missing one is refused with ``422``, an empty list with ``400``).
+  The many end of a one-to-many is not, whatever its lower bound, since each of its records names this one: an
+  order is created without lines, then its lines are added, and deleting the last line is refused unless the
+  whole order goes. Of a one-to-one required on both ends, only the side that holds the key requires the other.
 * A ``DELETE`` that would leave another record without a link it requires is
   refused with ``409`` and a message naming that record, including when the
   record is required by a part that would be deleted with its whole.

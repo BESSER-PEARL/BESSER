@@ -318,7 +318,10 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Mandatory creation cycle
      - warning
      - Mandatory creation cycle: Brand -> BrandURL -> Brand. … Relax one of the association
-       ends in the cycle to an optional multiplicity (0..1 or 0..*).
+       ends in the cycle to an optional multiplicity (0..1 or 0..*). Reported when no class of the
+       cycle can be created first: two ``1..*`` ends of one many-to-many, a class that requires another
+       object of its own, or several associations that close a circle. A one-to-many or a one-to-one
+       required on both ends is no cycle: one object is created first, the other names it.
    * - Attribute and association end with one name
      - warning
      - Attribute and association end share a name: class 'Book' has an attribute and an

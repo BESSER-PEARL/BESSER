@@ -10,7 +10,7 @@ class, and an id several of them have needs it: 409, never a wrong record.
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Method, MethodImplementationType, Multiplicity,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Method, MethodImplementationType, Multiplicity,
     Parameter, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
@@ -191,3 +191,25 @@ def test_a_class_can_also_extend_one_with_a_table(run_generated_backend):
     assert answers["ambiguous"] == 409
     assert (answers["deleted"]["name"], answers["deleted"]["type"]) == ("n", "employee")
     assert answers["left"] == [0, 0, 1]
+
+
+def test_an_association_class_below_it_is_not_asked_for_an_id(run_generated_backend):
+    """Its records have the keys of the two objects they link, so every route by id answered 500."""
+    audited = Class("Audited", is_abstract=True, attributes={Property("author", StringType)})
+    note, student, course = (Class(name, attributes={Property("label", StringType)})
+                             for name in ("Note", "Student", "Course"))
+    enrols = BinaryAssociation("enrols", ends={
+        Property("students", student, multiplicity=Multiplicity(0, "*")),
+        Property("courses", course, multiplicity=Multiplicity(0, "*"))})
+    enrolment = AssociationClass("Enrolment", attributes={Property("grade", StringType)}, association=enrols)
+    model = DomainModel("School", types={audited, note, student, course, enrolment}, associations={enrols},
+                        generalizations={Generalization(audited, note), Generalization(audited, enrolment)})
+
+    answers = run_generated_backend(model, """
+    client.post("/note/", json={"label": "n", "author": "me"})
+    responses = [client.get("/audited/1/"), client.put("/audited/1/", json={"author": "you"}),
+                 client.delete("/audited/1/?type=note")]
+    print(json.dumps([[response.status_code for response in responses], client.get("/note/").json()]))
+""")
+
+    assert answers == [[200, 200, 200], []]

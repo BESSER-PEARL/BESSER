@@ -383,8 +383,9 @@ def generate_modular_api(
     spread = {cls.name: cls for cls in classes if is_tableless(cls) and cls.specializations()}
     env.filters['kind_parameter'] = lambda class_name: (
         discriminator_name(spread[class_name]) if class_name in spread else "")
-    env.filters['tables_of_records'] = lambda class_name: ", ".join(
-        sorted(child.name for child in spread[class_name].specializations()))
+    # An association class is no member of the union: its records have the keys of the two objects they link.
+    env.filters['tables_of_records'] = lambda class_name: ", ".join(sorted(
+        child.name for child in spread[class_name].specializations() if not isinstance(child, AssociationClass)))
     # The abstract class whose own identifier a class is created with, when others are created with it too.
     env.filters['shares_key_of'] = lambda class_name: next(
         (root.name for root in spread.values() if len(root.specializations()) > 1 and class_name in {

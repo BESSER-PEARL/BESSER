@@ -2,7 +2,6 @@ import datetime
 import re
 from typing import Union
 from besser.BUML.metamodel.structural import (
-    Metadata,
     NamedElement,
     Property,
     Type,
@@ -11,6 +10,7 @@ from besser.BUML.metamodel.structural import (
     Enumeration,
     UNLIMITED_MAX_MULTIPLICITY,
     ValidationIssue,
+    Metadata,
 )
 
 class AttributeLink():

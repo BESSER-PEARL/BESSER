@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.buml_code_builder.agent_model_builder import GUI_BUILDER_FUNCTION_PREFIX
+from besser.utilities.buml_code_builder.common import sole_function_name
 from ..json_to_buml.a2a_tags import format_a2a_line
 from .gui_diagram_converter import gui_buml_to_json
 from ._node_builders import make_edge, make_node
@@ -24,14 +25,17 @@ from ...utils.layout_calculator import determine_connection_direction
 logger = logging.getLogger(__name__)
 
 
-def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, Any]]:
+def _extract_agent_guis(
+    tree: ast.Module, content: str, warnings: Optional[List[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """Pull the agent GUIs out of the parsed agent module.
 
     ``agent_model_builder`` emits each GUI as a builder function followed by
     ``agent.add_gui_model('<gui_id>', <builder>())``. Each function body is GUI B-UML code
     (the ``gui_model_to_code`` output) and is converted with :func:`gui_buml_to_json`.
     The function definitions and ``add_gui_model`` statements are removed from ``tree``
-    so the agent passes below never walk the GUI code.
+    so the agent passes below never walk the GUI code. A GUI that cannot be read is
+    empty, because the agent's replies refer to it, and is reported in ``warnings``.
 
     Returns:
         dict: gui id -> GrapesJS JSON of the GUI.
@@ -59,7 +63,12 @@ def _extract_agent_guis(tree: ast.Module, content: str) -> Dict[str, Dict[str, A
         builder = builders[call.args[1].func.id]
         statements = [stmt for stmt in builder.body if not isinstance(stmt, ast.Return)]
         lines = content.splitlines()[statements[0].lineno - 1:statements[-1].end_lineno] if statements else []
-        gui_jsons[call.args[0].value] = gui_buml_to_json(textwrap.dedent("\n".join(lines)))
+        gui_id = call.args[0].value
+        try:
+            gui_jsons[gui_id] = gui_buml_to_json(textwrap.dedent("\n".join(lines)))
+        except ValueError as e:
+            gui_jsons[gui_id] = gui_buml_to_json("")
+            _note_unread(warnings, f"the content of the GUI {gui_id!r}", e)
         consumed.extend((node, builder))
     tree.body = [node for node in tree.body if all(node is not done for done in consumed)]
     return gui_jsons
@@ -371,7 +380,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
 
     # Parse the Python code
     tree = ast.parse(content)
-    gui_jsons = _extract_agent_guis(tree, content)
+    gui_jsons = _extract_agent_guis(tree, content, warnings)
     # gui id -> AgentGUI settings (persist/width/is_form) read from the GUIReplyAction calls
     gui_settings: Dict[str, Dict[str, Any]] = {}
     # Track states and functions
@@ -674,8 +683,10 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
         # Second pass: collect all functions
         states_x = -280
         states_y += 220
+        module_functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
         for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef):
+            # A function inside another one does not replace a module-level function of its name.
+            if isinstance(node, ast.FunctionDef) and (node in tree.body or node.name not in module_functions):
                 function_name = node.name
                 function_source = ast.get_source_segment(content, node)
                 functions[function_name] = {
@@ -683,7 +694,9 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     "source": function_source,
                 }
         custom_code_actions = {}
+        custom_code_sources = {}  # action variable -> the text of CustomCodeAction(source=...)
         custom_condition_callables = {}
+        custom_condition_texts = {}  # condition variable -> its source=..., else its name
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 var_name = node.targets[0].id
@@ -693,14 +706,26 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                     for kw in node.value.keywords:
                         if kw.arg == 'callable' and isinstance(kw.value, ast.Name):
                             callable_name = kw.value.id
+                        elif kw.arg == 'source' and isinstance(kw.value, ast.Constant):
+                            source = kw.value.value or ""
+                            if sole_function_name(source):
+                                # Read like a function of the file, under the name of its action.
+                                functions[var_name] = {"node": ast.parse(source).body[0], "source": source}
+                                callable_name = var_name
+                            else:
+                                custom_code_sources[var_name] = source
                     if callable_name:
                         custom_code_actions[var_name] = callable_name  # e.g., 'CustomCodeAction_initial' -> 'action_name'
                 elif isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == 'Condition':
                     # Map condition object variable names (e.g., condition_6_1) to their callable function names.
                     callable_name = None
+                    if node.value.args and isinstance(node.value.args[0], ast.Constant):
+                        custom_condition_texts[var_name] = node.value.args[0].value
                     for kw in node.value.keywords:
                         if kw.arg == 'callable' and isinstance(kw.value, ast.Name):
                             callable_name = kw.value.id
+                        elif kw.arg == 'source' and isinstance(kw.value, ast.Constant):
+                            custom_condition_texts[var_name] = kw.value.value
                     if (
                         callable_name is None
                         and len(node.value.args) >= 2
@@ -719,7 +744,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                 callable_source = functions.get(callable_name, {}).get("source")
                 if callable_source:
                     return callable_source
-            return condition_ref_name
+            return custom_condition_texts.get(condition_ref_name, condition_ref_name)
 
         # Third pass collect all actions
         actions = {}
@@ -1025,6 +1050,12 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                             "function": function_name,
                             "code": functions.get(function_name, {}).get("source", ""),
                         })
+                    elif action_var in custom_code_sources:
+                        actions.setdefault(body_var, []).append({
+                            "type": "code",
+                            "function": None,
+                            "code": custom_code_sources[action_var],
+                        })
 
         # A body that is a single code action keeps its function name, the
         # form the state-body pass analyzes; code mixed with other replies
@@ -1034,6 +1065,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                 isinstance(body_actions, list)
                 and len(body_actions) == 1
                 and body_actions[0].get("type") == "code"
+                and body_actions[0]["function"]
             ):
                 actions[body_var] = body_actions[0]["function"]
 
@@ -1204,8 +1236,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                         "fallback_bodies": [],
                     }
                     states[var_name] = state_obj
-                    if state_name != var_name:
-                        states[state_name] = state_obj
+                    # The name is no variable: it must not hide a state whose variable it is.
+                    states.setdefault(state_name, state_obj)
 
                     if llm_literal_name is not None:
                         llm_name_resolved = llm_literal_name
@@ -1325,6 +1357,7 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
 
                         call_chain = node.value.func.value
                         custom_conditions: list[str] = []
+                        unread_conditions = False
 
                         while isinstance(call_chain, ast.Call) and isinstance(call_chain.func, ast.Attribute):
                             chain_attr = call_chain.func.attr
@@ -1333,6 +1366,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                 if call_chain.args and isinstance(call_chain.args[0], ast.Name):
                                     condition_func_name = call_chain.args[0].id
                                     custom_conditions.insert(0, _resolve_condition_source(condition_func_name))
+                                else:
+                                    unread_conditions = True
                                 call_chain = call_chain.func.value
                                 continue
 
@@ -1369,8 +1404,12 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                         transition_payload["operator"] = operator_map.get(operator_name, operator_name)
                                     elif kw.arg == "var_name" and isinstance(kw.value, ast.Constant):
                                         transition_payload["variable"] = kw.value.value
-                                    elif kw.arg == "target" and isinstance(kw.value, ast.Constant):
-                                        transition_payload["targetValue"] = kw.value.value
+                                    elif kw.arg == "target":
+                                        # The editor keeps the target as text and blanks any other type.
+                                        transition_payload["targetValue"] = (
+                                            str(kw.value.value) if isinstance(kw.value, ast.Constant)
+                                            else ast.unparse(kw.value)
+                                        )
                             elif chain_attr == "when_file_received":
                                 condition_name = "when_file_received"
                                 _reverse_mime = {
@@ -1433,6 +1472,8 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                                 if call_chain.args and isinstance(call_chain.args[0], ast.Name):
                                     condition_func_name = call_chain.args[0].id
                                     custom_conditions.insert(0, _resolve_condition_source(condition_func_name))
+                                else:
+                                    unread_conditions = True
 
                                 transition_payload = {
                                     "event": "None",
@@ -1449,6 +1490,14 @@ def _parse_agent(content: str, warnings: Optional[List[str]] = None) -> Dict[str
                             )
 
                             transition_type = "custom" if condition_name == "custom_transition" else "predefined"
+                            if warnings is not None and (
+                                unread_conditions or (custom_conditions and transition_type == "predefined")
+                            ):
+                                warnings.append(
+                                    f"The transition from '{states[source_state]['name']}' to "
+                                    f"'{states[target_state]['name']}' combines a predefined condition with others, "
+                                    "which the diagram cannot show; only part of its conditions was imported."
+                                )
                             edge_data: Dict[str, Any] = {"name": event_name or "", "transitionType": transition_type}
                             if transition_type == "custom":
                                 custom_block = {

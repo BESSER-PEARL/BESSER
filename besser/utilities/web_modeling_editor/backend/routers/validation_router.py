@@ -261,6 +261,8 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
                         validation_errors.append(f"Duplicate state name: '{sn}'.")
                     seen.add(sn)
 
+                validation_errors.extend(state_machine.auto_transition_problems())
+
         elif diagram_type == "AgentDiagram":
             try:
                 # process_agent_diagram validates at build time; the returned

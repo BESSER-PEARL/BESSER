@@ -840,6 +840,9 @@ Conversion
   A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning that names
   it; the project's other diagrams import.
 
+  A GUI diagram of a project that cannot be read is skipped with such a warning too. A GUI of an agent that
+  cannot be read is left empty, also with a warning.
+
   Updating an existing diagram from a file: ``/get-json-model`` takes an optional ``existing_model`` form field,
   the editor's v4 model of the diagram the file updates (as JSON text; a project diagram entry with the model
   under ``model`` works too). For a Class, Agent or State Machine diagram the import is then laid out like it

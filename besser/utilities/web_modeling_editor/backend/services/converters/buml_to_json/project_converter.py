@@ -432,7 +432,7 @@ def _convert_section(
             )
 
         elif model_name == "agent":
-            model = agent_buml_to_json(section_code)
+            model = agent_buml_to_json(section_code, warnings)
 
         elif model_name == "gui_model":
             # A GUI section names the domain elements it binds to, so the
@@ -442,7 +442,15 @@ def _convert_section(
             # exports spell after the binding class rather than the declaring
             # one (a Guest table showing Person.id wrote Guest_id).
             domain_code = "\n".join(code for _, code in domain_sections)
-            model = gui_buml_to_json(section_code, context_code=domain_code or None)
+            try:
+                model = gui_buml_to_json(section_code, context_code=domain_code or None)
+            except ValueError as exc:
+                # As for a Component diagram below: the project's other diagrams are kept.
+                message = f"Skipped the GUI diagram {title!r}, which could not be loaded: {exc}"
+                logger.warning("Project import: %s", message)
+                if warnings is not None:
+                    warnings.append(message)
+                return None
 
         elif model_name == "quantum_model":
             model = quantum_buml_to_json(section_code)

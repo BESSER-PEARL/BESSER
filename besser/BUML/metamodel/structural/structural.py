@@ -1987,6 +1987,8 @@ class AssociationClass(Class):
         timestamp (datetime): Object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the association class (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
+        methods (set[Method]): The set of methods of the association class (None as default).
+        is_abstract (bool): Indicates whether the association class is abstract (False as default).
 
     Attributes:
         name (str): Inherited from Class, represents the name of the association class.
@@ -1998,9 +2000,10 @@ class AssociationClass(Class):
     """
 
     def __init__(self, name: str, attributes: set[Property], association: Association, timestamp: datetime = None,
-                 metadata: Metadata = None, is_derived: bool = False, uncertainty: float = 0.0, id: str = None):
-        super().__init__(name, attributes, timestamp=timestamp, metadata=metadata, is_derived=is_derived,
-                         uncertainty=uncertainty, id=id)
+                 metadata: Metadata = None, is_derived: bool = False, uncertainty: float = 0.0, id: str = None,
+                 methods: set[Method] = None, is_abstract: bool = False):
+        super().__init__(name, attributes, methods, is_abstract, timestamp=timestamp, metadata=metadata,
+                         is_derived=is_derived, uncertainty=uncertainty, id=id)
         self.association: Association = association
 
     @property

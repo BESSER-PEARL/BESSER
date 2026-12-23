@@ -7,6 +7,7 @@ Emits the v4 wire shape (``{nodes, edges}``) directly.
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 import ast
 import logging
+from datetime import timedelta
 from typing import Dict, Any, List
 
 from besser.utilities.buml_code_builder.common import safe_class_name
@@ -30,8 +31,9 @@ def _attribute_value(node: ast.AST):
 
     Mirrors what ``object_model_to_code`` writes: literals (including negative
     numbers), enumeration literals as ``Enum.LITERAL`` (read back as the literal
-    name) and datetimes as ``datetime.datetime.fromisoformat("...")`` (read
-    back as the ISO string).
+    name), datetimes as ``datetime.datetime.fromisoformat("...")`` (read back
+    as the ISO string) and durations as ``datetime.timedelta(days=1, ...)``
+    (read back as ``1 day, 2:30:00``).
     """
     try:
         return ast.literal_eval(node)
@@ -48,6 +50,15 @@ def _attribute_value(node: ast.AST):
         and isinstance(node.args[0].value, str)
     ):
         return node.args[0].value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "timedelta"
+    ):
+        try:
+            return str(timedelta(**{kw.arg: ast.literal_eval(kw.value) for kw in node.keywords}))
+        except (TypeError, ValueError, OverflowError):
+            return None
     return None
 
 

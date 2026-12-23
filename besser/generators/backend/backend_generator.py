@@ -3,6 +3,7 @@ import functools
 import json
 import logging
 import os
+import re
 from urllib.parse import quote
 
 from jinja2 import Environment, FileSystemLoader
@@ -10,7 +11,7 @@ from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.structural import DomainModel
 from besser.utilities.app_name import resolve_app_name
 from besser.generators import GeneratorInterface
-from besser.generators.generated_header import README_MARKER, is_users_readme
+from besser.generators.generated_header import README_FILE, README_MARKER, is_users_readme
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
@@ -30,8 +31,6 @@ logger = logging.getLogger(__name__)
 #: The API's routes and shapes, machine-readable and as a reference, next to ``main_api.py``.
 API_CONTRACT_FILE = "api_contract.json"
 API_DOC_FILE = "API.md"
-#: How to run the backend. The user's own README (is_users_readme) is kept.
-README_FILE = "README.md"
 
 
 class BackendGenerator(GeneratorInterface):
@@ -65,6 +64,8 @@ class BackendGenerator(GeneratorInterface):
                                 (a create, read, list, update and delete test of each class) and ``tests/samples.py``
                                 (``make(client, "<Class>", **values)``: a valid object with the objects it requires,
                                 for your own tests; run as a script, it fills a running backend). Defaults to False.
+        readme (bool, optional): Also write ``README.md``: how to run the backend and create a first record.
+                                Defaults to True. Off for a backend inside an app that has its own README.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
@@ -78,7 +79,7 @@ class BackendGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
-                 uniform_responses: bool = False, tests: bool = False):
+                 uniform_responses: bool = False, tests: bool = False, readme: bool = True):
         super().__init__(model, output_dir)
         self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
@@ -90,6 +91,7 @@ class BackendGenerator(GeneratorInterface):
         self.api_version = api_version
         self.uniform_responses = uniform_responses
         self.tests = tests
+        self.readme = readme
         self.config = self.load_config()
         self.has_nn_methods = False
 
@@ -130,7 +132,7 @@ class BackendGenerator(GeneratorInterface):
 
         Returns:
             None, but stores the generated code as files main_api.py, sql_alchemy.py and pydantic_classes.py,
-            the API's routes as api_contract.json and API.md, and how to run it as README.md
+            the API's routes as api_contract.json and API.md, and how to run it as README.md (option ``readme``)
         """
         require_valid_identifiers(self.model)
         require_usable_model(self.model)
@@ -176,7 +178,8 @@ class BackendGenerator(GeneratorInterface):
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
         self._write_file(API_DOC_FILE, render_api_markdown(contract), output_dir=backend_folder_path)
 
-        self._write_readme(served_model, docker_port, backend_folder_path)
+        if self.readme:
+            self._write_readme(served_model, docker_port, backend_folder_path)
 
         sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
@@ -211,8 +214,8 @@ class BackendGenerator(GeneratorInterface):
                           trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
         title = self.api_title or f"{resolve_app_name(None, self.model.name)[0]} API"
         self._write_file(README_FILE, env.get_template("backend_readme.md.j2").render(
-            title=" ".join(title.split()),
-            model_name=self.model.name,
+            # A name is text, not markup: "_draft_" and "C#" stay as they are.
+            title=re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join(title.split())),
             url=f"http://localhost:{port}",
             record=self._first_record(served_model),
             tests=self.tests,

@@ -24,7 +24,6 @@ from typing import NamedTuple
 
 import yaml
 
-from besser.generators.generated_header import README_MARKER as GENERATOR_README_MARKER
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name, readable_name
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
@@ -1520,16 +1519,11 @@ def _readme_body(text: str) -> str:
     return hashlib.sha256(" ".join(words).encode("utf-8")).hexdigest()
 
 
-def _is_generators_readme(text: str) -> bool:
-    """Whether a deterministic generator wrote this README: the one of a backend at the output's root."""
-    return text.rstrip().endswith(GENERATOR_README_MARKER)
-
-
 def besser_readmes(output_dir: str) -> set[str]:
     """The README BESSER wrote in ``output_dir``, as ``ensure_run_instructions``' ``own_readmes``; empty without one."""
     path = _root_readme(output_dir)
     text = _read_text(path) if path is not None else ""
-    return {_readme_body(text)} if README_MARKER in text or _is_generators_readme(text) else set()
+    return {_readme_body(text)} if README_MARKER in text else set()
 
 
 def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "",
@@ -1540,8 +1534,7 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     ``_ensure_deployment_files``, an app started by one compose file, and a
     FastAPI backend on its own; other outputs get none. A README that carries
     ``README_MARKER`` is BESSER's and is rewritten when the output changes (a
-    later run adds a frontend), or removed when no shape fits any more; the one a
-    generator wrote for the backend at the root is replaced, title included; any
+    later run adds a frontend), or removed when no shape fits any more; any
     other README is the user's and is never touched. Returns what it changed.
     ``previous_app_name`` is the name the previous run gave the app, when known.
     ``own_readmes`` (``besser_readmes`` at the start of a run) makes a README the run's
@@ -1550,22 +1543,21 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     """
     path = _root_readme(output_dir)
     existing = _read_text(path) if path is not None else ""
-    by_generator = _is_generators_readme(existing)
-    if path is not None and README_MARKER not in existing and not by_generator:
+    if path is not None and README_MARKER not in existing:
         return []
     if path is not None and own_readmes is not None and _readme_body(existing) not in own_readmes:
-        kept = existing.replace(README_MARKER, "").replace(GENERATOR_README_MARKER, "").rstrip() + "\n"
+        kept = existing.replace(README_MARKER, "").rstrip() + "\n"
         return [f"{os.path.basename(path)} (kept as the agent wrote it)"] if _write_text(path, kept) else []
     # A heading other than the one BESSER wrote last (neutral or the previous name) was edited and stays;
     # BESSER's own follows the project's current name.
-    heading = None if by_generator else _README_HEADING_RE.match(existing)
+    heading = _README_HEADING_RE.match(existing)
     written_by_besser = (NEUTRAL_APP_NAME, readable_name(previous_app_name)[:_MAX_TITLE_CHARS].rstrip())
     if heading and heading.group(1).strip() not in written_by_besser:
         app_name = heading.group(1).strip()
     text = (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
             or _backend_readme(output_dir, app_name))
     if text is None:
-        if path is not None and not by_generator:
+        if path is not None:
             try:
                 os.remove(path)
             except OSError:

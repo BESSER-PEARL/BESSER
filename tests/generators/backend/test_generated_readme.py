@@ -7,8 +7,8 @@ import shlex
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, IntegerType,
-    Multiplicity, Property, StringType,
+    BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, Generalization,
+    IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from tests.generators.backend.generated_app import booted
@@ -52,6 +52,21 @@ def _accented_class():
     return DomainModel(name="Ecole", types={_class("Élève", prénom=StringType)})
 
 
+def _own_id_below_an_abstract_parent(kind):
+    person = Class(name="Person", attributes={Property(name="name", type=StringType)}, is_abstract=True)
+    member = Class(name="Member", attributes={Property(name="code", type=kind, is_id=True)})
+    return DomainModel(name="Club", types={person, member, _class("Zone", label=StringType)},
+                       generalizations={Generalization(general=person, specific=member)})
+
+
+def _int_id_below_an_abstract_parent():
+    return _own_id_below_an_abstract_parent(IntegerType)
+
+
+def _text_id_below_an_abstract_parent():
+    return _own_id_below_an_abstract_parent(StringType)
+
+
 def _generate(folder, model, **options):
     BackendGenerator(model, output_dir=str(folder), **options).generate()
     return (folder / "README.md").read_text(encoding="utf-8")
@@ -83,7 +98,9 @@ def _curl(client, command):
 
 
 @pytest.mark.parametrize("nested_creations", [False, True])
-@pytest.mark.parametrize("model", [_library, _first_class_needs_another, _rules_enumeration_and_date, _accented_class])
+@pytest.mark.parametrize("model", [
+    _library, _first_class_needs_another, _rules_enumeration_and_date, _accented_class,
+    _int_id_below_an_abstract_parent, _text_id_below_an_abstract_parent])
 def test_its_commands_create_a_record_and_read_it_back(tmp_path, model, nested_creations):
     readme = _generate(tmp_path, model(), nested_creations=nested_creations, tests=True)
     create, read = _command_blocks(readme)[1]
@@ -119,8 +136,19 @@ def test_it_names_the_api_its_address_and_its_data_file(tmp_path):
     with booted(tmp_path) as (client, _):
         assert client.get("/openapi.json").json()["info"]["title"] == "Library API"
     assert "9100" in (tmp_path / "main_api.py").read_text(encoding="utf-8")
-    data_file = re.search(r"a SQLite file, `(.*?)`", readme).group(1)
-    assert f"sqlite:///./{data_file}" in (tmp_path / "database.py").read_text(encoding="utf-8")
+    folder = re.search(r"a SQLite file in the folder `(.*?)`", readme).group(1)
+    assert f"sqlite:///./{folder}/" in (tmp_path / "database.py").read_text(encoding="utf-8")
+
+
+def test_a_name_with_markup_characters_reads_as_it_is(tmp_path):
+    readme = _generate(tmp_path / "title", _library(), api_title="# My `draft` *API* for _a_ [x](y) <b>")
+    assert readme.startswith("# \\# My \\`draft\\` \\*API\\* for \\_a\\_ \\[x\\](y) \\<b\\>\n")
+
+    # The model's name, which the data file is called after, breaks nothing else.
+    plain, named = _library(), _library()
+    named.name = "a`b#c?d"
+    texts = [_generate(tmp_path / str(n), model).split("\n", 1)[1] for n, model in enumerate((plain, named))]
+    assert texts[0] == texts[1]
 
 
 def test_it_mentions_the_tests_only_when_there_are_some(tmp_path):
@@ -163,12 +191,12 @@ def test_what_it_says_about_a_model_change_is_true(tmp_path):
     text = " ".join(readme.read_text(encoding="utf-8").split())
     extensions.write_text("# mine\n", encoding="utf-8")
 
-    assert "[`regenerate()`](https://besser.readthedocs.io/en/latest/generators/regenerating.html) merges the edits" in text
+    assert "can merge those edits instead: call [`regenerate()`](" in text
     add(schemas, "# edited")
     _regenerate(tmp_path, _shelf("Atlas", "Book"))
     assert schemas.read_text(encoding="utf-8").startswith("# edited\n")
 
-    assert "`generate()` overwrites the generated files" in text
+    assert "generate the backend again. This replaces the generated files, with any edits you made in them" in text
     _generate(tmp_path, _library())
     assert "# edited" not in schemas.read_text(encoding="utf-8")
 
@@ -249,17 +277,6 @@ def test_text_below_the_last_line_makes_the_readme_yours(tmp_path, below):
     assert _generate(tmp_path, _shelf("Atlas")) == yours
 
 
-def test_regenerating_a_web_app_keeps_your_own_backend_readme(tmp_path):
-    pytest.importorskip("pygit2")
-    readme = tmp_path / "backend" / "README.md"
-    for names in (("Book",), ("Atlas", "Book"), ("Book",)):
-        report = _web_app(_shelf(*names), tmp_path).regenerate()
-        assert not report.conflicted
-        if names == ("Book",):
-            readme.write_text(OURS, encoding="utf-8")
-        assert readme.read_text(encoding="utf-8") == OURS
-
-
 def _web_app(model, folder, **options):
     from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
     from besser.generators.web_app import WebAppGenerator
@@ -270,12 +287,33 @@ def _web_app(model, folder, **options):
     return WebAppGenerator(model=model, gui_model=gui, output_dir=str(folder), **options)
 
 
-def test_the_web_app_and_its_backend_say_the_same(tmp_path):
-    _web_app(_library(), tmp_path, app_name="Reading").generate()
-    whole = (tmp_path / "README.md").read_text(encoding="utf-8")
-    backend = (tmp_path / "backend" / "README.md").read_text(encoding="utf-8")
+def test_only_a_backend_on_its_own_has_a_readme(tmp_path):
+    """A web app says at its root how to run both parts; a README.md in its ``backend`` is the user's."""
+    readme = tmp_path / "backend" / "README.md"
+    _web_app(_library(), tmp_path).generate()
+    assert not readme.exists()
+    assert "python main_api.py" in (tmp_path / "README.md").read_text(encoding="utf-8")
 
-    assert whole.startswith("# Reading\n") and backend.startswith("# Reading API\n")
-    for fact in (f"{URL}/docs", "Python 3.11 or later", "pip install -r requirements.txt", "python main_api.py",
-                 "DATABASE_URL"):
-        assert fact in whole and fact in backend, fact
+    readme.write_text(OURS, encoding="utf-8")
+    _web_app(_shelf("Atlas"), tmp_path).generate()
+    assert readme.read_text(encoding="utf-8") == OURS
+
+
+def test_regenerating_a_web_app_leaves_a_backend_readme_alone(tmp_path):
+    pytest.importorskip("pygit2")
+    readme = tmp_path / "backend" / "README.md"
+    assert not _web_app(_shelf("Book"), tmp_path).regenerate().conflicted
+    readme.write_text(OURS, encoding="utf-8")
+    for names in (("Atlas", "Book"), ("Book",)):
+        assert not _web_app(_shelf(*names), tmp_path).regenerate().conflicted
+        assert readme.read_text(encoding="utf-8") == OURS
+
+
+def test_an_agent_run_has_one_readme_at_its_root(tmp_path):
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    from besser.spec_driven_agent.repair.scaffold_repair import ensure_run_instructions
+
+    result = ToolExecutor(str(tmp_path), domain_model=_library()).execute_typed("generate_fastapi_backend", {})
+    assert result.status == "ok", result.payload
+    assert ensure_run_instructions(str(tmp_path), app_name="Reading") == ["README.md"]
+    assert [path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("README.md")] == ["README.md"]

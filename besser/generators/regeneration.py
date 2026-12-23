@@ -23,7 +23,9 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from besser.generators.generated_header import README_MARKER, is_users_readme, mark_generated, without_header
+from besser.generators.generated_header import (
+    README_FILE, README_MARKER, is_users_readme, mark_generated, without_header,
+)
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME, get_besser_version
 from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees, same_text, with_endings_of
 from besser.utilities.workspace_fs import (
@@ -383,11 +385,10 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         generator.output_dir = scratch
         generator.generate()
         files, modes = _read_tree(scratch)
-        for rel in [rel for rel, content in files.items() if content.rstrip().endswith(README_MARKER.encode("utf-8"))]:
-            path = os.path.join(output_dir, *rel.split("/"))
-            if is_users_readme(path):
-                logger.warning("%s was not written by BESSER and is kept as it is.", path)
-                del files[rel]
+        users = os.path.join(output_dir, README_FILE)
+        if files.get(README_FILE, b"").rstrip().endswith(README_MARKER.encode("utf-8")) and is_users_readme(users):
+            logger.warning("%s was not written by BESSER and is kept as it is.", users)
+            del files[README_FILE]
         return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
     finally:
         generator.output_dir = output_dir

@@ -32,8 +32,9 @@ class AgentTool:
     # constructor by name, its ``default`` when the call omits it.
     parameters: dict[str, Any] = field(default_factory=dict)
     # What the generator takes from the run besides its model and the parameters, by
-    # constructor argument: ``gui_model``, ``app_name``, ``agent_model`` (with its
-    # ``agent_config``, given only when a screen of the GUI uses the agent).
+    # constructor argument: ``gui_model``, ``app_name``, ``readme`` (off: the run writes one for
+    # the whole output), ``agent_model`` (with its ``agent_config``, given only when a screen of
+    # the GUI uses the agent).
     inputs: tuple[str, ...] = ()
 
     def schema(self) -> dict[str, Any]:
@@ -280,6 +281,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                     # No default here: check_options would fill it in, and the constructor's (all four) applies.
                 },
             },
+            inputs=("readme",),
         ),
     ),
     GeneratorSpec(

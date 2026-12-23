@@ -2,7 +2,8 @@
 ==============
 
 Starts the application an output folder holds, prints the command it runs and the address to open, and stops
-it with every process it started. ``--check`` only verifies that it starts, for a coding agent or a CI job.
+it with every process it started. ``--check`` only verifies that it starts and answers, for a coding agent
+or a CI job.
 
 .. code-block:: console
 
@@ -71,12 +72,20 @@ Options
 
 ``--check``
    Starts the application, waits until it answers (HTTP below status 500, an agent's websocket, every port of a
-   Compose file; a circuit has to run to its end), and stops it. With Docker it runs in a Compose
-   project of its own, whose containers, volumes and built images are removed; downloaded base images and
-   folders mounted from the output (the database of a containerized ``django``) stay, and so do
-   ``external`` volumes. A volume the Compose file gives a ``name`` is the same one in every project: when it
-   exists already, the check is refused, because it would remove your data. A failure prints the end of the
-   application's output.
+   Compose file; a circuit has to run to its end), and stops it. A failure prints the end of the application's
+   output.
+
+   ``backend``, ``rest_api`` and ``django`` also have to answer the list of each class (``GET /book/``, or the
+   list page of the Django admin), which reads its table. The check gives them an empty SQLite database in a
+   temporary folder, whatever ``DATABASE_URL`` or the Django settings name, with the tables of the generated
+   models: it neither reads nor leaves a database or a Django migration in the output. So it passes when the
+   generated code is right, also when a database you already have is out of date.
+
+   With Docker the application runs in a Compose project of its own, whose containers, volumes and built images
+   are removed; downloaded base images, what the containers write in other folders mounted from the output, and
+   ``external`` volumes stay. A containerized ``django`` runs from a temporary copy, without your database and
+   migrations. A volume the Compose file gives a ``name`` is the same one in every project: when it exists
+   already, the check is refused, because it would remove your data.
 
 ``--timeout SECONDS``
    How long ``--check`` waits: 120 by default, 300 for an agent, 900 with Docker or Maven, which download and

@@ -1,11 +1,13 @@
 """``besser run``: finding what an output holds, starting it, checking it and leaving nothing behind."""
 
+import contextlib
 import http.server
 import json
 import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import textwrap
@@ -15,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from besser.cli import run_command
 from besser.cli.main import main
@@ -25,7 +28,7 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="signals and shell scrip
 # A FastAPI-free stand-in for 'python -m uvicorn MODULE:app --host H --port P': it starts a child of its own, as
 # servers with workers do, writes both process ids to pids.txt and answers every GET.
 FAKE_UVICORN = '''
-import http.server, os, pathlib, subprocess, sys, time
+import http.server, json, os, pathlib, subprocess, sys, time
 child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
 pathlib.Path("pids.txt").write_text(f"{os.getpid()} {child.pid}")
 print("starting", sys.argv[1], flush=True)
@@ -37,8 +40,13 @@ if pathlib.Path("silent.txt").exists():
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200)
+        broken = pathlib.Path("broken.txt")
+        self.send_response(500 if broken.exists() and self.path == broken.read_text() else 200)
         self.end_headers()
+        self.wfile.write(b"no such column" if self.path != "/openapi.json" else json.dumps({"paths": {
+            "/book/": {"get": {"tags": ["Book"]}, "post": {"tags": ["Book"]}},
+            "/book/{book_id}/": {"get": {"tags": ["Book"]}},
+            "/report/": {"get": {}}}}).encode())
 
 http.server.HTTPServer((sys.argv[3], int(sys.argv[5])), Handler).serve_forever()
 '''
@@ -148,6 +156,26 @@ def test_an_app_that_answers_with_a_server_error_has_not_started(status, started
         waiting_for = run_command._not_started(app)
         server.shutdown()
     assert waiting_for == (None if started else f"GET http://localhost:{app.port}/openapi.json answers 500")
+
+
+def files_of(folder: Path) -> dict[str, bytes | None]:
+    return {path.relative_to(folder).as_posix(): path.read_bytes() if path.is_file() else None
+            for path in folder.rglob("*") if "__pycache__" not in path.parts}
+
+
+def test_a_check_fails_when_a_class_cannot_be_listed(project, capsys):
+    port = free_port()
+    write(project / "api" / "broken.txt", "/book/")
+    result = run_json(capsys, "api", "--check", "--port", str(port))
+    assert result["exit_code"] == 1
+    assert result["errors"] == [f"the FastAPI backend started, and GET http://localhost:{port}/book/ answers 500: "
+                                "no such column"]
+    assert_nothing_left(project / "api")
+
+
+def test_a_check_requests_no_route_of_yours(project, capsys):
+    write(project / "api" / "broken.txt", "/report/")
+    assert run_json(capsys, "api", "--check", "--port", str(free_port()))["exit_code"] == 0
 
 
 def test_a_port_in_use_is_named_and_nothing_is_started(project, capsys):
@@ -301,18 +329,81 @@ def generated(tmp_path_factory):
 def test_generated_apis_answer(generated, capsys, generator, module):
     pytest.importorskip("uvicorn")
     folder = generated(generator, "domain")
+    before = files_of(folder)
     result = run_json(capsys, str(folder), "--check", "--port", str(free_port()))
     assert result["exit_code"] == 0, result
     assert f"uvicorn {module}:app" in result["run"]
+    assert files_of(folder) == before  # no database, which would be out of date after the next model change
 
 
-def test_generated_django_project_is_migrated_and_answers(generated, capsys):
+def test_a_check_of_a_backend_leaves_your_database_alone(generated, capsys, tmp_path):
+    pytest.importorskip("uvicorn")
+    shutil.copytree(generated("backend", "domain"), tmp_path / "api")
+    (tmp_path / "api" / "data").mkdir()
+    with contextlib.closing(sqlite3.connect(tmp_path / "api" / "data" / "Library.db")) as database:
+        database.execute("CREATE TABLE book (id INTEGER PRIMARY KEY)")  # of an earlier model
+        database.commit()
+    before = files_of(tmp_path / "api")
+    assert run_json(capsys, str(tmp_path / "api"), "--check", "--port", str(free_port()))["exit_code"] == 0
+    assert files_of(tmp_path / "api") == before
+
+    write(tmp_path / "api" / "extensions.py", """\
+        def before_routers(app):
+            @app.get("/book/", tags=["Book"])
+            def books():
+                raise RuntimeError("the reason it fails")
+        """)
+    result = run_json(capsys, str(tmp_path / "api"), "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert "/book/ answers 500" in result["errors"][0]
+    assert "RuntimeError: the reason it fails" in result["output_tail"]
+
+
+@pytest.fixture
+def shop(generated, tmp_path):
+    """A Django project of its own per test, in the output folder 'out'."""
     pytest.importorskip("django")
     pytest.importorskip("jazzmin")
-    folder = generated("django", "domain", "project_name=shop")
-    result = run_json(capsys, str(folder), "--check", "--port", str(free_port()))
+    shutil.copytree(generated("django", "domain", "project_name=shop"), tmp_path / "out")
+    return tmp_path / "out" / "shop"
+
+
+def test_a_check_of_a_django_project_leaves_it_as_it_was(shop, capsys):
+    before = files_of(shop)
+    result = run_json(capsys, str(shop.parent), "--check", "--port", str(free_port()))
     assert result["exit_code"] == 0, result
-    assert (folder / "shop" / "myapp" / "migrations" / "0001_initial.py").is_file()
+    assert files_of(shop) == before
+
+    admin = shop / "myapp" / "admin.py"
+    admin.write_text(admin.read_text(encoding="utf-8") + textwrap.dedent("""
+        class Broken(admin.ModelAdmin):
+            def get_queryset(self, request):
+                raise RuntimeError("the reason it fails")
+        admin.site.unregister(Book)
+        admin.site.register(Book, Broken)
+        """), encoding="utf-8")
+    result = run_json(capsys, str(shop.parent), "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 1
+    assert "RuntimeError: the reason it fails" in result["output_tail"]
+
+
+def test_a_check_of_a_containerized_django_project_uses_a_copy(generated, monkeypatch, tmp_path):
+    out, scratch = tmp_path / "out", tmp_path / "scratch"
+    shutil.copytree(generated("django", "domain", "project_name=shop", "containerization=true"), out)
+    write(out / "shop" / "data" / "db" / "PG_VERSION", "18")
+    write(out / "shop" / "myapp" / "migrations" / "0001_initial.py", "")
+    before = files_of(out)
+    monkeypatch.setattr(run_command.shutil, "which", lambda name, **_: f"/tools/{name}")
+    model = {"name": "shop", "services": {"web": {"ports": [{"published": "8000"}]}}}
+    monkeypatch.setattr(run_command.subprocess, "run",
+                        lambda argv, **_: subprocess.CompletedProcess(argv, 0, json.dumps(model), ""))
+    app = run_command._plan(run_command._Request(out, None, True, scratch), "django")
+    assert app.cwd == scratch / "shop"
+    assert set(files_of(out / "shop")) - set(files_of(app.cwd)) == {"data/db", "data/db/PG_VERSION",
+                                                                    "myapp/migrations/0001_initial.py"}
+    services = yaml.safe_load((app.cwd / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+    assert services["db"]["volumes"] == ["/var/lib/postgresql"]  # Docker's own, removed by 'down --volumes'
+    assert files_of(out) == before
 
 
 def test_generated_agent(generated, capsys):

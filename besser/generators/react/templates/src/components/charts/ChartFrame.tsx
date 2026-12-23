@@ -14,7 +14,8 @@ export const useChartBox = () => {
     if (!ref.current) return;
     const style = getComputedStyle(ref.current);
     const primary = style.getPropertyValue("--ds-primary").trim() || DEFAULT_THEME.primary;
-    const surface = style.getPropertyValue("--ds-surface").trim() || DEFAULT_THEME.surface;
+    const surface = ["--ds-surface", "--bsr-surface"].map((name) => style.getPropertyValue(name).trim()).find(Boolean)
+      || DEFAULT_THEME.surface;
     if (primary !== theme.primary || surface !== theme.surface) setTheme({ primary, surface });
   });
 
@@ -78,6 +79,7 @@ export const ChartFrame: React.FC<Props> = ({
         })}
         style={{
           display: "inline-flex", alignItems: "center", gap: "6px", cursor: onToggle && "pointer",
+          ...(onToggle && { minWidth: "var(--bsr-tap, auto)", minHeight: "var(--bsr-tap, auto)" }),
           opacity: off ? 0.4 : 1, textDecoration: off ? "line-through" : "none",
         }}
       >

@@ -46,8 +46,9 @@ backend was not reached. Requests go through axios, so the app's ``axios.default
 interceptors (an ``Authorization`` header, for instance) apply to every call.
 
 ``API_BASE_URL`` in ``client.ts`` is the one place the backend's address is read
-(``VITE_API_URL``, default ``http://localhost:8000``; a relative one such as ``/api``
-behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
+(``VITE_API_URL`` when the build sets it, else port 8000 of the host the page was opened on,
+so a phone that opens the app at the computer's network address calls that computer; a
+relative one such as ``/api`` behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
 and the runtime blocks' requests go through the client's ``apiRequest``, which joins it
 to the path it is given (pass a path, not a URL already joined to the base). The client assumes the backend generated with every HTTP method, as the
 :doc:`full_web_app` generator does.
@@ -114,7 +115,7 @@ Dynamic data tables with:
   becomes ``min`` and ``max`` on the number input, and a value outside it is
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
-- A confirmation prompt before a row's delete icon removes the record
+- A confirmation prompt that names the record before a row's delete icon removes it
 - Backend validation error display (keeps modal open on error)
 - The dialog can be used with the keyboard and a screen reader: it takes the
   focus and gives it back, Tab stays inside it, and a refused save marks the
@@ -147,7 +148,9 @@ Dynamic data tables with:
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)
-  and ``rowActions`` (``[{label, onClick(row)}]``, extra buttons per row). A
+  ``rowActions`` (``[{label, onClick(row)}]``, extra buttons per row) and ``canCreate``
+  (``false`` hides the Add button; generated for a table of an abstract class, whose
+  objects the backend creates as one of its subclasses). A
   table that sets none renders as before.
 - A click on a row opens the page of its record when the table has a
   ``row_screen`` whose ``record_class`` is set
@@ -221,7 +224,7 @@ endpoint and selected row:
 
 - **Create** opens the table's Add dialog (POST ``/<entity>/``).
 - **Update** opens the Edit dialog on the table's selected row (PUT).
-- **Delete** deletes the selected row (DELETE), after a confirmation prompt
+- **Delete** deletes the selected row (DELETE), after a confirmation prompt that names it
   when ``confirmation_required`` is set.
 
 The table is the button's ``instance_source`` or, failing that, the table
@@ -321,6 +324,39 @@ held a character other than a letter, digit, ``_`` or ``-`` (``My.Page`` was
 (a name with repeated, leading or trailing spaces), or when the page has a URL-safe
 route of its own in the editor. Links written with an old route still open their
 page; a bookmark of an old route opens the main page.
+
+Phones and dark mode
+^^^^^^^^^^^^^^^^^^^^
+
+On a screen 640 px wide or narrower, a table shows each record as a card with a
+label and a value per line and its Edit and Delete buttons on a line below them, one
+under the other in a card too narrow for both; "Sort and filter" opens the column
+headers. The Add/Edit dialog has one column. There, and on any touch screen, buttons,
+icons and fields are at least 44 x 44 px, and so are the links in tables, forms,
+navigation bars and the footer. Any other link keeps the height of its text. The rules
+that size a design's own elements are in the ``base`` layer, so the design's own rules
+win.
+
+A table wider than its card scrolls sideways; on a touch screen each row's Edit and
+Delete stay in view at its end.
+
+The app follows the light or dark setting of the device. ``src/index.css`` holds the
+dark colours, one variable per role (``--bsr-page``, ``--bsr-surface``,
+``--bsr-text``, ...); a component names a role with its light colour as the fallback,
+and the variables are set only while the device is dark. The colours the web editor
+gives its own blocks and default screens are written the same way, until they are
+changed (``besser/generators/react/editor_colors.py``). The main colours of the design
+system stay, but where the text of a block does not read on them, like the white text on
+the gradient of the Hero and Call to Action blocks, the block gets a darker shade of
+them while the device is dark.
+
+Colours set in the GUI model win (``src/components/runtime/surfaces.ts``): an element
+with a light background or a background picture of its own keeps the light look with all
+it contains. A page whose whole design lies on such an element, like the bundled Museum
+project, therefore stays light on a dark device, with its footer and its dialogs. Only a
+text colour too dark to read on the dark page is lightened, in its own hue, to a contrast
+of at least 4.5:1. The same holds for what a hand-written column of ``src/extensions.tsx``
+shows in a table.
 
 Data refresh
 ^^^^^^^^^^^^
@@ -533,7 +569,7 @@ it contains an agent component.
 Dependencies
 ------------
 
-The app needs Node.js 20 or newer. It is built with Vite 6 and uses React 19, React Router 7
+The app needs Node.js 22 or newer. It is built with Vite 6 and uses React 19, React Router 7
 (imported from ``react-router-dom``), Recharts and Tailwind CSS 4; a model with a ``Map``
 component adds Leaflet.
 
@@ -649,7 +685,8 @@ backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` outpu
 
 ``src/extensions.runtime.tsx`` (generated) declares the ``Extensions`` type and reads the file with
 ``import.meta.glob``, which matches it when it is there and nothing when it is not. Type each export
-with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check its shape.
+with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check its shape, which
+``besser apply`` runs with ``vite build`` before the tests (see :doc:`../cli`).
 
 A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
 the GUI model, or in a navigation bar or list that holds only links, after its own items (``to`` is a route of the app or a full URL); the key of
@@ -663,6 +700,8 @@ an export of the wrong shape is ignored. Each is reported in the browser's conso
    Projects generated before this file existed had their custom UI in edited pages. Their next
    ``regenerate`` rewrites the first line of every frontend file (it now names this file) and the last
    line of every page: an edit on one of those two lines is reported as a conflict to resolve once.
+   The search rules ``besser init`` writes (``.ignore``) do not list the file: Tailwind reads those
+   rules when it looks for the classes the pages use.
 
 Trace Links
 -----------

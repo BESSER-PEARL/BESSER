@@ -213,9 +213,9 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
             style={{
               position: "fixed",
               ...place,
-              backgroundColor: "var(--ds-surface, white)",
+              backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
               color: "var(--ds-text, inherit)",
-              border: "1px solid var(--ds-border, #e2e8f0)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))",
               borderRadius: "8px",
               boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)",
               padding: "16px",
@@ -225,7 +225,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "var(--ds-text, #334155)" }}>
+            <div style={{ marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
               Filter {column.label}
             </div>
 
@@ -237,11 +237,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                 style={{
                   width: "100%",
                   padding: "6px 8px",
-                  border: "1px solid var(--ds-border, #cbd5e1)",
+                  border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
                   borderRadius: "4px",
-                  fontSize: "13px",
+                  fontSize: "max(13px, var(--bsr-control-text, 0px))",
                   boxSizing: "border-box",
-                  backgroundColor: "var(--ds-surface, white)",
+                  backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
                 }}
               >
                 {operators.map((op) => (
@@ -262,11 +262,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid var(--ds-border, #cbd5e1)",
+                      border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
                       borderRadius: "4px",
-                      fontSize: "13px",
+                      fontSize: "max(13px, var(--bsr-control-text, 0px))",
                       boxSizing: "border-box",
-                      backgroundColor: "var(--ds-surface, white)",
+                      backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
                     }}
                     autoFocus
                   >
@@ -282,11 +282,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid var(--ds-border, #cbd5e1)",
+                      border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
                       borderRadius: "4px",
-                      fontSize: "13px",
+                      fontSize: "max(13px, var(--bsr-control-text, 0px))",
                       boxSizing: "border-box",
-                      backgroundColor: "var(--ds-surface, white)",
+                      backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
                     }}
                     autoFocus
                   >
@@ -306,9 +306,9 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                     style={{
                       width: "100%",
                       padding: "6px 8px",
-                      border: "1px solid var(--ds-border, #cbd5e1)",
+                      border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
                       borderRadius: "4px",
-                      fontSize: "13px",
+                      fontSize: "max(13px, var(--bsr-control-text, 0px))",
                       boxSizing: "border-box",
                     }}
                     autoFocus
@@ -325,11 +325,11 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                   flex: 1,
                   padding: "6px 12px",
                   fontSize: "12px",
-                  background: "var(--ds-background, #f1f5f9)",
-                  border: "1px solid var(--ds-border, #cbd5e1)",
+                  background: "var(--ds-background, var(--bsr-raised, #f1f5f9))",
+                  border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
                   borderRadius: "4px",
                   cursor: "pointer",
-                  color: "var(--ds-muted, #475569)",
+                  color: "var(--ds-muted, var(--bsr-muted, #475569))",
                   fontWeight: 500,
                 }}
               >
@@ -342,7 +342,7 @@ export const ColumnFilter: React.FC<ColumnFilterProps> = ({ column, onFilterChan
                   flex: 1,
                   padding: "6px 12px",
                   fontSize: "12px",
-                  background: "var(--ds-primary, #2563eb)",
+                  background: "var(--ds-primary, var(--bsr-primary, #2563eb))",
                   border: "none",
                   borderRadius: "4px",
                   cursor: "pointer",

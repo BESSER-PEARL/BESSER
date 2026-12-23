@@ -62,4 +62,8 @@ def test_the_narrow_screen_rule_yields_to_the_design(build_app):
     components = css[css.index("@layer components {"):]
     assert "@media (max-width: 640px) { nav, nav > * { flex-wrap: wrap; } }" in components
     assert css.index("@layer base {") < css.index("@layer components {")
-    assert "!important" not in css
+    # No other rule touches a bar; one makes its links big enough to tap.
+    assert re.findall(r"[^{};]*\bnav\b[^{};]*(?=\{)", re.sub(r"/\*.*?\*/", "", css)) == [
+        " nav, nav > * ", "  :is(nav, form, .app-container > footer, .table-links, .table-scroll td) a "]
+    # Outside the dark colours nothing is forced.
+    assert "!important" not in css[:css.index("@media (prefers-color-scheme: dark)")]

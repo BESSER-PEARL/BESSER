@@ -894,7 +894,7 @@ class PageBuilderMixin:
             """Wrap input in label+div when a label is present."""
             if not label:
                 return inner_jsx
-            lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, #374151)"})
+            lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, var(--bsr-text, #374151))"})
             wrap_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "4px"})
             req_span = ""
             if required:
@@ -1050,7 +1050,7 @@ class PageBuilderMixin:
 
         # Checkbox — inline [box] label layout
         if input_type == "Checkbox":
-            lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, #374151)"})
+            lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, var(--bsr-text, #374151))"})
             req_span = ""
             if required:
                 req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})

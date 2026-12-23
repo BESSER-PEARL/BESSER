@@ -8,13 +8,13 @@
   width: 100%;
   max-width: 100%;
   min-width: 0; /* Critical for grid/flex children */
-  padding: 20px;
+  padding: var(--bsr-table-padding, 20px);
   overflow: hidden;
   box-sizing: border-box;
   border-radius: var(--ds-radius, 8px);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  background-color: var(--ds-surface, #ffffff);
-  color: var(--ds-text, #1f2937);
+  background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #1f2937));
   contain: layout style paint; /* Optimize rendering and containment */
 }
 
@@ -37,7 +37,7 @@
 }
 
 .table-scroll::-webkit-scrollbar-thumb {
-  background-color: var(--ds-muted, #94a3b8);
+  background-color: var(--ds-muted, var(--bsr-muted, #94a3b8));
   border-radius: 9999px;
 }
 
@@ -47,7 +47,7 @@
 
 .side-scroll-hint {
   margin-top: -8px;
-  color: var(--ds-muted, #64748b);
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
   font-size: 13px;
   text-align: right;
 }
@@ -69,6 +69,10 @@
   font-family: var(--ds-font-heading, inherit);
 }
 
+.table-columns-toggle {
+  display: none;
+}
+
 .table-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -82,16 +86,16 @@
   max-width: 320px;
   margin-right: auto;
   padding: 6px 12px;
-  border: 1px solid var(--ds-border, #cbd5e1);
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
   border-radius: 4px;
-  background: var(--ds-surface, #ffffff);
-  color: var(--ds-text, #1e293b);
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #1e293b));
   font-size: 14px;
 }
 
 .table-header {
-  background-color: var(--ds-table-head, var(--ds-text, #1e293b)); /* a dark theme sets the head's own */
-  color: var(--ds-on-table-head, var(--ds-surface, #ffffff));
+  background-color: var(--ds-table-head, var(--bsr-raised, var(--ds-text, #1e293b))); /* a dark theme sets the head's own */
+  color: var(--ds-on-table-head, var(--bsr-text, var(--ds-surface, #ffffff)));
 }
 
 .table-header-button {
@@ -113,28 +117,28 @@
 }
 
 .table-header-button[data-active="true"] {
-  background: var(--ds-primary, #2563eb);
+  background: var(--ds-primary, var(--bsr-primary, #2563eb));
   color: var(--ds-on-primary, #ffffff);
   opacity: 1;
 }
 
 .table-row {
-  background-color: var(--ds-surface, #ffffff);
-  border-bottom: 1px solid var(--ds-border, #e2e8f0);
+  background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
+  border-bottom: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
   cursor: pointer;
   transition: background-color 0.2s;
 }
 
 .table-row-striped:nth-child(even) {
-  background-color: var(--ds-background, #f8fafc);
+  background-color: var(--ds-background, var(--bsr-raised, #f8fafc));
 }
 
 .table-row:hover {
-  background-color: color-mix(in srgb, var(--ds-text, #1f2937) 6%, var(--ds-surface, #ffffff));
+  background-color: var(--bsr-raised, color-mix(in srgb, var(--ds-text, #1f2937) 6%, var(--ds-surface, #ffffff)));
 }
 
 .table-row[aria-selected="true"] {
-  background-color: color-mix(in srgb, var(--ds-primary, #2563eb) 16%, var(--ds-surface, #ffffff));
+  background-color: var(--bsr-selected, color-mix(in srgb, var(--ds-primary, #2563eb) 16%, var(--ds-surface, #ffffff)));
 }
 
 .table-select {
@@ -146,21 +150,25 @@
   display: block;
   width: 16px;
   height: 16px;
-  accent-color: var(--ds-primary, #2563eb);
+  accent-color: var(--ds-primary, var(--bsr-primary, #2563eb));
   cursor: pointer;
 }
 
-/* The row buttons stay in view while a wide table scrolls sideways. */
 .table-actions {
-  position: sticky;
-  right: 0;
   width: 1%;
   padding: 4px 8px;
+}
+
+/* The row buttons stay in view while a wide table scrolls sideways. Not their header cell: it would lie over the
+   filter of the last column in view. */
+td.table-actions {
+  position: sticky;
+  right: 0;
   background: inherit;
 }
 
 /* What scrolls under them fades out instead of being cut in the middle of a word. */
-.table-actions::before {
+td.table-actions::before {
   content: "";
   position: absolute;
   inset: 0 100% 0 auto;
@@ -190,9 +198,9 @@
 
 .table-page-button {
   padding: 6px 12px;
-  border: 1px solid var(--ds-border, #cbd5f5);
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5f5));
   border-radius: 6px;
-  background-color: var(--ds-surface, #ffffff);
+  background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
   color: inherit;
   cursor: pointer;
 }
@@ -207,124 +215,156 @@
   .table-actions button,
   .table-header-button,
   .table-page-button {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
     justify-content: center;
-  }
-
-  .table-header-button {
-    min-width: 32px;
   }
 
   .table-search {
     max-width: none;
-    min-height: 40px;
+    min-height: 44px;
     /* Below 16px a phone zooms in on the field. */
     font-size: 16px;
   }
 }
 
-/* On a phone each row is a card with every value under the name of its column: no column is cut off. */
+/* On a phone each row is a card: a label and a value per line, Edit and Delete on a line of their own below them, and
+   the header, with the sorting and the filters, opens from a button. */
 @media (max-width: 640px) {
-  .table-wrapper {
-    padding: 14px;
+  .table-columns-toggle {
+    display: block;
   }
 
-  .table-scroll :is(table, thead, tbody, tr, td, th) {
+  .table-toolbar > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .table-scroll :is(table, tbody, tr, td, th) {
     display: block;
     width: auto;
   }
 
-  .table-scroll .table-header {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0 12px;
+  .table-scroll thead {
+    display: none;
+  }
+
+  .table-scroll.table-columns-open thead {
+    display: block;
     margin-bottom: 12px;
-    padding: 4px 12px;
+  }
+
+  .table-scroll .table-header {
+    padding: 4px 0;
     border-radius: 6px;
   }
 
   .table-header th {
-    padding: 0 !important;
+    padding: 0 0 0 12px !important;
   }
 
   .table-header th:empty {
     display: none;
   }
 
+  .table-header th span {
+    flex: 1;
+  }
+
   .table-row {
     margin-bottom: 10px;
     padding: 6px 0;
-    border: 1px solid var(--ds-border, #e2e8f0);
+    border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
     border-radius: 8px;
   }
 
   .table-scroll .table-cell {
-    display: grid;
-    grid-template-columns: minmax(80px, 28%) minmax(0, 1fr);
-    column-gap: 12px;
+    display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
+    gap: 0 12px;
     max-width: none;
-    padding: 6px 14px;
+    min-width: 0;
+    padding: 4px min(14px, 4%);
     overflow-wrap: anywhere;
     white-space: normal;
   }
 
-  .table-cell::before {
+  /* The value goes below its label where less than this is left beside it. */
+  .table-scroll .table-cell > * {
+    flex: 1 1 80px;
+    min-width: 0;
+  }
+
+  /* The label is level with the first line of a long link, as it is with that of a text. */
+  .table-scroll .table-cell a {
+    baseline-source: first;
+  }
+
+  .table-scroll td[data-label]::before {
     content: attr(data-label);
-    grid-row: 1 / span 2;
-    color: var(--ds-muted, #64748b);
+    flex: 0 1 116px;
+    color: var(--ds-muted, var(--bsr-muted, #475569));
     font-size: 0.93em;
   }
 
-  .table-scroll .table-cell:empty {
+  .table-scroll .table-cell:has(> :only-child:empty) {
     display: none;
   }
 
   .table-select {
-    padding: 8px 14px;
+    padding: 8px min(14px, 4%);
   }
 
-  .table-scroll .table-actions {
+  /* In the flow of the card and from its left edge: the buttons are in reach however narrow the card is, one below the
+     other where they do not fit side by side. */
+  .table-scroll td.table-actions {
     position: static;
-    padding: 0 8px;
+    padding: 0;
   }
 
-  .table-actions::before {
+  td.table-actions::before {
     display: none;
   }
 
   .table-actions > div {
-    justify-content: flex-end;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .table-actions svg {
+    width: 20px;
+    height: 20px;
   }
 }
 
 /* ── Add/Edit modal ─────────────────────────────────────────────── */
 
 .bsr-modal-fields {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-@media (max-width: 640px) {
-  .bsr-modal-fields {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  grid-template-columns: repeat(var(--bsr-form-columns, 2), minmax(0, 1fr));
 }
 
 .bsr-modal input:focus,
 .bsr-modal select:focus,
 .bsr-modal textarea:focus {
-  outline: 2px solid var(--ds-primary, #6366f1);
+  outline: 2px solid var(--ds-primary, var(--bsr-primary, #6366f1));
   outline-offset: 1px;
-  border-color: var(--ds-primary, #6366f1) !important;
+  border-color: var(--ds-primary, var(--bsr-primary, #6366f1)) !important;
 }
 
 .bsr-modal [aria-invalid="true"] {
-  border-color: #dc2626 !important;
+  border-color: var(--bsr-danger, #dc2626) !important;
 }
 
 .bsr-modal input[type="checkbox"]:focus {
   outline-offset: 2px;
+}
+
+/* There the 20 px box shows the focus, not the 44 px around it (src/index.css). */
+@media (max-width: 640px), (pointer: coarse) {
+  .bsr-modal input[type="checkbox"]:focus {
+    outline: none;
+  }
 }
 
 .bsr-modal button[type="submit"]:hover {
@@ -332,7 +372,7 @@
 }
 
 .bsr-modal button:hover[aria-label="Close"] {
-  background: var(--ds-border, #e2e8f0);
+  background: var(--ds-border, var(--bsr-border, #e2e8f0));
 }
 
 .bsr-modal ::-webkit-scrollbar {

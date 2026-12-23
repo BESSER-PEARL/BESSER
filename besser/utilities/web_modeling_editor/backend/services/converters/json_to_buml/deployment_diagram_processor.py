@@ -261,14 +261,15 @@ def _build_relationships(edges: list, objects_by_id: dict,
         editor_ids.assign(obj, edge_id)
         out.append(obj)
 
-    # Synthesise DeploymentRelation for parent-link artifact-on-node pairs
-    # that did NOT also have an explicit DeploymentAssociation.
+    # An artifact nested in a node is deployed there. Only its multiplicity ("Coder [3]") needs a
+    # DeploymentRelation, unless an explicit DeploymentAssociation holds it: one for every nested
+    # artifact would add relationships to a model at each pass through the editor.
     for artifact_id, node_id in owner_links.items():
-        if (artifact_id, node_id) in explicit_artifact_on_node:
+        if (artifact_id, node_id) in explicit_artifact_on_node or artifact_id not in parsed_multiplicities:
             continue
         rel = DeploymentRelation(
             source=objects_by_id[artifact_id], target=objects_by_id[node_id],
-            multiplicity=parsed_multiplicities.get(artifact_id),
+            multiplicity=parsed_multiplicities[artifact_id],
         )
         rel.layout = {"wme_origin": "owner"}
         out.append(rel)

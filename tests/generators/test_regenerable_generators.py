@@ -26,7 +26,6 @@ NOT_REGENERABLE = {
     "terraform": "its templates loop over sets of regions, services and deployments",
     "supabase": "a timestamp in the migration's file name",
     "flutter": "sql_helper.dart's order follows the hash seed",
-    "agent": "personalization calls an LLM and draws random ids",
     "docker_compose": "personalization calls an LLM and draws random ids",
     "alloy": "a specification for the Alloy Analyzer, not code a user edits; it has not opted in",
 }

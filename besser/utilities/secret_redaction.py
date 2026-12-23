@@ -461,7 +461,7 @@ def redact_literal(text: str, secret: str) -> str:
 # A field or YAML key that holds a credential: ``openai_api_key``, ``personal_token``,
 # ``password``. Anchored at the end so ``max_tokens`` is not one.
 _CREDENTIAL_KEY_RE = re.compile(
-    r"(?i)(?:^|[_-])(?:api[_-]?key|token|secret|password|passwd|private[_-]?key|access[_-]?key)$"
+    r"(?i)(?:^|[_-])(?:api[_-]?key|token|secret(?:[_-]?key)?|password|passwd|private[_-]?key|access[_-]?key)$"
 )
 # Linear like the .env rule: the indent stays on its line and the key and the blank after it
 # are possessive, so a run of blank lines is not tried from every line start.
@@ -488,19 +488,28 @@ def _is_credential_value(key: Any, value: Any) -> bool:
             and str(value) != REDACTED_SECRET and not _is_placeholder(str(value)))
 
 
-def _redact_yaml_data(value: Any) -> tuple[Any, int]:
-    """Parsed YAML with every value under a credential key replaced."""
+def _redact_yaml_data(value: Any, seen: Optional[dict[int, Any]] = None) -> tuple[Any, int]:
+    """Parsed YAML with every value under a credential key replaced. A list or mapping that aliases repeat is read
+    once (``seen``) and stays one object in the result."""
+    seen = {} if seen is None else seen
+    if id(value) in seen:
+        return seen[id(value)], 0
+    findings = 0
     if isinstance(value, list):
-        results = [_redact_yaml_data(item) for item in value]
-        return [item for item, _ in results], sum(count for _, count in results)
+        output = seen[id(value)] = []
+        for item in value:
+            safe, count = _redact_yaml_data(item, seen)
+            output.append(safe)
+            findings += count
+        return output, findings
     if not isinstance(value, dict):
         return value, 0
-    output, findings = {}, 0
+    output = seen[id(value)] = {}
     for key, item in value.items():
         if _is_credential_value(key, item):
             output[key], findings = REDACTED_SECRET, findings + 1
             continue
-        output[key], count = _redact_yaml_data(item)
+        output[key], count = _redact_yaml_data(item, seen)
         findings += count
     return output, findings
 
@@ -552,6 +561,60 @@ def redact_credentials(value: Any, yaml_fields: Iterable[str] = ()) -> tuple[Any
         output[key], item_findings = redact_credentials(item, yaml_fields)
         findings += item_findings
     return output, findings
+
+
+# What ``credential_keys`` takes for no credential, besides a placeholder: a reference ($NAME, ${NAME},
+# {{ .Values.x }}), a package's version (registry-auth-token in a package-lock.json), an amount (cost_per_token),
+# a GitHub workflow's permission (id-token: write), and what BESSER's generators set for a database on the user's
+# own computer.
+_NO_CREDENTIAL_RE = re.compile(
+    r"(?is)\$\w+|.*(?:\$[{(]|\{\{).*|[\^~]?\d+\.\d+\.\d+[\w.+-]*|\d{1,3}(?:\.\d+)?(?:e-?\d+)?"
+    r"|read|write|postgres|admin|password")
+_ASSIGNED_ITEM_RE = re.compile(r"([A-Za-z_][\w.-]*)=(.*)", re.DOTALL)
+_CAMEL_CASE_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _named_values(value: Any) -> list[tuple[str, Any]]:
+    """The items of a parsed list or mapping, by key; also ``NAME=value`` in a list (docker compose) and a mapping
+    of a ``name`` or ``key`` and its ``value`` alone (Kubernetes, Render)."""
+    if isinstance(value, list):
+        assigned = [_ASSIGNED_ITEM_RE.fullmatch(item) if isinstance(item, str) else None for item in value]
+        return [match.groups() if match else (str(index), item)
+                for index, (item, match) in enumerate(zip(value, assigned))]
+    if not isinstance(value, dict):
+        return []
+    name = value.get("name", value.get("key"))
+    if isinstance(name, str) and "value" in value and len(value) == 2:
+        return [(name, value["value"])]
+    return [(str(key), item) for key, item in value.items()]
+
+
+def credential_keys(value: Any, yaml_fields: Iterable[str] = (), seen: Optional[dict[int, Any]] = None) -> list[str]:
+    """The dotted keys of ``value`` (parsed YAML, INI, TOML or JSON) that hold a credential, never a value.
+
+    A placeholder is not one. The string fields named in ``yaml_fields`` are read as YAML documents.
+    What a YAML alias repeats is looked at once, under its first key (``seen``: the lists and mappings met so far).
+    """
+    yaml_fields = frozenset(yaml_fields)
+    seen = {} if seen is None else seen
+    if isinstance(value, (list, dict)):
+        if id(value) in seen:
+            return []
+        seen[id(value)] = value  # kept: a new object could get the id of one that is gone
+    found = []
+    for key, item in _named_values(value):
+        # "nlp.openai.api_key" is one key of an INI file; "dbPassword" is "db_Password".
+        if (_is_credential_value(_CAMEL_CASE_RE.sub("_", key.rsplit(".", 1)[-1]), item)
+                and not _NO_CREDENTIAL_RE.fullmatch(str(item).strip())):
+            found.append(key)
+            continue
+        if key in yaml_fields and isinstance(item, str):
+            try:
+                item = yaml.safe_load(item)
+            except yaml.YAMLError:
+                item = {name: line for _, name, line in _YAML_ASSIGNMENT_RE.findall(item)}
+        found += [f"{key}.{inner}" for inner in credential_keys(item, yaml_fields, seen)]
+    return found
 
 
 # Key-name fragments that mark a config value as a credential in a log line,
@@ -643,6 +706,25 @@ def redact_record_text(text: str, *, path: str = "", secrets: Iterable[str] = ()
     text = _redact_credential_literals(text)[0]
     text = _redact_db_url_passwords(text, pattern=_WEB_URL_PASSWORD_RE)[0]
     return _redact_trace_patterns(_redact_credential_headers(text)[0])
+
+
+def is_env_file(name: str) -> bool:
+    """Whether ``name`` is an environment file (``.env``, ``.env.local``, ``prod.env``), which holds real
+    values, and not a template of one (``.env.example``)."""
+    lowered = name.lower()
+    return (lowered.startswith(".env") or lowered.endswith(".env")) and not lowered.endswith(_ENV_SAFE_SUFFIXES)
+
+
+# Files and folders that tools keep credentials in.
+_CREDENTIAL_FILES = (".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".aws", ".kube",
+                     ".dockercfg", ".docker/config.json",
+                     "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "secrets.toml")
+
+
+def is_credential_file(path: str) -> bool:
+    """Whether ``path`` is a file or folder a tool keeps credentials in (``.npmrc``, ``infra/terraform.tfvars``)."""
+    parts = path.lower().split("/")
+    return any(fnmatch.fnmatchcase("/".join(parts[-1 - pattern.count("/"):]), pattern) for pattern in _CREDENTIAL_FILES)
 
 
 def looks_like_secret_env(content: str) -> bool:

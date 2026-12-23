@@ -23,7 +23,9 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from besser.generators.generated_header import mark_generated, without_header
+from besser.generators.generated_header import (
+    README_FILE, README_MARKER, is_users_readme, mark_generated, without_header,
+)
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME, get_besser_version
 from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees, same_text, with_endings_of
 from besser.utilities.workspace_fs import (
@@ -34,6 +36,7 @@ from besser.utilities.workspace_fs import (
     is_text,
     open_plain,
     read_plain_text,
+    remove_leftover_temps,
     walk_plain,
     write_atomic_plain,
     write_atomic_plain_bytes,
@@ -52,7 +55,7 @@ _YOUR_EDIT = b"<<<<<<< your edit"
 _GENERATED = b">>>>>>> generated from your model"
 _UNRESOLVED = re.compile(rb"^" + re.escape(_YOUR_EDIT) + rb"\r?$", re.MULTILINE)
 _PATHS_NAMED = 3  # in the refusal of a folder without a record
-_NOT_OUTPUT = frozenset({".git", "__pycache__", "node_modules"})
+_NOT_OUTPUT = frozenset({".git", ".venv", "__pycache__", "node_modules"})
 _DEFAULT_MODE = 0o644
 # Scratch folders: the generator's output, and the copy a preview merges into. The editor
 # backend's hourly cleanup removes stale ``besser_*`` folders.
@@ -147,7 +150,7 @@ class NotRecordableError(RegenerationError):
 class RegenerationReport:
     """What a regeneration did. Paths are relative to the output folder, with ``/``."""
 
-    #: Took the new output: new files, and files nobody edited.
+    #: Took the new output: new files, and files nobody edited; on adopting, the files that were missing.
     written: list[str] = field(default_factory=list)
     #: Edited files that now also hold the model's changes. A clean merge can still
     #: break, for instance an edit using an attribute the model removed: run your tests.
@@ -189,10 +192,17 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
 
     report = RegenerationReport()
     if adopt:
+        # A missing file may be one a stopped generation never wrote: recorded as it is, it would read as deleted by you.
+        missing = {rel: new.get(rel, content) for rel, content in output.items()
+                   if not os.path.lexists(os.path.join(folder, *rel.split("/")))}
+        _require_writable_paths(folder, missing)
+        for rel, content in sorted(missing.items()):
+            _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
+            report.written.append(rel)
         # A folder generated before files carried their header differs from the model's output by that line only.
         report.differs_from_model = sorted(
             rel for rel in new
-            if not same_text(current.get(rel), new[rel]) and not same_text(current.get(rel), without_header(new[rel])))
+            if rel not in missing and not same_text(current.get(rel), new[rel]) and not same_text(current.get(rel), without_header(new[rel])))
     else:
         # First, as a case rename already moves a file: through a planted link it would leave the folder.
         _require_writable_paths(folder, output)
@@ -231,6 +241,9 @@ def record_output(generator: GeneratorInterface) -> list[str]:
     output, modes = generate_in_scratch(generator)
     _require_writable_paths(folder, output)
     _make_folder(folder)
+    if not os.path.lexists(os.path.join(folder, RECORD_FILENAME)):
+        # A run stopped from here on leaves a part of the files: with this, the next one writes the others.
+        _save_record(folder, {}, [], [], type(generator).__name__)
     for rel, content in sorted(output.items()):
         _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
     write_atomic_plain(os.path.join(folder, RECORD_FILENAME), _first_record(generator, output),
@@ -372,6 +385,7 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
     """Run the generator elsewhere, as its ``generate()`` may overwrite or delete the output folder.
 
     Each file it writes is marked as generated (:func:`besser.generators.generated_header.mark_generated`).
+    A README is left out where the output folder has the user's own, as ``generate()`` leaves that one alone.
 
     Returns:
         Its output and each file's mode, by path relative to the folder with ``/``.
@@ -382,6 +396,10 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         generator.output_dir = scratch
         generator.generate()
         files, modes = _read_tree(scratch)
+        users = os.path.join(output_dir, README_FILE)
+        if files.get(README_FILE, b"").rstrip().endswith(README_MARKER.encode("utf-8")) and is_users_readme(users):
+            logger.warning("%s was not written by BESSER and is kept as it is.", users)
+            del files[README_FILE]
         return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
     finally:
         generator.output_dir = output_dir
@@ -547,14 +565,52 @@ def recorded_version(folder: str) -> str | None:
 
     A generator can change between versions, so a different one explains changes the model does not.
     """
+    return _recorded(folder, _VERSION_KEY)
+
+
+def recorded_generator(folder: str) -> str | None:
+    """The class name of the generator whose output ``folder`` holds; ``None`` when no record says so."""
+    return _recorded(folder, "generator")
+
+
+def _recorded(folder: str, key: str) -> str | None:
     path = os.path.join(folder, RECORD_FILENAME)
     if not os.path.lexists(path) or not is_plain_entry(path):
         return None
     try:
-        version = json.loads(read_plain_text(path, root=folder, encoding="utf-8") or "").get(_VERSION_KEY)
+        value = json.loads(read_plain_text(path, root=folder, encoding="utf-8") or "").get(key)
     except (OSError, ValueError, AttributeError, RecursionError):
         return None
-    return version if isinstance(version, str) else None
+    return value if isinstance(value, str) else None
+
+
+def move_output(folder: str, output_dir: str, inside: str, generator_name: str) -> None:
+    """Move the generated ``folder``, with everything in it, to ``output_dir``; or to its folder ``inside``,
+    when ``generator_name`` is a generator that writes the same files there (a web app its backend). The
+    record moves along, so ``regenerate()`` of that generator keeps the edits; a folder without one (nothing
+    was generated in it yet) is only moved.
+
+    Raises:
+        RegenerationError: The record of ``folder`` cannot be used; nothing was moved.
+        OSError: The folder cannot be moved.
+    """
+    record = _load_record(folder, recorded_generator(folder))
+    target = os.path.join(output_dir, inside) if inside else output_dir
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    os.rename(folder, target)
+    if inside and record is not None:
+        _save_record(output_dir, {f"{inside}/{rel}": content for rel, content in record["files"].items()},
+                     [f"{inside}/{rel}" for rel in record["binaries"]],
+                     [f"{inside}/{rel}" for rel in record["conflicted"]], generator_name)
+        os.remove(os.path.join(target, RECORD_FILENAME))
+
+
+def remove_leftovers(folder: str) -> None:
+    """Remove the temp files a killed generation left beside the files the record of ``folder`` lists. No other
+    generation may be writing there."""
+    record = _load_record(folder, recorded_generator(folder)) or {"files": {}, "binaries": []}
+    for inside in sorted({"", *(rel.rpartition("/")[0] for rel in (*record["files"], *record["binaries"]))}):
+        remove_leftover_temps(os.path.join(folder, *inside.split("/")), root=folder)
 
 
 def _inside(rel: str) -> bool:

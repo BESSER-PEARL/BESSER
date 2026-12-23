@@ -46,12 +46,12 @@ class _Client:
 
 
 def _cyclic_model() -> DomainModel:
-    """Booking 1..1 <-> ReservedRoom 1..1: neither can be created first."""
+    """Booking 1..* <-> ReservedRoom 1..*: neither can be created first."""
     booking = Class(name="Booking", attributes={Property(name="code", type=StringType)})
     room = Class(name="ReservedRoom", attributes={Property(name="label", type=StringType)})
     link = BinaryAssociation(name="booking_room", ends={
-        Property(name="booking", type=booking, multiplicity=Multiplicity(1, 1)),
-        Property(name="reservedRoom", type=room, multiplicity=Multiplicity(1, 1)),
+        Property(name="booking", type=booking, multiplicity=Multiplicity(1, 9999)),
+        Property(name="reservedRoom", type=room, multiplicity=Multiplicity(1, 9999)),
     })
     return DomainModel(name="Hotel", types={booking, room}, associations={link})
 

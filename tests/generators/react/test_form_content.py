@@ -95,7 +95,7 @@ def test_the_styles_and_the_loose_text_of_a_form_reach_the_app(page):
 def test_the_default_look_of_inputs_is_stronger_than_the_page_defaults(page):
     """The page defaults (layer base, ``all: revert-layer``) took the look of every input away."""
     page()
-    base, components = page.app.file("index.css").split("@layer components")
+    base, components = page.app.file("index.css").split("@layer components", 2)[:2]
     assert "revert-layer" in base
     assert ".bsr-control {" in components and ".bsr-submit {" in components
 

@@ -123,14 +123,14 @@ t = 0.5
 
 # Initialize Registers
 {% for qreg in circuit.qregs %}
-{% trace qreg, "quantum_register" %}{{ qreg.name }} = QuantumRegister({{ qreg.size }}, '{{ qreg.name }}'){% endtrace %}
+{% trace qreg, "quantum_register" %}{{ variables[qreg.name] }} = QuantumRegister({{ qreg.size }}, {{ "%r" | format(qreg.name) }}){% endtrace %}
 {% endfor %}
 {% for creg in circuit.cregs %}
-{% trace creg, "classical_register" %}{{ creg.name }} = ClassicalRegister({{ creg.size }}, '{{ creg.name }}'){% endtrace %}
+{% trace creg, "classical_register" %}{{ variables[creg.name] }} = ClassicalRegister({{ creg.size }}, {{ "%r" | format(creg.name) }}){% endtrace %}
 {% endfor %}
 
 # Initialize Circuit
-qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ qreg.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if circuit.qregs and circuit.cregs %}, {% endif %}{% for creg in circuit.cregs %}{{ creg.name }}{% if not loop.last %}, {% endif %}{% endfor %})
+qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ variables[qreg.name] }}{% if not loop.last %}, {% endif %}{% endfor %}{% if circuit.qregs and circuit.cregs %}, {% endif %}{% for creg in circuit.cregs %}{{ variables[creg.name] }}{% if not loop.last %}, {% endif %}{% endfor %})
 
 # Operations
 {% for line in operations_code %}
@@ -196,8 +196,7 @@ print(f"Job ID: {job.job_id()}")
 
 # Wait for results
 result = job.result()
-# Get quasi-distribution from the first pub result
-pub_result = result[0]
-counts = pub_result.data.meas.get_counts()
+# The counts over all classical registers of the first (and only) circuit
+counts = result[0].join_data().get_counts()
 print("Counts:", counts)
 {% endif %}

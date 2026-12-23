@@ -2,9 +2,9 @@
   box-sizing: border-box;
   width: 100%;
   padding: 24px;
-  background: var(--ds-surface, #ffffff);
-  color: var(--ds-text, #0f172a);
-  border: 1px solid var(--ds-border, #e2e8f0);
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #0f172a));
+  border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
   border-radius: var(--ds-radius, 8px);
 }
 
@@ -26,7 +26,7 @@
 .record-field dt {
   margin-bottom: 4px;
   font-size: 13px;
-  color: var(--ds-muted, #64748b);
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
 }
 
 .record-field dd {
@@ -36,12 +36,12 @@
 }
 
 .record-field a {
-  color: var(--ds-primary, #2563eb);
+  color: var(--bsr-accent, var(--ds-primary, #2563eb));
 }
 
 .record-message {
   margin: 0;
-  color: var(--ds-muted, #64748b);
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
 }
 
 /* Without a record there is nothing to change or to relate to on its page. */

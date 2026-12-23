@@ -12,7 +12,6 @@ import re
 import zipfile
 from datetime import datetime, timezone
 from functools import lru_cache
-from importlib import metadata
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 from urllib.parse import quote
@@ -55,6 +54,8 @@ def get_besser_version() -> str:
         version = parser.get("metadata", "version", fallback="").strip()
         if version and parser.get("metadata", "name", fallback="") == "besser":
             return version
+    from importlib import metadata  # slow to load, and the backend and the CLI import this module
+
     try:
         return metadata.version("besser")
     except metadata.PackageNotFoundError:
@@ -151,6 +152,7 @@ def readme_besser_block(
     has_provenance: bool = False,
     is_private: bool = False,
     has_trace: bool = False,
+    has_run_records: bool = True,
 ) -> str:
     """The "Built with BESSER" block a GitHub push keeps at the end of the README.
 
@@ -159,7 +161,8 @@ def readme_besser_block(
     public file from ``raw.githubusercontent.com`` and a private repo's file
     through the user's GitHub sign-in, so a private repo (``is_private``) keeps
     the link and the block says who it opens the model for.
-    ``has_trace`` says the project's trace is kept in ``buml/diagrams.json``.
+    ``has_trace`` says the project's trace is kept in ``buml/diagrams.json``;
+    ``has_run_records`` that the code comes from a run that left its records in the repository.
     """
     lines = [
         BESSER_BLOCK_BEGIN,
@@ -187,8 +190,7 @@ def readme_besser_block(
     if model_source and is_private:
         lines.append("This repository is private: the editor link opens the model for anyone signed in "
                      "to GitHub in the editor who has access to it.")
-    lines += ["", "BESSER files in this repository:", ""]
-    lines += [
+    records = [
         "- `.besser_recipe.json`: how the code was made: the runs, the generator, the model, token usage, "
         "validation results and the split between AI and human authorship.",
         "- `.besser_attribution.json`: a hash of each line and the contributor it is credited to, "
@@ -196,9 +198,11 @@ def readme_besser_block(
         "- `.agent-trace/<run id>.json`: [Agent Trace](https://agent-trace.dev) records of who wrote which lines.",
         "- The commit headers `AI-Tool`, `AI-Model`, `AI-Role` and `AI-Tokens`, and `BESSER-Origin`, on the "
         "commits BESSER makes: which tool and model wrote the change.",
-    ]
+    ] if has_run_records else []
     if model_source:
-        lines.append("- `buml/diagrams.json`: the project's diagrams, for the BESSER editor.")
+        records.append("- `buml/diagrams.json`: the project's diagrams, for the BESSER editor.")
+    if records:
+        lines += ["", "BESSER files in this repository:", "", *records]
     if has_trace:
         lines.append("")
         lines.append("The project's trace, which links requirements, model elements and generated code, "
@@ -311,6 +315,14 @@ def add_agents_block(directory: str, block: str) -> bool:
         return False
     _write_text(path, directory, with_besser_block(text, block))
     return True
+
+
+def agents_besser_block(directory: str) -> Optional[str]:
+    """The BESSER block of the root ``AGENTS.md`` of ``directory``, markers included; None when it has none."""
+    path = os.path.join(directory, AGENTS_FILENAME)
+    text = _read_text(path, directory) if os.path.lexists(path) else None
+    match = _BESSER_BLOCK.search(text) if text is not None else None
+    return match.group(0) if match else None
 
 
 def remove_agents_block(directory: str) -> None:

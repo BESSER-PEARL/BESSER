@@ -83,7 +83,7 @@ export const PieChartComponent: React.FC<Props> = ({
             stroke={SURFACE_COLOR}
             strokeWidth={2}
             label={outsideLabels ? renderOutsideLabel : (options?.showLabels ?? true) && renderInsideLabel}
-            labelLine={outsideLabels && { stroke: "var(--ds-muted, #666666)" }}
+            labelLine={outsideLabels && { stroke: "var(--ds-muted, var(--bsr-muted, #666666))" }}
           >
             {data.map((row, index) => (
               <Cell key={row.name} fill={colors[index]} />

@@ -290,6 +290,28 @@ class TimeSeriesForecasterGenerator(PytorchGenerator):
                              + "\n  - ".join(errors))
         return layout
 
+    @classmethod
+    def check_model(cls, model: NN, **options) -> list[str]:
+        """Why no forecaster can be generated from ``model``, whatever the options that are not given: the
+        window, the horizon and the calendar features are then taken as the network has them."""
+        layers = [layer for layer in model.modules if not isinstance(layer, DropoutLayer)]
+        problems = []
+        for calendar in [options["calendar"]] if "calendar" in options else [True, False]:
+            config = ForecastConfig(calendar=calendar)
+            window, horizon = config.window, config.horizon
+            if layers and isinstance(layers[0], LinearLayer):
+                window = layers[0].in_features - config.calendar_features
+            if layers and isinstance(layers[-1], LinearLayer):
+                horizon = layers[-1].out_features
+            config = replace(config, window=options.get("window", window), horizon=options.get("horizon", horizon))
+            try:
+                config.validate()
+                cls._check_shapes(model, config, options.get("channel_last", False))
+                return []
+            except ValueError as exc:
+                problems.append(str(exc))
+        return problems[:1]
+
     # ------------------------------------------------------------------ generation
     def _describe_network(self) -> list[str]:
         """One line per module, for the docstring of the generated module."""

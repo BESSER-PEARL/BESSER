@@ -227,10 +227,11 @@ def test_charts_and_cards_take_the_colours_of_the_theme(app):
         source = built.file("components", "charts", f"{name}ChartComponent.tsx")
         assert "#374151" not in source and "<Tooltip />" not in source, name
     colours = built.file("components", "charts", "chartTheme.ts")
-    for variable in ("--ds-text", "--ds-muted", "--ds-border", "--ds-surface"):
-        assert f"var({variable}, #" in colours
+    for role in ("text", "muted", "border", "surface"):
+        assert f"var(--ds-{role}, var(--bsr-{role}, #" in colours
     card_source = built.file("components", "charts", "MetricCardComponent.tsx")
-    assert 'background: "var(--ds-surface, white)"' in card_source and '"var(--ds-text, #2c3e50)"' in card_source
+    assert 'background: "var(--ds-surface, var(--bsr-surface, white))"' in card_source
+    assert '"var(--ds-text, var(--bsr-text, #2c3e50))"' in card_source
 
 
 def test_a_chosen_colour_is_stronger_than_the_theme(app):
@@ -247,7 +248,7 @@ def test_a_line_joins_the_known_averages_over_empty_periods(app):
 
 def test_the_legend_of_a_map_stays_readable_on_a_dark_page(app):
     source = app(map_component()).file("components", "runtime", "MapBlock.tsx")
-    assert '"background:white;color:' in source  # it would inherit the light text of the theme
+    assert '"background:var(--bsr-surface,white);color:var(--bsr-text,#333);' in source  # it would inherit the light text of the theme
 
 
 def test_a_chart_without_data_takes_only_the_room_of_its_message(app):

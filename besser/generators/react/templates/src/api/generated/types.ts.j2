@@ -64,3 +64,7 @@ export interface [[ names.search ]] {
 }
 {% endif %}
 {% endfor %}
+{% if not (api_contract.enums or api_contract.links or api_contract.entities) %}
+
+export {}; // The model has no classes: without an export, TypeScript takes this file for a script.
+{% endif %}

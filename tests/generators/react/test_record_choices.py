@@ -75,5 +75,5 @@ def test_a_row_is_a_card_on_a_phone(build_app):
     """The last columns were cut off under the row buttons, and a text ended after 200 pixels."""
     app = build_app(CLASSES, {"Books": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Book"}}]})
     table, css = (app.file("components", "table", f"TableComponent.{kind}") for kind in ("tsx", "css"))
-    assert "data-label={column.label}" in table and "content: attr(data-label);" in css
+    assert "data-label={cellLabel(column.label)}" in table and "content: attr(data-label);" in css
     assert "textOverflow" not in table and "<LongText>" in table and "<SideScroll" in table

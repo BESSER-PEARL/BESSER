@@ -3,10 +3,10 @@ import React, { useState, useRef } from "react";
 // ─── Alert ────────────────────────────────────────────────────────────────────
 
 const _ALERT_COLORS: Record<string, { bg: string; border: string; text: string; icon: string }> = {
-  info:    { bg: "#eff6ff", border: "#bfdbfe", text: "#1e40af", icon: "ℹ" },
-  success: { bg: "#f0fdf4", border: "#bbf7d0", text: "#166534", icon: "✓" },
-  warning: { bg: "#fffbeb", border: "#fde68a", text: "#92400e", icon: "⚠" },
-  error:   { bg: "#fef2f2", border: "#fecaca", text: "#991b1b", icon: "✕" },
+  info:    { bg: "var(--bsr-info-surface, #eff6ff)", border: "var(--bsr-border, #bfdbfe)", text: "var(--bsr-accent, #1e40af)", icon: "ℹ" },
+  success: { bg: "var(--bsr-ok-surface, #f0fdf4)", border: "var(--bsr-border, #bbf7d0)", text: "var(--bsr-ok, #166534)", icon: "✓" },
+  warning: { bg: "var(--bsr-warn-surface, #fffbeb)", border: "var(--bsr-border, #fde68a)", text: "var(--bsr-warn, #92400e)", icon: "⚠" },
+  error:   { bg: "var(--bsr-danger-surface, #fef2f2)", border: "var(--bsr-border, #fecaca)", text: "var(--bsr-danger, #991b1b)", icon: "✕" },
 };
 
 export interface AlertBlockProps {
@@ -94,7 +94,7 @@ export function ToggleInput({
     <div style={{ display: "flex" }}>
       <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", cursor: disabled ? "default" : "pointer", userSelect: "none" }}>
         {label && (
-          <span style={{ fontSize: "0.875em", fontWeight: 500, color: "var(--ds-text, #374151)" }}>{label}</span>
+          <span style={{ fontSize: "0.875em", fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #374151))" }}>{label}</span>
         )}
         <span style={{ position: "relative", display: "inline-block", width: "44px", height: "24px", flexShrink: 0 }}>
           <input
@@ -104,10 +104,10 @@ export function ToggleInput({
             checked={checked}
             disabled={disabled}
             required={required}
-            style={{ opacity: 0, width: 0, height: 0, position: "absolute" }}
+            style={{ opacity: 0, position: "absolute", inset: "-10px 0", width: "44px", height: "44px", margin: 0 }}
             onChange={(e) => setChecked(e.target.checked)}
           />
-          <span style={{ position: "absolute", inset: 0, background: checked ? "var(--ds-primary, #2563eb)" : "#cbd5e1", borderRadius: "24px", transition: "background 0.2s", pointerEvents: "none" }} />
+          <span style={{ position: "absolute", inset: 0, background: checked ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--bsr-border, #cbd5e1)", borderRadius: "24px", transition: "background 0.2s", pointerEvents: "none" }} />
           <span style={{ position: "absolute", top: "3px", left: checked ? "23px" : "3px", width: "18px", height: "18px", borderRadius: "50%", background: "#fff", transition: "left 0.2s", boxShadow: "0 1px 3px rgba(0,0,0,0.2)", pointerEvents: "none" }} />
         </span>
       </label>
@@ -146,7 +146,7 @@ export function SliderInput({
         onChange={(e) => setValue(Number(e.target.value))}
       />
       <input type="hidden" name={name} value={value ?? ""} disabled={disabled} />
-      <span style={{ minWidth: "2.5em", textAlign: "right", fontSize: "0.875em", color: "var(--ds-text, #374151)" }}>
+      <span style={{ minWidth: "2.5em", textAlign: "right", fontSize: "0.875em", color: "var(--ds-text, var(--bsr-text, #374151))" }}>
         {value ?? "–"}
       </span>
     </div>
@@ -180,7 +180,7 @@ export function RatingInput({
           style={{
             background: "none", border: "none", padding: "0 2px",
             cursor: disabled ? "default" : "pointer", fontSize: "1.5em",
-            color: star <= (hover || rating) ? "#f59e0b" : "#d1d5db",
+            color: star <= (hover || rating) ? "#f59e0b" : "var(--bsr-muted, #d1d5db)",
             transition: "color 0.1s",
           }}
           disabled={disabled}
@@ -223,7 +223,7 @@ export function TagsInput({
       id={id}
       style={{
         display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px",
-        padding: "4px 8px", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 4px)", minHeight: "38px",
+        padding: "4px 8px", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 4px)", minHeight: "38px",
       }}
     >
       {tags.map((tag) => (
@@ -231,7 +231,7 @@ export function TagsInput({
           key={tag}
           style={{
             display: "inline-flex", alignItems: "center", gap: "4px",
-            padding: "2px 8px", background: "var(--ds-background, #eff6ff)", color: "var(--ds-primary, #1d4ed8)",
+            padding: "2px 8px", background: "var(--ds-background, var(--bsr-info-surface, #eff6ff))", color: "var(--bsr-accent, var(--ds-primary, #1d4ed8))",
             borderRadius: "12px", fontSize: "0.82em",
           }}
         >
@@ -292,7 +292,7 @@ export function OTPInput({ id, name, length = 6, disabled }: OTPInputProps) {
   };
 
   return (
-    <div id={id} style={{ display: "flex", gap: "8px" }}>
+    <div id={id} style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
       <input type="hidden" name={name} value={values.join("")} />
       {values.map((v, i) => (
         <input
@@ -307,7 +307,7 @@ export function OTPInput({ id, name, length = 6, disabled }: OTPInputProps) {
           onKeyDown={(e) => handleKeyDown(i, e)}
           style={{
             width: "40px", height: "44px", textAlign: "center",
-            border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 6px)",
+            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 6px)",
             fontSize: "1.25em", fontFamily: "inherit",
           }}
         />
@@ -329,7 +329,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const dateStyle: React.CSSProperties = {
-    padding: "6px 10px", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 4px)", fontFamily: "inherit",
+    padding: "6px 10px", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 4px)", fontFamily: "inherit",
   };
   return (
     <div id={id} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -343,7 +343,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
         style={dateStyle}
         onChange={(e) => setFrom(e.target.value)}
       />
-      <span style={{ color: "var(--ds-muted, #94a3b8)", fontSize: "0.9em" }}>to</span>
+      <span style={{ color: "var(--ds-muted, var(--bsr-muted, #94a3b8))", fontSize: "0.9em" }}>to</span>
       <input
         type="date"
         name={name ? `${name}_to` : undefined}
@@ -361,7 +361,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
 // ─── MultiSelect ──────────────────────────────────────────────────────────────
 
 // The background of a chosen value: the main colour, thinned over the colour of the fields
-const CHOSEN = "color-mix(in srgb, var(--ds-primary, #2563eb) 15%, var(--ds-surface, #fff))";
+const CHOSEN = "color-mix(in srgb, var(--ds-primary, var(--bsr-primary, #2563eb)) 15%, var(--ds-surface, var(--bsr-surface, #fff)))";
 
 export interface MultiSelectOption {
   label: string;
@@ -402,7 +402,7 @@ export function MultiSelectInput({
                 key={val}
                 style={{
                   display: "inline-flex", alignItems: "center", gap: "4px",
-                  padding: "2px 8px", background: CHOSEN, color: "var(--ds-text, #1d4ed8)",
+                  padding: "2px 8px", background: CHOSEN, color: "var(--ds-text, var(--bsr-text, #1d4ed8))",
                   borderRadius: "12px", fontSize: "0.82em",
                 }}
               >
@@ -418,9 +418,9 @@ export function MultiSelectInput({
           })}
         </div>
       )}
-      <div style={{ border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "var(--ds-radius, 4px)", maxHeight: "170px", overflowY: "auto" }}>
+      <div style={{ border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "var(--ds-radius, 4px)", maxHeight: "170px", overflowY: "auto" }}>
         {options.length === 0 && emptyText && (
-          <div style={{ padding: "6px 10px", color: "var(--ds-muted, #64748b)" }}>{emptyText}</div>
+          <div style={{ padding: "6px 10px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>{emptyText}</div>
         )}
         {options.map((o, i) => {
           const isSelected = selected.includes(o.value);
@@ -434,17 +434,18 @@ export function MultiSelectInput({
               style={{
                 width: "100%", border: 0, borderRadius: 0, font: "inherit", textAlign: "left",
                 padding: "6px 10px",
+                minHeight: "var(--bsr-tap, auto)",
                 cursor: disabled ? "default" : "pointer",
-                background: isSelected ? CHOSEN : i % 2 === 0 ? "var(--ds-surface, #fff)" : "var(--ds-background, #f8fafc)",
-                color: "var(--ds-text, #374151)",
+                background: isSelected ? CHOSEN : i % 2 === 0 ? "var(--ds-surface, var(--bsr-surface, #fff))" : "var(--ds-background, var(--bsr-raised, #f8fafc))",
+                color: "var(--ds-text, var(--bsr-text, #374151))",
                 fontWeight: isSelected ? 500 : 400,
-                borderBottom: i < options.length - 1 ? "1px solid var(--ds-border, #e2e8f0)" : "none",
+                borderBottom: i < options.length - 1 ? "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))" : "none",
                 userSelect: "none" as const,
                 display: "flex", justifyContent: "space-between", alignItems: "center",
               }}
             >
               <span>{o.label}</span>
-              {isSelected && <span style={{ color: "var(--ds-primary, #2563eb)", fontWeight: 700 }}>✓</span>}
+              {isSelected && <span style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))", fontWeight: 700 }}>✓</span>}
             </button>
           );
         })}
@@ -481,7 +482,7 @@ export function ColorInput({ id, name, defaultValue, disabled, required, classNa
         value={color || "#000000"}
         disabled={disabled}
         className={className}
-        style={{ width: "48px", height: "36px", padding: "2px", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "4px", cursor: "pointer", ...style }}
+        style={{ width: "48px", height: "36px", padding: "2px", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "4px", cursor: "pointer", ...style }}
         onChange={(e) => setColor(e.target.value)}
       />
       <input type="hidden" name={name} value={color} />
@@ -490,10 +491,10 @@ export function ColorInput({ id, name, defaultValue, disabled, required, classNa
           type="button"
           disabled={disabled}
           onClick={() => setColor("")}
-          style={{ padding: "4px 10px", background: "none", border: "1px solid var(--ds-border, #cbd5e1)", borderRadius: "4px", cursor: "pointer" }}
+          style={{ padding: "4px 10px", background: "none", border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))", borderRadius: "4px", cursor: "pointer" }}
         >Clear</button>
       ) : (
-        <span style={{ fontSize: "0.875em", color: "var(--ds-muted, #64748b)" }}>No colour chosen</span>
+        <span style={{ fontSize: "0.875em", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>No colour chosen</span>
       ))}
     </div>
   );

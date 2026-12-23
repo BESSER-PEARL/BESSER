@@ -1,10 +1,14 @@
+import logging
 import os
 import re
+from typing import Callable, Optional
+
 from besser.generators import GeneratorInterface
 from besser.utilities.buml_code_builder.common import _comment_safe, safe_var_name
 from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.identifiers import sanitize_identifier
 from besser.BUML.metamodel.quantum import (
-    QuantumCircuit, PrimitiveGate, ParametricGate, Measurement,
+    QuantumCircuit, ClassicalRegister, PrimitiveGate, ParametricGate, Measurement,
     ControlState, SwapGate, PauliXGate, PauliYGate, PauliZGate,
     HadamardGate, RXGate, RYGate, RZGate, PhaseGate, SGate, TGate,
     QFTGate, SpacerGate, ArithmeticGate, ModularArithmeticGate,
@@ -14,6 +18,8 @@ from besser.BUML.metamodel.quantum import (
     RXXGate, RYYGate, RZZGate, RZXGate, BellGate, iSwapGate, SqrtSwapGate
 )
 
+logger = logging.getLogger(__name__)
+
 VALID_BACKENDS = {"aer_simulator", "fake_backend", "ibm_quantum"}
 # Who runs the circuit: IBM (Qiskit Aer, IBM Quantum) or Quobly's Pioneer emulator (``quobly-alloy``).
 VALID_PROVIDERS = {"ibm", "quobly"}
@@ -21,6 +27,8 @@ VALID_PROVIDERS = {"ibm", "quobly"}
 # The functions and classes of the template that a circuit gets when its code uses them.
 _HELPERS = ("create_placeholder", "PhaseGradient", "ReverseBits", "Interleave", "Deinterleave", "RotateBitsLeft",
             "RotateBitsRight", "Increment", "Decrement")
+# The names the script itself uses once its registers are defined.
+_SCRIPT_NAMES = ("qc", "np", "t", "transpile", "print", "range", "list", "super", *_HELPERS)
 
 # Gates whose Qiskit gate is always the same. A gate that controls another one by its class (CXGate) maps to
 # that gate: its control qubit is in ``control_qubits`` like any other.
@@ -52,6 +60,11 @@ _SCALAR_PHASES = {
     '1': "0", '-1': "np.pi", 'i': "np.pi/2", '-i': "-np.pi/2", '√i': "np.pi/4", '√-i': "-np.pi/4", '-√i': "-np.pi/4",
 }
 
+def _factor(expression: str) -> str:
+    """``expression`` as a factor of a product: in parentheses unless it is one number or name."""
+    return expression if re.fullmatch(r"-?[\w.]+", expression) else f"({expression})"
+
+
 class QiskitGenerator(GeneratorInterface):
     """
     Generates Qiskit code from a BESSER QuantumCircuit model.
@@ -60,6 +73,9 @@ class QiskitGenerator(GeneratorInterface):
         traced_files (dict[str, FileTrace]): After ``generate()``, ``qiskit_circuit.py`` with the circuit as
             source and the lines rendered from each quantum register, classical register, function gate
             definition and operation (gate, measurement, ...) that has an ``id``.
+
+    ``generate()`` raises ``ValueError`` for an operation on a qubit or classical bit the circuit does not have, and
+    names one that does nothing in the script in a logged warning.
     """
     regenerable = True
 
@@ -94,8 +110,16 @@ class QiskitGenerator(GeneratorInterface):
         has_measurements = any(isinstance(op, Measurement) for op in self.model.operations)
         if has_measurements and not self.model.cregs:
             # Add a classical register with same size as qubits
-            from besser.BUML.metamodel.quantum.quantum import ClassicalRegister
-            self.model.add_creg(ClassicalRegister("c", self.model.num_qubits))
+            name = "c"
+            while name in {register.name for register in self.model.qregs}:
+                name += "_"
+            self.model.add_creg(ClassicalRegister(name, self.model.num_qubits))
+
+        variables = self._register_variables()
+        self._qubits, self._bits = ([f"{variables[register.name]}[{i}]" for register in registers
+                                     for i in range(register.size)] for registers in (self.model.qregs, self.model.cregs))
+        # Numbered in order, so that a circuit gives the same script every time
+        self._function_numbers = {id(gate): number for number, gate in enumerate(self._function_gates().values(), 1)}
 
         # Collect function gates to generate their definitions
         function_gates_code = self._generate_function_gates_code()
@@ -107,6 +131,7 @@ class QiskitGenerator(GeneratorInterface):
 
         rendered = template.render(
             circuit=self.model,
+            variables=variables,
             function_gates=list(self._function_gates().values()),
             function_gates_code=function_gates_code,
             operations=self.model.operations,
@@ -120,6 +145,29 @@ class QiskitGenerator(GeneratorInterface):
         self._write_traced("qiskit_circuit.py", rendered, trace_source(self.model, "qiskit_circuit.py.j2#circuit"))
 
         print(f"Qiskit code generated at: {file_path}")
+
+    def _register_variables(self) -> dict[str, str]:
+        """Register name -> its variable in the script: the name, unless Python or the script needs that name."""
+        variables: dict[str, str] = {}
+        for register in [*self.model.qregs, *self.model.cregs]:
+            if register.name in variables:
+                raise ValueError(f"two registers of the circuit are called '{register.name}': Qiskit needs a name for each")
+            variable = sanitize_identifier(register.name, escape_keywords=True)
+            while variable in _SCRIPT_NAMES or variable in variables.values():
+                variable += "_"
+            variables[register.name] = variable
+        return variables
+
+    @staticmethod
+    def _at(positions: list[str], index: int, noun: str) -> str:
+        """The code of the qubit or classical bit ``index``, which is numbered across the registers."""
+        if not 0 <= index < len(positions):
+            has = f"{noun}s 0 to {len(positions) - 1}" if positions else f"no {noun}"
+            raise ValueError(f"an operation uses {noun} {index}, and the circuit has {has}")
+        return positions[index]
+
+    def _qubit(self, index: int) -> str:
+        return self._at(self._qubits, index, "qubit")
 
     def _function_gates(self) -> dict:
         """The unique FunctionGates of the circuit, by key, in the order their definitions are generated:
@@ -145,10 +193,9 @@ class QiskitGenerator(GeneratorInterface):
             return gate.definition.circuit.operations
         return gate.gates
 
-    @staticmethod
-    def _function_name(gate) -> str:
+    def _function_name(self, gate) -> str:
         """The name of the generated function that builds a FunctionGate."""
-        return f"_function_gate_{safe_var_name(gate.name, lowercase=False)}_{id(gate)}"
+        return f"_function_gate_{safe_var_name(gate.name, lowercase=False)}_{self._function_numbers[id(gate)]}"
 
     def _is_empty_function(self, gate) -> bool:
         """Whether nothing in a FunctionGate acts on its qubits. Qiskit cannot control such a gate."""
@@ -157,7 +204,7 @@ class QiskitGenerator(GeneratorInterface):
     def _has_no_effect(self, op) -> bool:
         if isinstance(op, FunctionGate):
             return self._is_empty_function(op)
-        code = self._map_operation(op, "", "{}")
+        code = self._get_nested_gate_code(op)
         return code.startswith("#") or "create_placeholder(" in code or "IGate()" in code
 
     def _generate_function_gates_code(self) -> list[str]:
@@ -187,9 +234,11 @@ class QiskitGenerator(GeneratorInterface):
             # Add nested gates
             for nested_gate in self._nested_operations(gate):
                 if as_gate and self._has_no_effect(nested_gate):
+                    self._warn_left_out(nested_gate, self._get_nested_gate_code(nested_gate))
                     func_lines.append(f"    # No operation: {_comment_safe(nested_gate.name)}")
                     continue
                 code = self._get_nested_gate_code(nested_gate)
+                self._warn_left_out(nested_gate, code)
                 if as_gate:
                     code = code.replace(".to_instruction()", ".to_gate()")
                 for line in code.split("\n"):
@@ -217,7 +266,7 @@ class QiskitGenerator(GeneratorInterface):
             return f"qc_func.{method}({qubits})" if angle is None else f"qc_func.{method}({angle}, {qubits})"
         if method in ("x", "y", "z") and gate.control_states == [ControlState.CONTROL]:
             return f"qc_func.c{method}({qubits})"
-        return self._map_operation(gate, "qc_func", "{}")
+        return self._map_operation(gate, "qc_func", str)
 
     def _generate_operations_code(self) -> list[str]:
         """
@@ -225,42 +274,51 @@ class QiskitGenerator(GeneratorInterface):
         """
         lines = []
         for op in self.model.operations:
-            lines.append(self._map_operation(op))
+            line = self._map_operation(op)
+            if isinstance(op, DisplayOperation) and line in lines:
+                line = f"{line[:-1]}label='display_{len(lines)}')"  # Aer refuses two results of one name
+            self._warn_left_out(op, line)
+            lines.append(line)
         return lines
 
-    def _map_operation(self, op, circuit: str = "qc", qubit: str = "q[{}]") -> str:
+    @staticmethod
+    def _warn_left_out(op, line: str) -> None:
+        if line.startswith(("# Unsupported", "# Not possible", "# PostSelection")) or "create_placeholder(" in line:
+            logger.warning("%s '%s' does nothing in the script: the generator has no Qiskit gate for it",
+                           type(op).__name__, op.name)
+
+    def _map_operation(self, op, circuit: str = "qc",
+                       qubit: Optional[Callable[[int], str]] = None) -> str:
         """
         Maps a single QuantumOperation to a Qiskit code line.
 
         Args:
             op: The operation.
             circuit: The variable of the Qiskit circuit it is added to.
-            qubit: How a qubit of that circuit is written, with ``{}`` for its number.
+            qubit: How the qubit of a number is written in that circuit, by default with its register.
         """
+        qubit = qubit or self._qubit
+
         # Handle Measurement
         if isinstance(op, Measurement):
-            target = op.target_qubits[0]
-            output = op.output_bit if op.output_bit is not None else target
-            basis = getattr(op, 'basis', 'Z')
-
-            if basis == 'X':
-                # X-basis measurement: apply H before measuring
-                return f"qc.h(q[{target}]); qc.measure(q[{target}], c[{output}])"
-            elif basis == 'Y':
-                # Y-basis measurement: apply S†H before measuring
-                return f"qc.sdg(q[{target}]); qc.h(q[{target}]); qc.measure(q[{target}], c[{output}])"
-            else:
-                # Z-basis (standard) measurement
-                return f"qc.measure(q[{target}], c[{output}])"
+            target = self._qubit(op.target_qubits[0])
+            output = self._at(self._bits, op.output_bit if op.output_bit is not None else op.target_qubits[0],
+                              "classical bit")
+            # The other bases are turned into the standard one (Z): H for X, S†H for Y
+            turn = {"X": f"qc.h({target}); ", "Y": f"qc.sdg({target}); qc.h({target}); "}
+            return f"{turn.get(op.basis, '')}qc.measure({target}, {output})"
 
         # Handle InputGate (State Initialization)
         if isinstance(op, InputGate):
             cmds = []
             if op.value is not None:
-                val = int(op.value)
+                try:
+                    val = int(op.value)
+                except ValueError:
+                    raise ValueError(f"the value {op.value!r} of {op.input_type} is not a whole number") from None
                 for i, target in enumerate(op.target_qubits):
                     if (val >> i) & 1:
-                        cmds.append(f"{circuit}.x({qubit.format(target)})")
+                        cmds.append(f"{circuit}.x({qubit(target)})")
             if not cmds:
                 return f"# Input {_comment_safe(op.input_type)} (No value set)"
             return "\n".join(cmds)
@@ -309,7 +367,7 @@ class QiskitGenerator(GeneratorInterface):
 
         # Append to circuit
         # qc.append(gate, [q[c1], q[c2], ..., q[t1], ...])
-        qubit_args = ", ".join(qubit.format(i) for i in qubit_indices)
+        qubit_args = ", ".join(qubit(i) for i in qubit_indices)
         if gate_code == "IGate()" and len(qubit_indices) > 1:
             qubit_args = f"[{qubit_args}]"  # The gate on each of the qubits
 
@@ -338,7 +396,7 @@ class QiskitGenerator(GeneratorInterface):
         if isinstance(op, ParametricGate) and op.type_name in _ROTATION_OF_ROOT:
             return op.parameter / 2
         if isinstance(op, TimeDependentGate) and re.match(r"[XYZ]\^", op.type_name):
-            return f"np.pi*{op.parameter_expr}/2"
+            return f"np.pi*{_factor(op.parameter_expr)}/2"
         return None
 
     def _get_base_gate_code(self, gate) -> str:
@@ -351,6 +409,8 @@ class QiskitGenerator(GeneratorInterface):
         if type(gate) in _FIXED_GATES:
             return _FIXED_GATES[type(gate)]
         elif type(gate) in _ANGLE_GATES:
+            if gate.theta is None:
+                raise ValueError(f"{type(gate).__name__} on qubits {gate.target_qubits} has no angle: set its theta")
             return f"{_ANGLE_GATES[type(gate)]}({gate.theta})"
         elif isinstance(gate, PhaseGate):
             return f"PhaseGate({gate.parameter})"
@@ -411,7 +471,7 @@ class QiskitGenerator(GeneratorInterface):
             inverse_str = ", inverse=True" if gate.inverse else ""
             return f"PhaseGradient({len(gate.target_qubits)}{inverse_str}).to_instruction()"
 
-        elif isinstance(gate, ModularArithmeticGate):
+        elif isinstance(gate, ModularArithmeticGate) and gate.modulo != 2 ** n_qubits:
             name = f"{gate.operation_type}_mod_{gate.modulo}"
             return f"create_placeholder({name!r}, {len(gate.input_qubits) + n_qubits})"
 
@@ -445,17 +505,17 @@ class QiskitGenerator(GeneratorInterface):
         elif isinstance(gate, TimeDependentGate):
             # Map time-dependent gates to parametric rotations where possible
             type_name = gate.type_name
-            expr = gate.parameter_expr
+            expr = _factor(gate.parameter_expr)
             # Exp(-iXt), also named EXP_X, is RX(2t), and X^t is RX(π*t)
             exponential = re.fullmatch(r"(?:EXP_|Exp\(-?i)([XYZ])(?:t\))?", type_name)
             power = re.match(r"([XYZ])\^", type_name)
             if exponential:
                 # Older exported models hold the whole formula, exp(iXt), as the expression
-                angle = "t" if expr.startswith("exp(") else expr
+                angle = "t" if gate.parameter_expr.startswith("exp(") else expr
                 return f"R{exponential.group(1)}Gate(2*{angle})"
             elif power:
                 return f"R{power.group(1)}Gate(np.pi*{expr})"
-            return f"create_placeholder({f'{type_name}({expr})'!r}, {n_qubits})"
+            return f"create_placeholder({f'{type_name}({gate.parameter_expr})'!r}, {n_qubits})"
 
         elif isinstance(gate, DisplayOperation):
             # For AerSimulator, we can use save functions

@@ -16,7 +16,6 @@ from besser.generators.association_classes import (
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
-from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
@@ -863,6 +862,8 @@ JAZZMIN_SETTINGS = {{
                 raise RuntimeError(
                     'The Django generator needs Django: pip install "besser[django]"'
                 )
+            from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
+
             subprocess.run([sys.executable, '-P', '-m', 'django', 'startproject', self.project_name],
                            cwd=base_dir, check=True, env=subprocess_env,
                            timeout=subprocess_timeout())

@@ -16,6 +16,7 @@ from besser.generators.gui.gui_audio import ReadAloudBudget
 from besser.utilities.generation_trace import traced_environment
 
 from .api_client import API_CLIENT_TEMPLATES, api_client_context, register_api_client_filters
+from .editor_colors import follow_dark_setting
 from .element_styles import element_rule, embedded_fonts
 from .page_builder import PageBuilderMixin
 from .serialization import GuiSerializationMixin
@@ -83,6 +84,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
             variable_end_string="]]",
         )
         register_api_client_filters(self.env)
+        self.env.filters["follow_dark_setting"] = follow_dark_setting
         self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
         self._api_context: Dict[str, Any] = {}
 

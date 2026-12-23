@@ -75,8 +75,9 @@ platforms:
     port: 8000
 
 db:
+  # True once the database below is yours: the conversations are kept in it
   monitoring:
-    enabled: True
+    enabled: False
     dialect: postgresql
     host: YOUR-DB-HOST
     port: 5432
@@ -84,7 +85,7 @@ db:
     username: YOUR-DB-USERNAME
     password: YOUR-DB-PASSWORD
   streamlit:
-    enabled: True
+    enabled: False
     dialect: postgresql
     host: YOUR-DB-HOST
     port: 5432

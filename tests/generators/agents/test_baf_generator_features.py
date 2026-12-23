@@ -8,11 +8,15 @@ Every test also checks that each generated ``.py`` file compiles.
 
 import ast
 import os
+import re
 import subprocess
 import sys
+import textwrap
+from pathlib import Path
 
 import pytest
 
+import besser.generators.agents
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
 from besser.BUML.metamodel.state_machine.agent import (
     Agent, AgentReply, GUIEvent, GUIReplyAction, LLMReply, TelegramPlatform, WebSocketPlatform, WebSocketReplyMarkdown,
@@ -329,3 +333,446 @@ def my_custom_body(session: {annotation}):
         assert target == "my_custom_body" or f"{target} = my_custom_body" in code, (
             f"'{target}' passed to set_body() is never defined in the generated code"
         )
+
+
+@pytest.mark.parametrize("name, variable", [("qwen3:8b", "qwen3_8b"), ("openai/GPT-4o", "openai_gpt_4o")])
+def test_a_reply_calls_its_llm_by_the_variable_that_holds_it(tmp_path, name, variable):
+    """The definition used safe_var_name and the calls another rule: qwen3:8b.predict(...) is no Python."""
+    from besser.BUML.metamodel.state_machine.agent import DBReply, LLMChatReply, LLMReply, WebCrawlLLMReply
+
+    agent = Agent("namer")
+    agent.new_llm(name, provider="ollama")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[
+        LLMReply(prompt="Be brief", llm_name=name), LLMChatReply(llm_name=name), DBReply(llm_name=name),
+        WebCrawlLLMReply(initial_url="https://example.org", llm_name=name)]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "namer.py").read_text(encoding="utf-8")
+
+    compile(code, "namer.py", "exec")
+    assert f"{variable} = LLMOllama(" in code
+    assert f"{variable}.predict(" in code and f"_chat({variable}, session)" in code and f"llm={variable}" in code
+
+
+@pytest.mark.parametrize("target, literal", [(18, "18"), (0.5, "0.5"), (True, "True"), ("it's", '"it\'s"'), ("18", "'18'")])
+def test_a_variable_is_compared_with_a_value_of_its_own_type(tmp_path, target, literal):
+    """BAF runs operator.ge(session value, target): a number written as text raised a TypeError."""
+    import operator
+
+    from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
+
+    agent = Agent("comparer")
+    start = agent.new_state("start", initial=True)
+    start.when_variable_matches_operation("age", operator.ge, target).go_to(agent.new_state("adult"))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "comparer.py").read_text(encoding="utf-8")
+    agent_model_to_code(agent, str(tmp_path / "model.py"))
+
+    compile(code, "comparer.py", "exec")
+    assert f"when_condition(_variable_matches('age', operator.ge, {literal}))" in code
+    written = re.search(r"target=(.*)\n", (tmp_path / "model.py").read_text(encoding="utf-8")).group(1)
+    assert ast.literal_eval(written) == target and type(ast.literal_eval(written)) is type(target)
+
+
+def test_an_ordering_is_false_while_the_variable_is_not_set(tmp_path):
+    """BAF passes None for an unset variable: None >= 18 raised, and BAF then checked no other transition of the
+    state, so the agent answered nothing, not even its fallback."""
+    import operator
+    import re
+    from types import SimpleNamespace
+
+    agent = Agent("comparer")
+    start = agent.new_state("start", initial=True)
+    start.when_variable_matches_operation("age", operator.ge, 18).go_to(agent.new_state("adult"))
+    start.when_variable_matches_operation("role", operator.ne, "guest").go_to(agent.new_state("member"))
+    start.when_variable_matches_operation("role", operator.eq, "guest").go_to(agent.new_state("guest"))
+    start.when_variable_matches_operation("role", operator.eq, None).go_to(agent.new_state("unknown"))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "comparer.py").read_text(encoding="utf-8")
+
+    helper = re.search(r"def _variable_matches.*?return condition\n", code, re.S).group()
+    module = {"Session": object}
+    exec(helper, module)
+    condition = module["_variable_matches"]("age", operator.ge, 18)
+    assert [condition(SimpleNamespace(get=values.get)) for values in ({}, {"age": 17}, {"age": 18})] == [
+        False, False, True]
+    assert condition.__name__ == "age ge 18"  # what BAF logs, also when the comparison raises
+    # The editor keeps every target as text, and an answer of the user is text too: 18 >= '18' raised, '9' >= '18' was true.
+    for value, target, expected in [(18, "18", True), (9, "18", False), ("9", 18, False), ("9", "18", False),
+                                    ("b", "a", True), ("soon", 18, False)]:
+        assert module["_variable_matches"]("age", operator.ge, target)(SimpleNamespace(get={"age": value}.get)) is expected
+    # == and != never raise: an unset variable equals no target, so != is true ("not signed in yet"). A comparison
+    # with None asks whether it is set.
+    assert "start.when_variable_matches_operation('role', operator.ne, 'guest').go_to(member)" in code
+    assert "start.when_variable_matches_operation('role', operator.eq, 'guest').go_to(guest)" in code
+    assert "start.when_variable_matches_operation('role', operator.eq, None).go_to(unknown)" in code
+
+
+def test_a_new_agent_does_not_ask_for_a_database_that_is_not_there():
+    """Every start logged that the host YOUR-DB-HOST has no address."""
+    template = (Path(besser.generators.agents.__file__).parent / "templates" / "baf_config_template.py.j2").read_text()
+    for database in ("monitoring", "streamlit"):
+        assert f"  {database}:\n    enabled: False\n" in template
+
+
+def test_a_chat_reply_sends_the_message_and_the_conversation_without_a_monitoring_database(tmp_path):
+    """BAF reads the conversation from that database only: without one, the LLM got no message of the user at all."""
+    from types import SimpleNamespace
+
+    from besser.BUML.metamodel.state_machine.agent import LLMChatReply
+
+    agent = Agent("chatter")
+    agent.new_llm("gpt-4o-mini", provider="openai")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[LLMChatReply(prompt="Be kind")]))
+    code = _generate(agent, tmp_path)
+    assert "message = _chat(default_llm, session, 'Be kind')" in code
+
+    asked, variables = [], {}
+    llm = SimpleNamespace(num_previous_messages=1, chat=lambda **given: "from the database",
+                          predict=lambda **given: asked.append(given) or f"answer {len(asked)}")
+    database = SimpleNamespace(connected=False)
+    module = {"Session": object, "agent": SimpleNamespace(_monitoring_db=database)}
+    exec(re.search(r"def _chat\(.*?return message\n", code, re.S).group(), module)
+    for text in ("Hello", "And now?"):
+        session = SimpleNamespace(event=SimpleNamespace(message=text), get=variables.get, set=variables.__setitem__)
+        module["_chat"](llm, session, "Be kind")
+
+    assert [(given["message"], given["system_message"]) for given in asked] == [
+        ("Hello", "Be kind"),
+        ("And now?", "Be kind\n\nThe conversation so far:\nUser: Hello\nAssistant: answer 1")]
+    # With the database and a number of messages set, BAF's own way.
+    database.connected, llm.num_previous_messages = True, 5
+    assert module["_chat"](llm, session) == "from the database"
+
+
+def test_an_agent_with_a_speech_reply_has_a_voice(tmp_path):
+    """Only the configuration of the output modality made one: the reply raised KeyError: 'en' and said nothing."""
+    from besser.BUML.metamodel.state_machine.agent import WebSocketReplySpeech
+
+    agent = Agent("speaker")
+    state = agent.new_state("start", initial=True)
+    assert "OpenAIText2Speech(agent" not in _generate(agent, tmp_path / "silent")
+    state.set_fallback_body(Body("start_fallback", actions=[WebSocketReplySpeech("Hello")]))
+    assert 'tts = OpenAIText2Speech(agent=agent, model_name="gpt-4o-mini-tts")' in _generate(agent, tmp_path / "speaks")
+
+
+def test_a_rag_starts_without_documents_and_holds_each_once_after_two_starts(tmp_path, monkeypatch):
+    """Chroma refuses an empty list, so a new agent stopped at its start; and each start added the PDFs again to the
+    store kept from the last one, until copies of one text were all that was found."""
+    import runpy
+
+    from besser.BUML.metamodel.state_machine.agent import RAGReply, RAGTextSplitter, RAGVectorStore
+
+    agent = Agent("reader")
+    agent.new_llm("gpt-4o-mini", provider="openai")
+    agent.new_rag(name="rules", vector_store=RAGVectorStore(embedding_provider="ollama"),
+                  splitter=RAGTextSplitter(splitter_type="recursive_character", chunk_size=1000, chunk_overlap=100),
+                  llm_name="gpt-4o-mini")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[RAGReply("rules")]))
+    _generate(agent, tmp_path)
+
+    rag = pytest.importorskip("baf.nlp.rag.rag")
+    pytest.importorskip("chromadb")
+    from langchain_community.embeddings import OllamaEmbeddings
+    from langchain_core.documents.base import Document
+
+    monkeypatch.setattr(OllamaEmbeddings, "embed_documents", lambda self, texts: [[1.0, 0.0] for _ in texts])
+    monkeypatch.setattr(rag, "PyPDFLoader", lambda path: type("Loader", (), {
+        "load": lambda self: [Document(page_content="Ten cents a day.")]})())
+    monkeypatch.chdir(tmp_path)
+
+    def documents():
+        return runpy.run_path(str(tmp_path / "reader.py"))["rules"].vector_store.get()["documents"]
+
+    assert documents() == []
+    (tmp_path / "rules" / "fines.pdf").write_bytes(b"%PDF-1.4")
+    assert documents() == documents() == ["Ten cents a day."]
+
+
+@pytest.mark.parametrize("options, reason", [
+    ({"config": {"agentLanguage": "french"}}, "personalization calls an LLM"),
+    ({"config_yaml": "nlp:\n  openai:\n    api_key: sk-mine\n"}, "a copy of the keys"),
+])
+def test_regenerate_refuses_an_agent_it_cannot_write_twice_or_record(tmp_path, options, reason):
+    from besser.generators.regeneration import RegenerationError
+
+    agent = Agent("plain")
+    agent.new_state("start", initial=True)
+
+    with pytest.raises(RegenerationError, match=reason):
+        BAFGenerator(agent, output_dir=str(tmp_path / "out"), **options).regenerate()
+    assert not (tmp_path / "out" / ".besser_generated.json").exists()
+
+
+def _functions(code: str) -> dict:
+    return {node.name: node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.FunctionDef)}
+
+
+@pytest.mark.parametrize("annotation", ["", ": Session", ": AgentSession", ": 'Session'"])
+def test_a_body_function_has_the_signature_baf_compares(tmp_path, annotation):
+    """BAF raises BodySignatureError at start for any annotation but Session: the starter agent did not run."""
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("typed")
+    start = agent.new_state("start", initial=True)
+    start.set_body(Body("b", actions=[CustomCodeAction(source=f"def save(session{annotation}):\n    pass\n")]))
+    start.set_fallback_body(Body("f", actions=[CustomCodeAction(source=f"def again(session{annotation}):\n    pass\n")]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    functions = _functions((tmp_path / "typed.py").read_text(encoding="utf-8"))
+
+    assert [ast.unparse(functions[name].args) for name in ("save", "again")] == ["session: Session"] * 2
+
+
+@pytest.mark.parametrize("body_name", ["start_body", "save"])  # besser convert names both alike
+def test_a_body_runs_its_replies_and_its_functions_in_order(tmp_path, body_name):
+    """Only the function was generated: the replies beside it were lost."""
+    from besser.BUML.metamodel.state_machine.agent import AgentReply
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("mixed")
+    agent.new_state("start", initial=True).set_body(Body(body_name, actions=[
+        AgentReply("One"), CustomCodeAction(source="def save(session):\n    session.reply('Two')\n"), AgentReply("Three")]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "mixed.py").read_text(encoding="utf-8")
+
+    said = []
+    target = code.split("start.set_body(", 1)[1].split(")", 1)[0]
+    namespace = {"Session": object}
+    exec(compile(ast.Module(list(_functions(code).values()), []), "mixed.py", "exec"), namespace)
+    namespace[target](type("Session", (), {"reply": lambda self, text: said.append(text)})())
+    assert said == ["One", "Two", "Three"]
+
+
+def test_texts_with_line_breaks_give_python(tmp_path):
+    """Prompts, queries and sentences were escaped for quotes only: a line break ended the string."""
+    from besser.BUML.metamodel.state_machine.agent import (
+        DBReply, LLMChatReply, LLMReply, RAGReply, RAGTextSplitter, RAGVectorStore, WebSocketReplyOptions,
+    )
+
+    text = "One\n'two' \\ {three}"
+    agent = Agent("lines")
+    agent.new_llm("gpt-4o-mini")
+    agent.new_intent("ask", [text], description=text)
+    agent.new_rag("docs", RAGVectorStore("openai"), RAGTextSplitter("recursive_character", 10, 1), "gpt-4o-mini", text)
+    agent.new_state("start", initial=True).set_body(Body("b", actions=[
+        LLMReply(prompt=text), LLMChatReply(prompt=text), RAGReply("docs", prompt=text),
+        DBReply(db_query_mode="sql", db_sql_query=text), WebSocketReplyOptions([text], label=text)]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    tree = ast.parse((tmp_path / "lines.py").read_text(encoding="utf-8"))
+
+    assert [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)].count(text) == 9
+
+
+def test_an_llm_or_rag_gets_a_variable_of_its_own(tmp_path):
+    """One variable held the LLM, then the state of the same name: the reply asked the state."""
+    from besser.BUML.metamodel.state_machine.agent import LLMReply, RAGReply, RAGTextSplitter, RAGVectorStore
+
+    agent = Agent("shared")
+    for name in ("hours", "gpt-4o", "gpt_4o", "gpt.4o"):
+        agent.new_llm(name)
+    agent.new_rag("hours", RAGVectorStore("openai"), RAGTextSplitter("recursive_character", 10, 1), "gpt-4o")
+    agent.new_state("hours", initial=True).set_body(Body("b", actions=[
+        *(LLMReply(llm_name=llm.name) for llm in agent.llms), RAGReply("hours")]))
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "shared.py").read_text(encoding="utf-8")
+
+    for variable in ("hours_llm", "gpt_4o", "gpt_4o_llm", "gpt_4o_llm_2"):
+        assert code.count(f"\n{variable} = LLMOpenAI(") == 1 and f"{variable}.predict(" in code
+    assert "\nhours_rag = RAG(" in code and "hours_rag.run(" in code and "\nhours = agent.new_state(" in code
+
+
+@pytest.mark.parametrize("name, runs", [
+    ("Session", False), ("operator", False), ("b", False), ("helper", False), ("message", True), ("reply_text", True),
+])
+def test_a_state_named_like_something_the_agent_uses_is_refused(tmp_path, name, runs):
+    import operator
+
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("named")
+    start = agent.new_state("start", initial=True)
+    start.set_body(Body("b", actions=[CustomCodeAction(
+        source="def helper(session):\n    message = session.event\n    session.reply(message.text)\n")]))
+    other = agent.new_state(name)
+    other.when_variable_matches_operation("age", operator.ge, 18).go_to(start)
+    generator = BAFGenerator(agent, output_dir=str(tmp_path / "out"))
+
+    if runs:
+        assert BAFGenerator.check_model(agent) == []
+        generator.generate()
+        return
+    assert f"the state '{name}' has the name of something else" in BAFGenerator.check_model(agent)[0]
+    with pytest.raises(ValueError, match="rename it"):
+        generator.generate()
+
+
+@pytest.mark.parametrize("used", ["error.args[0]", "error.name"])
+def test_a_state_named_like_an_exception_variable_is_generated(tmp_path, used):
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("named")
+    start, error = agent.new_state("start", initial=True), agent.new_state("error")
+    start.set_body(Body("b", actions=[CustomCodeAction(source=(
+        "def check(session):\n    try:\n        int('x')\n    except ValueError as error:\n"
+        "        session.reply(error.args[0])\n") if used != "error.name" else
+        "def check(session):\n    session.reply(error.name)\n")]))
+    start.when_no_intent_matched().go_to(error)
+    error.when_no_intent_matched().go_to(start)
+    assert BAFGenerator.check_model(agent) == []
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    assert f"session.reply({used})" in (tmp_path / "named.py").read_text(encoding="utf-8")
+
+
+# The body of a function of an agent with a state ``error``, and whether it runs: ``shout`` is no attribute of a state.
+_BODIES_WITH_AN_ERROR = [
+    ("error = Loud()\nerror.shout()", True),
+    ("error: Loud = Loud()\nerror.shout()", True),
+    ("[error, *_] = [Loud()]\nerror.shout()", True),
+    ("try:\n    raise Loud()\nexcept Loud as error:\n    error.shout()", True),
+    ("try:\n    raise ExceptionGroup('all', [Loud()])\nexcept* Loud as error:\n    error.exceptions[0].shout()", True),
+    ("with Loud() as error:\n    error.shout()", True),
+    ("for error in [Loud()]:\n    error.shout()", True),
+    ("if error := Loud():\n    error.shout()", True),
+    ("[error := Loud() for _ in 'a']\nerror.shout()", True),
+    ("import math as error\nerror.floor(1.5)", True),
+    ("from math import floor as error\nerror(1.5)", True),
+    ("def error():\n    pass\nerror()", True),
+    ("class error:\n    shout = 1\nerror.shout", True),
+    ("match Loud():\n    case error:\n        error.shout()", True),
+    ("match Loud():\n    case Loud() as error:\n        error.shout()", True),
+    ("match [1, 2]:\n    case [1, *error]:\n        error.append(3)", True),
+    ("match {'a': 1, 'b': 2}:\n    case {'a': 1, **error}:\n        error.items()", True),
+    ("[error.shout() for error in [Loud()]]", True),
+    ("{error.shout(): error.shout() for error in [Loud()] if error.shout() is None}", True),
+    ("(lambda error: error.shout())(Loud())", True),
+    ("def inner(*error, **other):\n    error.count(1)\ninner()", True),
+    ("error = Loud()\ndef inner():\n    error.shout()\ninner()", True),
+    ("error = None\ndef inner():\n    nonlocal error\n    error = Loud()\n    error.shout()\ninner()", True),
+    ("class Inner:\n    error = Loud()\n    error.shout()", True),
+    ("global error\nerror = Loud()\nerror.shout()", True),
+    ("error.name", True),
+    ("error.shout()", False),
+    ("error()", False),
+    ("global error\nerror.shout()", False),
+    ("[error for error in [Loud()]]\nerror.shout()", False),
+    ("[item for error in [Loud()] for item in 'a']\nerror.shout()", False),
+    ("[error for error in error.shout()]", False),
+    ("def inner(error):\n    error.shout()\ninner(Loud())\nerror.shout()", False),
+    ("error = Loud()\ndef inner():\n    global error\n    error.shout()\ninner()", False),
+    ("class Inner:\n    error = Loud()\n    def go(self):\n        error.shout()\nInner().go()", False),
+]
+
+
+@pytest.mark.parametrize("body, runs", _BODIES_WITH_AN_ERROR)
+def test_a_name_that_code_binds_is_told_from_the_state(body, runs):
+    """Each body is run as well, so what is expected of the check is what Python does."""
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state("error", initial=True)
+    code = "error = agent.new_state('error', initial=True)\ndef check(session):\n" + textwrap.indent(body, "    ") + "\n"
+    loud = type("Loud", (Exception,), {
+        "shout": lambda self: None, "__enter__": lambda self: self, "__exit__": lambda self, *_: None})
+    namespace = {"agent": Agent("run"), "Loud": loud}
+    exec(code, namespace)
+    if runs:
+        namespace["check"](None)
+    else:
+        with pytest.raises((AttributeError, TypeError)):
+            namespace["check"](None)
+
+    problems = module_problems(code, agent)
+    assert problems == [] if runs else "the state 'error' has the name of something else" in problems[0]
+
+
+@pytest.mark.parametrize("name", ["greeting", "hello"])
+@pytest.mark.parametrize("used_after", [False, True])
+def test_a_function_named_like_a_state_or_intent_the_module_is_done_with(tmp_path, name, used_after):
+    """The name is the function's from its definition on: it clashes only when the state or intent is used after it."""
+    from besser.BUML.metamodel.state_machine.agent import Intent
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("named")
+    hello = Intent("hello", ["hi"])
+    agent.intents.append(hello)
+    greeting, menu = agent.new_state("greeting", initial=True), agent.new_state("menu")
+    greeting.when_intent_matched(hello).go_to(menu)
+    menu.set_body(Body("b", actions=[CustomCodeAction(
+        source=f"def {name}(session):\n    session.reply({name}.__name__)\n")]))
+    if used_after:
+        menu.when_intent_matched(hello).go_to(greeting)
+        with pytest.raises(ValueError, match=f"'{name}' has the name of something else"):
+            BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+        return
+    menu.when_no_intent_matched().go_to(menu)
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "named.py").read_text(encoding="utf-8")
+    assert code.index("greeting.when_intent_matched(hello).go_to(menu)") < code.index(f"def {name}(session")
+    assert f"menu.set_body({name})" in code
+
+
+@pytest.mark.parametrize("statement", [
+    "for error in ['a']:\n    error.upper()", "error, other = 'a', 'b'\nerror.upper()",
+    "try:\n    int('x')\nexcept ValueError as error:\n    error.args", "[error.upper() for error in ['a']]",
+    "shout = lambda error: error.upper()",
+])
+def test_code_beside_the_functions_binds_names_too(statement):
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state("error", initial=True)
+    code = "error = agent.new_state('error', initial=True)\n" + statement + "\n"
+    exec(code, {"agent": Agent("run")})
+    assert module_problems(code, agent) == []
+
+
+def test_a_global_the_code_assigns_is_not_the_state():
+    """One function gives the name its own value, another uses it."""
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state("error", initial=True)
+    code = ("error = agent.new_state('error', initial=True)\n"
+            "def fill(session):\n    global error\n    error = []\n"
+            "def check(session):\n    error.append(1)\n")
+    assert module_problems(code, agent) == []
+
+
+def test_code_that_is_not_python_is_refused(tmp_path):
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("broken")
+    agent.new_state("start", initial=True).set_body(Body("b", actions=[CustomCodeAction(source="def f(session):\n    x = (\n")]))
+    with pytest.raises(ValueError, match="is not valid Python"):
+        BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+
+
+def test_a_condition_calls_its_function_whatever_its_name(tmp_path):
+    """With the params the function takes, and under the name it has, which may not be the condition's."""
+    from besser.BUML.metamodel.state_machine.state_machine import Condition
+
+    agent = Agent("decides")
+    start, end = agent.new_state("start", initial=True), agent.new_state("end")
+    start.when_condition(Condition("ready", source="def ready(session, params):\n    return True\n")).with_condition(
+        Condition("vip", source="def is_vip(session):\n    return True\n")).go_to(end)
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+
+    assert "start.when_condition(lambda session: ready(session, {}) and is_vip(session)).go_to(end)" in (
+        tmp_path / "decides.py").read_text(encoding="utf-8")
+
+
+def test_the_options_of_an_llm_and_a_simple_classifier_are_those_baf_takes(tmp_path):
+    """num_words and activation_hidden_layers raised a TypeError at start; global_context was left out."""
+    from besser.BUML.metamodel.state_machine.agent import SimpleIntentClassifierConfiguration
+
+    agent = Agent("configured")
+    agent.new_llm("gpt-4o-mini", global_context="It's a\nlibrary")
+    agent.default_ic_config = SimpleIntentClassifierConfiguration(num_epochs=50)
+    agent.new_state("start", initial=True)
+    BAFGenerator(agent, output_dir=str(tmp_path)).generate()
+    tree = ast.parse((tmp_path / "configured.py").read_text(encoding="utf-8"))
+    given = {node.func.id: {keyword.arg: keyword.value for keyword in node.keywords} for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+
+    assert given["LLMOpenAI"]["global_context"].value == "It's a\nlibrary"
+    assert given["SimpleIntentClassifierConfiguration"]["num_epochs"].value == 50
+    assert not {"num_words", "activation_hidden_layers"} & set(given["SimpleIntentClassifierConfiguration"])

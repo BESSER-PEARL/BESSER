@@ -1191,6 +1191,7 @@ class ToolExecutor:
     ):
         self.workspace = _normalize_path_for_comparison(os.path.realpath(workspace))
         self.app_name = app_name
+        self.readme = False  # packaging writes one for the whole output (ensure_run_instructions)
         self.allow_shell = allow_shell
         # The run's one shell: exported env and background processes carry
         # over between run_command calls; each command starts in the root. No process until first use.

@@ -209,12 +209,14 @@ def _collect_valid_diagrams(project):
     return result
 
 
-def json_to_buml_project(project):
+def json_to_buml_project(project, translate: bool = True):
     """
     Generates a B-UML Project instance from a Pydantic Project object.
 
     Processes ALL diagrams of each type (not just the active one), so that
-    every model is included in the resulting Project.
+    every model is included in the resulting Project. ``translate`` is that of
+    ``process_agent_diagram``: whether agents are translated to the language
+    their configuration names.
     """
     # The editor allows any project name; the B-UML name must be an identifier.
     name = re.sub(r"\W", "_", project.name) if project.name else project.name
@@ -303,7 +305,7 @@ def json_to_buml_project(project):
     for agent_diag in diagrams.get("AgentDiagram", []):
         agent_json = agent_diag.model_dump()
         # An export keeps a transition the agent could not run, with a logged warning.
-        agent_model = process_agent_diagram(agent_json, warnings=[])
+        agent_model = process_agent_diagram(agent_json, warnings=[], translate=translate)
         annotate_agent_with_a2a(agent_model, agent_json)
         model_list.append(agent_model)
         _remember(agent_model, "AgentDiagram", agent_diag)

@@ -3,7 +3,7 @@
   order: 1;
   align-self: center;
   margin-left: 8px;
-  color: var(--ds-muted, #64748b);
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
   font-size: 13px;
 }
 

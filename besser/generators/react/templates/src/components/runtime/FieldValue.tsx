@@ -69,7 +69,7 @@ export const FieldValue: React.FC<{ value: any; type?: string; format?: FieldFor
   const target = format === "link" ? linkTarget(value) : undefined;
   if (target) {
     return <a href={target} target="_blank" rel="noopener noreferrer"
-              style={{ color: "var(--ds-primary, #2563eb)", textDecoration: "underline" }}>{text}</a>;
+              style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))", textDecoration: "underline" }}>{text}</a>;
   }
   return <>{text}</>;
 };

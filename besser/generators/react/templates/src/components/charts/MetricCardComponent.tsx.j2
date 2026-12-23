@@ -33,7 +33,7 @@ const formatValue = (value: number, format: string): string => {
 export const MetricCardComponent: React.FC<Props> = ({
   id,
   "metric-title": metricTitle = "Metric Title",
-  "value-color": valueColor = "var(--ds-text, #2c3e50)",
+  "value-color": valueColor = "var(--ds-text, var(--bsr-text, #2c3e50))",
   "value-size": valueSize = 32,
   format = "number",
   value = null,
@@ -42,7 +42,7 @@ export const MetricCardComponent: React.FC<Props> = ({
   children,
 }) => {
   const containerStyle: CSSProperties = {
-    background: "var(--ds-surface, white)",
+    background: "var(--ds-surface, var(--bsr-surface, white))",
     padding: "25px",
     borderRadius: "var(--ds-radius, 10px)",
     boxShadow: "0 4px 6px rgba(0,0,0,0.1)",
@@ -61,7 +61,7 @@ export const MetricCardComponent: React.FC<Props> = ({
       {/* Metric Title */}
       <div
         style={{
-          color: "var(--ds-muted, #666)",
+          color: "var(--ds-muted, var(--bsr-muted, #666))",
           fontSize: "14px",
           marginBottom: "8px",
           fontWeight: "500",

@@ -4,7 +4,7 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  color: var(--ds-text, #1f2937);
+  color: var(--ds-text, var(--bsr-text, #1f2937));
 }
 
 .card-list ul {
@@ -33,7 +33,7 @@
   padding: 14px 16px;
   box-sizing: border-box;
   border: none;
-  background: var(--ds-surface, #ffffff);
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
   color: inherit;
   font: inherit;
   text-align: left;
@@ -44,11 +44,11 @@ button.card-list-item {
 }
 
 button.card-list-item:hover {
-  background: color-mix(in srgb, var(--ds-text, #1f2937) 5%, var(--ds-surface, #ffffff));
+  background: color-mix(in srgb, var(--ds-text, var(--bsr-text, #1f2937)) 5%, var(--ds-surface, var(--bsr-surface, #ffffff)));
 }
 
 button.card-list-item:focus-visible {
-  outline: 2px solid var(--ds-primary, #2563eb);
+  outline: 2px solid var(--ds-primary, var(--bsr-primary, #2563eb));
   outline-offset: -2px;
 }
 
@@ -56,18 +56,18 @@ button.card-list-item:focus-visible {
   flex-direction: column;
   align-items: flex-start;
   overflow: hidden;
-  border: 1px solid var(--ds-border, #e2e8f0);
+  border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
   border-radius: var(--ds-radius, 8px);
 }
 
 .card-list .card-list-rows {
   overflow: hidden;
-  border: 1px solid var(--ds-border, #e2e8f0);
+  border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
   border-radius: var(--ds-radius, 8px);
 }
 
 .card-list-rows > li + li {
-  border-top: 1px solid var(--ds-border, #e2e8f0);
+  border-top: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
 }
 
 .card-list-image {
@@ -76,7 +76,7 @@ button.card-list-item:focus-visible {
   width: 48px;
   height: 48px;
   border-radius: 6px;
-  background: var(--ds-background, #f1f5f9);
+  background: var(--ds-background, var(--bsr-raised, #f1f5f9));
 }
 
 .card-list-cards .card-list-image {
@@ -109,7 +109,7 @@ button.card-list-item:focus-visible {
 
 .card-list-subtitle,
 .card-list-note {
-  color: var(--ds-muted, #64748b);
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
   overflow-wrap: anywhere;
 }
 
@@ -122,9 +122,9 @@ button.card-list-item:focus-visible {
   min-height: 40px;
   margin: 16px auto 0;
   padding: 8px 16px;
-  border: 1px solid var(--ds-border, #cbd5e1);
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
   border-radius: 6px;
-  background: var(--ds-surface, #ffffff);
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
   color: inherit;
   font: inherit;
   cursor: pointer;

@@ -10,6 +10,7 @@ import { errorText } from "../runtime/errorText";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
 import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
+import { nameRecords, recordDetails, recordName, type ShownValue } from "../runtime/recordName";
 import { recordPath, recordQuery } from "../runtime/recordPath";
 import { SearchSelect } from "../runtime/SearchSelect";
 import { LongText } from "../runtime/LongText";
@@ -473,6 +474,8 @@ export const TableComponent: React.FC<Props> = ({
   );
 
   const [currentPage, setCurrentPage] = useState(1);
+  // On a phone the header, with the sorting and the filters, is folded away
+  const [columnsOpen, setColumnsOpen] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [formValues, setFormValues] = useState<Record<string, any>>({});
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
@@ -482,6 +485,7 @@ export const TableComponent: React.FC<Props> = ({
   const [unknownRelationshipFields, setUnknownRelationshipFields] = useState<string[]>([]);
   // Message of the last failed row action (e.g. a delete the backend refused)
   const [rowActionError, setRowActionError] = useState<string>("");
+  const rowActionErrorRef = useRef<HTMLDivElement>(null);
   const [lookupOptions, setLookupOptions] = useState<Record<string, any[]>>({});
   const [validationError, setValidationError] = useState<string>("");
   // Ids of the dialog's controls the last submit found missing or out of range
@@ -740,6 +744,9 @@ export const TableComponent: React.FC<Props> = ({
   const columnCount = columns.length + (extraColumns ?? []).length + (resolvedOptions.selectRows ? 1 : 0)
     + (resolvedOptions.rowActions.length > 0 ? 1 : 0) + (resolvedOptions.actionButtons ? 1 : 0);
 
+  // Names a value on a phone, where the rows are cards without the header above them
+  const cellLabel = (label: string): string | undefined => (resolvedOptions.showHeader ? label : undefined);
+
   // A requested font size is a minimum; retain larger widget defaults.
   const minimumFontSize = (original: string): CSSProperties['fontSize'] => {
     const requested = styles?.fontSize;
@@ -755,6 +762,20 @@ export const TableComponent: React.FC<Props> = ({
     width: "100%",
     tableLayout: "auto",
   };
+
+  const toolbarButtonStyle: CSSProperties = {
+    padding: "6px 14px",
+    background: "var(--ds-surface, var(--bsr-surface, #ffffff))",
+    color: "var(--ds-muted, var(--bsr-muted, #475569))",
+    border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
+    borderRadius: "4px",
+    fontWeight: 600,
+    cursor: "pointer",
+    fontSize: minimumFontSize("13px"),
+  };
+
+  // The size of the text in a dialog's field: what is asked for, and never less than a phone needs
+  const controlFontSize = (original: string): string => `max(${minimumFontSize(original)}, var(--bsr-control-text, 0px))`;
 
   // Helper to get endpoint for entity
   const getEndpoint = () => {
@@ -791,7 +812,47 @@ export const TableComponent: React.FC<Props> = ({
     }
   };
 
+  // A table without saved columns shows the fields as the API sends them, in any order and without their types: there
+  // the form's columns tell a name from a status, a date or the key of a related record.
+  const namingColumns = resolvedOptions.columns.length > 0 ? columns : formColumns;
+  const shownValues = (row: any): ShownValue[] =>
+    namingColumns.map((column) => ({
+      value: getCellValue(row, column),
+      label: column.label,
+      type: column.type,
+      related: column.columnType === "lookup",
+    }));
+
+  // The record as a question names it: customer "Ada Lovelace", with what tells it from another row of that name
+  const describeRow = (row: any): string => {
+    const values = shownValues(row);
+    const name = recordName(values);
+    const entity = entityLabel.toLowerCase() || "row";
+    const called = name ? `${entity} "${name}"` : `this ${entity}`;
+    const namesakes = normalizedRows.filter((other) => other !== row).map(shownValues)
+      .filter((other) => recordName(other) === name);
+    const details = namesakes.length > 0 ? recordDetails(values, namesakes) : "";
+    return details ? `${called} (${details})` : called;
+  };
+
+  // The names of a row and of the records it is related to, by what the API calls them ("PurchaseOrder 1")
+  const recordNames = (row: any): Record<string, string> => {
+    const names: Record<string, string> = {};
+    [...columns, ...formColumns].forEach((col) => {
+      if (col.columnType !== "lookup" || !col.entity) return;
+      [row[col.relationshipKey || col.field]].flat().forEach((related) => {
+        if (related && typeof related === "object") {
+          names[`${col.entity} ${lookupOptionValue(col, related)}`] =
+            `${humanize(col.entity!).toLowerCase()} "${lookupOptionLabel(col, related)}"`;
+        }
+      });
+    });
+    if (dataBinding?.entity) names[`${dataBinding.entity} ${decodeURIComponent(getRowId(row))}`] = describeRow(row);
+    return names;
+  };
+
   const deleteRow = async (row: any) => {
+    setRowActionError(""); // so that the same refusal a second time is a new message, shown again
     const endpoint = getEndpoint();
     const rowId = getRowId(row);
     const url = endpoint.replace(/\/$/, "");
@@ -801,14 +862,18 @@ export const TableComponent: React.FC<Props> = ({
       : `${url.startsWith("/") ? backendBase : ""}${url}/${rowId}/${recordQuery(row, rowTypeField)}`;
     try {
       await axios.delete(fullUrl);
-      setRowActionError("");
       notifyDataChanged();
     } catch (err) {
       console.error("Error deleting data:", err);
       // The backend's reason, e.g. a related record that requires this one
-      setRowActionError(errorText(err));
+      setRowActionError(nameRecords(errorText(err), recordNames(row)));
     }
   };
+
+  // The message is above the rows, and the button that was tapped can be screens below it
+  useEffect(() => {
+    if (rowActionError) rowActionErrorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [rowActionError]);
 
   // The page a click on a row opens, if any
   const rowTarget = (row: any): string | undefined => {
@@ -847,6 +912,7 @@ export const TableComponent: React.FC<Props> = ({
       setShowModal(true);
     },
     remove: deleteRow,
+    describe: describeRow,
   }));
 
   return (
@@ -856,13 +922,15 @@ export const TableComponent: React.FC<Props> = ({
       )}
       {rowActionError && (
         <div
+          ref={rowActionErrorRef}
           role="alert"
           style={{
             margin: "8px 0",
+            scrollMarginBlock: "25vh", // clear of a bar of the design that stays at the top or bottom of the screen
             padding: "8px 12px",
-            background: "#fee2e2",
-            color: "#991b1b",
-            border: "1px solid #fecaca",
+            background: "var(--bsr-danger-surface, #fee2e2)",
+            color: "var(--bsr-danger, #991b1b)",
+            border: "1px solid var(--bsr-border, #fecaca)",
             borderRadius: "4px",
             fontSize: "13px",
             display: "flex",
@@ -875,7 +943,7 @@ export const TableComponent: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setRowActionError("")}
-            style={{ background: "none", border: "none", color: "#991b1b", cursor: "pointer", fontSize: "16px" }}
+            style={{ background: "none", border: "none", color: "var(--bsr-danger, #991b1b)", cursor: "pointer", fontSize: "16px" }}
             title="Dismiss"
           >
             ×
@@ -899,20 +967,22 @@ export const TableComponent: React.FC<Props> = ({
               aria-label={`Search ${title || entityLabel || "this table"}`}
             />
           )}
+          {resolvedOptions.showHeader && normalizedRows.length > 0 && (
+            <button
+              type="button"
+              className="table-columns-toggle"
+              aria-expanded={columnsOpen}
+              onClick={() => setColumnsOpen(!columnsOpen)}
+              style={toolbarButtonStyle}
+            >
+              Sort and filter
+            </button>
+          )}
           {normalizedRows.length > 0 && (
             <button
               type="button"
               onClick={downloadCsv}
-              style={{
-                padding: "6px 14px",
-                background: "var(--ds-surface, #ffffff)",
-                color: "var(--ds-muted, #475569)",
-                border: "1px solid var(--ds-border, #cbd5e1)",
-                borderRadius: "4px",
-                fontWeight: 600,
-                cursor: "pointer",
-                fontSize: minimumFontSize("13px"),
-              }}
+              style={toolbarButtonStyle}
             >
               Download CSV
             </button>
@@ -963,11 +1033,8 @@ export const TableComponent: React.FC<Props> = ({
             }}
             style={{
             position: "fixed",
-            top: 0,
-            left: 0,
-            width: "100vw",
-            height: "100vh",
-            background: "rgba(30,41,59,0.25)",
+            inset: 0,
+            background: "var(--bsr-overlay, rgba(30,41,59,0.25))",
             zIndex: 2147483647,
             display: "flex",
             alignItems: "center",
@@ -982,35 +1049,35 @@ export const TableComponent: React.FC<Props> = ({
               aria-labelledby={`${id}-dialog-title`}
               onClick={e => e.stopPropagation()}
               style={{
-              background: "var(--ds-surface, #fff)",
+              background: "var(--ds-surface, var(--bsr-surface, #fff))",
               borderRadius: "14px",
               boxShadow: "0 20px 50px rgba(15,23,42,0.25)",
-              padding: "24px",
-              minWidth: "320px",
+              padding: "var(--bsr-dialog-padding, 24px)",
+              minWidth: "min(320px, 92vw)",
               maxWidth: "92vw",
               width: "620px",
               position: "relative",
-              maxHeight: "90vh",
+              maxHeight: "90%",
               display: "flex",
               flexDirection: "column",
             }}
             >
-              <div style={{ marginBottom: "16px", paddingRight: "28px" }}>
-                <h4 id={`${id}-dialog-title`} style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "var(--ds-text, #0f172a)" }}>
+              <div style={{ marginBottom: "16px", paddingRight: "44px" }}>
+                <h4 id={`${id}-dialog-title`} style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "var(--ds-text, var(--bsr-text, #0f172a))" }}>
                   {modalMode === 'edit' ? `Edit ${entityLabel || 'Register'}` : `Add ${entityLabel || 'Register'}`}
                 </h4>
-                <div style={{ marginTop: "3px", fontSize: "13px", color: "var(--ds-muted, #64748b)" }}>
-                  Fields marked <span style={{ color: "#ef4444" }}>*</span> are required
+                <div style={{ marginTop: "3px", fontSize: "13px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
+                  Fields marked <span style={{ color: "var(--bsr-danger, #ef4444)" }}>*</span> are required
                 </div>
               </div>
               {validationError && (
                 <div role="alert" style={{
                   padding: "12px",
                   marginBottom: "16px",
-                  backgroundColor: "#fee2e2",
-                  border: "1px solid #fecaca",
+                  backgroundColor: "var(--bsr-danger-surface, #fee2e2)",
+                  border: "1px solid var(--bsr-border, #fecaca)",
                   borderRadius: "6px",
-                  color: "#991b1b",
+                  color: "var(--bsr-danger, #991b1b)",
                   fontSize: minimumFontSize("14px"),
                 }}>
                   {validationError}
@@ -1219,7 +1286,7 @@ export const TableComponent: React.FC<Props> = ({
                   if (col.readOnly || (col.fixed && modalMode === 'edit')) {
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
+                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                           {col.label}
                         </label>
                         <input
@@ -1232,10 +1299,10 @@ export const TableComponent: React.FC<Props> = ({
                           style={{
                             padding: "8px 12px",
                             borderRadius: "6px",
-                            border: "1px solid var(--ds-border, #e2e8f0)",
-                            fontSize: "15px",
-                            color: "var(--ds-muted, #64748b)",
-                            background: "var(--ds-background, #f1f5f9)",
+                            border: "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))",
+                            fontSize: controlFontSize("15px"),
+                            color: "var(--ds-muted, var(--bsr-muted, #64748b))",
+                            background: "var(--ds-background, var(--bsr-raised, #f1f5f9))",
                             cursor: "default",
                           }}
                         />
@@ -1269,10 +1336,10 @@ export const TableComponent: React.FC<Props> = ({
                           tabIndex={-1}
                           style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", gap: "8px" }}
                         >
-                          <label id={`modal-label-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
+                          <label id={`modal-label-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                             {col.label}
-                            {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
-                            <span style={{ fontSize: minimumFontSize("11px"), color: "var(--ds-muted, #64748b)", marginLeft: "6px" }}>
+                            {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                            <span style={{ fontSize: minimumFontSize("11px"), color: "var(--ds-muted, var(--bsr-muted, #64748b))", marginLeft: "6px" }}>
                               ({selectedValues.length} selected)
                             </span>
                           </label>
@@ -1286,27 +1353,27 @@ export const TableComponent: React.FC<Props> = ({
                               style={{
                                 padding: "6px 10px",
                                 borderRadius: "6px",
-                                border: "1px solid var(--ds-border, #cbd5f5)",
-                                fontSize: "13px",
-                                color: "var(--ds-text, #1e293b)",
-                                background: "var(--ds-surface, #ffffff)",
+                                border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                                fontSize: controlFontSize("13px"),
+                                color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                                background: "var(--ds-surface, var(--bsr-surface, #ffffff))",
                               }}
                             />
                           )}
                           <div style={{
                             maxHeight: col.associationClass && col.associationClass.fields.length > 0 ? "320px" : "170px",
                             overflowY: "auto",
-                            border: "1px solid var(--ds-border, #cbd5f5)",
+                            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
                             borderRadius: "6px",
                             padding: "8px",
-                            background: "var(--ds-background, #f8fafc)",
+                            background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
                           }}>
                             {options.length === 0 ? (
-                              <div style={{ padding: "8px", color: "var(--ds-muted, #64748b)", fontSize: minimumFontSize("14px") }}>
+                              <div style={{ padding: "8px", color: "var(--ds-muted, var(--bsr-muted, #64748b))", fontSize: minimumFontSize("14px") }}>
                                 No options available
                               </div>
                             ) : visibleOptions.length === 0 ? (
-                              <div style={{ padding: "8px", color: "var(--ds-muted, #64748b)", fontSize: "14px" }}>
+                              <div style={{ padding: "8px", color: "var(--ds-muted, var(--bsr-muted, #64748b))", fontSize: "14px" }}>
                                 No matches
                               </div>
                             ) : (
@@ -1322,11 +1389,11 @@ export const TableComponent: React.FC<Props> = ({
                                       display: "flex",
                                       alignItems: "center",
                                       gap: "8px",
-                                      padding: "6px 4px",
+                                      padding: "var(--bsr-option-padding, 6px 4px)",
                                       cursor: "pointer",
                                       borderRadius: "4px",
                                     }}
-                                    onMouseEnter={(e) => e.currentTarget.style.background = "color-mix(in srgb, var(--ds-primary, #6366f1) 16%, transparent)"}
+                                    onMouseEnter={(e) => e.currentTarget.style.background = "color-mix(in srgb, var(--ds-primary, var(--bsr-primary, #6366f1)) 16%, transparent)"}
                                     onMouseLeave={(e) => e.currentTarget.style.background = "transparent"}
                                     onClick={() => {
                                       const newSelected = isChecked
@@ -1352,7 +1419,7 @@ export const TableComponent: React.FC<Props> = ({
                                         cursor: "pointer",
                                       }}
                                     />
-                                    <span style={{ fontSize: minimumFontSize("14px"), color: "var(--ds-text, #1e293b)", fontWeight: isChecked && hasLinkFields ? 600 : 400 }}>
+                                    <span style={{ fontSize: minimumFontSize("14px"), color: "var(--ds-text, var(--bsr-text, #1e293b))", fontWeight: isChecked && hasLinkFields ? 600 : 400 }}>
                                       {optionLabel(option)}
                                     </span>
                                   </div>
@@ -1362,21 +1429,21 @@ export const TableComponent: React.FC<Props> = ({
                                     <div style={{
                                       margin: "0 4px 8px 26px",
                                       padding: "10px 12px",
-                                      border: "1px solid var(--ds-border, #dbe3f0)",
-                                      borderLeft: "3px solid var(--ds-primary, #6366f1)",
+                                      border: "1px solid var(--ds-border, var(--bsr-border, #dbe3f0))",
+                                      borderLeft: "3px solid var(--ds-primary, var(--bsr-primary, #6366f1))",
                                       borderRadius: "8px",
-                                      background: "var(--ds-surface, #ffffff)",
+                                      background: "var(--ds-surface, var(--bsr-surface, #ffffff))",
                                       display: "grid",
-                                      gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                                      gridTemplateColumns: "repeat(var(--bsr-form-columns, 2), minmax(0, 1fr))",
                                       gap: "10px 14px",
                                     }}>
                                   {col.associationClass!.fields.map((linkField) => {
                                     const linkInputId = `modal-input-${col.field}-${targetId}-${linkField.name}`;
                                     const linkValue = getLinkAttrValue(col.field, String(targetId), linkField.name);
                                     const linkLabel = (
-                                      <label htmlFor={linkInputId} style={{ fontWeight: 500, color: "var(--ds-text, #334155)", fontSize: "13px" }}>
+                                      <label htmlFor={linkInputId} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))", fontSize: "13px" }}>
                                         {humanize(linkField.name)}
-                                        {linkField.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
+                                        {linkField.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
                                       </label>
                                     );
 
@@ -1392,10 +1459,10 @@ export const TableComponent: React.FC<Props> = ({
                                             style={{
                                               padding: "6px 10px",
                                               borderRadius: "6px",
-                                              border: "1px solid var(--ds-border, #cbd5f5)",
-                                              fontSize: "14px",
-                                              color: "var(--ds-text, #1e293b)",
-                                              background: "var(--ds-surface, #ffffff)",
+                                              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                                              fontSize: controlFontSize("14px"),
+                                              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                                              background: "var(--ds-surface, var(--bsr-surface, #ffffff))",
                                             }}
                                           >
                                             <option value="">— Select —</option>
@@ -1447,10 +1514,10 @@ export const TableComponent: React.FC<Props> = ({
                                           style={{
                                             padding: "6px 10px",
                                             borderRadius: "6px",
-                                            border: "1px solid var(--ds-border, #cbd5f5)",
-                                            fontSize: "14px",
-                                            color: "var(--ds-text, #1e293b)",
-                                            background: "var(--ds-surface, #ffffff)",
+                                            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                                            fontSize: controlFontSize("14px"),
+                                            color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                                            background: "var(--ds-surface, var(--bsr-surface, #ffffff))",
                                           }}
                                         />
                                       </div>
@@ -1464,7 +1531,7 @@ export const TableComponent: React.FC<Props> = ({
                             )}
                           </div>
                           {col.associationClass && col.associationClass.fields.length > 0 && selectedValues.length === 0 && (
-                            <span style={{ fontSize: "12px", color: "var(--ds-muted, #94a3b8)" }}>
+                            <span style={{ fontSize: "12px", color: "var(--ds-muted, var(--bsr-muted, #94a3b8))" }}>
                               Tick an option above to fill in its {humanize(col.associationClass.entity).toLowerCase()} values.
                             </span>
                           )}
@@ -1475,9 +1542,9 @@ export const TableComponent: React.FC<Props> = ({
                     // For single lookups (N:1), a dropdown
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
+                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
+                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
                         </label>
                         <SearchSelect
                           id={`modal-input-${col.field}`}
@@ -1490,10 +1557,10 @@ export const TableComponent: React.FC<Props> = ({
                           style={{
                             padding: "8px 12px",
                             borderRadius: "6px",
-                            border: "1px solid var(--ds-border, #cbd5f5)",
-                            fontSize: minimumFontSize("15px"),
-                            color: "var(--ds-text, #1e293b)",
-                            backgroundColor: "var(--ds-background, #f8fafc)",
+                            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                            fontSize: controlFontSize("15px"),
+                            color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                            backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
                           }}
                         />
                       </div>
@@ -1505,9 +1572,9 @@ export const TableComponent: React.FC<Props> = ({
                   if (col.type === 'enum' && col.options && col.options.length > 0) {
                     return (
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
+                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
+                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
                         </label>
                         <select
                           id={`modal-input-${col.field}`}
@@ -1517,10 +1584,10 @@ export const TableComponent: React.FC<Props> = ({
                           style={{
                             padding: "8px 12px",
                             borderRadius: "6px",
-                            border: "1px solid var(--ds-border, #cbd5f5)",
-                            fontSize: minimumFontSize("15px"),
-                            color: "var(--ds-text, #1e293b)",
-                            background: "var(--ds-background, #f8fafc)",
+                            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                            fontSize: controlFontSize("15px"),
+                            color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                            background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
                           }}
                         >
                           <option value="">— Select —</option>
@@ -1549,9 +1616,9 @@ export const TableComponent: React.FC<Props> = ({
                             cursor: "pointer",
                           }}
                         />
-                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)", cursor: "pointer" }}>
+                        <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))", cursor: "pointer" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
+                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
                         </label>
                       </div>
                     );
@@ -1559,11 +1626,11 @@ export const TableComponent: React.FC<Props> = ({
                   
                   return (
                     <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                      <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, #334155)" }}>
+                      <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                         {col.label}
-                        {col.required && <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>}
+                        {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
                         {col.type === 'list' && (
-                          <span style={{ fontSize: minimumFontSize("11px"), color: "var(--ds-muted, #64748b)", marginLeft: "6px" }}>(comma-separated)</span>
+                          <span style={{ fontSize: minimumFontSize("11px"), color: "var(--ds-muted, var(--bsr-muted, #64748b))", marginLeft: "6px" }}>(comma-separated)</span>
                         )}
                       </label>
                       <input
@@ -1585,10 +1652,10 @@ export const TableComponent: React.FC<Props> = ({
                         style={{
                           padding: "8px 12px",
                           borderRadius: "6px",
-                          border: "1px solid var(--ds-border, #cbd5f5)",
-                          fontSize: minimumFontSize("15px"),
-                          color: "var(--ds-text, #1e293b)",
-                          background: "var(--ds-background, #f8fafc)",
+                          border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                          fontSize: controlFontSize("15px"),
+                          color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                          background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
                         }}
                       />
                     </div>
@@ -1602,12 +1669,12 @@ export const TableComponent: React.FC<Props> = ({
                           gridColumn: "1 / -1",
                           marginTop: colIdx === 0 ? 0 : "8px",
                           paddingBottom: "4px",
-                          borderBottom: "1px solid var(--ds-border, #e2e8f0)",
+                          borderBottom: "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))",
                           fontSize: "11px",
                           fontWeight: 700,
                           letterSpacing: "0.08em",
                           textTransform: "uppercase",
-                          color: "var(--ds-muted, #64748b)",
+                          color: "var(--ds-muted, var(--bsr-muted, #64748b))",
                         }}>
                           {sectionTitle}
                         </div>
@@ -1619,11 +1686,12 @@ export const TableComponent: React.FC<Props> = ({
                 </div>
                 <div style={{
                   display: "flex",
+                  flexWrap: "wrap",
                   justifyContent: "flex-end",
                   gap: "10px",
                   marginTop: "16px",
                   paddingTop: "14px",
-                  borderTop: "1px solid var(--ds-border, #e2e8f0)",
+                  borderTop: "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))",
                 }}>
                   <button
                     type="button"
@@ -1631,9 +1699,9 @@ export const TableComponent: React.FC<Props> = ({
                     style={{
                       padding: "9px 18px",
                       borderRadius: "8px",
-                      border: "1px solid var(--ds-border, #cbd5e1)",
-                      background: "var(--ds-surface, #ffffff)",
-                      color: "var(--ds-muted, #475569)",
+                      border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
+                      background: "var(--ds-surface, var(--bsr-surface, #ffffff))",
+                      color: "var(--ds-muted, var(--bsr-muted, #475569))",
                       fontWeight: 600,
                       fontSize: "14px",
                       cursor: "pointer",
@@ -1646,7 +1714,7 @@ export const TableComponent: React.FC<Props> = ({
                       padding: "9px 22px",
                       borderRadius: "8px",
                       border: "none",
-                      background: "var(--ds-primary, #2563eb)",
+                      background: "var(--ds-primary, var(--bsr-primary, #2563eb))",
                       color: "var(--ds-on-primary, #fff)",
                       fontWeight: 700,
                       fontSize: "14px",
@@ -1669,10 +1737,10 @@ export const TableComponent: React.FC<Props> = ({
                   lineHeight: "26px",
                   textAlign: "center",
                   borderRadius: "8px",
-                  background: "var(--ds-background, #f1f5f9)",
+                  background: "var(--ds-background, var(--bsr-raised, #f1f5f9))",
                   border: "none",
                   fontSize: minimumFontSize("16px"),
-                  color: "var(--ds-muted, #475569)",
+                  color: "var(--ds-muted, var(--bsr-muted, #475569))",
                   cursor: "pointer",
                 }}
                 aria-label="Close"
@@ -1688,16 +1756,16 @@ export const TableComponent: React.FC<Props> = ({
           style={{
             padding: "24px",
             textAlign: "center",
-            color: "var(--ds-muted, #64748b)",
-            border: "1px dashed var(--ds-border, #cbd5f5)",
+            color: "var(--ds-muted, var(--bsr-muted, #64748b))",
+            border: "1px dashed var(--ds-border, var(--bsr-border, #cbd5f5))",
             borderRadius: "8px",
-            backgroundColor: "var(--ds-background, #f8fafc)",
+            backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
           }}
         >
           {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${canAdd ? " Add the first one." : ""}`}
         </div>
       ) : (
-        <SideScroll className="table-scroll">
+        <SideScroll className={columnsOpen ? "table-scroll table-columns-open" : "table-scroll"}>
           <table style={tableStyle}>
             {resolvedOptions.showHeader && (
               <thead>
@@ -1752,12 +1820,12 @@ export const TableComponent: React.FC<Props> = ({
             <tbody>
               {filteredRows.length === 0 && (
                 <tr>
-                  <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "var(--ds-muted, #64748b)" }}>
+                  <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
                     {`No ${entityLabel.toLowerCase() || "row"} matches the ${searchText ? "search" : "filters"}. `}
                     <button
                       type="button"
                       onClick={clearFilters}
-                      style={{ background: "none", border: "none", padding: 0, color: "var(--ds-primary, #2563eb)", textDecoration: "underline", cursor: "pointer" }}
+                      style={{ background: "none", border: "none", padding: 0, color: "var(--bsr-accent, var(--ds-primary, #2563eb))", textDecoration: "underline", cursor: "pointer" }}
                     >
                       {searchText ? "Clear search" : "Clear filters"}
                     </button>
@@ -1767,7 +1835,7 @@ export const TableComponent: React.FC<Props> = ({
               {visibleRows.map((row, rowIndex) => {
                 const rowKey = getRowKey(row, rowIdentity);
                 const isSelected = row === selectedRow || (rowKey !== undefined && rowKey === selectedRowKey);
-                
+
                 return (
                 <tr
                   key={`${id}-row-${rowKey ?? rowIndex}`}
@@ -1815,15 +1883,15 @@ export const TableComponent: React.FC<Props> = ({
                       <td
                         key={`${id}-row-${rowIndex}-cell-${columnKey(column)}`}
                         className={ONE_LINE_TYPES.includes(column.type ?? "") ? "table-cell table-cell-short" : "table-cell"}
-                        data-label={column.label}
+                        data-label={cellLabel(column.label)}
                       >
-                        {getCellText(row, column).length > LONG_TEXT && column.format !== "image" ? <LongText>{values}</LongText> : values}
+                        <div>{getCellText(row, column).length > LONG_TEXT && column.format !== "image" ? <LongText>{values}</LongText> : values}</div>
                       </td>
                     );
                   })}
                   {(extraColumns ?? []).map((column, index) => (
-                    <td key={`${id}-extra-${index}`} className="table-cell" data-label={column.label}>
-                      {column.render(row)}
+                    <td key={`${id}-extra-${index}`} className="table-cell" data-label={cellLabel(column.label)}>
+                      <div className="bsr-extension">{column.render(row)}</div>
                     </td>
                   ))}
                   {resolvedOptions.rowActions.length > 0 && (
@@ -1866,7 +1934,7 @@ export const TableComponent: React.FC<Props> = ({
                             // Same confirmation as CrudButton: a delete cannot be undone
                             if (window.confirm(relation?.removePath
                               ? `Take this ${name} off the list? The ${name} itself is kept.`
-                              : `Delete this ${name}? This cannot be undone.`)) {
+                              : `Delete ${describeRow(row)}? This cannot be undone.`)) {
                               deleteRow(row);
                             }
                           }}
@@ -1889,16 +1957,17 @@ export const TableComponent: React.FC<Props> = ({
           style={{
             display: "flex",
             alignItems: "center",
+            flexWrap: "wrap",
             justifyContent: "space-between",
             gap: "12px",
             fontSize: minimumFontSize("13px"),
-            color: "var(--ds-muted, #475569)",
+            color: "var(--ds-muted, var(--bsr-muted, #475569))",
           }}
         >
           <span>
             Showing {visibleRows.length} of {sortedAndFilteredRows.length} rows
             {filteredRows.length < normalizedRows.length && (
-              <span style={{ color: "var(--ds-primary, #2563eb)", marginLeft: "4px" }}>
+              <span style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))", marginLeft: "4px" }}>
                 (filtered from {normalizedRows.length})
               </span>
             )}

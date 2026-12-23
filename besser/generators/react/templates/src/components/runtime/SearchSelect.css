@@ -22,10 +22,10 @@
   padding: 4px;
   overflow-y: auto;
   list-style: none;
-  border: 1px solid var(--ds-border, #cbd5e1);
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
   border-radius: 8px;
-  background: var(--ds-surface, #ffffff);
-  color: var(--ds-text, #1e293b);
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #1e293b));
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.25);
   font-family: var(--ds-font, inherit);
   font-size: 15px;
@@ -43,10 +43,10 @@
 }
 
 .search-select-list li[data-active] {
-  background: color-mix(in srgb, var(--ds-primary, #2563eb) 16%, transparent);
+  background: color-mix(in srgb, var(--ds-primary, var(--bsr-primary, #2563eb)) 16%, transparent);
 }
 
 .search-select-list .search-select-none {
-  color: var(--ds-muted, #64748b);
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
   cursor: default;
 }

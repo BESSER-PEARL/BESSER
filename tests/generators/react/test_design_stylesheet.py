@@ -156,7 +156,7 @@ def test_form_parts_and_the_chat_with_an_agent_follow_the_theme():
     source = os.path.join(os.path.dirname(react_package.__file__), "templates", "src", "components")
     fixed = r'\b(background(?:Color)?|color|border\w*): (?:[^",\n]*\? )?"(?:1px solid )?(#\w+)"'
     agent = _read(source, "AgentComponent.tsx.j2")
-    assert re.findall(fixed, agent) == [("color", "#27ae60")]  # The light that says "connected"
+    assert re.findall(fixed, agent) == []
     inputs = _read(source, "InputComponents.tsx")
     for part in ("TagsInput", "OTPInput", "DateRangeInput"):
         body = inputs.split(f"export function {part}(")[1].split("\nexport ")[0]
@@ -170,5 +170,5 @@ def test_a_dark_theme_sets_the_look_of_table_heads():
     source = os.path.join(os.path.dirname(react_package.__file__), "templates", "src", "components")
     styles = _read(source, "table", "TableComponent.css.j2")
     head = styles.split("\n.table-header {")[1].split("}")[0]
-    assert "background-color: var(--ds-table-head, var(--ds-text, #1e293b));" in head
-    assert "color: var(--ds-on-table-head, var(--ds-surface, #ffffff));" in head
+    assert "background-color: var(--ds-table-head, var(--bsr-raised, var(--ds-text, #1e293b)));" in head
+    assert "color: var(--ds-on-table-head, var(--bsr-text, var(--ds-surface, #ffffff)));" in head

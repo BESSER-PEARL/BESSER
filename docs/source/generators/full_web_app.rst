@@ -84,14 +84,18 @@ WebSocket services.
   renames in the UI, and the generation endpoint returns HTTP 400 on duplicates as a
   safety net.
 * **Runtime routing** — the generated React ``AgentComponent`` reads a ``VITE_AGENT_URLS``
-  JSON map (``{"Alpha": "ws://localhost:8765", ...}``) and opens the WebSocket matching its
-  own ``agent-name`` prop. A legacy ``VITE_AGENT_URL`` variable is still emitted and used as a
-  fallback for single-agent back-compat.
+  JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
+  matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
+  string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
+  port 8765 of that host.
 * **Local docker-compose** — one service block per agent with port offsets
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` in
   its ``config.yaml`` to ``0.0.0.0`` so the published ports reach it; the ``config.yaml`` in
-  the output keeps ``localhost`` for running the agent outside Docker.
+  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
+  each agent on the network, on its own port, and ``npm run dev`` reads the map from
+  ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
+  ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
 * **Database access** — every agent is connected to the web app's database, so a
   ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
   the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an
@@ -127,7 +131,8 @@ WebSocket services.
   agent generation (:doc:`baf`) is not affected.
 * **Render deployment** — the GitHub-deployment pipeline emits one ``type: web`` block per
   agent in ``render.yaml`` and a ``frontend/.env.production`` with the same ``VITE_AGENT_URLS``
-  JSON map pointing at each service's ``*.onrender.com`` URL. The backend and the agents run
+  JSON map pointing at each service's ``*.onrender.com`` URL. ``npm run dev`` in that repository
+  uses no fixed address, as in a downloaded app. The backend and the agents run
   as separate services without a shared disk there, so the agents' ``db1`` keeps its
   placeholders.
 
@@ -380,6 +385,10 @@ This starts:
 - Backend at ``http://localhost:8000``
 - Frontend at ``http://localhost:3000``
 
+On a phone in the same network, open ``http://<address of the computer>:3000``: the app calls the
+backend and the agents of the host it was opened on. To use another backend, set ``VITE_API_URL``
+when building: ``VITE_API_URL=https://api.example.com docker compose up --build``.
+
 Without Docker
 ^^^^^^^^^^^^^^
 
@@ -389,15 +398,32 @@ Without Docker
 
    cd backend
    pip install -r requirements.txt
-   uvicorn main_api:app --reload
+   python main_api.py
 
-**Frontend** (Node.js 20 or newer):
+It listens on the network, on port 8000. ``uvicorn main_api:app --reload`` answers this computer only.
+
+**Agents**, each in a terminal of its own: ``README.md`` in the generated app gives the commands of each
+agent, with its folder, its file and its port. The first agent of an app, called ``Helper``:
+
+.. code-block:: bash
+
+   cd agents/helper
+   python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); agent.set_property(ws.WEBSOCKET_PORT, 8765); agent.run()" "Helper.py"
+
+The second line starts the agent on the network, on its port, whatever host and port its ``config.yaml`` has,
+and leaves that file as it is. The port is 8765 for the first agent, 8766 for the second, and so on.
+Install the agent first, as its ``readme.txt`` says.
+
+**Frontend** (Node.js 22 or newer):
 
 .. code-block:: bash
 
    cd frontend
    npm install
    npm run dev
+
+It prints the address for a phone as ``Network``. A phone can also use the computer's name in the network
+(``http://my-mac:3000`` or ``http://my-mac.local:3000``).
 
 
 Customization

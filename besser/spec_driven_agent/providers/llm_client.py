@@ -985,7 +985,7 @@ _CONTEXT_OVERFLOW_PHRASES = (
 
 
 def _context_overflow(error: Exception) -> bool:
-    # No status: an error sent inside a stream, whose code is a word ("context_length_exceeded").
+    # No status: an error sent inside a stream that names neither a status nor a word we know.
     if _status_code(error) not in (None, 400, 413, 422):
         return False
     body = getattr(error, "body", None)

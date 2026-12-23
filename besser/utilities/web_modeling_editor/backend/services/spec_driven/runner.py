@@ -730,6 +730,8 @@ def run_summary_markdown(
             lines.append("- Changed: nothing; the verification below is of the app as it was when the run started")
         if run_record.GUI_LEFT_OUT_WARNING in (run.get("warnings") or ()):
             lines.append(f"- Left out: {run_record.GUI_LEFT_OUT_WARNING}")
+        lines += [f"- Left out: {warning}" for warning in run.get("warnings") or ()
+                  if run_record.is_not_read_warning(warning)]
         if unchecked:
             lines.append(f"- Not checked: the app's runtime ({one_line(unchecked)})")
         off = [gap for gap in run.get("not_verified") or [] if isinstance(gap, dict) and gap.get("configured_off")
@@ -2175,6 +2177,8 @@ class SmartGenerationRunner:
             yield self._sse(PhaseEvent(phase="select", message="Selecting generator"))
         if getattr(assembled, "gui_left_out", None):
             yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.GUI_LEFT_OUT_MESSAGE))
+        if getattr(assembled, "types_not_read", None):
+            yield self._sse(ErrorEvent(code="INCOMPLETE", message=run_record.not_read_message(assembled.types_not_read)))
         for note in self._ignored_overrides(assembled):
             yield self._sse(ErrorEvent(code="INCOMPLETE", message=note))
         if assembly_issues:
@@ -2881,8 +2885,23 @@ class SmartGenerationRunner:
                     message=_NO_READABLE_CHECKPOINT_MESSAGE if self._resume_run_id else _WORKER_FILE_MISSING_MESSAGE,
                 ))
             except InvalidApiKeyError as exc:
-                worker_exception = exc
-                yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))
+                # A key that answered earlier in the run and is refused now (expired, revoked, over a
+                # gateway's limit) keeps what the run wrote. One refused from its first call is just a
+                # wrong key, whatever Phase 1 generated, and a resumed run's workspace is kept anyway.
+                if (not self._resume_run_id and getattr(client.usage, "api_calls", 0)
+                        and _dir_has_user_output(self.temp_dir)):
+                    result_path = self.temp_dir
+                    self._facts.late_error = run_record.PROVIDER_ERROR
+                    self._late_internal_error = (
+                        f"The model provider rejected the API key after generating files "
+                        f"({str(exc)[:300]}), so the output may be incomplete."
+                    )
+                    # The key of a server-paid run is not the user's to change.
+                    if getattr(client.usage, "billed_to_user", True):
+                        self._late_internal_error += " Check the key or enter another one before the next run."
+                else:
+                    worker_exception = exc
+                    yield self._sse(ErrorEvent(code="INVALID_KEY", message=str(exc)))
             except (UpstreamLLMError, RuntimeError) as exc:  # incl. legacy raises
                 # A provider failure after files were written must not delete
                 # the paid-for workspace: package it as INCOMPLETE instead.
@@ -3174,7 +3193,8 @@ class SmartGenerationRunner:
                             + " The download is available for inspection and further work."
                         ),
                     ))
-            if not exited_cleanly:
+            # A late error names the cause itself, below.
+            if not exited_cleanly and not _late_err:
                 api_err = outcome.api_error[:160]
                 reason_text = {
                     "api_error": (
@@ -3243,7 +3263,7 @@ class SmartGenerationRunner:
                 # was previously missing.
                 incomplete_reason_msg = _cap_breach
 
-            if _late_err and incomplete_reason_msg is None:
+            if _late_err:
                 incomplete_reason_msg = _late_err
                 yield self._sse(ErrorEvent(
                     code="INCOMPLETE",

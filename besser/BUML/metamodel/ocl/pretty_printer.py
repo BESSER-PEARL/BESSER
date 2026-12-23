@@ -106,10 +106,10 @@ def _render(node, parent_prec: int) -> str:
         return node.name
     if isinstance(node, BooleanLiteralExpression):
         return _render_boolean(node.value)
-    if isinstance(node, IntegerLiteralExpression):
-        return str(node.value)
-    if isinstance(node, RealLiteralExpression):
-        return str(node.value)
+    if isinstance(node, (IntegerLiteralExpression, RealLiteralExpression)):
+        # A negative number is written with the unary minus.
+        prec = _PREC_UNARY if str(node.value).startswith("-") else _PREC_POSTFIX
+        return _paren(str(node.value), prec, parent_prec)
     if isinstance(node, StringLiteralExpression):
         return f"'{node.value}'"
     if isinstance(node, DateLiteralExpression):
@@ -142,6 +142,12 @@ def _render_operation(node: OperationCallExpression, parent_prec: int) -> str:
     if op == "not":
         operand = _render(args[0], _PREC_UNARY)
         return _paren(f"not {operand}", _PREC_UNARY, parent_prec)
+
+    if op == "-" and len(args) == 1:
+        operand = _render(args[0], _PREC_UNARY)
+        if operand.startswith("-"):  # "--" starts a comment in the editor's OCL box
+            operand = f"({operand})"
+        return _paren(f"-{operand}", _PREC_UNARY, parent_prec)
 
     if op == "ALLInstances":
         # OCL spec uses ``::`` for class-scoped operations.

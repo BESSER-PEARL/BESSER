@@ -108,8 +108,9 @@ def test_the_table_shows_formatted_values_and_keeps_the_raw_ones(tmp_path):
     cell = cell[:cell.index("</td>")]
     assert "title={formatValue(cellValue, column.type)}" in cell
     assert "{formatValue(cellValue, column.type)}" in cell
-    # Filtering and sorting still compare the API's values.
-    assert "cellValue = row[field];" in table
+    # Filtering and sorting still compare the API's values: only the CSV formats them.
+    table_data = (components / "table" / "tableData.ts").read_text(encoding="utf-8")
+    assert "formatValue(" not in table_data[:table_data.index("export const toCsv = ")]
 
     # The dialog's enumeration selects send the literal and show its label.
     option = "<option key={option} value={option}> {humanize(option)} </option>"

@@ -8,6 +8,8 @@ back into.
 """
 from __future__ import annotations
 
+from decimal import Decimal
+
 from rdflib import URIRef, BNode, Literal
 from rdflib.collection import Collection as RDFList
 from rdflib.namespace import OWL, RDF, RDFS, XSD
@@ -351,6 +353,8 @@ class Mapper:
                 return "true" if v else "false"
             if isinstance(v, (int, float)):
                 return str(v)
+            if isinstance(v, Decimal):               # xsd:decimal, which Turtle reads `2.5` as
+                return format(v, "f")
         text = str(node).replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
         return "'" + text + "'"
 

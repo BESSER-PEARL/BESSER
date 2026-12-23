@@ -71,6 +71,10 @@ The generated file ``tf_nn_<generation_type>.py`` contains:
   the training loop, evaluation against the test dataset, and saving the
   trained model.
 
+The last column of a CSV dataset is read as integer class labels for ``binary`` and ``multi_class`` tasks (``0``,
+``1``, ...), and as numbers for ``regression``. The cross-entropy losses use ``from_logits=True`` unless the network
+ends in a ``sigmoid`` or ``softmax``. The trained model is saved as a ``.keras`` file.
+
 The generated output for the tutorial example is shown below.
 
 .. literalinclude:: ../../../tests/BUML/metamodel/nn/output/tutorial_example/tf_nn_subclassing.py

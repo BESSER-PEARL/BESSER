@@ -47,7 +47,7 @@ def _model_name(field: str) -> str:
 
 {# Handle enums first #}
 {% for enum in domain.get_enumerations()|sort(attribute='name') -%}{% trace enum, "enumeration" %}
-class {{ enum.name }}(Enum):
+class {{ enum.name }}({% if backend and enum.name in pk_types.values() %}str, {% endif %}Enum):
 {% for literal in sort_by_timestamp(enum.literals) | locals_last %}
     {%+ if literal.name is python_keyword %}locals()["{{ literal.name }}"]{% else %}{{ literal.name }}{% endif %} = "{{ literal.name }}"
 {% else %}
@@ -61,6 +61,16 @@ class {{ enum.name }}(Enum):
 {%- set value = attribute.default_value | python_default(attribute.type.name, owner=owner) -%}
 {%- if attribute.type.name in temporal_types -%}Field(default={{ value }}, validate_default=True){%- else -%}{{ value }}{%- endif -%}
 {%- endmacro %}
+{#- The field of an attribute, with its default; `owner` is its class. #}
+{% macro attribute_field(attribute, owner) -%}
+{%- set type_name = ('Any' | own) if attribute.type.name == 'any' else attribute.type.name -%}
+{%- set optional = attribute.is_optional and not attribute.is_id -%}
+{{ attribute.name }}: {% if optional %}Optional[{{ type_name }}]{% else %}{{ type_name }}{% endif %}
+{%- if attribute.default_value is not none and attribute.type.__class__.__name__ == 'Enumeration' %} = {{ enum_default(attribute.default_value, type_name, members=attribute.type.literals, owner=owner ~ '.' ~ attribute.name) }}
+{%- elif attribute.default_value is not none %} = {{ literal_default(attribute, owner ~ '.' ~ attribute.name) }}
+{%- elif optional %} = None
+{%- endif %}
+{%- endmacro %}
 {#- Rejects an empty or whitespace-only value for the required str fields `names`. #}
 {% macro not_blank_validator(owner, names) %}
 
@@ -71,6 +81,55 @@ class {{ enum.name }}(Enum):
         if not v.strip():
             raise ValueError("must not be empty")
         return v
+{%- endmacro %}
+{#- The validators of the OCL `rules` of a class, or of the link payload that carries its `attributes`. #}
+{% macro rule_validators(rules, attributes) %}
+    {%- for constraint in rules %}{% trace constraint.get('constraint'), "ocl_validator" %}
+    {%- if constraint.skipped or constraint.rejected %}
+
+    {% for comment_line in constraint.comment_lines %}
+    {{ comment_line }}
+    {% endfor -%}
+    {%- elif constraint.model_expression is defined %}
+
+    @model_validator(mode='after')
+    def validate_{{ constraint.validator_name }}(self):
+        """OCL Constraint: {{ constraint.constraint_name }}"""
+        {% set optional = attributes | selectattr('is_optional') | rejectattr('is_id') | map(attribute='name') | list %}
+        {% set can_be_empty = constraint.properties | select('in', optional) | list %}
+        {% if can_be_empty %}
+        try:
+            holds = {{ constraint.model_expression }}
+        except TypeError:
+            # The rule is undefined, and not applied, when it orders or computes with an empty value.
+            if {% for name in can_be_empty %}self.{{ name }} is None{{ " or " if not loop.last }}{% endfor %}:
+                return self
+            raise
+        if not holds:
+            raise ValueError({{ constraint.message_repr }})
+        {% else %}
+        if not ({{ constraint.model_expression }}):
+            raise ValueError({{ constraint.message_repr }})
+        {% endif %}
+        return self
+    {%- else %}
+
+    @field_validator('{{ constraint.property }}')
+    @classmethod
+    def validate_{{ constraint.property }}_{{ loop.index }}(cls, v):
+        """OCL Constraint: {{ constraint.constraint_name }}"""
+        {# An optional attribute left empty (None) has no value to check. #}
+        if v is not None:
+            {% if constraint.python_expression is defined %}
+            if not ({{ constraint.python_expression }}):
+                raise ValueError({{ constraint.message_repr }})
+            {% else %}
+            if not (v {{ constraint.python_operator }} {{ constraint.value_repr }}):
+                raise ValueError({{ constraint.message_repr }})
+            {% endif %}
+        return v
+    {%- endif %}{% endtrace %}
+    {%- endfor %}
 {%- endmacro %}
 {% if backend and assoc_link_meta %}
 ############################################
@@ -85,13 +144,14 @@ class {{ link.link_class }}(BaseModel):
 {% endif %}
     target: {{ link.target_type }}  # primary key of the linked entity
 {% for attr in link.attributes %}
-{% set link_attr_type = ('Any' | own) if attr.type_name == 'any' else attr.type_name %}
-    {{ attr.name }}: {% if attr.optional %}Optional[{{ link_attr_type }}] = None{% else %}{{ link_attr_type }}{% endif %}
-
+    {{ attribute_field(attr, link.owner) }}
 {% endfor %}
-{% set link_text = link.attributes | rejectattr('optional') | selectattr('type_name', 'equalto', 'str') | map(attribute='name') | list %}
+{% set link_text = link.attributes | rejectattr('is_optional') | selectattr('type.name', 'equalto', 'str') | map(attribute='name') | list %}
 {% if link_text %}
 {{ not_blank_validator(link.link_class, link_text) }}
+{% endif %}
+{% if link.rules %}
+{{ rule_validators(link.rules, link.attributes) }}
 {% endif %}
 
 {% endfor %}
@@ -135,17 +195,8 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
         {#- An attribute named like an association end of the class is left
             out: the association field below takes the name. #}
         {%- if attribute.name not in inherited_attr_names and not _is_server_owned and not is_shadowed_by_association_end(attribute) %}
-        {%- set is_opt = attribute.is_optional and not attribute.is_id %}
-        {%- set attr_type_name = ('Any' | own) if attribute.type.name == 'any' else attribute.type.name %}{% trace attribute, "attribute" %}
-        {%- if is_opt and attribute.default_value is not none %}
-    {{ attribute.name }}: Optional[{{ attr_type_name }}] = {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ enum_default(attribute.default_value, attr_type_name, members=attribute.type.literals, owner=class.name ~ '.' ~ attribute.name) }}{% else %}{{ literal_default(attribute, class.name ~ '.' ~ attribute.name) }}{% endif %}
-        {%- elif is_opt %}
-    {{ attribute.name }}: Optional[{{ attr_type_name }}] = None
-        {%- elif attribute.default_value is not none %}
-    {{ attribute.name }}: {{ attr_type_name }} = {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ enum_default(attribute.default_value, attr_type_name, members=attribute.type.literals, owner=class.name ~ '.' ~ attribute.name) }}{% else %}{{ literal_default(attribute, class.name ~ '.' ~ attribute.name) }}{% endif %}
-        {%- else %}
-    {{ attribute.name }}: {{ attr_type_name }}
-        {%- endif %}{% if attribute.is_id %}  # the id{% endif %}{% endtrace %}
+        {%- set is_opt = attribute.is_optional and not attribute.is_id %}{% trace attribute, "attribute" %}
+    {{ attribute_field(attribute, class.name) }}{% if attribute.is_id %}  # the id{% endif %}{% endtrace %}
         {%- if backend and not is_opt and attribute.type.name == 'str' %}{% do required_text.append(attribute.name) %}{% endif %}
     {% set ns.has_field = true %}
 
@@ -396,38 +447,7 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
     {% endif %}
     {# OCL Constraint Validators #}
     {%- if constraints_map and class.name in constraints_map %}
-    {%- for constraint in constraints_map[class.name] %}{% trace constraint.get('constraint'), "ocl_validator" %}
-    {%- if constraint.skipped or constraint.rejected %}
-
-    {% for comment_line in constraint.comment_lines %}
-    {{ comment_line }}
-    {% endfor -%}
-    {%- elif constraint.model_expression is defined %}
-
-    @model_validator(mode='after')
-    def validate_{{ constraint.validator_name }}(self):
-        """OCL Constraint: {{ constraint.constraint_name }}"""
-        if not ({{ constraint.model_expression }}):
-            raise ValueError({{ constraint.message_repr }})
-        return self
-    {%- else %}
-
-    @field_validator('{{ constraint.property }}')
-    @classmethod
-    def validate_{{ constraint.property }}_{{ loop.index }}(cls, v):
-        """OCL Constraint: {{ constraint.constraint_name }}"""
-        {# An optional attribute left empty (None) has no value to check. #}
-        if v is not None:
-            {% if constraint.python_expression is defined %}
-            if not ({{ constraint.python_expression }}):
-                raise ValueError({{ constraint.message_repr }})
-            {% else %}
-            if not (v {{ constraint.python_operator }} {{ constraint.value_repr }}):
-                raise ValueError({{ constraint.message_repr }})
-            {% endif %}
-        return v
-    {%- endif %}{% endtrace %}
-    {%- endfor %}
+{{ rule_validators(constraints_map[class.name], class.all_attributes()) }}
     {%- endif %}
 
 {% set ascii_name = class.name | ascii_identifier %}

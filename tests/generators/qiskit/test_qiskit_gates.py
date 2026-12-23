@@ -92,7 +92,7 @@ OPERATIONS = [
     (SpacerGate([0, 1]), lambda qc: None),
     (TimeDependentGate("Exp(iXt)", [0], "0.5"), lambda qc: qc.rx(1.0, 0)),
     (TimeDependentGate("Z^t", [0], "0.25 + 0.25"), lambda qc: qc.rz(1.5707963267948966, 0)),
-    (TimeDependentGate("Z^t", [0], "t", [1]), lambda qc: None),  # t has no value
+    (TimeDependentGate("Z^t", [0], "t", [1]), lambda qc: qc.cs(1, 0)),  # the script sets t to 0.5
     (OrderGate("Reverse", [0, 1, 2]), lambda qc: qc.swap(0, 2)),
     (OrderGate("CycleBits", [0, 1, 2]), lambda qc: None),
     (ScalarGate("i"), None),
@@ -176,13 +176,9 @@ def test_the_controlled_gates_are_their_gate_with_a_control(tmp_path):
 
 
 @pytest.mark.parametrize("operation, message", [
-    (PrimitiveGate("W", [0]), r"the generator has no Qiskit gate for PrimitiveGate 'W' on qubits \[0\]"),
-    (ParametricGate("other", [0], 0.7), "no Qiskit gate for ParametricGate 'other'"),
-    (ScalarGate("k"), "no Qiskit gate for ScalarGate 'k'"),
-    (FunctionGate("fn", [0], gates=[PrimitiveGate("W", [0])]), "no Qiskit gate for PrimitiveGate 'W'"),
-    (RZZGate(0, 1), "RZZGate 'RZZ' on qubits .* has no angle: set its theta"),
-    (InputGate("InputA", [0], value="high"), "the value 'high' of InputGate 'InputA' .* is not a whole number"),
-    (HadamardGate(4), "HadamardGate 'H' on qubits .* uses qubit 4, and the circuit has qubits 0 to 3"),
+    (RZZGate(0, 1), "RZZGate on qubits .* has no angle: set its theta"),
+    (InputGate("InputA", [0], value="high"), "the value 'high' of InputA is not a whole number"),
+    (HadamardGate(4), "an operation uses qubit 4, and the circuit has qubits 0 to 3"),
     (Measurement(0, 4), "uses classical bit 4, and the circuit has classical bits 0 to 3"),
 ])
 def test_what_qiskit_cannot_run_is_refused_and_nothing_is_written(operation, message, tmp_path):
@@ -192,10 +188,14 @@ def test_what_qiskit_cannot_run_is_refused_and_nothing_is_written(operation, mes
 
 
 @pytest.mark.parametrize("operation, message", [
-    (ComparisonGate("LessThan", [0], [1]), "ComparisonGate 'LessThan' on qubits [1, 0] does nothing in the script"),
-    (CustomGate("custom", [0]), "CustomGate 'custom' on qubits [0] does nothing in the script"),
-    (PostSelection(0, 1), "is only a comment in the script"),
-    (FunctionGate("fn", [0], gates=[Measurement(0)]), "in the function gate 'fn' was left out"),
+    (ComparisonGate("LessThan", [0], [1]), "ComparisonGate 'LessThan' does nothing in the script"),
+    (CustomGate("custom", [0]), "CustomGate 'custom' does nothing in the script"),
+    (PrimitiveGate("W", [0]), "PrimitiveGate 'W' does nothing in the script"),
+    (ParametricGate("other", [0], 0.7), "ParametricGate 'other' does nothing in the script"),
+    (ScalarGate("k"), "ScalarGate 'k' does nothing in the script"),
+    (PostSelection(0, 1), "PostSelection 'PostSelect_1' does nothing in the script"),
+    (FunctionGate("fn", [0], gates=[Measurement(0)]), "Measurement 'Measure_Z' does nothing in the script"),
+    (FunctionGate("fn", [0], gates=[PrimitiveGate("W", [0])], control_qubits=[1]), "PrimitiveGate 'W' does nothing"),
 ])
 def test_what_the_script_does_not_do_is_said(operation, message, tmp_path, caplog):
     _script(_circuit(operation), tmp_path)

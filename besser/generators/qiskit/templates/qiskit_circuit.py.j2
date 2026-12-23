@@ -20,16 +20,10 @@ import numpy as np
 
 {% if 'create_placeholder' in helper_classes %}
 def create_placeholder(name, num_qubits):
-    """A named gate that does nothing, for an operation Qiskit has no gate for."""
-    return QuantumCircuit(num_qubits, name=name).to_gate()
-
-{% endif %}{% if 'Bell' in helper_classes %}
-class Bell(QuantumCircuit):
-    """Prepares a Bell state: |00⟩ -> (|00⟩ + |11⟩)/√2"""
-    def __init__(self):
-        super().__init__(2, name="Bell")
-        self.h(0)
-        self.cx(0, 1)
+    """Creates a placeholder instruction for unsupported gates."""
+    qc_temp = QuantumCircuit(num_qubits, name=name)
+    qc_temp.barrier()
+    return qc_temp.to_instruction()
 
 {% endif %}
 {% if 'PhaseGradient' in helper_classes %}
@@ -60,9 +54,10 @@ class Interleave(QuantumCircuit):
         super().__init__(num_qubits, name="Interleave")
         if num_qubits >= 4:
             half = num_qubits // 2
-            for i in range(1, half):
-                for j in range(i, half):
-                    self.swap(half - j + i - 1, half - j + i)
+            # Move each qubit of the second half up to its place between the first half's
+            for i in range(half - 1):
+                for j in range(half + i, 2 * i + 1, -1):
+                    self.swap(j - 1, j)
 
 {% endif %}
 {% if 'Deinterleave' in helper_classes %}
@@ -72,9 +67,10 @@ class Deinterleave(QuantumCircuit):
         super().__init__(num_qubits, name="Deinterleave")
         if num_qubits >= 4:
             half = num_qubits // 2
-            for i in range(half - 1, 0, -1):
-                for j in range(half - 1, i - 1, -1):
-                    self.swap(half - j + i - 1, half - j + i)
+            # The swaps of Interleave, last one first
+            for i in range(half - 2, -1, -1):
+                for j in range(2 * i + 2, half + i + 1):
+                    self.swap(j - 1, j)
 
 {% endif %}
 {% if 'RotateBitsLeft' in helper_classes %}
@@ -109,15 +105,14 @@ class Decrement(QuantumCircuit):
     """Decrements a quantum register: |x⟩ -> |x-1⟩"""
     def __init__(self, num_qubits):
         super().__init__(num_qubits, name="-1")
+        # A bit flips when all the lower ones were 0, that is when they are 1 after their own flip
         for i in range(num_qubits):
-            if i > 0:
-                for j in range(i):
-                    self.x(j)
-                self.mcx(list(range(i)), i)
-                for j in range(i):
-                    self.x(j)
-            else:
-                self.x(0)
+            self.mcx(list(range(i)), i) if i > 0 else self.x(0)
+
+{% endif %}
+{% if uses_time %}
+# Time parameter t of the time-dependent gates (such as X^t and Exp(-iXt)): set the time to simulate
+t = 0.5
 
 {% endif %}
 # Function Gate Definitions

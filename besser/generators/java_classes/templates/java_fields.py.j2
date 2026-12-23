@@ -11,6 +11,10 @@ LocalDate
 LocalDateTime
     {%- elif attr_type == "time" -%}
 LocalTime
+    {%- elif attr_type == "timedelta" -%}
+Duration
+    {%- elif attr_type == "any" -%}
+Object
     {%- elif attr_type == "bool" -%}
 boolean
     {%- elif attr_type == "text" -%}

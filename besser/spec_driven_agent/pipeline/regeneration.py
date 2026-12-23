@@ -71,6 +71,7 @@ from besser.spec_driven_agent.state.generator_output import (
     load_generator_output,
     store_generator_output,
 )
+from besser.spec_driven_agent.validation.model_conformance import follows_change
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.three_way_merge import lf, merge_available, merge_trees, same_text, with_endings_of
 from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain_write, walk_plain
@@ -101,6 +102,7 @@ _MAX_NOTE_LINE_CHARS = 200
 _MAX_NOTE_CHARS = 6000
 # A Python name: a dropped file whose module name another file holds is still in use.
 _WORD = re.compile(r"\w+")
+_IMPORT_LINE = re.compile(r"^[ \t]*(?:import|from)[ \t].*$", re.MULTILINE)
 # Paths a generator writes; any other path comes from an imported repo and is quoted in the note.
 _PLAIN_PATH = re.compile(r"[\w./-]+")
 
@@ -489,11 +491,11 @@ def _caught_up(workspace: str, stored, expected: dict[str, bytes], previous_mode
 
     A pending file keeps the base of an older model, so every later model change
     conflicts with the agent's version of the earlier one and goes to the agent
-    again. Once the file names every element that change added, its base becomes
+    again. Once the file has that change (``_has_change``), its base becomes
     the generator's output for ``previous_model`` (``expected``), and the next
-    change merges around the agent's version. The change's elements are those of
-    ``previous_model`` no pending file's old base names; a file missing one of
-    them (the agent left the change out) stays pending.
+    change merges around the agent's version. A file that lacks part of it
+    (the agent left it out) stays pending. The elements the change added are
+    those of ``previous_model`` no pending file's old base names.
     """
     names = _element_names(previous_model)
     for rel in stored.pending:
@@ -503,12 +505,66 @@ def _caught_up(workspace: str, stored, expected: dict[str, bytes], previous_mode
         current, new_base = read_text_bytes(workspace, rel), expected.get(rel)
         if current is None or new_base is None:
             continue
-        if (names & set(_WORD.findall(_text(new_base)))) <= set(_WORD.findall(_text(current))):
+        if _has_change(_text(stored.files.get(rel)), _text(new_base), _text(current), names):
             caught.add(rel)
     if caught:
         logger.warning("Files left to the agent by an earlier run now follow that model change and are "
                        "merged again: %s", ", ".join(sorted(caught)))
     return frozenset(caught)
+
+
+def _has_change(old: str, new: str, current: str, names: set[str]) -> bool:
+    """Whether ``current`` has the change from ``old`` to ``new`` (generator outputs of its file), in
+    the generator's lines or in the agent's own: every one of ``names`` the change added is there, what
+    it removed or rewrote is not (an import left behind aside), and the fields (or JSON values) it
+    changed are declared as in ``new``. False when nothing in the file shows it."""
+    added = names & _words(new)
+    if not added <= _words(current):
+        return False
+    removed, dropped_lines = _words(old) - _words(new), _line_set(old) - _line_set(new)
+    without_imports = _IMPORT_LINE.sub("", current)
+    if removed & _words(without_imports) or dropped_lines & _line_set(without_imports):
+        return False
+    follows = follows_change(old, new, current)
+    if follows is None:
+        follows = _json_follows_change(old, new, current)
+    if follows is not None:
+        return follows
+    new_lines = _line_set(new) - _line_set(old)
+    return bool(added or removed) or bool(new_lines) and new_lines <= _line_set(current)
+
+
+def _json_follows_change(old: str, new: str, current: str) -> bool | None:
+    """Whether each value the change from ``old`` to ``new`` touched is in ``current`` as in ``new``.
+    None when one of the three is not JSON or no value changed."""
+    try:
+        before, after, now = (_json_values(json.loads(text)) for text in (old, new, current))
+    except (ValueError, RecursionError):
+        return None
+    changed = [path for path in before.keys() | after.keys() if before.get(path) != after.get(path)]
+    return all(now.get(path) == after.get(path) for path in changed) if changed else None
+
+
+def _json_values(value, path: tuple = ()) -> dict[tuple, str]:
+    """The scalars of a parsed JSON document by path. A list item goes by its ``name`` or, a scalar, by
+    its value, so an item added beside it does not move it."""
+    if isinstance(value, dict):
+        items = value.items()
+    elif isinstance(value, list):
+        items = [(item.get("name", index) if isinstance(item, dict) else index if isinstance(item, list) else item,
+                  item) for index, item in enumerate(value)]
+    else:
+        return {path: json.dumps(value)}
+    return {inner: scalar for key, item in items
+            for inner, scalar in _json_values(item, (*path, str(key))).items()}
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text))
+
+
+def _line_set(text: str) -> set[str]:
+    return {line.strip() for line in text.splitlines() if line.strip()}
 
 
 def _element_names(model: DomainModel) -> set[str]:

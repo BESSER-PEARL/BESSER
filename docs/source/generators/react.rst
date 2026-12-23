@@ -63,8 +63,13 @@ TableComponent
 
 Dynamic data tables with:
 
-- Sorting and filtering; an enumeration column is filtered by choosing one of
-  its literals
+- Sorting and filtering (``components/table/tableData.ts``) by the value a cell
+  shows: numbers and dates by value, text without regard to case and with the
+  numbers inside it in order ("Room 9" before "Room 12"), a text column that holds only
+  numbers by their value, a relation column by the
+  related record's shown attribute, empty cells last. An enumeration column is
+  filtered by choosing one of its literals. When no row passes the filters the
+  table says so and offers to clear them
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
 - Values shown by their attribute's type (``formatValue`` in
@@ -73,6 +78,10 @@ Dynamic data tables with:
   (``inProgress`` reads "In progress"). The cells, column filters and dialog
   selects show the same label; sorting, filtering and the API keep the raw value
 - Pagination
+- A "Download CSV" button: the rows the filters keep, on all pages and in the order
+  shown, with the model's columns. Dates, times and numbers are written as the API
+  sends them, other values as the cells show them, and a text a spreadsheet would run
+  as a formula gets a leading ``'``. Columns added by ``src/extensions.tsx`` are not in it
 - Add/Edit modals with form validation; an empty field of an ``is_optional``
   attribute (``"nullable": true`` in ``formColumns``) is saved as ``null``, not
   ``""`` or ``0``
@@ -84,6 +93,11 @@ Dynamic data tables with:
   is sent
 - A confirmation prompt before a row's delete icon removes the record
 - Backend validation error display (keeps modal open on error)
+- The dialog can be used with the keyboard and a screen reader: it takes the
+  focus and gives it back, Tab stays inside it, and a refused save marks the
+  fields to correct and moves to the first one. Closing it by Escape or × asks
+  before discarding what was entered, and a click beside it then does nothing.
+  A row is selected with Enter or Space as well as with a click
 - Support for all relationship types (1:1, 1:N, N:M)
 - Lookup fields for related entities; the Add/Edit dialog offers only the
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
@@ -93,7 +107,9 @@ Dynamic data tables with:
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
   required, and is left out of the POST/PUT body (the server owns the value)
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
-  as charts and metric cards apply it, also after a write reloads them
+  as charts and metric cards apply it, also after a write reloads them. A text
+  filter joins conditions with ``and``, and a condition may stand in parentheses;
+  there is no ``or``
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)
@@ -108,6 +124,10 @@ Executes class and instance methods with:
 - Parameter input modal for methods with parameters, each labelled by its
   name made readable (``min_pages`` shows as "Min pages"), as in the table dialog
 - Automatic type handling (int, float, bool, string, date, time)
+- An instance method runs on the row selected in its table, addressed by the
+  class's key (its ``is_id`` attribute, else ``id``); a parameter typed by a
+  class is chosen from that class's records and sent as their key. A method
+  without ``self`` needs no row
 - Detailed error display for 500 errors; a method modeled without an
   implementation (the backend answers 501) shows "This action is not
   available yet."
@@ -348,8 +368,11 @@ Generated Structure
    └── tsconfig.json
 
 One ``.tsx`` file is written per page in the GUI model, named after that page
-(PascalCase), and ``App.tsx`` wires them into the router. ``MapBlock.tsx`` is
-only emitted when the model contains a ``Map`` component, and
+(PascalCase), and ``App.tsx`` wires them into the router. A page whose name is one
+the app's code already uses gets the suffix ``Page`` (a page "Routes" is
+``RoutesPage.tsx``); its route and title stay as modelled. ``MapBlock.tsx`` is
+only emitted when the model contains a ``Map`` component, ``TableBlock.tsx`` and
+``components/table/`` only when it contains a table, and
 ``components/AgentComponent.tsx`` with its ``public/img`` background only when
 it contains an agent component.
 
@@ -455,7 +478,7 @@ backend's ``extensions.py`` (see :doc:`backend`); in a ``WebAppGenerator`` outpu
      Book: [{ label: "Long read", render: (row) => (row.pages > 300 ? "yes" : "no") }],
    };
    export const tableLinks: Extensions["tableLinks"] = {
-     Book: [{ label: "Export CSV", href: `${API_BASE_URL}/book/export/` }],
+     Book: [{ label: "Stock report", href: `${API_BASE_URL}/book/report/` }],
    };
    export const rowActions: Extensions["rowActions"] = {
      Book: [{ label: "Archive", onClick: (row) => archive(row.id) }],

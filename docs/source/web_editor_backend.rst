@@ -801,6 +801,12 @@ and return a structured agent configuration.
   ``Cache-Control: no-store`` and nothing is stored on the server. A provider
   failure is a 500.
 
+**API tests with the generated app.** The ``config`` of a ``backend`` or ``web_app``
+generation (the project's ``settings.config`` in ``/generate-output-from-project``) accepts
+``tests``: ``true`` also generates the backend's API tests (``tests/`` next to the backend, see
+:doc:`generators/backend`), in every personalization version of a web app. Off by default; a value
+that is not a boolean is a 400.
+
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked
 ``data-besser-read-aloud`` while it generates, into the app's ``public/audio``
@@ -824,7 +830,11 @@ Conversion
 
 - ``POST /export-buml`` -- Diagram JSON to BUML Python code
 - ``POST /export-project-as-buml`` -- Full project to BUML Python code. An optional ``trace`` (trace file JSON) is written as a ``TRACEABILITY`` section, without file contents (hashes, paths and line ranges are kept; the editor's JSON export keeps the contents); an invalid trace is a 400. When the file with the trace would be over ``MAX_BUML_SIZE`` (2 MB, what the import accepts), the trace is left out: the file starts with a ``# BESSER: trace left out:`` comment and the response carries the reason in the ``X-BESSER-Warning`` header
-- ``POST /get-json-model`` -- BUML Python file to JSON (auto-detects diagram type)
+- ``POST /get-json-model`` -- BUML Python file to JSON. The diagram type comes from the model constructor the file
+  calls (``StateMachine(...)``, ``Agent(...)``, ``Project(...)``). A file of an object diagram also holds its classes:
+  this endpoint returns the objects, ``/get-project-json-model`` both diagrams. The objects may be built with
+  ``Person("joe").attributes(...).build()`` or with ``Object``, ``AttributeLink`` and ``Link``. A file whose objects
+  cannot be read, or that has none, gives its class diagram and a warning
 - ``POST /get-project-json-model`` -- BUML project file to JSON. Both import endpoints answer 400 with the
   reason when a model cannot be read, and list in ``warnings`` (``{code, message}``) what they repaired to
   load it, e.g. a composition whose owner end was not navigable. ``/get-json-model`` also lists the parts of an
@@ -833,8 +843,11 @@ Conversion
   is loaded with the same AST allowlist as the models, restricted to the traceability metamodel, with the size caps
   of a whole project file (2 MB). The trace is best effort: a section that fails to load, or a file exported without
   its trace, gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project imports.
-  A Component diagram that cannot be read is skipped with a ``buml-import-repaired`` warning that names
-  it; the project's other diagrams import.
+  A Component diagram that cannot be read, or a quantum circuit with a gate that the editor cannot draw, is skipped
+  with a ``buml-import-repaired`` warning that names it; the project's other diagrams import.
+
+  A GUI diagram of a project that cannot be read is skipped with such a warning too. A GUI of an agent that
+  cannot be read is left empty, also with a warning.
 
   Updating an existing diagram from a file: ``/get-json-model`` takes an optional ``existing_model`` form field,
   the editor's v4 model of the diagram the file updates (as JSON text; a project diagram entry with the model
@@ -853,7 +866,12 @@ Conversion
   what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
   instead, so that nothing of that diagram is lost
 - ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
-- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)
+- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``).
+  Of an XLSX file the first worksheet is read: its first row that is not blank is the header, blank rows and columns are
+  left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much.
+  A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
+  read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
+  that is not an identifier is turned into one (``first name`` becomes ``first_name``)
 - ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.
   Body: ``{"provider": "ecb", "dataflow": "EXR"}`` or ``{"baseUrl": "https://...", "dataflow": "AGENCY,ID,VERSION"}``
   (``agency``, ``version`` and ``modelName`` are optional; ``baseUrl`` only when ``BESSER_SDMX_ALLOW_CUSTOM_URL`` is on).
@@ -875,7 +893,7 @@ Refine KG dialog that precedes it.
 
 - ``GET /kg/config`` -- The server-owned limits the editor reads before calling the LLM endpoints: ``{"llmRequestTimeoutSeconds": int, "maxOrphanClassifyNodes": int}``. Both values come from ``constants.py``, so the editor never hard-codes a limit the server enforces
 - ``POST /kg/import-owl`` -- OWL/RDF ontology file (multipart field ``owl_file``; ``.owl``/``.ttl``/``.rdf``/``.xml``/``.nt``/``.n3``) to KnowledgeGraphDiagram JSON
-- ``POST /kg/export/{fmt}`` -- KnowledgeGraphDiagram to Turtle (``ttl``) or RDF/XML (``owl``); the body's ``vocab`` field selects OWL restrictions, SHACL shapes, or both
+- ``POST /kg/export/{fmt}`` -- KnowledgeGraphDiagram to Turtle (``ttl``) or RDF/XML (``owl``); the body's ``vocab`` field selects OWL restrictions, SHACL shapes, or both. The file is named after the title; a title outside ASCII is sent as ``filename*`` (RFC 6266) next to an ASCII ``filename``
 - ``POST /kg/consistency`` -- OWL 2 + SHACL validation (pyshacl with OWL2-RL inference); 429 when too many checks are running
 - ``POST /kg/preflight`` -- Preflight report: every KG element with no clean 1-to-1 BUML mapping, each with a recommended and a skip action
 - ``POST /kg/to-class-diagram`` -- KnowledgeGraphDiagram to ClassDiagram JSON with OCL constraints, applying any preflight resolutions
@@ -963,11 +981,12 @@ How the pieces fit (sign-in, sync, the push and merge rules, pull requests,
 testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
 
 - ``GET /github/auth/login`` -- Initiate GitHub OAuth flow
-- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with the session in the URL fragment (``#github_session=...``), which is never sent to a server
+- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with the session in the URL fragment (``#github_session=...``), which is never sent to a server, or with ``?error=<code>`` when the sign-in failed or was cancelled on GitHub (``access_denied``)
 - ``GET /github/auth/status`` -- Check authentication status
 - ``POST /github/auth/logout`` -- End the session (JSON body ``{"session_id": ...}``) and revoke its GitHub token
 - ``GET /github/star/status``, ``PUT /github/star``, ``DELETE /github/star`` -- Read / set / clear the signed-in user's star on the BESSER repository
-- ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository
+- ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository. With ``use_existing`` the
+  repository is addressed by its exact name (``shop.app``); the name of a new one is sanitized
 - ``GET /github/repos``, ``GET /github/branches``, ``GET /github/commits``, ``GET /github/contents``, ``GET /github/file/exists`` -- Repository browsing for the editor's save/load flow. ``/repos`` lists every repository the user can open (own, collaborator and organization), most recently updated first, across GitHub's pages up to 1,000, with each one's topics and ``can_push``; ``truncated`` says the account has more. ``/branches`` follows the pages too. ``/commits`` marks each commit's ``origin``.
 - ``GET /github/file?url=`` -- A file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repository's model. ``url`` must be a ``https://github.com/<owner>/<repo>/blob/<ref>/<path>`` or ``https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` link; any other host answers 400, so the backend only calls the GitHub API. A branch name may hold slashes, so the ref/path split is tried from the shortest ref on, at most ``MAX_FILE_REF_SPLITS`` times. Returns ``{path, ref, content}``; 404 when no split names a file the account can read, 401 without a session
 - ``POST /github/project/save``, ``GET /github/project/load``, ``GET /github/project/load-commit``, ``POST /github/project/create-repo`` -- Store and retrieve a BESSER project in a repository (including loading it back from a specific commit). ``create-repo`` makes the first commit with the model files and a README holding the project's description and the date it was created. A save takes an optional ``legacy_file_path`` (a relative ``.json`` path without ``..``; default ``besser-project.json``): the project file the old editor sidebar saved, removed in the same commit when it holds a BESSER project. A merged save lists anything the user should know in ``warnings``

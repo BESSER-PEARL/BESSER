@@ -116,3 +116,24 @@ def test_the_options_are_opt_in(build_app):
     # The generated page sets none of them.
     page = app.page("Tasks")
     assert not re.search(r"rowLink|initialFilters|emptyText|rowActions", page)
+
+
+def test_a_filter_that_matches_nothing_says_so_and_can_be_cleared(build_app, run_ts):
+    """Only the header was left: no message, no row count, as if the data were gone."""
+    table = build_app(CLASSES, {"Tasks": [_table()]}).file("components", "table", "TableComponent.tsx")
+    flat = re.sub(r"\s+", " ", table)
+
+    row = flat[flat.index("{filteredRows.length === 0 && ( <tr>"):flat.index("{visibleRows.map(")]
+    assert "<td colSpan={columnCount}" in row
+    assert '`No ${entityLabel.toLowerCase() || "row"} matches the filters. `' in row
+    assert "onClick={() => setColumnFilters({})}" in row and "> Clear filters </button>" in row
+    # The line "Showing 0 of 0 rows (filtered from 2)" stays below the table.
+    assert "{resolvedOptions.showPagination && normalizedRows.length > 0 && (" in flat
+
+    count = _block(table, "  const columnCount = ", ";\n")
+    widths = run_ts(
+        "function width(extraColumns: any, rowActions: any[], actionButtons: boolean) {\n"
+        "  const columns = [1, 2]; const resolvedOptions = { rowActions, actionButtons };\n"
+        + count + "  return columnCount;\n}\n"
+        "console.log(JSON.stringify([width(undefined, [], false), width([1, 1], [1, 1, 1], true)]));\n")
+    assert widths == [2, 6]

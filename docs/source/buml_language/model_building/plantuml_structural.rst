@@ -70,6 +70,30 @@ has no place for:
 
     text, left_out = domain_model_to_plantuml(library_buml)
 
+What is imported
+----------------
+
+* Classes (``class``, ``abstract class``) and enumerations, in any order, with or without a body. The opening brace
+  can be on the next line.
+* Attributes, ``visibility name : type = default``. The type is a B-UML primitive (``string``, ``integer`` and
+  ``boolean`` are accepted too), an enumeration or a class. A ``{static}`` attribute is imported as an ordinary one,
+  because B-UML attributes have no static flag.
+* Methods with any number of parameters, and ``{abstract}``.
+* Generalizations (``extends``, ``<|--``, ``--|>``), associations and compositions, with their multiplicities.
+  An aggregation becomes a plain association. A class that is only mentioned in a relationship is added to the model.
+  Of a label such as ``"0..* orders"``, the multiplicity is imported and the words are skipped.
+
+Attributes and methods can share a line, separated by ``;`` or ``,``. Enumeration literals can also be separated by
+spaces.
+
+An association end takes the name of its class. When a class already has an end of that name, for example with two
+associations between the same classes, the new end also gets the name of the association
+(``Airport`` and ``Airport_arrivesAt``).
+
+Everything else, such as stereotypes, notes, packages, interfaces, the body of a method and relationships with an
+enumeration, is skipped, and a ``UserWarning`` lists each skipped text with its line number. The classes inside a package are
+still imported.
+
 B-UML model source code
 -----------------------
 

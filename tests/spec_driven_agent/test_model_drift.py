@@ -325,10 +325,10 @@ def test_a_link_replaced_by_a_same_named_text_column_is_drift_both_ways(tmp_path
     company_name = ('    companyName: Mapped_[Optional_[str]] = mapped_column(Text_().with_variant(String_(4000), '
                     '"oracle"), nullable=True)\n')
     for old, new in (
-            ('    venue_id: Mapped_[int] = mapped_column(ForeignKey_("venue.id"))\n',
+            ('    venue_id: Mapped_[int] = mapped_column(ForeignKey_("venue.id"), index=True)\n',
              '    venue: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))\n'),
             (company_name, company_name.replace("companyName", "company")),
-            ('    company_id: Mapped_[int] = mapped_column(ForeignKey_("company.id"), nullable=True)\n', "")):
+            ('    company_id: Mapped_[int] = mapped_column(ForeignKey_("company.id"), nullable=True, index=True)\n', "")):
         assert old in text, old
         text = text.replace(old, new)
     text = "".join(line for line in text.splitlines(keepends=True)

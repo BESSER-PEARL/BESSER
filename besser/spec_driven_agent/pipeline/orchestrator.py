@@ -2586,9 +2586,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     lambda history: self._maybe_compact(history, recover_overflow=True,
                                                         prefix_tokens=prefix_tokens))
             except InvalidApiKeyError:
-                # Auth failures must PROPAGATE so the runner reports INVALID_KEY,
-                # not a misleading INTERNAL/api_error or a fake "incomplete
-                # success".
+                # Auth failures must PROPAGATE so the runner names the key: INVALID_KEY,
+                # or INCOMPLETE with the files when the key answered earlier in the run.
                 raise
             except CostCapReached as e:
                 # Not sent: the dollars left would not pay for the smallest reply.

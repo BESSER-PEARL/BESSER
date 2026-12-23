@@ -61,6 +61,14 @@ body derived from the header keyword:
 * ``«pre» <method-name>`` — precondition (the box draws a link to the method it constrains)
 * ``«post» <method-name>`` — postcondition
 
+One header may hold several invariants; each becomes a constraint of its own:
+
+.. code-block:: text
+
+  context Account
+  inv not_negative: self.balance >= 0
+  inv limited: self.balance < 100000
+
 The optional **description** field next to the textbox accepts a plain-language
 explanation; the validator surfaces that text as the violation reason instead
 of the raw OCL when the constraint fails.
@@ -71,6 +79,10 @@ without a role name is named after its class **in lower case**: the end towards
 ``ScheduleSlot`` is ``scheduleslot``, so ``s.scheduleSlot`` only resolves once
 that role is named ``scheduleSlot``. When a name differs only in case, the
 editor's warning suggests the existing one.
+Each name is looked up on the class it is navigated from: ``self.dept.age``
+needs an ``age`` in the class of ``dept``, whatever the class of ``self`` has.
+To reach an attribute of a subclass, cast first:
+``self.oclAsType(Manager).bonus > 0``.
 
 Both ``Session::allInstances()`` and ``Session.allInstances()`` are accepted.
 An enumeration value is written ``Enumeration::LITERAL``, with the names of the

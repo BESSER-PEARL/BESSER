@@ -1,6 +1,7 @@
 import ast
 import logging
 import re
+from types import SimpleNamespace
 from typing import Optional, Tuple
 
 from antlr4 import InputStream, CommonTokenStream
@@ -10,7 +11,7 @@ from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, Proper
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
 from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property, ValidationIssue
-from besser.BUML.notations.ocl.api import parse_ocl
+from besser.BUML.notations.ocl.api import blank_comments, parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener, BOCLSyntaxError
@@ -225,7 +226,7 @@ def _ensure_canonical_expression(constraint, kind: str, method=None) -> None:
     segment; if none is provided we fall back to an invariant-shaped
     header rather than emitting a half-broken precondition.
     """
-    expr = (constraint.expression or "").lstrip()
+    expr = blank_comments(constraint.expression or "").lstrip()
     if expr.lower().startswith("context"):
         return
     ctx = getattr(constraint, "context", None)
@@ -295,7 +296,7 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     Returns ``(valid, invalid)``: one message per attribute that has a range
     invariant (``Property.value_range_constraint``) and a numeric slot. A slot
     is compared with ``min_value`` / ``max_value`` as numbers, not through the
-    invariant's OCL text: the B-OCL parser does not read a negative literal.
+    invariant's OCL text.
     """
     outside_by_attribute = {}
     # ``name_``: ``obj.name`` is the slot value when the class has a ``name`` attribute.
@@ -366,6 +367,7 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
 
         for label, kind, constraint in constraints:
             expression = constraint.expression
+            source = blank_comments(expression)  # what is parsed; messages show ``expression``
 
             def about(message: str, constraint=constraint) -> ValidationIssue:
                 """The message, pointing at the constraint and then its context class."""
@@ -393,7 +395,7 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # text (set in ``parse_constraint_text``), so we can
                     # feed it directly to the BOCL parser.
                     try:
-                        _parse_only(expression)
+                        _parse_only(source)
                         valid_constraints.append(about(
                             f"✅ {label} '{expression}'{not_evaluated_note}{explanation_suffix}"
                         ))
@@ -428,7 +430,7 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # constraint to check", so we skip instead.
                     # Only attributes count: an association end (``self.books``)
                     # has no slot, and an object without links is a valid value.
-                    referenced_attrs = set(re.findall(r'self\.(\w+)', expression))
+                    referenced_attrs = set(re.findall(r'self\.(\w+)', source))
                     context_class = getattr(constraint, "context", None)
                     if isinstance(context_class, Class):
                         referenced_attrs &= {a.name for a in context_class.all_attributes()}
@@ -445,7 +447,8 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     parsed, limitation = _evaluation_limitation_for(constraint, domain_model)
                     if limitation is None:
                         try:
-                            result = parser.evaluate(constraint)
+                            result = parser.evaluate(SimpleNamespace(
+                                expression=source, context=constraint.context))
                         except BOCLSyntaxError:
                             raise
                         except Exception as eval_error:  # noqa: BLE001

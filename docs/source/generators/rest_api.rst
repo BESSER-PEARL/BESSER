@@ -18,7 +18,7 @@ Parameters
 ----------
 
 - ``model``: The input B-UML structural model (required).
-- ``http_methods``: List of HTTP methods to generate (default: ``["GET", "POST", "PUT", "PATCH", "DELETE"]``).
+- ``http_methods``: List of HTTP methods to generate, in upper or lower case (default: ``["GET", "POST", "PUT", "PATCH", "DELETE"]``, without ``PATCH`` when ``backend=True``). Another value is ignored with a warning in the log, and an error is raised when none is left.
 - ``backend``: When ``True``, generates the modular FastAPI application layer used by the :doc:`BackendGenerator <backend>` instead of the standalone ``rest_api.py`` (default: ``False``).
 - ``port``: Port number embedded in the generated FastAPI app's ``uvicorn.run`` call (optional, default 8000).
 - ``output_dir``: Output directory (default: ``output/`` in the current directory).
@@ -56,6 +56,16 @@ The ``sql_alchemy.py`` and ``pydantic_classes.py`` modules that ``main_api.py`` 
 generated in this mode — they remain the caller's responsibility, as the :doc:`Backend generator
 <backend>` demonstrates.
 
+In ``rest_api.py``:
+
+- the records are kept in memory, one list per class;
+- ``/<class>/{id}/`` takes the class's own identifier (``is_id=True``), with its type; a class without one gets an
+  integer ``id``;
+- ``PATCH /<class>/{id}/{attribute}?updated_data=<value>`` answers ``422`` for a value the class does not accept, and
+  ``400`` for an attribute it does not have;
+- ``POST`` and ``PUT`` refuse a many-to-many id (``404``) or a many-to-one record (``400``) that does not exist yet,
+  unless the generator runs with ``nested_creations=True``.
+
 The generated output for the library example is shown below.
 
 .. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/rest_api.py
@@ -79,8 +89,8 @@ When you run the code generated, the OpenAPI specifications will be generated:
                "tags": [
                    "author"
                ],
-               "summary": "Get Author",
-               "operationId": "get_author_author__get",
+               "summary": "Get All Author",
+               "operationId": "get_all_author_author__get",
                "responses": {
                    "200": {
                        "description": "Successful Response",
@@ -91,7 +101,7 @@ When you run the code generated, the OpenAPI specifications will be generated:
                                        "$ref": "#/components/schemas/Author"
                                    },
                                    "type": "array",
-                                   "title": "Response Get Author Author Get"
+                                   "title": "Response Get All Author Author Get"
                                }}}}}}}}}
 
 .. note::

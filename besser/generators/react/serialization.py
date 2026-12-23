@@ -43,6 +43,7 @@ from besser.BUML.metamodel.gui.events_actions import (
     Update,
 )
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
+from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -55,6 +56,7 @@ from besser.utilities.app_name import resolve_app_name
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
+from .api_client import api_client_context
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -283,15 +285,16 @@ class GuiSerializationMixin:
                         attributes['method-class'] = class_name
                         del attributes['data-method-class']
 
-                    # Generate endpoint URL for method execution
-                    # Format: /book/{book_id}/methods/decrease_stock/
-                    class_name_lower = class_name.lower()
-                    endpoint = f"/{class_name_lower}/{{{class_name_lower}_id}}/methods/{clean_method_name}/"
-                    attributes['endpoint'] = endpoint
-
-                    # Use is_instance_method from Button object
-                    is_instance = getattr(element, "is_instance_method", False)
+                    # /book/{book_id}/methods/decrease_stock/, or /book/methods/count_books/
+                    # for a class-level method, which runs on no row
+                    attributes['endpoint'], class_level = self._method_route(class_name, clean_method_name)
+                    is_instance = getattr(element, "is_instance_method", False) and not class_level
                     attributes['is-instance-method'] = str(is_instance).lower()
+
+                    # An association class has two key fields but one id in its method routes
+                    key_fields = self._row_key_fields(method_class)
+                    if is_instance and len(key_fields) == 1 and key_fields != ["id"]:
+                        attributes['instance-key-fields'] = key_fields
 
                     # Same default message as a CRUD button's confirmation
                     if getattr(element, "confirmation_required", False):
@@ -300,7 +303,7 @@ class GuiSerializationMixin:
                     # Extract input parameters from the method
                     if hasattr(method_btn, 'parameters') and method_btn.parameters:
                         input_params = {}
-                        for param in method_btn.parameters:
+                        for param in sent_parameters(method_btn):
                             # Skip 'self' and 'session' parameters
                             if param.name.lower() not in ('self', 'session'):
                                 param_type = getattr(param, "type", None)
@@ -320,9 +323,11 @@ class GuiSerializationMixin:
 
                                 if isinstance(param_type, Class):
                                     target_attrs = sort_by_timestamp(list(param_type.all_attributes()))
-                                    lookup_field = self._select_lookup_field(target_attrs)
+                                    lookup_field = self._select_display_field(target_attrs)
                                     param_data["input_kind"] = "lookup"
                                     param_data["entity"] = param_type_name
+                                    param_data["target_field"], param_data["target_type"] = (
+                                        self._target_key(target_attrs))
                                     if lookup_field:
                                         param_data["lookup_field"] = lookup_field
                                 elif isinstance(param_type, Enumeration):
@@ -828,6 +833,26 @@ class GuiSerializationMixin:
             settable.append(end)
         return settable
 
+    def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
+        """The path the backend serves a method on, and whether that route is class-level."""
+        if not self._api_context:
+            self._api_context = api_client_context(self.model)
+        entity = self._api_context["api_routes"].get(class_name, {"methods": []})
+        for route in entity["methods"]:
+            if route["op"] == method_name:
+                return route["path"], route["class_level"]
+        # A class outside the domain model has no route: addressed as an instance method
+        lower = class_name.lower()
+        return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False
+
+    @staticmethod
+    def _target_key(attributes: List[Any]) -> Tuple[str, str]:
+        """The name and type of the attribute identifying a record of the class with these ``attributes``:
+        the declared ``is_id`` one, else the surrogate integer ``id``."""
+        name = next((attr.name for attr in attributes if getattr(attr, "is_id", False)), "id")
+        attribute = next((attr for attr in attributes if attr.name == name), None)
+        return name, getattr(getattr(attribute, "type", None), "name", "int")
+
     def _lookup_form_column(self, end, lookup_field: Optional[str] = None,
                             is_association_row: bool = False) -> Dict[str, Any]:
         """The form column of an association end: a select of the related class's
@@ -837,16 +862,9 @@ class GuiSerializationMixin:
         if target and hasattr(target, "all_attributes"):
             target_attrs = sort_by_timestamp(list(target.all_attributes()))
         lookup_field = lookup_field or self._select_display_field(target_attrs)
-        # The identifying attribute of the target class: option values,
-        # payload ids and edit prefill key on it, while lookup_field
-        # stays the human-readable label source.
-        target_field = next(
-            (a.name for a in target_attrs if getattr(a, "is_id", False)), "id"
-        )
-        target_attribute = next(
-            (attr for attr in target_attrs if attr.name == target_field), None
-        )
-        target_type = getattr(getattr(target_attribute, "type", None), "name", "int")
+        # Option values, payload ids and edit prefill use the key, while
+        # lookup_field stays the human-readable label source.
+        target_field, target_type = self._target_key(target_attrs)
 
         max_mult = getattr(getattr(end, "multiplicity", None), "max", None)
         # One association-class row always selects exactly one entity
@@ -1552,14 +1570,6 @@ class GuiSerializationMixin:
         (see ``display_attribute``), or ``""`` when there is none."""
         attribute = display_attribute(attributes)
         return attribute.name if attribute is not None else ""
-
-    @staticmethod
-    def _select_lookup_field(attributes: List[Any]) -> str:
-        if not attributes:
-            return ""
-        non_id_attrs = [attr for attr in attributes if not getattr(attr, "is_id", False)]
-        selected = non_id_attrs[0] if non_id_attrs else attributes[0]
-        return getattr(selected, "name", "")
 
     def _association_class_index(self) -> Dict[str, AssociationClass]:
         """Map the name of each association to the AssociationClass materializing it."""

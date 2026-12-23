@@ -8,6 +8,7 @@ Every test also checks that each generated ``.py`` file compiles.
 
 import ast
 import os
+import re
 import subprocess
 import sys
 
@@ -365,7 +366,8 @@ def test_a_variable_is_compared_with_a_value_of_its_own_type(tmp_path, target, l
 
     compile(code, "comparer.py", "exec")
     assert f"when_condition(_variable_matches('age', operator.ge, {literal}))" in code
-    assert f"target={literal}\n" in (tmp_path / "model.py").read_text(encoding="utf-8")
+    written = re.search(r"target=(.*)\n", (tmp_path / "model.py").read_text(encoding="utf-8")).group(1)
+    assert ast.literal_eval(written) == target and type(ast.literal_eval(written)) is type(target)
 
 
 def test_an_ordering_is_false_while_the_variable_is_not_set(tmp_path):
@@ -520,12 +522,12 @@ def test_code_that_is_not_python_is_refused(tmp_path):
 
     agent = Agent("broken")
     agent.new_state("start", initial=True).set_body(Body("b", actions=[CustomCodeAction(source="def f(session):\n    x = (\n")]))
-    with pytest.raises(ValueError, match="is not Python"):
+    with pytest.raises(ValueError, match="is not valid Python"):
         BAFGenerator(agent, output_dir=str(tmp_path)).generate()
 
 
-def test_a_condition_passes_its_function_with_the_params_baf_asks_for(tmp_path):
-    """BAF refuses a (session, params) function without params, and the condition may have another name."""
+def test_a_condition_calls_its_function_whatever_its_name(tmp_path):
+    """With the params the function takes, and under the name it has, which may not be the condition's."""
     from besser.BUML.metamodel.state_machine.state_machine import Condition
 
     agent = Agent("decides")
@@ -534,7 +536,7 @@ def test_a_condition_passes_its_function_with_the_params_baf_asks_for(tmp_path):
         Condition("vip", source="def is_vip(session):\n    return True\n")).go_to(end)
     BAFGenerator(agent, output_dir=str(tmp_path)).generate()
 
-    assert "start.when_condition(ready, params={}).with_condition(is_vip).go_to(end)" in (
+    assert "start.when_condition(lambda session: ready(session, {}) and is_vip(session)).go_to(end)" in (
         tmp_path / "decides.py").read_text(encoding="utf-8")
 
 

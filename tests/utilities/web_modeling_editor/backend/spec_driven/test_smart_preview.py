@@ -313,3 +313,18 @@ def test_preview_keeps_a_known_primary_kind_and_notes_nothing_about_it():
     assert resp.status_code == 200, resp.text
     assert resp.json()["primary_kind"] == "class"
     assert not any("primary_kind_override" in note for note in resp.json()["notes"])
+
+
+def test_preview_names_the_diagram_types_a_run_does_not_read():
+    """A Component diagram next to the class diagram was ignored, and the plan did not say it."""
+    component = {"nodes": [{"id": "c1", "type": "component", "data": {"name": "Payments"}}], "edges": []}
+    resp = _preview({
+        "project": _project({
+            "ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
+            "ComponentDiagram": [{"id": "co1", "title": "Architecture", "model": component}],
+        }),
+        "instructions": "Build a FastAPI backend",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert any(note.startswith("Diagrams this run does not read: Component.") for note in resp.json()["notes"])

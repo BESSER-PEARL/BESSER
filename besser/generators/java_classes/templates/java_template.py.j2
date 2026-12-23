@@ -11,26 +11,25 @@ package {{ package_name }};
     {% do attr_objs.append(attr) %}
 {% endfor %}
 {% set generals = namespace(names=[]) %}
-{% set parent_attribs = [] %}
 {% for parent in class_obj.parents()|sort(attribute='name') %}
-    {% for attr in sort_by_timestamp(parent.attributes) %}
-        {% do parent_attribs.append(java_fields.get_field(attr.type.name)) %}
-        {% do parent_attribs.append(attr.name) %}
-    {% endfor %}
     {% set _ = generals.names.append(parent.name) %}
 {% endfor %}
-{% if "LocalDate" in attribs or  "LocalDate" in parent_attribs%}
-import java.time.LocalDate;
-{% endif %}
-{% if "LocalDateTime" in attribs or "LocalDateTime" in parent_attribs %}
-import java.time.LocalDateTime;
-{% endif %}
-{% if "LocalTime" in attribs or "LocalTime" in parent_attribs %}
-import java.time.LocalTime;
-{% endif %}
-{% if "UUID" in attribs or "UUID" in parent_attribs %}
-import java.util.UUID;
-{% endif %}
+{% set used_types = attribs[::2] %}
+{% for attr in inherited %}
+    {% do used_types.append(java_fields.get_field(attr.type.name)) %}
+{% endfor %}
+{% for method in class_obj.methods %}
+    {% if method.type %}
+        {% do used_types.append(java_fields.get_field(method.type.name)) %}
+    {% endif %}
+    {% for param in method.parameters %}
+        {% do used_types.append(java_fields.get_field(param.type.name)) %}
+    {% endfor %}
+{% endfor %}
+{% for package, type_name in [("time", "LocalDate"), ("time", "LocalDateTime"), ("time", "LocalTime"),
+                              ("time", "Duration"), ("util", "UUID")] if type_name in used_types %}
+import java.{{ package }}.{{ type_name }};
+{% endfor %}
 import java.util.List;
 import java.util.ArrayList;
 
@@ -38,7 +37,7 @@ import java.util.ArrayList;
 {% set assocs_card_over_1 = [] %}
 {% set self_assoc_names = [] %}
 {% set inheritance = generals.names | join(', ') %}
-{% if inheritance|length > 1 %}
+{% if inheritance %}
     {% set extends = "extends " + inheritance %}
 {% else %}
     {% set extends = "" %}
@@ -126,73 +125,33 @@ public class {{ class_obj.name }} {{ extends }}{
     {% endif %}
 {% endfor %}
 
-{% set params = [] %}
-{% for i in range(0, attribs|length, 2) %}
-    {% do params.append(attribs[i] + ' ' + attribs[i+1]) %}
-{% endfor %}
-{% if inheritance|length > 1 %}
-    {% for i in range(0, parent_attribs|length, 2) %}
-        {% do params.append(parent_attribs[i] + ' ' + parent_attribs[i+1]) %}
-    {% endfor %}
-{% endif %}
+{# The opening of a constructor: its parameters, the call of the parent's constructor and the class's own fields. #}
+{% macro constructor(params) %}
     public {{ class_obj.name }} ({{ params | join(', ') }}) {
-{% if inheritance|length > 1 %}
-        super(
-    {%- for i in range(parent_attribs|length) %}
-        {%- if i == parent_attribs|length - 1 -%}
-    {{ parent_attribs[i]}});
-        {% else -%}
-            {%- if i % 2 == 1 -%}
-    {{ parent_attribs[i]}}, {% endif %}
-        {% endif %}
-    {% endfor %}
+{% if inheritance %}
+        super({{ inherited | map(attribute='name') | join(', ') }});
 {% endif %}
-{% for i in range(attribs|length) %}
-    {% if i % 2 == 1 %}
-        this.{{ attribs[i] }} = {{ attribs[i] }};
-    {% endif %}
+{% for attr in attr_objs %}
+        this.{{ attr.name }} = {{ attr.name }};
 {% endfor %}
-{% for i in range(1, assocs|length) %}
-    {% if i % 2 == 1 and assocs[i-1][:4] == "List" %}
+{% endmacro %}
+{% set params = [] %}
+{% for attr in attr_objs + inherited %}
+    {% do params.append(java_fields.get_field(attr.type.name) + ' ' + attr.name) %}
+{% endfor %}
+{{ constructor(params) }}
+{%- for i in range(1, assocs|length, 2) if assocs[i-1][:4] == "List" %}
         this.{{ assocs[i] }} = new ArrayList<>();
-    {% endif %}
 {% endfor %}
     }
 
 {% if assocs_card_over_1 != [] %}
-{% set params2 = [] %}
-{% for i in range(0, attribs|length, 2) %}
-    {% do params2.append(attribs[i] + ' ' + attribs[i+1]) %}
-{% endfor %}
-{% if inheritance|length > 1 %}
-    {% for i in range(0, parent_attribs|length, 2) %}
-        {% do params2.append(parent_attribs[i] + ' ' + parent_attribs[i+1]) %}
-    {% endfor %}
-{% endif %}
 {% for i in range(0, assocs_card_over_1|length, 2) %}
-    {% do params2.append('List<' + assocs_card_over_1[i] + '> ' + assocs_card_over_1[i+1]) %}
+    {% do params.append('List<' + assocs_card_over_1[i] + '> ' + assocs_card_over_1[i+1]) %}
 {% endfor %}
-    public {{ class_obj.name }} ({{ params2 | join(', ') }}) {
-{% if inheritance|length > 1 %}
-        super(
-    {%- for i in range(parent_attribs|length) %}
-        {%- if i == parent_attribs|length - 1 -%}
-    {{ parent_attribs[i]}});
-        {% else -%}
-            {%- if i % 2 == 1 -%}
-    {{ parent_attribs[i]}}, {% endif %}
-        {% endif %}
-    {% endfor %}
-{% endif %}
-{% for i in range(attribs|length) %}
-    {% if i % 2 == 1 %}
-        this.{{ attribs[i] }} = {{ attribs[i] }};
-    {% endif %}
-{% endfor %}
-{% for i in range(1, assocs|length) %}
-    {% if i % 2 == 1 and assocs[i-1][:4] == "List" %}
+{{ constructor(params) }}
+{%- for i in range(1, assocs|length, 2) if assocs[i-1][:4] == "List" %}
         this.{{ assocs[i] }} = {{ assocs[i] }};
-    {% endif %}
 {% endfor %}
     }
 {%- endif %}

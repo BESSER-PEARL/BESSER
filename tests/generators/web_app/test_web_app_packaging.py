@@ -9,12 +9,13 @@ import asyncio
 import io
 import json
 import os
+import re
 import zipfile
 
 import pytest
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
-from besser.BUML.metamodel.gui.dashboard import AgentComponent
+from besser.BUML.metamodel.gui.dashboard import AgentComponent, Table
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.generators.web_app import WebAppGenerator
 from besser.utilities.provenance import get_besser_version
@@ -156,6 +157,29 @@ def test_the_agent_widget_ships_only_with_an_agent_component(tmp_path):
     assert "VITE_AGENT_URL=ws://localhost:8765" in _read(with_agent, "frontend", "README.md")
     assert 'import { AgentComponent } from "../components/AgentComponent";' in _read(
         with_agent, "frontend", "src", "pages", "Home.tsx")
+
+
+def _unresolved_imports(src):
+    """``file: import`` for each relative import of the shipped sources that names no shipped file."""
+    unresolved = []
+    for path in sorted(src.rglob("*.ts*")):
+        for target in re.findall(r"""^(?:import|export)\b[^;]*?["'](\.[^"']+)["'];""", path.read_text(encoding="utf-8"), re.M):
+            base = path.parent / target
+            if not any(candidate.is_file() for candidate in (
+                    base, *(base.with_name(base.name + suffix) for suffix in (".ts", ".tsx")), base / "index.ts")):
+                unresolved.append(f"{path.relative_to(src)}: {target}")
+    return unresolved
+
+
+@pytest.mark.parametrize("elements, has_table", [((), False), ((Table(name="books"),), True)])
+def test_every_import_of_the_shipped_sources_resolves(tmp_path, elements, has_table):
+    """An app without a table shipped TableBlock.tsx without the table component it imports: a type check
+    failed, and the Spec-Driven Agent's validation blocked untouched generator output."""
+    src = _generate(tmp_path, *elements) / "frontend" / "src"
+
+    assert _unresolved_imports(src) == []
+    assert (src / "components" / "runtime" / "TableBlock.tsx").exists() == has_table
+    assert (src / "components" / "table" / "TableComponent.tsx").exists() == has_table
 
 
 @pytest.fixture

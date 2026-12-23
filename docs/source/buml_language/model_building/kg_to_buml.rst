@@ -179,6 +179,10 @@ what a rule asks for, the conversion makes these choices:
   enumeration.** Properties ranging over it become attributes typed by it. If
   the class also takes part in other axioms it stays a class and a
   ``ONEOF_CLASS_KEPT`` warning is recorded.
+* **A restriction on a data property keeps the property's type.** Without an
+  ``owl:onDataRange``, a cardinality uses the property's ``rdfs:range``, and
+  ``owl:hasValue`` uses that range or else the datatype of its literal. The
+  attribute is a string only when neither is given.
 * **``owl:hasKey``** becomes a uniqueness invariant; a single functional key
   that is an attribute of the class is also marked ``is_id``.
 * **Derived properties.** B-OCL has no ``def`` form, so a property chain

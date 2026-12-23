@@ -22,20 +22,6 @@ This document provides a comprehensive overview of all gates available in the BE
 | Pauli-Y | Y | ✅ | `YGate()` |
 | Pauli-Z | Z | ✅ | `ZGate()` |
 | Swap | SWAP | ✅ | `SwapGate()` |
-| Identity | I | ✅ | `IGate()` |
-
----
-
-## Two-Qubit Gates
-
-| Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
-|-------------|--------|---------------|----------------|
-| CNOT, CX, CY, CZ, CH | ●X, ●Y, ●Z, ●H | ✅ | the gate with `.control(1)` |
-| CPhase, CRX, CRY, CRZ | ●P, ●Rx, ●Ry, ●Rz | ✅ | the rotation with `.control(1)` |
-| RXX, RYY, RZZ, RZX | RXX, … | ✅ | `RXXGate(θ)`, … |
-| iSwap | iSWAP | ✅ | `iSwapGate()` |
-| √Swap | √SWAP | ✅ | `SwapGate().power(1/2)` |
-| Bell | Bell | 🔧 | `Bell()` helper class (H, then CNOT) |
 
 ---
 
@@ -58,10 +44,13 @@ This document provides a comprehensive overview of all gates available in the BE
 |-------------|--------|---------------|----------------|
 | T Gate | T | ✅ | `TGate()` |
 | T Dagger | T† | ✅ | `TdgGate()` |
-| X^(1/4) | ⁴√X | ✅ | `PhaseGate(π/4)` |
-| X^(-1/4) | ⁴√X† | ✅ | `PhaseGate(-π/4)` |
+| X^(1/4) | ⁴√X | ✅ | `RXGate(π/4)` |
+| X^(-1/4) | ⁴√X† | ✅ | `RXGate(-π/4)` |
 | Y^(1/4) | ⁴√Y | ✅ | `RYGate(π/4)` |
 | Y^(-1/4) | ⁴√Y† | ✅ | `RYGate(-π/4)` |
+
+Under a control, a root or power (`√Y`, `X^(1/4)`, `X^t`, ...) also gets a `PhaseGate` on a control wire: the rotation
+leaves out a phase, which only matters there.
 
 ---
 
@@ -69,12 +58,9 @@ This document provides a comprehensive overview of all gates available in the BE
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
-| X Power | X^t | ✅ | `RXGate(θ)` |
-| Y Power | Y^t | ✅ | `RYGate(θ)` |
-| Z Power | Z^t | ✅ | `RZGate(θ)` / `PhaseGate(θ)` |
-| Exp X | e^(iXt) | ✅ | `RXGate(2t)` for a number t, else a placeholder |
-| Exp Y | e^(iYt) | ✅ | `RYGate(2t)`, likewise |
-| Exp Z | e^(iZt) | ✅ | `RZGate(2t)`, likewise |
+| Exp X | e^(-iXt) | ✅ | `RXGate(2*t)` |
+| Exp Y | e^(-iYt) | ✅ | `RYGate(2*t)` |
+| Exp Z | e^(-iZt) | ✅ | `RZGate(2*t)` |
 
 ---
 
@@ -82,8 +68,8 @@ This document provides a comprehensive overview of all gates available in the BE
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
-| QFT | QFT | ✅ | `QFT(n).to_gate()` |
-| QFT Dagger | QFT† | ✅ | `QFT(n, inverse=True).to_gate()` |
+| QFT | QFT | ✅ | `QFT(n).to_instruction()` |
+| QFT Dagger | QFT† | ✅ | `QFT(n, inverse=True).to_instruction()` |
 | Phase Gradient | ∇φ | 🔧 | `PhaseGradient(n)` helper class |
 | Phase Gradient Dagger | ∇φ† | 🔧 | `PhaseGradient(n, inverse=True)` |
 | Phase Gradient Inverse | ∇φ⁻¹ | 🔧 | `PhaseGradient(n, inverse=True)` |
@@ -132,9 +118,9 @@ This document provides a comprehensive overview of all gates available in the BE
 |-------------|--------|---------------|----------------|
 | Increment | +1 | 🔧 | `Increment(n)` helper class |
 | Decrement | -1 | 🔧 | `Decrement(n)` helper class |
-| Add | +A | ✅ | `DraperQFTAdder(n)`, with n input qubits; else a placeholder |
-| Subtract | -A | ✅ | `DraperQFTAdder(n).inverse()`, with n input qubits; else a placeholder |
-| Multiply | ×A | ✅ | `HRSCumulativeMultiplier(n)`, with 3n+1 input qubits; else a placeholder |
+| Add | +A | ⚠️ | Placeholder; `DraperQFTAdder(n)` when the gate has `n` `input_qubits` for the second number |
+| Subtract | -A | ⚠️ | Placeholder; `DraperQFTAdder(n).inverse()` when the gate has `n` `input_qubits` |
+| Multiply | ×A | ⚠️ | Placeholder; `RGQFTMultiplier(n/2)` when the gate has `n` `input_qubits` for the two factors |
 | Add AB | +AB | ⚠️ | Placeholder |
 | Subtract AB | -AB | ⚠️ | Placeholder |
 | Multiply Inverse | ×A⁻¹ | ⚠️ | Placeholder |
@@ -144,8 +130,6 @@ This document provides a comprehensive overview of all gates available in the BE
 ---
 
 ## Modular Arithmetic Gates
-
-A modulo of 2ⁿ, for n target qubits, is the arithmetic gate above. Any other one is a placeholder.
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
@@ -157,6 +141,8 @@ A modulo of 2ⁿ, for n target qubits, is the arithmetic gate above. Any other o
 | Mod Inverse Multiply | ×A⁻¹ mod | ⚠️ | Placeholder |
 | Mod Multiply B | ×B mod | ⚠️ | Placeholder |
 | Mod Multiply B Inverse | ×B⁻¹ mod | ⚠️ | Placeholder |
+
+A modulo of 2ⁿ, for n target qubits, is the arithmetic gate above.
 
 ---
 
@@ -183,15 +169,13 @@ A modulo of 2ⁿ, for n target qubits, is the arithmetic gate above. Any other o
 | Phase i | i | ✅ | `GlobalPhaseGate(π/2)` |
 | Phase -i | -i | ✅ | `GlobalPhaseGate(-π/2)` |
 | Phase √i | √i | ✅ | `GlobalPhaseGate(π/4)` |
-| Phase -√i | -√i | ✅ | `GlobalPhaseGate(-π/4)` |
+| Phase √-i | √-i | ✅ | `GlobalPhaseGate(-π/4)` |
 | One | 1 | ✅ | `GlobalPhaseGate(0)` |
 | Minus One | -1 | ✅ | `GlobalPhaseGate(π)` |
 
 ---
 
 ## Time-Dependent (Spinning) Gates
-
-These need a number for `t` (`0.5`, `np.pi/4`); with `t` itself they are placeholders.
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
@@ -201,6 +185,8 @@ These need a number for `t` (`0.5`, `np.pi/4`); with `t` itself they are placeho
 | Y^(-t) | Y^-t | ✅ | `RYGate(-π*t)` |
 | X^t | X^t | ✅ | `RXGate(π*t)` |
 | X^(-t) | X^-t | ✅ | `RXGate(-π*t)` |
+
+The generated script defines the time `t` (0.5) once, above the circuit; change it there to simulate another time.
 
 ---
 
@@ -264,14 +250,16 @@ These need a number for `t` (`0.5`, `np.pi/4`); with `t` itself they are placeho
 
 ## Notes
 
+### Heights and Controls
+A gate acts on all the wires it covers in the editor: a QFT resized to four wires is `QFT(4)`. Controls in the same
+column apply to it through `.control()`. A gate that needs more wires than are free, or a swap without a second wire,
+is refused with a message naming its column and wire.
+
 ### Placeholders
-Placeholder gates generate valid, runnable Qiskit code but do not perform actual quantum operations. They appear as labeled boxes in the circuit visualization. This is intentional for:
+Placeholder gates generate valid, runnable Qiskit code but do not perform actual quantum operations. They appear as labeled boxes in the circuit visualization; under a control the box covers the control wires too. This is intentional for:
 - **Modeling purposes** - Users can design complete algorithms even if some gates aren't implemented
 - **Future extensibility** - Implementations can be added later
 - **Documentation** - The circuit clearly shows what operations are intended
-
-### Gates Qiskit Has No Equivalent For
-An unknown `type_name` or `scalar_type` and a rotation without an angle raise `ValueError`: no script is written.
 
 ### Custom Implementations
 Helper classes (like `Increment`, `ReverseBits`, etc.) are **only included in the generated code when used**. This keeps simple circuits clean and minimal.

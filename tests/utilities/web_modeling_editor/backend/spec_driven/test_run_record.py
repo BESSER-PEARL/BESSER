@@ -1098,3 +1098,23 @@ def test_the_limits_are_the_loops_own_guards(orchestrator, monkeypatch):
 
     assert run["limits"]["turns"] == request.max_turns * _CALLS_PER_TURN
     assert run["limits"]["tool_calls"] == request.max_turns * _CALLS_PER_TURN
+
+
+def test_diagrams_of_a_type_no_run_reads_are_a_warning_of_the_run(orchestrator):
+    """A project's Component and User diagrams were ignored with no word in the run card or the summary."""
+    from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
+
+    request = _build_request()
+    for key in ("ComponentDiagram", "UserDiagram"):
+        request.project.diagrams[key] = [DiagramInput(title=key, model={
+            "nodes": [{"id": "n1", "type": "component", "data": {"name": "Payments"}}], "edges": []})]
+    runner = SmartGenerationRunner(request, runtime=current_runtime())
+    frames = [_parse(frame) for frame in asyncio.run(seed._collect_frames(runner))]
+    run = frames[-1]["recipe"]["run"]
+
+    said = "Diagrams this run does not read: Component, User."
+    assert any(frame["event"] == "error" and frame["message"].startswith(said) for frame in frames)
+    assert any(warning.startswith(said) for warning in run["warnings"])
+    assert run["outcome"] == "completed"  # a note, not a gap in the verification
+    with open(os.path.join(runner.temp_dir, "BESSER_GENERATION.md"), encoding="utf-8") as fh:
+        assert f"- Left out: {said}" in fh.read()

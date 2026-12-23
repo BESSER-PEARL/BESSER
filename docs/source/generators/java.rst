@@ -37,6 +37,11 @@ the classes look as follows.
    :language: java
    :linenos:
 
+Attributes, method parameters and results are written with these Java types: ``str`` is ``String``, ``int``, ``float``
+and ``bool`` are ``int``, ``float`` and ``boolean``, ``date``, ``datetime`` and ``time`` are ``LocalDate``,
+``LocalDateTime`` and ``LocalTime``, ``timedelta`` is ``Duration`` and ``any`` is ``Object``. The constructor of a
+subclass takes its own attributes and then those of all its ancestors, which it passes to ``super(...)``.
+
 To emit a ``package`` declaration, pass the ``package_name`` parameter. It is independent of ``output_dir``:
 the output directory decides *where* the files are written, ``package_name`` decides what the classes declare.
 

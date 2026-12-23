@@ -3,6 +3,7 @@
 Public surface:
 
 - :func:`parse_ocl` — parse a B-OCL constraint string into an AST.
+- :func:`split_invariants` — write a context with several ``inv`` as one text each.
 - :func:`pretty_print` — render an AST back to OCL source text.
 - :class:`WrappingVisitor` — bug-fixed visitor (used internally by
   :func:`parse_ocl`); expose for callers that drive the ANTLR pipeline directly.
@@ -13,7 +14,7 @@ metamodel in :mod:`besser.BUML.metamodel.ocl` and are re-exported here for
 discoverability.
 """
 
-from besser.BUML.notations.ocl.api import parse_ocl
+from besser.BUML.notations.ocl.api import parse_ocl, split_invariants
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
 from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
@@ -32,7 +33,7 @@ from besser.BUML.metamodel.ocl import (
 )
 
 __all__ = [
-    "parse_ocl", "pretty_print", "WrappingVisitor", "BOCLSyntaxError",
+    "parse_ocl", "split_invariants", "pretty_print", "WrappingVisitor", "BOCLSyntaxError",
     "normalize",
     "walk", "clone", "substitute", "ScopeStack",
     "is_op", "is_and", "is_or", "is_xor", "is_implies", "is_not",

@@ -16,7 +16,7 @@ As an example, let's look at our Python class code generator below. Notice how t
     this method contains the parameters ``model`` (indicating the B-UML model) and ``output_dir`` (the directory where 
     the generated code will be stored) which is optional.
 * ``generate()`` method 
-    to generate the ``classes.py`` file. The M2T transformation (lines 30 to 34) is performed using 
+    to generate the ``classes.py`` file. The M2T transformation is performed using 
     `Jinja <https://jinja.palletsprojects.com/>`_, a templating engine for generating template-based documents. However,
     you could use the tool of your choice for these transformations.
 

@@ -8,6 +8,16 @@ Sequence Standard Library
 --------------------------
 For the sequence standard library we assume a sequence of type ``T[]`` with elements of type ``T``.
 
+.. note::
+
+    The sequence read from an association end is a copy. To save what ``add`` or ``remove`` changes, assign it back:
+
+    .. code-block::
+
+        books = this.books;
+        books.add(book);
+        this.books = books;
+
 
 Method ``size``
 ^^^^^^^^^^^^^^^^^^
@@ -169,7 +179,7 @@ For example:
 
 .. code-block::
 
-    def add(a:int, b:int) -> int { return a + b }
+    def add(a:int, b:int) -> int { return a + b; }
 
     seq:int[] = int[] {1..3}; // seq = {1, 2, 3}
     val = seq.reduce(add, 0); // val = ((0 + 1) + 2) + 3 = 6

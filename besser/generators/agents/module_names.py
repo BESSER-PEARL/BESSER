@@ -3,6 +3,7 @@ bodies and BAF's own names are all variables."""
 
 import ast
 import operator
+import textwrap
 from typing import Dict, Iterable, List, Set, Tuple
 
 from besser.BUML.metamodel.state_machine.agent import Agent, VariableOperationMatcher
@@ -53,27 +54,63 @@ def defined_function(code: str) -> str:
     return functions[0] if functions else ""
 
 
-def _condition_function(condition: Condition, suffix: str) -> Tuple[str, bool]:
-    """The function of ``condition``, not always named like it, and whether it takes ``params`` after the session."""
-    name = condition.name + suffix
+def _condition_function(condition: Condition) -> Tuple[str, bool]:
+    """The function of ``condition``, not always named like it, and whether it takes ``params`` after the session.
+
+    Raises:
+        ValueError: There is no function, or its signature is neither ``(session)`` nor ``(session, params)``.
+    """
     try:
-        function = next(node for node in ast.walk(ast.parse(condition.code or "")) if isinstance(node, ast.FunctionDef))
-    except (SyntaxError, StopIteration):
+        tree = ast.parse(textwrap.dedent(condition.code or ""))
+    except SyntaxError:
+        return condition.name, False  # the check of the generated file reports it
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    assigned = {target.id: node.value for node in tree.body if isinstance(node, ast.Assign)
+                for target in node.targets if isinstance(target, ast.Name)}
+    name = next((name for name in (condition.name, *functions) if name in functions or name in assigned), None)
+    if name is None:
+        raise ValueError(f"Condition '{condition.name}' does not define a function of that name, "
+                         "so the generated agent cannot call it.")
+    function = functions.get(name, assigned.get(name))
+    if not isinstance(function, (ast.FunctionDef, ast.Lambda)):
         return name, False
-    return (name if function.name == condition.name else function.name), len(function.args.args) == 2
+    arguments = function.args
+    names = [argument.arg for argument in (*arguments.posonlyargs, *arguments.args, arguments.vararg,
+                                           *arguments.kwonlyargs, arguments.kwarg) if argument]
+    if len(names) == 1:
+        return name, False
+    if len(names) == 2 and names[1] == "params":
+        return name, True
+    raise ValueError(f"Condition '{condition.name}' takes ({', '.join(names)}). "
+                     "A condition takes (session) or (session, params).")
 
 
-def condition_arguments(condition: Condition, suffix: str = "") -> str:
-    """What a transition passes BAF for ``condition``: its function, and the ``params`` BAF asks for when the
-    function takes them."""
-    name, takes_params = _condition_function(condition, suffix)
-    return f"{name}, params={{}}" if takes_params else name
+def takes_params(condition: Condition) -> bool:
+    """Whether ``condition`` is a ``(session, params)`` function. Raises ValueError as :func:`condition_argument`."""
+    return _condition_function(condition)[1]
 
 
-def condition_guard(condition: Condition, suffix: str = "") -> str:
-    """``condition`` as an expression the module calls with the session alone."""
-    name, takes_params = _condition_function(condition, suffix)
-    return f"lambda session: {name}(session, {{}})" if takes_params else name
+def _condition_name(condition: Condition, suffix: str) -> str:
+    """The name the module gives the function: the suffix of a profile is put on the condition's own name only."""
+    name = _condition_function(condition)[0]
+    return name + suffix if name == condition.name else name
+
+
+def condition_argument(conditions: List[Condition], suffix: str = "") -> str:
+    """The argument that registers ``conditions`` on one BAF transition, a function of the session alone.
+
+    Several conditions become one function: BAF's own way of chaining them raises a ``NameError`` before
+    Python 3.14. A ``(session, params)`` one is wrapped too: BAF registers it as a ``partial``, and a condition
+    that raises then stops the session.
+
+    Raises:
+        ValueError: A condition has no function, or one BAF does not accept.
+    """
+    if len(conditions) == 1 and not takes_params(conditions[0]):
+        return _condition_name(conditions[0], suffix)
+    return "lambda session: " + " and ".join(
+        f"{_condition_name(condition, suffix)}(session{', {}' if takes_params(condition) else ''})"
+        for condition in conditions)
 
 
 def needs_set_variable(condition: Condition) -> bool:
@@ -92,14 +129,9 @@ def compares_variables(agent: Agent) -> bool:
 
 
 def module_problems(code: str, agent: Agent) -> List[str]:
-    """Why the generated module ``code`` of ``agent`` cannot run: it is no Python, or a state or intent took a name
-    the module uses for something else (a BAF class, a body function, a builtin). Empty when it can."""
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as exc:
-        line = (exc.text or "").strip()
-        return [f"the code of agent '{agent.name}' is not Python (line {exc.lineno}: {exc.msg}: {line}): check the "
-                "Python code given in its states, conditions and tools"]
+    """Why the generated module ``code`` of ``agent`` cannot run: a state or intent took a name the module uses for
+    something else (a BAF class, a body function, a builtin). Empty when it can."""
+    tree = ast.parse(code)
     kinds = {intent.name: "intent" for intent in agent.intents}
     kinds.update({state.name: "state" for state in agent.states})
     lines = code.splitlines()

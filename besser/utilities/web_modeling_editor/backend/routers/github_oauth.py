@@ -83,14 +83,21 @@ async def github_login(request: Request, settings: SettingsDep, github_sessions:
 
 
 @router.get("/auth/callback")
-async def github_callback(code: str, state: str, settings: SettingsDep, github_sessions: GitHubSessionsDep):
+async def github_callback(
+    settings: SettingsDep,
+    github_sessions: GitHubSessionsDep,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+):
     """
     Handle GitHub OAuth callback.
 
-    Exchange authorization code for access token.
+    Exchange authorization code for access token. Without a ``code`` (GitHub sends
+    ``error=access_denied`` when the user cancels) the user goes back to the editor
+    with ``?error=access_denied``.
     """
     # Verify state parameter
-    if github_sessions.oauth_states.get(state) is None:
+    if state is None or github_sessions.oauth_states.get(state) is None:
         return RedirectResponse(
             url=f"{settings.deployment_url}?error=invalid_state",
             status_code=302
@@ -98,6 +105,13 @@ async def github_callback(code: str, state: str, settings: SettingsDep, github_s
 
     # Remove used state
     github_sessions.oauth_states.delete(state)
+
+    if not code:
+        # Fixed text: the error in the URL is not echoed into the redirect.
+        return RedirectResponse(
+            url=f"{settings.deployment_url}?error=access_denied",
+            status_code=302
+        )
 
     try:
         async with httpx.AsyncClient() as client:

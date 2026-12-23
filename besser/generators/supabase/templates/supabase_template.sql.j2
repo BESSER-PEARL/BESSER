@@ -72,9 +72,9 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 BEGIN
-    INSERT INTO public."{{ user_root_tbl }}" (id)
+    INSERT INTO public."{{ user_root_tbl }}" ("{{ user_root_key }}")
     VALUES (NEW.id)
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT ("{{ user_root_key }}") DO NOTHING;
     RETURN NEW;
 END;
 $$;
@@ -92,7 +92,7 @@ CREATE TRIGGER on_auth_user_created
 {% for fk in fk_alters %}
 {% trace fk[4], "foreign_key" %}
 ALTER TABLE public."{{ fk[0] }}"
-    ADD COLUMN IF NOT EXISTS "{{ fk[1] }}" UUID{% if not fk[3] %} NOT NULL{% endif %} REFERENCES public."{{ fk[2] }}"(id) ON DELETE CASCADE;
+    ADD COLUMN IF NOT EXISTS "{{ fk[1] }}" UUID{% if not fk[3] %} NOT NULL{% endif %} {{ fk[2] }};
 CREATE INDEX IF NOT EXISTS "idx_{{ fk[0] }}_{{ fk[1] }}" ON public."{{ fk[0] }}"("{{ fk[1] }}");
 
 {% endtrace %}
@@ -121,26 +121,26 @@ DROP POLICY IF EXISTS "{{ user_root_tbl }}_select_own" ON public."{{ user_root_t
 CREATE POLICY "{{ user_root_tbl }}_select_own" ON public."{{ user_root_tbl }}"
     AS PERMISSIVE FOR SELECT
     TO authenticated
-    USING ((SELECT auth.uid()) = id);
+    USING ((SELECT auth.uid()) = "{{ user_root_key }}");
 
 DROP POLICY IF EXISTS "{{ user_root_tbl }}_insert_own" ON public."{{ user_root_tbl }}";
 CREATE POLICY "{{ user_root_tbl }}_insert_own" ON public."{{ user_root_tbl }}"
     AS PERMISSIVE FOR INSERT
     TO authenticated
-    WITH CHECK ((SELECT auth.uid()) = id);
+    WITH CHECK ((SELECT auth.uid()) = "{{ user_root_key }}");
 
 DROP POLICY IF EXISTS "{{ user_root_tbl }}_update_own" ON public."{{ user_root_tbl }}";
 CREATE POLICY "{{ user_root_tbl }}_update_own" ON public."{{ user_root_tbl }}"
     AS PERMISSIVE FOR UPDATE
     TO authenticated
-    USING ((SELECT auth.uid()) = id)
-    WITH CHECK ((SELECT auth.uid()) = id);
+    USING ((SELECT auth.uid()) = "{{ user_root_key }}")
+    WITH CHECK ((SELECT auth.uid()) = "{{ user_root_key }}");
 
 DROP POLICY IF EXISTS "{{ user_root_tbl }}_delete_own" ON public."{{ user_root_tbl }}";
 CREATE POLICY "{{ user_root_tbl }}_delete_own" ON public."{{ user_root_tbl }}"
     AS PERMISSIVE FOR DELETE
     TO authenticated
-    USING ((SELECT auth.uid()) = id);
+    USING ((SELECT auth.uid()) = "{{ user_root_key }}");
 
 {% endtrace %}
 {% endif %}

@@ -36,6 +36,7 @@ _CANDIDATE_MODULES = (
     "datetime",
     "decimal",
     "enum",
+    "pathlib",  # Path is also fastapi's path parameter: ambiguous, so left to the agent
     "uuid",
     "typing",
     "sqlalchemy",

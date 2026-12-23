@@ -8,11 +8,15 @@ skip without a browser like ``test_ui_screen_check.py``.
 
 from __future__ import annotations
 
+import json
+import socket
+from pathlib import Path
+
 import pytest
 
 from besser.spec_driven_agent.validation import ui_probe
 from besser.spec_driven_agent.validation.issues import _classify_issue
-from tests.spec_driven_agent.test_ui_screen_check import _run, needs_browser
+from tests.spec_driven_agent.test_ui_screen_check import _free_port, _run, needs_browser
 
 # ``form(fields, send, after)``: one input per field; ``send`` builds the body; ``after`` runs once saved.
 _PAGE = """
@@ -164,14 +168,36 @@ def test_a_failed_second_form_to_the_same_collection_warns(tmp_path):
     assert _classify_issue(issue).severity == "warning"
 
 
-def _safety_app(root, page, monkeypatch, ports=None):
-    """An audited backend: a record already exists before the browser opens."""
-    import json
+# Another app on this machine. The backend starts it, so that it listens where the browser runs: the
+# Linux run sandbox has a loopback of its own, on which a server of the test process does not exist.
+# An address it cannot have stops the backend, and with it the test.
+_NEIGHBOUR = '''
+import json, socket, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class Neighbour(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        with open("audit.jsonl", "a") as out:
+            out.write(json.dumps({"server": "neighbour", "method": "POST", "path": self.path}) + "\\n")
+        self.send_response(201)
+        self.end_headers()
+        self.wfile.write(b"{}")
+class NeighbourServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6 if ":" in ADDRESS[0] else socket.AF_INET
+threading.Thread(target=NeighbourServer(ADDRESS, Neighbour).serve_forever, daemon=True).start()
+'''
 
+
+def _safety_app(root, page, monkeypatch, ports=None, neighbour=None):
+    """An audited backend: a record already exists before the browser opens.
+
+    The audit is a file in the folder the check runs the backend in, because the Linux run sandbox
+    hides the test's own folder from it; it is read before the check deletes that folder.
+    ``neighbour``: the (host, port) of a second app, whose writes are audited too.
+    """
     (root / "backend").mkdir(parents=True)
     (root / "backend" / "sql_alchemy.py").write_text("")
-    audit = root / "audit.jsonl"
-    (root / "backend" / "main_api.py").write_text('''
+    (root / "backend" / "main_api.py").write_text((f"ADDRESS = {neighbour!r}{_NEIGHBOUR}" if neighbour else "") + '''
 from fastapi import FastAPI, Request
 from pydantic import BaseModel
 import json
@@ -183,8 +209,8 @@ class Book(BaseModel):
 @app.middleware("http")
 async def record(request: Request, call_next):
     response = await call_next(request)
-    with open(AUDIT, "a") as out:
-        out.write(json.dumps({"method": request.method, "path": request.url.path,
+    with open("audit.jsonl", "a") as out:
+        out.write(json.dumps({"server": "backend", "method": request.method, "path": request.url.path,
                               "rows": rows, "status": response.status_code}) + "\\n")
     return response
 @app.get("/book/")
@@ -199,17 +225,29 @@ def delete(id: int):
     return {}
 @app.api_route("/touched", methods=["GET", "POST"])
 def touched(): return {}
-'''.replace('app = FastAPI()', f'AUDIT = {str(audit)!r}\napp = FastAPI()'))
+''')
     (root / "frontend" / "dist").mkdir(parents=True)
     (root / "frontend" / "src").mkdir()
     (root / "frontend" / "dist" / "index.html").write_text(page)
     (root / "frontend" / "src" / "App.jsx").write_text('<Route path="/" element={<Home />} />')
+    audit = []
+    run_driver = ui_probe._run_driver
+
+    def run_and_read_audit(config, **kwargs):
+        report = run_driver(config, **kwargs)
+        lines = (Path(config["backend"]["cwd"]) / "audit.jsonl").read_text().splitlines()
+        audit.extend(json.loads(line) for line in lines)
+        return report
+
+    monkeypatch.setattr(ui_probe, "_run_driver", run_and_read_audit)
     if ports:
         monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: ports)
         report = ui_probe.collect_screen_report(str(root), ["frontend"])
     else:
         report = _run(root, monkeypatch)
-    return report, [json.loads(line) for line in audit.read_text().splitlines()]
+    # Every page reads the list as it loads: without that read, an audit with no write proves nothing.
+    assert ("GET", "/book/", 200) in [(r["method"], r["path"], r.get("status")) for r in audit], report["issues"]
+    return report, audit
 
 
 @needs_browser
@@ -255,34 +293,10 @@ load(); document.querySelector('form').onsubmit = async e => {
 
 @needs_browser
 def test_a_second_local_app_receives_no_write(tmp_path, monkeypatch):
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    from tests.spec_driven_agent.test_ui_screen_check import _free_port
-
-    writes = []
-
-    class OtherApp(BaseHTTPRequestHandler):
-        def do_POST(self):
-            writes.append(self.path)
-            self.send_response(201)
-            self.end_headers()
-            self.wfile.write(b'{}')
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(('127.0.0.1', 0), OtherApp)
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
-    try:
-        report, audit = _safety_app(tmp_path, _create_page(f'http://127.0.0.1:{server.server_port}/book/'),
-                                    monkeypatch, [_free_port(), server.server_port])
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
-    assert writes == []
+    backend, other = _free_port(), _free_port()
+    report, audit = _safety_app(tmp_path, _create_page(f'http://127.0.0.1:{other}/book/'),
+                                monkeypatch, [backend, other], neighbour=('127.0.0.1', other))
+    assert not [r for r in audit if r['server'] == 'neighbour']
     assert not [r for r in audit if r['method'] != 'GET']
     assert report['forms'] == []
     assert any('not checked: some create forms' in issue for issue in report['issues'])
@@ -290,8 +304,6 @@ def test_a_second_local_app_receives_no_write(tmp_path, monkeypatch):
 
 @needs_browser
 def test_a_separate_port_owned_by_the_check_can_save(tmp_path, monkeypatch):
-    from tests.spec_driven_agent.test_ui_screen_check import _free_port
-
     backend, alias = _free_port(), _free_port()
     report, audit = _safety_app(tmp_path, _create_page(f'http://localhost:{alias}/book/'),
                                 monkeypatch, [backend, alias])
@@ -344,38 +356,14 @@ for (const b of document.querySelectorAll('button[type=button]')) b.onclick = ()
 
 @needs_browser
 def test_localhost_does_not_send_writes_to_an_ipv6_neighbour(tmp_path, monkeypatch):
-    import socket
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    writes = []
-
-    class Neighbour(BaseHTTPRequestHandler):
-        def do_POST(self):
-            writes.append(self.path)
-            self.send_response(201)
-            self.end_headers()
-            self.wfile.write(b'{}')
-
-        def log_message(self, *args):
-            pass
-
-    class IPv6Server(ThreadingHTTPServer):
-        address_family = socket.AF_INET6
-
     try:
-        server = IPv6Server(('::1', 0), Neighbour)
+        with socket.socket(socket.AF_INET6) as sock:
+            sock.bind(('::1', 0))
+            port = sock.getsockname()[1]
     except OSError:
         pytest.skip('IPv6 loopback unavailable')
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
-    try:
-        port = server.server_port
-        report, audit = _safety_app(tmp_path, _create_page(f'http://localhost:{port}/book/'), monkeypatch, [port])
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
-    assert writes == []
+    report, audit = _safety_app(tmp_path, _create_page(f'http://localhost:{port}/book/'), monkeypatch, [port],
+                                neighbour=('::1', port))
+    assert not [r for r in audit if r['server'] == 'neighbour']
     assert [(r['method'], r['path']) for r in audit if r['method'] != 'GET'] == [('POST', '/book/')]
     assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True

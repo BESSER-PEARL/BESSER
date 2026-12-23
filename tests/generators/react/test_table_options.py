@@ -126,7 +126,7 @@ def test_a_filter_that_matches_nothing_says_so_and_can_be_cleared(build_app, run
     row = flat[flat.index("{filteredRows.length === 0 && ( <tr>"):flat.index("{visibleRows.map(")]
     assert "<td colSpan={columnCount}" in row
     assert '`No ${entityLabel.toLowerCase() || "row"} matches the filters. `' in row
-    assert "onClick={() => setColumnFilters({})}>Clear filters</button>" in row
+    assert "onClick={() => setColumnFilters({})}" in row and "> Clear filters </button>" in row
     # The line "Showing 0 of 0 rows (filtered from 2)" stays below the table.
     assert "{resolvedOptions.showPagination && normalizedRows.length > 0 && (" in flat
 

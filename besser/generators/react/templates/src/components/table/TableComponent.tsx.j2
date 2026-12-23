@@ -1714,7 +1714,13 @@ export const TableComponent: React.FC<Props> = ({
                 <tr>
                   <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "#64748b" }}>
                     {`No ${entityLabel.toLowerCase() || "row"} matches the filters. `}
-                    <button type="button" onClick={() => setColumnFilters({})}>Clear filters</button>
+                    <button
+                      type="button"
+                      onClick={() => setColumnFilters({})}
+                      style={{ background: "none", border: "none", padding: 0, color: "#2563eb", textDecoration: "underline", cursor: "pointer" }}
+                    >
+                      Clear filters
+                    </button>
                   </td>
                 </tr>
               )}

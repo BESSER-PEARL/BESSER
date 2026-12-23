@@ -67,6 +67,14 @@ def test_every_route_of_a_class_with_a_name_outside_ascii_answers(tmp_path, name
         assert listed <= served, sorted(listed - served)
 
 
+@pytest.mark.parametrize("name", ["Annotated", "typing"])
+def test_a_class_named_like_an_import_beside_one_with_an_accent(tmp_path, name):
+    """Importing the app failed: the import became ``Annotated as Annotated_``, but the handlers still wrote
+    ``Annotated[int, Path(...)]``, the model's class."""
+    folder = generated(_model("Étudiant", name, "Path"), tmp_path)
+    assert route_failures(folder) == []
+
+
 def test_an_ascii_name_is_its_own_path_parameter():
     assert path_parameters("book_id", "related_book_id") == ["book_id", "related_book_id"]
     assert path_parameters("étudiant_id", "etudiant_id") == ["etudiant_id", "etudiant_id_"]

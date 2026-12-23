@@ -21,7 +21,7 @@
 {%- macro int_segment(end) -%}{% if pk_types.get(end.type_name, 'int') == 'int' %}:int{% endif %}{%- endmacro -%}
 {#- A path parameter in the route, and as the argument `name` of the handler (see path_parameters) #}
 {%- macro path_segment(param, converter='') -%}{{ '{' }}{{ param }}{{ converter }}{{ '}' }}{%- endmacro -%}
-{%- macro path_argument(name, param, type) -%}{% set type = ('DurationId' | own) if type == 'timedelta' else type %}{{ name }}: {% if param == name %}{{ type }}{% else %}Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
+{%- macro path_argument(name, param, type) -%}{% set type = ('DurationId' | own) if type == 'timedelta' else type %}{{ name }}: {% if param == name %}{{ type }}{% else %}{{ 'typing' | own }}.Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
 {#- The key type of the class a link of `x` (see ns.assoc_links) points to, where text or a number of the
     payload's `target` can also be a key of the other end. #}
 {%- macro target_type(x) -%}{% set type = pk_types.get(x[1], 'int') %}{% if type in ('date', 'datetime', 'time', 'timedelta') and type != pk_types.get(x[0], 'int') %}, {{ type }}{% endif %}{%- endmacro -%}
@@ -40,7 +40,7 @@
    link_attrs (from bal_stdlib) read the {target, <attrs>} link payloads. #}
 import logging
 {% if aliases_paths %}
-from typing import Annotated
+import typing
 {% endif %}
 from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
 
@@ -814,7 +814,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
             else:
                 related_{{ mn_name[x[3]] }} = {{x[1]}}(
                     {%for attr in lk_class.attributes|sort(attribute='name') if _client_supplied(attr) | trim == 'True' %}
-                    {{attr.name | orm}}={% if attr.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(('x' | own) ~ '.' ~ attr.name, attr) }}{% else %}x.{{attr.name}}{% endif %}{% if not loop.last %}, {% endif %}
+                    {{attr.name | orm}}={% if attr.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(('x' | own) ~ '.' ~ attr.name, attr) }}{% else %}{{ 'x' | own }}.{{attr.name}}{% endif %}{% if not loop.last %}, {% endif %}
                     {%endfor%}
                 )
             database.add(related_{{ mn_name[x[3]] }})

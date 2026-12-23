@@ -31,3 +31,17 @@ def test_a_many_to_many_end_takes_an_id_and_a_new_object(run_generated_backend, 
     assert made["author_ids"] == [first, second]
     assert [author["name"] for author in authors] == ["Ana", "Ben"]
     assert unknown == 404
+
+
+def test_a_new_object_of_a_class_named_like_the_loop_variable(run_generated_backend):
+    """The create answered 500: the loop ran over ``x_``, but the new record was built from ``x.name``, the class."""
+    team, marker = (Class(name, attributes={Property("name", StringType)}) for name in ("Team", "x"))
+    model = DomainModel("M", types={team, marker}, associations={
+        BinaryAssociation("marks", {Property("teams", team, multiplicity=MANY),
+                                    Property("markers", marker, multiplicity=MANY)})})
+    status, markers = run_generated_backend(model, """
+        made = client.post("/team/", json={"name": "T", "markers": [{"name": "new"}]})
+        print(json.dumps([made.status_code, client.get("/x/").json()]))
+    """, nested_creations=True)
+    assert status == 200
+    assert [marker["name"] for marker in markers] == ["new"]

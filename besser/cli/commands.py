@@ -590,13 +590,16 @@ def _generated_dirs(config_path: Path) -> list[GeneratedDir]:
             offered, guide = spec.options, getattr(cls, "agent_guide", None)
             frontend_file = getattr(cls, "frontend_extension_file", None)
             unknown = False
+            is_web = extension_file or spec.category in ("web_framework", "frontend")
+            kinds = () if is_web or guide else spec.models
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
             extension_file, reads_gui, offered, guide, unknown, frontend_file = None, False, {}, None, True, None
+            kinds = ()
         on = {name: output.options.get(name) is True if name in offered else None
               for name in ("tests", "uniform_responses")}
         dirs.append(GeneratedDir(path, extension_file, reads_gui, on["tests"], on["uniform_responses"],
                                  guide if isinstance(guide, str) and guide.strip() else None, unknown,
-                                 frontend_file))
+                                 frontend_file, kinds))
     return dirs
 
 
@@ -888,8 +891,12 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
 
 def guide() -> Result:
     """The guide a coding agent needs to work in a BESSER project: what 'new' and 'init' write to AGENTS.md
-    in the current folder (the lines on the GUI model when an output of its besser.toml reads one)."""
-    text = guide_for(_generated_dirs(Path(CONFIG_FILENAME)))
+    in the current folder (the lines on the GUI model when an output of its besser.toml reads one). Without a
+    besser.toml, the kind is read off model.py, which is not executed."""
+    model = Path("model.py")
+    source = model.read_text(encoding="utf-8", errors="replace") if model.is_file() else ""
+    kinds = [kind for kind, root in loading.MODEL_KINDS if re.search(rf"\b{root.__name__}\(", source)]
+    text = guide_for(_generated_dirs(Path(CONFIG_FILENAME)), [] if "domain" in kinds else kinds)
     return Result(command="guide", data={"guide": text}, text=text.rstrip("\n"), text_is_result=True)
 
 

@@ -221,3 +221,51 @@ def test_run13_old_text_is_refused_by_the_executor(tmp_path):
     assert "error" in res
     assert "abbreviates" in res["error"]
     assert (tmp_path / "m.py").read_text(encoding="utf-8") == "a = 1\nb = 2\n"
+
+
+# -- prose that ends in dots ----------------------------------------------
+_PAGE = 'export function Books() {\n  return (\n    <main>\n      <h1>Books</h1>\n    </main>\n  );\n}\n'
+_HEADING = "      <h1>Books</h1>\n"
+_STATUS = _HEADING + '      <p role="status">\n        Loading books...\n      </p>\n'
+
+
+@pytest.mark.parametrize("name, before, old, new", [
+    ("Books.tsx", _PAGE, _HEADING, _STATUS),
+    ("report.py", "def report():\n    return 1\n", "    return 1\n",
+     "    # This takes a moment...\n    return 1\n"),
+    ("api.ts", "export const a = 1;\n", "export const a = 1;\n", "// Kept for older clients...\nexport const a = 1;\n"),
+    ("README.md", "# Books\n\nRun it.\n", "Run it.\n", "The first start takes a minute...\n"),
+])
+def test_prose_ending_in_dots_is_not_an_abbreviation(tmp_path, name, before, old, new):
+    """An edit adding the text "Loading books..." on its own line was refused as abbreviated code, again on
+    each resend, and the agent was then told to rewrite the whole file. write_file took the same text."""
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    executor = ToolExecutor(str(tmp_path))
+    read = executor._read_file({"path": name})
+    assert "error" not in executor._modify_file({"path": name, "old_text": old, "new_text": new})
+    assert (tmp_path / name).read_text(encoding="utf-8") == before.replace(old, new)
+
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    line = before[:before.index(old)].count("\n") + 1
+    result = executor.execute_typed("replace_file_lines", {
+        "path": name, "read_id": read["read_id"], "start_line": line, "end_line": line, "new_text": new})
+    assert "abbreviates" not in str(result), result
+
+
+@pytest.mark.parametrize("text", [
+    "      <ul>\n        {books.map...\n      </ul>",
+    "      <p>\n        ...\n      </p>",
+    "      <p>\n        rest of the page...\n      </p>",
+    "    const rows...\n    return <p>a</p>",
+    "    return bill...\n",
+    "      <Button\n        label...\n      />",
+])
+def test_abbreviated_tsx_is_still_detected(text):
+    assert find_elision(text, "src/Books.tsx") is not None
+
+
+def test_a_refused_edit_says_how_to_write_the_dots(executor):
+    """A line only its author can tell from an abbreviation, like the value of ``msg: Loading...``."""
+    error = _modify(executor, '    __tablename__ = "booking"', "    note: Loading...")["error"]
+    assert "abbreviates" in error and "'\u2026'" in error

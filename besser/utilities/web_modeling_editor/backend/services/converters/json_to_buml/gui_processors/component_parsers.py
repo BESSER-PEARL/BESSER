@@ -53,8 +53,8 @@ from besser.generators.structural_utils import form_parent_ends, is_server_owned
 
 from .constants import ALERT_SEVERITY_MAP, INPUT_COMPONENT_TYPES, INPUT_TYPE_MAP, BUTTON_ACTION_BY_HTML_TYPE, TEXT_TAGS
 from .utils import (
-    css_class_names, extract_text_content, html_to_plain_text, html_attributes, clean_attribute_name, get_element_by_id,
-    parse_choice,
+    css_class_names, extract_text_content, html_to_plain_text, html_attributes, clean_attribute_name, find_attribute,
+    get_element_by_id, parse_choice,
 )
 
 
@@ -1137,7 +1137,7 @@ def parse_menu(component: Dict[str, Any], styling, name: str, meta: Dict) -> Men
     return menu
 
 
-def parse_data_list(component: Dict[str, Any], styling, name: str, meta: Dict, domain_model) -> DataList:
+def parse_data_list(component: Dict[str, Any], styling, name: str, meta: Dict, class_model, domain_model) -> DataList:
     """
     Parse a data list component with data binding.
 
@@ -1146,6 +1146,7 @@ def parse_data_list(component: Dict[str, Any], styling, name: str, meta: Dict, d
         styling: Resolved Styling object
         name: Component name
         meta: Frontend metadata
+        class_model: Class diagram JSON, which knows the ids of the classes and attributes
         domain_model: Domain model for class resolution
 
     Returns:
@@ -1170,36 +1171,18 @@ def parse_data_list(component: Dict[str, Any], styling, name: str, meta: Dict, d
             raw_fields = []
 
         if data_source_name and domain_model:
-            domain_class = domain_model.get_class_by_name(data_source_name)
+            class_element = get_element_by_id(class_model, data_source_name)
+            domain_class = domain_model.get_class_by_name((class_element or {}).get("name") or data_source_name)
             if domain_class:
-                label_field = None
-                value_field = None
-                if label_field_name:
-                    label_field = next(
-                        (attr for attr in getattr(domain_class, "attributes", set()) if attr.name == clean_attribute_name(label_field_name)),
-                        None,
-                    )
-                if value_field_name:
-                    value_field = next(
-                        (attr for attr in getattr(domain_class, "attributes", set()) if attr.name == clean_attribute_name(value_field_name)),
-                        None,
-                    )
-
-                fields = set()
-                if raw_fields:
-                    fields = {
-                        attr
-                        for attr in getattr(domain_class, "attributes", set())
-                        if attr.name in {clean_attribute_name(name) for name in raw_fields}
-                    }
-
+                chosen = [find_attribute(domain_class, class_model, field) for field in raw_fields]
+                chosen = [attribute for attribute in chosen if attribute is not None]
                 source = DataSourceElement(
-                    name=data_source_name,
+                    name=domain_class.name,
                     dataSourceClass=domain_class,
-                    fields=fields,
-                    label_field=label_field,
-                    value_field=value_field,
-                    field_names=raw_fields,
+                    fields=set(chosen),
+                    label_field=find_attribute(domain_class, class_model, label_field_name),
+                    value_field=find_attribute(domain_class, class_model, value_field_name),
+                    field_names=[attribute.name for attribute in chosen],
                     label_field_name=clean_attribute_name(label_field_name) if label_field_name else None,
                     value_field_name=clean_attribute_name(value_field_name) if value_field_name else None,
                 )

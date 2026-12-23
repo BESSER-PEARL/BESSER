@@ -1,5 +1,7 @@
 // The values of a table: what a column shows of a row, and how a column's values are filtered, ordered and exported.
 import { getNestedValue, parseIsoDate } from "../runtime/bindingData";
+import { type FieldFormat, formatField } from "../runtime/FieldValue";
+import { evaluateFormula } from "../runtime/formula";
 import { formatValue } from "../runtime/humanize";
 
 export interface DataColumn {
@@ -8,10 +10,26 @@ export interface DataColumn {
   columnType?: string;
   lookupField?: string;
   relationshipKey?: string;
+  expression?: string;
+  format?: FieldFormat;
 }
+
+/** Tells the columns of a table apart: two can show attributes of the same relation, and a formula's label can
+ *  be the name of an attribute. */
+export const columnKey = (column: DataColumn): string => {
+  if (column.columnType === "expression") return `=${column.field}`;
+  return column.columnType === "lookup" ? `${column.field}.${column.lookupField}` : column.field;
+};
+
+/** The column of a key; the name of its attribute or relation alone finds it too. */
+export const findColumn = <Column extends DataColumn>(columns: Column[], key: string): Column | undefined =>
+  columns.find((column) => columnKey(column) === key) ?? columns.find((column) => column.field === key);
 
 /** The value a column shows of a row; for a relation, the lookup field of the related record(s). */
 export const getCellValue = (row: any, column: DataColumn): any => {
+  if (column.columnType === "expression") {
+    return evaluateFormula(column.expression ?? "", row);
+  }
   if (column.columnType !== "lookup" || !column.lookupField) {
     return row[column.field];
   }
@@ -113,6 +131,15 @@ export const matchesFilter = (cellValue: any, filter: string, type?: string): bo
     default:
       return false;
   }
+};
+
+/** The rows one of whose columns shows the searched text, read as the cells show it. */
+export const searchRows = (rows: any[], columns: DataColumn[], text: string): any[] => {
+  const wanted = text.trim().toLowerCase();
+  return wanted
+    ? rows.filter((row) => columns.some((column) =>
+        formatField(getCellValue(row, column), column.type, column.format).toLowerCase().includes(wanted)))
+    : rows;
 };
 
 // A spreadsheet runs a text that starts with = + - @ as a formula; a leading ' makes it text ("-5" stays a number).

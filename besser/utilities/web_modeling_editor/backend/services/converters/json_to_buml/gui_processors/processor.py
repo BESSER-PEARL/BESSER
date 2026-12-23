@@ -623,7 +623,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         # === DATALIST PARSER ===
         if comp_type in {"list", "data-list", "table"} or (tag in {"ul", "ol", "table"} and has_data_binding(component)):
             name = get_unique_name(component, "DataList")
-            data_list = parse_data_list(component, styling, name, meta, domain_model)
+            data_list = parse_data_list(component, styling, name, meta, class_model, domain_model)
             attach_meta(data_list, meta)
             return data_list
 

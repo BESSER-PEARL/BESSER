@@ -45,7 +45,7 @@ _BUILT_WITH_BESSER = (
 _RESERVED_COMPONENT_NAMES = frozenset({
     "App", "React", "Routes", "Route", "Navigate", "TableProvider",
     "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
-    "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "CrudButton", "LookupSelect",
+    "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "FormBlock", "CrudButton", "LookupSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
     "MultiSelectInput",
 })
@@ -191,6 +191,8 @@ class PageBuilderMixin:
             imports.append("import { MapBlock } from \"../components/runtime/MapBlock\";")
         if "DataListBlock" in context.imports:
             imports.append("import { DataListBlock } from \"../components/runtime/DataListBlock\";")
+        if "CardListBlock" in context.imports:
+            imports.append("import { CardListBlock } from \"../components/runtime/CardListBlock\";")
         if "AgentComponent" in context.imports:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
         if "MethodButton" in context.imports:
@@ -527,8 +529,23 @@ class PageBuilderMixin:
             )
             return f"{indent_str}<DataListBlock{props} />"
 
-        # Record details and card list: their place in the page, without the editor settings as HTML attributes
-        if comp_type in {"record-details", "card-list"}:
+        # Card list
+        if comp_type == "card-list":
+            context.imports.add("CardListBlock")
+            props = self._build_component_props(
+                component_id=component_id,
+                class_list=class_list,
+                style=style,
+                extra_props={
+                    "list": node.get("list"),
+                    "dataBinding": node.get("data_binding"),
+                },
+                style_prop_name="styles",
+            )
+            return f"{indent_str}<CardListBlock{props} />"
+
+        # Record details: their place in the page, without the editor settings as HTML attributes
+        if comp_type == "record-details":
             return f"{indent_str}<div{self._build_element_props(component_id, class_list, style, {}, None)} />"
 
         # Embedded content (iframe)
@@ -1149,6 +1166,9 @@ class PageBuilderMixin:
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
                     "instanceKeyFields": attributes.get("instance-key-fields"),
+                    "instanceEntity": attributes.get("instance-entity"),
+                    "instanceDisplayField": attributes.get("instance-display-field") or None,
+                    "usesOpenRecord": attributes.get("instance-entity") in context.record_classes or None,
                     "confirmMessage": attributes.get("confirm-message"),
                 },
             )
@@ -1166,9 +1186,6 @@ class PageBuilderMixin:
             logger.warning(
                 "Button %r (%s) has no action, method or target page: it is generated as a button "
                 "that does nothing.", label, component_id,
-                    "instanceEntity": attributes.get("instance-entity"),
-                    "instanceDisplayField": attributes.get("instance-display-field") or None,
-                    "usesOpenRecord": attributes.get("instance-entity") in context.record_classes or None,
             )
         content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         return f"{indent_str}<button{props}>{content_expr}</button>"

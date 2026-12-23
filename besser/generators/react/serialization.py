@@ -466,14 +466,9 @@ class GuiSerializationMixin:
             sources = []
             for source in self._sorted_by_name(element.list_sources):
                 domain_name = getattr(getattr(source, "dataSourceClass", None), "name", None)
-                field_names = [
-                    getattr(field, "name", None)
-                    for field in getattr(source, "fields", [])
-                    if getattr(field, "name", None)
-                ]
-                if not field_names and getattr(source, "field_names", None):
-                    field_names = list(getattr(source, "field_names"))
-                fields = sorted(field_names) if field_names else None
+                # field_names keeps the order the fields were chosen in
+                fields = list(getattr(source, "field_names", None) or []) or sorted(
+                    field.name for field in getattr(source, "fields", []))
                 label_field_name = getattr(getattr(source, "label_field", None), "name", None) or getattr(
                     source, "label_field_name", None
                 )
@@ -491,19 +486,29 @@ class GuiSerializationMixin:
                         }
                     )
                 )
+                            "field_types": {attribute.name: self._field_type(attribute)
+                                            for attribute in attributes if attribute.name in fields},
             if sources:
                 node["data_sources"] = sources
             if component_type == "card-list":
                 node["list"] = self._clean_dict(
                     {
                         "layout": element.layout,
-                        "titleField": getattr(element.title_field, "name", None),
+                title_field = element.title_field
+                if title_field is None and element.data_binding is not None:
+                    title_field = display_attribute(
+                        sort_by_timestamp(element.data_binding.domain_concept.all_attributes()))
+                shown = (title_field, element.subtitle_field, element.badge_field, element.image_field, element.sort_field)
+                        "titleField": getattr(title_field, "name", None),
                         "subtitleField": getattr(element.subtitle_field, "name", None),
                         "badgeField": getattr(element.badge_field, "name", None),
                         "imageField": getattr(element.image_field, "name", None),
                         **self._record_collection_options(element),
                     }
                 )
+                        "badgeOptions": _enum_options(element.badge_field.type)
+                        if element.badge_field and isinstance(element.badge_field.type, Enumeration) else None,
+                        "fieldTypes": {field.name: self._field_type(field) for field in shown if field is not None},
 
         if isinstance(element, RecordDetails):
             node["fields"] = self._record_detail_fields(element)
@@ -1207,6 +1212,36 @@ class GuiSerializationMixin:
         (``/<class>/{<end>_id}/{<end>_id}/``, ends in name order — the same
         order the backend generator uses); any other class by its declared
         ``is_id`` attribute, falling back to the surrogate ``id``.
+    @staticmethod
+    def _field_type(attribute: Property) -> str:
+        """The type of an attribute as the runtime formats its values."""
+        return "enum" if isinstance(attribute.type, Enumeration) else getattr(attribute.type, "name", "str")
+
+    def _record_context(self, end: Optional[Property]) -> Optional[Dict[str, Any]]:
+        """How the runtime finds the records at ``end`` of the record a page shows.
+
+        ``list`` and ``remove`` are the backend's routes for the end (a to-many end; ``remove`` only for a
+        many-to-many one); ``end`` is the end that leads from such a record back to the open one, whose key
+        attribute is ``key``.
+        """
+        if end is None:
+            return None
+        back = end.opposite_end()
+        routes = self._class_routes(back.type.name).get("relations", {}).get(end.name, {})
+        if not routes and not back.is_navigable:
+            logger.warning("The records of %s cannot be listed by their %s: the association %r is navigable in no "
+                           "way the backend serves; the component stays empty.",
+                           end.type.name, back.type.name, getattr(end.owner, "name", None))
+        return self._clean_dict(
+            {
+                "list": routes.get("list", {}).get("path"),
+                # The path up to the related record's own key
+                "remove": routes["list"]["path"] if "remove" in routes else None,
+                "end": back.name if back.is_navigable else None,
+                "key": self._row_key_fields(back.type)[0],
+            }
+        )
+
         """
         if domain is None:
             return None

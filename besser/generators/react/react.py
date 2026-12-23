@@ -179,12 +179,12 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
             "PieChart": ["PieChartComponent.tsx.j2"],
             "RadarChart": ["RadarChartComponent.tsx.j2"],
             "RadialBarChart": ["RadialBarChartComponent.tsx.j2"],
+            # tableData.ts is not listed: a card list uses it too
             "Table": [
                 "TableComponent.tsx.j2",
                 "TableComponent.css.j2",
                 "ColumnFilter.tsx.j2",
                 "ColumnSort.tsx.j2",
-                "tableData.ts",
             ],
             "MetricCard": ["MetricCardComponent.tsx.j2"],
         }

@@ -72,8 +72,8 @@
 }
 
 .table-header {
-  background-color: var(--ds-text, #1e293b);
-  color: var(--ds-surface, #ffffff);
+  background-color: var(--ds-table-head, var(--ds-text, #1e293b)); /* a dark theme sets the head's own */
+  color: var(--ds-on-table-head, var(--ds-surface, #ffffff));
 }
 
 .table-header-button {
@@ -96,7 +96,7 @@
 
 .table-header-button[data-active="true"] {
   background: var(--ds-primary, #2563eb);
-  color: #ffffff;
+  color: var(--ds-on-primary, #ffffff);
   opacity: 1;
 }
 

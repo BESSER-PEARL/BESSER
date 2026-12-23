@@ -165,3 +165,12 @@ def test_form_parts_and_the_chat_with_an_agent_follow_the_theme():
         assert re.findall(fixed, body) == [], part
     with open(os.path.join(os.path.dirname(react_package.__file__), "page_builder.py"), encoding="utf-8") as handle:
         assert '"#374151"' not in handle.read()
+
+
+def test_a_dark_theme_sets_the_look_of_table_heads():
+    """The head took the text colour as its background: nearly white on a dark theme."""
+    source = os.path.join(os.path.dirname(react_package.__file__), "templates", "src", "components")
+    styles = _read(source, "table", "TableComponent.css.j2")
+    head = styles.split("\n.table-header {")[1].split("}")[0]
+    assert "background-color: var(--ds-table-head, var(--ds-text, #1e293b));" in head
+    assert "color: var(--ds-on-table-head, var(--ds-surface, #ffffff));" in head

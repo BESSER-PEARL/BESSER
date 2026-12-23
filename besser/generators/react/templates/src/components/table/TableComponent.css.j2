@@ -1,9 +1,20 @@
+/* Colours come from the design's --ds-* variables; the fallback is the look of a design without them. */
+
 .table-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-self: stretch;
   width: 100%;
   max-width: 100%;
+  min-width: 0; /* Critical for grid/flex children */
+  padding: 20px;
   overflow: hidden;
   box-sizing: border-box;
-  min-width: 0; /* Critical for grid/flex children */
+  border-radius: var(--ds-radius, 8px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  background-color: var(--ds-surface, #ffffff);
+  color: var(--ds-text, #1f2937);
   contain: layout style paint; /* Optimize rendering and containment */
 }
 
@@ -32,6 +43,143 @@
 
 .table-scroll::-webkit-scrollbar-track {
   background-color: transparent;
+}
+
+.table-title {
+  margin: 0;
+  font-size: 18px;
+  font-family: var(--ds-font-heading, inherit);
+}
+
+.table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.table-search {
+  flex: 1 1 180px;
+  max-width: 320px;
+  margin-right: auto;
+  padding: 6px 12px;
+  border: 1px solid var(--ds-border, #cbd5e1);
+  border-radius: 4px;
+  background: var(--ds-surface, #ffffff);
+  color: var(--ds-text, #1e293b);
+  font-size: 14px;
+}
+
+.table-header {
+  background-color: var(--ds-text, #1e293b);
+  color: var(--ds-surface, #ffffff);
+}
+
+.table-header-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.table-header-button:hover,
+.table-header-button:focus-visible {
+  opacity: 1;
+}
+
+.table-header-button[data-active="true"] {
+  background: var(--ds-primary, #2563eb);
+  color: #ffffff;
+  opacity: 1;
+}
+
+.table-row {
+  background-color: var(--ds-surface, #ffffff);
+  border-bottom: 1px solid var(--ds-border, #e2e8f0);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.table-row-striped:nth-child(even) {
+  background-color: var(--ds-background, #f8fafc);
+}
+
+.table-row:hover {
+  background-color: color-mix(in srgb, var(--ds-text, #1f2937) 6%, var(--ds-surface, #ffffff));
+}
+
+.table-row[aria-selected="true"] {
+  background-color: color-mix(in srgb, var(--ds-primary, #2563eb) 16%, var(--ds-surface, #ffffff));
+}
+
+/* The row buttons stay in view while a wide table scrolls sideways. */
+.table-actions {
+  position: sticky;
+  right: 0;
+  width: 1%;
+  padding: 4px 8px;
+  background-color: inherit;
+}
+
+.table-actions > div {
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+}
+
+.table-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 2px;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.table-page-button {
+  padding: 6px 12px;
+  border: 1px solid var(--ds-border, #cbd5f5);
+  border-radius: 6px;
+  background-color: var(--ds-surface, #ffffff);
+  color: inherit;
+  cursor: pointer;
+}
+
+.table-page-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* A finger needs a larger target than a mouse. */
+@media (max-width: 640px), (pointer: coarse) {
+  .table-actions button,
+  .table-header-button,
+  .table-page-button {
+    min-width: 40px;
+    min-height: 40px;
+    justify-content: center;
+  }
+
+  .table-header-button {
+    min-width: 32px;
+  }
+
+  .table-search {
+    max-width: none;
+    min-height: 40px;
+    /* Below 16px a phone zooms in on the field. */
+    font-size: 16px;
+  }
 }
 
 /* ── Add/Edit modal ─────────────────────────────────────────────── */

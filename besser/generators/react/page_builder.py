@@ -47,8 +47,8 @@ _BUILT_WITH_BESSER = (
 _RESERVED_COMPONENT_NAMES = frozenset({
     "App", "React", "Routes", "Route", "Navigate", "TableProvider",
     "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
-    "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton", "LookupSelect",
-    "LookupMultiSelect",
+    "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton",
+    "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
     "MultiSelectInput", "ColorInput",
 })
@@ -58,6 +58,8 @@ class _PageRenderContext:
     def __init__(self) -> None:
         self.imports: Set[str] = set()
         self.needs_navigate: bool = False
+        # The class whose record the page shows, and its parents
+        self.record_classes: Set[str] = set()
         # Named input components imported from InputComponents
         self.input_components: Set[str] = set()
         # Alert component
@@ -129,6 +131,9 @@ class PageBuilderMixin:
             used_names.add(component_name)
 
             context = _PageRenderContext()
+            record_class = self.model.get_class_by_name(page["record_class"]) if page.get("record_class") else None
+            if record_class is not None:
+                context.record_classes = {cls.name for cls in (record_class, *record_class.all_parents())}
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
@@ -197,6 +202,8 @@ class PageBuilderMixin:
             imports.append("import { MapBlock } from \"../components/runtime/MapBlock\";")
         if "DataListBlock" in context.imports:
             imports.append("import { DataListBlock } from \"../components/runtime/DataListBlock\";")
+        if "CardListBlock" in context.imports:
+            imports.append("import { CardListBlock } from \"../components/runtime/CardListBlock\";")
         if "AgentComponent" in context.imports:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
         if "MethodButton" in context.imports:
@@ -442,8 +449,23 @@ class PageBuilderMixin:
             )
             return f"{indent_str}<DataListBlock{props} />"
 
-        # Record details and card list: their place in the page, without the editor settings as HTML attributes
-        if comp_type in {"record-details", "card-list"}:
+        # Card list
+        if comp_type == "card-list":
+            context.imports.add("CardListBlock")
+            props = self._build_component_props(
+                component_id=component_id,
+                class_list=class_list,
+                style=style,
+                extra_props={
+                    "list": node.get("list"),
+                    "dataBinding": node.get("data_binding"),
+                },
+                style_as_rule=True,
+            )
+            return f"{indent_str}<CardListBlock{props} />"
+
+        # Record details: their place in the page, without the editor settings as HTML attributes
+        if comp_type == "record-details":
             return f"{indent_str}<div{self._build_element_props(component_id, class_list, style, {}, None)} />"
 
         # Embedded content (iframe)
@@ -1306,6 +1328,9 @@ class PageBuilderMixin:
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
                     "instanceKeyFields": attributes.get("instance-key-fields"),
+                    "instanceEntity": attributes.get("instance-entity"),
+                    "instanceDisplayField": attributes.get("instance-display-field") or None,
+                    "usesOpenRecord": attributes.get("instance-entity") in context.record_classes or None,
                     "confirmMessage": attributes.get("confirm-message"),
                 },
                 style_as_rule=True,

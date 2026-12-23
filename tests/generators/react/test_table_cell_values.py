@@ -102,15 +102,14 @@ def test_the_table_shows_formatted_values_and_keeps_the_raw_ones(tmp_path):
     table = (components / "table" / "TableComponent.tsx").read_text(encoding="utf-8")
     flat = re.sub(r"\s+", " ", table)
 
-    assert 'import { formatValue, humanize } from "../runtime/humanize";' in table
     assert "formatCellValue" not in table
-    cell = flat[flat.index("key={`${id}-row-${rowIndex}-cell-${column.field}`}"):]
+    cell = flat[flat.index("key={`${id}-row-${rowIndex}-cell-${columnKey(column)}`}"):]
     cell = cell[:cell.index("</td>")]
-    assert "title={formatValue(cellValue, column.type)}" in cell
-    assert "{formatValue(cellValue, column.type)}" in cell
-    # Filtering and sorting still compare the API's values: only the CSV formats them.
+    assert "title={getCellText(row, column)}" in cell
+    assert "<FieldValue value={value} type={column.itemType ?? column.type} format={column.format} options={column.options} />" in " ".join(cell.split())
+    # Column filters and sorting still compare the API's values.
     table_data = (components / "table" / "tableData.ts").read_text(encoding="utf-8")
-    assert "formatValue(" not in table_data[:table_data.index("export const toCsv = ")]
+    assert "format" not in table_data[table_data.index("const compareValues = "):table_data.index("export const searchRows")]
 
     # The dialog's enumeration selects send the literal and show its label.
     option = "<option key={option} value={option}> {humanize(option)} </option>"

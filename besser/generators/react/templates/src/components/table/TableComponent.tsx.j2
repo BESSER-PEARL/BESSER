@@ -7,11 +7,12 @@ import { useTableContext } from "../../contexts/TableContext";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
+import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
 import { recordPath } from "../runtime/recordPath";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
-import { type DataColumn, getCellValue, matchesFilter, sortRows, toCsv } from "./tableData";
+import { type DataColumn, columnKey, findColumn, getCellText, getCellValue, getCellValues, matchesFilter, searchRows, sortRows, toCsv } from "./tableData";
 import "./TableComponent.css";
 
 // Attribute of an association class carried by an N:M relationship
@@ -41,6 +42,9 @@ interface TableColumn {
   targetField?: string;
   targetType?: string;
   relationshipKey?: string;
+  expression?: string;
+  format?: FieldFormat;
+  itemType?: string;
   associationClass?: AssociationClassMeta;
   // The model's default for the attribute (e.g. an enumeration literal); preselected for new records
   defaultValue?: any;
@@ -61,6 +65,15 @@ interface TableOptions {
   columns?: Array<{ field: string; label?: string; type?: string; column_type?: string; path?: string } | string>;
   formColumns?: Array<{ field: string; label?: string; type?: string; column_type?: string; path?: string; lookup_field?: string; lookupField?: string } | string>;
   form_columns?: Array<{ field: string; label?: string; type?: string; column_type?: string; path?: string; lookup_field?: string; lookupField?: string } | string>;
+  // The attribute the rows are first sorted by
+  sortField?: string;
+  sortDirection?: "asc" | "desc";
+  // Whether a table of more than one page has a search box
+  searchable?: boolean;
+  // Route of the record page a row click opens; the row's key is added to it.
+  rowScreenPath?: string;
+  // Background of the header row, when it is not the theme's
+  headerColor?: string;
   // Route a row click opens; each {field} is replaced by the row's value (e.g. "/orders/{id}").
   rowLink?: string;
   // Column filter values the table opens with, keyed by field, as its column filters write them.
@@ -79,6 +92,11 @@ interface Props {
   styles?: CSSProperties;
   className?: string;
   dataBinding?: Record<string, any>;
+  // `data` is kept up to date by the caller: the table then never loads its rows itself.
+  liveData?: boolean;
+  // On a record page, how the rows relate to the open record: the end that leads back to it, its key, and for a
+  // many-to-many relation the path that takes a row off the list.
+  relation?: { end?: string; recordKey: string; removePath?: string };
   // Columns of hand-written code (src/extensions.tsx): shown after the model's, never edited or sent.
   extraColumns?: Array<{ label: string; render: (row: any) => React.ReactNode }>;
 }
@@ -126,6 +144,12 @@ const getNestedValue = (obj: any, path: string): any => {
 const resolveRowLink = (template: string, row: any): string =>
   template.replace(/\{([\w.]+)\}/g, (_, field: string) => encodeURIComponent(String(getNestedValue(row, field) ?? "")));
 
+// The text colour that can be read on a header of the given #rrggbb colour.
+const textColorOn = (background: string): string => {
+  const [red, green, blue] = (background.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})/i) ?? []).slice(1).map((part) => parseInt(part, 16));
+  return red * 0.299 + green * 0.587 + blue * 0.114 > 160 ? "#0f172a" : "#ffffff";
+};
+
 // Selection follows the record, never its position after sorting/filtering.
 // JSON preserves composite-key boundaries (unlike joining key parts with '/').
 const getRowKey = (row: any, keyFields?: string[]): string | undefined => {
@@ -146,6 +170,8 @@ export const TableComponent: React.FC<Props> = ({
   styles,
   className,
   dataBinding,
+  liveData,
+  relation,
   extraColumns,
 }) => {
   // Local state for table data
@@ -162,7 +188,11 @@ export const TableComponent: React.FC<Props> = ({
     () => parseFilterExpression(dataBinding?.filter_expression || dataBinding?.filter),
     [dataBinding?.filter_expression, dataBinding?.filter]
   );
-  const [sortConfig, setSortConfig] = useState<{ field: string; direction: 'asc' | 'desc' } | null>(null);
+  const [searchText, setSearchText] = useState("");
+  const startOrder: { key: string; direction: 'asc' | 'desc' } | null = options?.sortField
+    ? { key: options.sortField, direction: options.sortDirection ?? 'asc' }
+    : null;
+  const [chosenOrder, setChosenOrder] = useState(startOrder);
   // The bound class as a reader names it: "ProgressEntry" -> "Progress entry"
   const entityLabel = humanize(dataBinding?.entity || "");
 
@@ -218,7 +248,9 @@ export const TableComponent: React.FC<Props> = ({
   useEffect(() => {
     if (dataVersion !== loadedVersion.current) {
       loadedVersion.current = dataVersion;
-      fetchTableData();
+      if (!liveData) {
+        fetchTableData();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataVersion]);
@@ -232,7 +264,7 @@ export const TableComponent: React.FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
-  const resolvedOptions: Required<TableOptions> & { actionButtons: boolean } = {
+  const resolvedOptions: Required<Omit<TableOptions, "sortField" | "sortDirection">> & { actionButtons: boolean } = {
     showHeader: options?.showHeader ?? true,
     stripedRows: options?.stripedRows ?? false,
     showPagination: options?.showPagination ?? true,
@@ -241,6 +273,9 @@ export const TableComponent: React.FC<Props> = ({
     formColumns: (options as any)?.formColumns ?? (options as any)?.form_columns ?? EMPTY_COLUMNS,
     form_columns: (options as any)?.formColumns ?? (options as any)?.form_columns ?? EMPTY_COLUMNS,
     actionButtons: (options as any)?.actionButtons ?? (options as any)?.["action-buttons"] ?? false,
+    searchable: options?.searchable ?? true,
+    rowScreenPath: options?.rowScreenPath ?? "",
+    headerColor: options?.headerColor ?? "",
     rowLink: options?.rowLink ?? "",
     initialFilters: options?.initialFilters ?? EMPTY_FILTERS,
     emptyText: options?.emptyText ?? "",
@@ -275,7 +310,8 @@ export const TableComponent: React.FC<Props> = ({
         return {
           field: actualField,
           label: humanize(col.label || col.field),
-          type: col.type || "string",
+          // A formula gives a number
+          type: col.column_type === "expression" ? "float" : col.type || "string",
           columnType: col.column_type,
           path: col.path,
           entity: col.entity,
@@ -286,6 +322,9 @@ export const TableComponent: React.FC<Props> = ({
           targetField: col.column_type === "lookup" ? targetField : undefined,
           targetType: col.column_type === "lookup" ? ((col as any).target_type ?? (col as any).targetType) : undefined,
           relationshipKey: relationshipKey,
+          expression: (col as any).expression,
+          format: (col as any).format,
+          itemType: (col as any).itemType,
           associationClass: col.column_type === "lookup" ? associationClass : undefined,
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
           nullable: Boolean((col as any).nullable),
@@ -355,54 +394,51 @@ export const TableComponent: React.FC<Props> = ({
     return normalizedFormColumns.length > 0 ? normalizedFormColumns : columns;
   }, [columns, resolvedOptions.formColumns]);
 
-  // Apply column filters
+  // Apply the search and the column filters
   const filteredRows = useMemo(() => {
-    if (Object.keys(columnFilters).length === 0) {
-      return normalizedRows;
-    }
-
-    return normalizedRows.filter((row) =>
-      Object.entries(columnFilters).every(([field, filterValue]) => {
-        if (!filterValue) return true;
-        const column: DataColumn = columns.find((col) => col.field === field) ?? { field };
-        return matchesFilter(getCellValue(row, column), filterValue, column.type);
+    const filters = Object.entries(columnFilters).filter(([, filterValue]) => filterValue);
+    return searchRows(normalizedRows, columns, searchText).filter((row) =>
+      filters.every(([key, filterValue]) => {
+        const column: DataColumn = findColumn(columns, key) ?? { field: key };
+        // The values of several related records are filtered as the text of their cell
+        return matchesFilter(column.type === "list" ? getCellText(row, column) : getCellValue(row, column), filterValue, column.type);
       })
     );
-  }, [normalizedRows, columnFilters, columns]);
+  }, [normalizedRows, columnFilters, searchText, columns]);
 
-  const handleFilterChange = (field: string, value: string) => {
-    setColumnFilters((prev) => {
-      if (!value) {
-        const newFilters = { ...prev };
-        delete newFilters[field];
-        return newFilters;
-      }
-      return { ...prev, [field]: value };
-    });
+  const filterKeyOf = (column: TableColumn): string | undefined =>
+    Object.keys(columnFilters).find((key) => findColumn(columns, key) === column);
+
+  const handleFilterChange = (column: TableColumn, value: string) => {
+    const { [filterKeyOf(column) ?? ""]: _previous, ...others } = columnFilters;
+    setColumnFilters(value ? { ...others, [columnKey(column)]: value } : others);
     setCurrentPage(1); // Reset to first page when filtering
   };
 
-  const handleSortChange = (field: string) => {
-    setSortConfig((prev) => {
-      if (!prev || prev.field !== field) {
-        return { field, direction: 'asc' };
-      }
-      if (prev.direction === 'asc') {
-        return { field, direction: 'desc' };
-      }
-      return null; // Remove sorting
-    });
+  const clearFilters = () => {
+    setSearchText("");
+    setColumnFilters({});
+  };
+
+  // The start order can be on an attribute that has no column
+  const orderedBy = chosenOrder
+    ? findColumn(columns, chosenOrder.key) ?? findColumn(formColumns, chosenOrder.key) ?? { field: chosenOrder.key }
+    : undefined;
+
+  // Ascending, descending, then the order of the backend unless the table has a start order
+  const handleSortChange = (column: TableColumn) => {
+    const direction = orderedBy === column ? chosenOrder?.direction : undefined;
+    setChosenOrder(direction === 'desc' && !startOrder
+      ? null
+      : { key: columnKey(column), direction: direction === 'asc' ? 'desc' : 'asc' });
   };
 
   // Apply sorting after filtering
-  const sortedAndFilteredRows = useMemo(() => {
-    if (!sortConfig) {
-      return filteredRows;
-    }
-
-    const column: DataColumn = columns.find((col) => col.field === sortConfig.field) ?? { field: sortConfig.field };
-    return sortRows(filteredRows, column, sortConfig.direction);
-  }, [filteredRows, sortConfig, columns]);
+  const sortedAndFilteredRows = useMemo(
+    () => (orderedBy && chosenOrder ? sortRows(filteredRows, orderedBy, chosenOrder.direction) : filteredRows),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filteredRows, chosenOrder, columns, formColumns]
+  );
 
   const pageSize = Math.max(
     1,
@@ -594,6 +630,10 @@ export const TableComponent: React.FC<Props> = ({
           } else {
             initialValues[col.field] = "";
           }
+          // On a record page the new record belongs to the open one
+          if (relation && col.columnType === 'lookup' && col.path === relation.end) {
+            initialValues[col.field] = col.type === 'list' ? [relation.recordKey] : relation.recordKey;
+          }
         }
       });
       setFormValues(initialValues);
@@ -670,23 +710,6 @@ export const TableComponent: React.FC<Props> = ({
   const columnCount = columns.length + (extraColumns ?? []).length
     + (resolvedOptions.rowActions.length > 0 ? 1 : 0) + (resolvedOptions.actionButtons ? 1 : 0);
 
-  const containerStyle: CSSProperties = {
-    display: "flex",
-    flexDirection: "column",
-    gap: "16px",
-    backgroundColor: "#ffffff",
-    borderRadius: "8px",
-    boxShadow: "0 2px 8px rgba(0,0,0,0.08)",
-    padding: "20px",
-    width: "100%",
-    maxWidth: "100%",
-    minWidth: 0,
-    alignSelf: "stretch",
-    boxSizing: "border-box",
-    overflow: "hidden",
-    ...styles,
-  };
-
   // A requested font size is a minimum; retain larger widget defaults.
   const minimumFontSize = (original: string): CSSProperties['fontSize'] => {
     const requested = styles?.fontSize;
@@ -697,7 +720,7 @@ export const TableComponent: React.FC<Props> = ({
 
   const tableStyle: CSSProperties = {
     borderCollapse: "collapse",
-    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+    fontFamily: "var(--ds-font, Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif)",
     fontSize: minimumFontSize("14px"),
     width: "100%",
     tableLayout: "auto",
@@ -743,7 +766,9 @@ export const TableComponent: React.FC<Props> = ({
     const rowId = getRowId(row);
     const url = endpoint.replace(/\/$/, "");
     const backendBase = API_BASE_URL;
-    const fullUrl = url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
+    const fullUrl = relation?.removePath
+      ? `${backendBase}${relation.removePath}${rowId}/`
+      : url.startsWith("/") ? `${backendBase}${url}/${rowId}/` : `${url}/${rowId}/`;
     try {
       await axios.delete(fullUrl);
       setRowActionError("");
@@ -759,6 +784,15 @@ export const TableComponent: React.FC<Props> = ({
           : "Could not delete this row."
       );
     }
+  };
+
+  // The page a click on a row opens, if any
+  const rowTarget = (row: any): string | undefined => {
+    if (resolvedOptions.rowLink) {
+      return resolveRowLink(resolvedOptions.rowLink, row);
+    }
+    const key = resolvedOptions.rowScreenPath ? recordPath(row, rowKeyFields) : undefined;
+    return key && `${resolvedOptions.rowScreenPath.replace(/\/$/, "")}/${key}`;
   };
 
   // The rows the filters keep, on every page of the table, in the order shown
@@ -788,9 +822,9 @@ export const TableComponent: React.FC<Props> = ({
   }));
 
   return (
-    <div id={id} style={containerStyle} className={className ? `table-wrapper bsr-runtime ${className}` : "table-wrapper bsr-runtime"}>
+    <div id={id} style={styles} className={className ? `table-wrapper bsr-runtime ${className}` : "table-wrapper bsr-runtime"}>
       {title && (
-        <h3 style={{ margin: 0, color: "#1e293b", fontSize: minimumFontSize("18px") }}>{title}</h3>
+        <h3 className="table-title" style={{ fontSize: minimumFontSize("18px") }}>{title}</h3>
       )}
       {rowActionError && (
         <div
@@ -823,16 +857,29 @@ export const TableComponent: React.FC<Props> = ({
 
       {/* Action Buttons above table */}
       {(resolvedOptions.actionButtons || normalizedRows.length > 0) && (
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginBottom: "8px" }}>
+        <div className="table-toolbar">
+          {resolvedOptions.searchable && (normalizedRows.length > pageSize || searchText) && (
+            <input
+              type="search"
+              className="table-search"
+              value={searchText}
+              onChange={(event) => {
+                setSearchText(event.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search"
+              aria-label={`Search ${title || entityLabel || "this table"}`}
+            />
+          )}
           {normalizedRows.length > 0 && (
             <button
               type="button"
               onClick={downloadCsv}
               style={{
                 padding: "6px 14px",
-                background: "#ffffff",
-                color: "#475569",
-                border: "1px solid #cbd5e1",
+                background: "var(--ds-surface, #ffffff)",
+                color: "var(--ds-muted, #475569)",
+                border: "1px solid var(--ds-border, #cbd5e1)",
                 borderRadius: "4px",
                 fontWeight: 600,
                 cursor: "pointer",
@@ -845,7 +892,7 @@ export const TableComponent: React.FC<Props> = ({
           {resolvedOptions.actionButtons && <button
             style={{
               padding: '6px 14px',
-              background: 'linear-gradient(90deg, #2563eb 0%, #1e40af 100%)',
+              background: 'var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))',
               color: '#fff',
               border: 'none',
               borderRadius: '4px',
@@ -869,7 +916,6 @@ export const TableComponent: React.FC<Props> = ({
             }}
           >
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <circle cx="10" cy="10" r="8" fill="#2563eb"/>
               <rect x="9" y="5.5" width="2" height="9" rx="1" fill="white"/>
               <rect x="5.5" y="9" width="9" height="2" rx="1" fill="white"/>
             </svg>
@@ -1658,10 +1704,10 @@ export const TableComponent: React.FC<Props> = ({
           style={{
             padding: "24px",
             textAlign: "center",
-            color: "#64748b",
-            border: "1px dashed #cbd5f5",
+            color: "var(--ds-muted, #64748b)",
+            border: "1px dashed var(--ds-border, #cbd5f5)",
             borderRadius: "8px",
-            backgroundColor: "#f8fafc",
+            backgroundColor: "var(--ds-background, #f8fafc)",
           }}
         >
           {resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`}
@@ -1671,10 +1717,15 @@ export const TableComponent: React.FC<Props> = ({
           <table style={tableStyle}>
             {resolvedOptions.showHeader && (
               <thead>
-                <tr style={{ backgroundColor: "#1e293b", color: "#ffffff" }}>
+                <tr
+                  className="table-header"
+                  style={resolvedOptions.headerColor
+                    ? { backgroundColor: resolvedOptions.headerColor, color: textColorOn(resolvedOptions.headerColor) }
+                    : undefined}
+                >
                   {columns.map((column) => (
                     <th
-                      key={`${id}-${column.field}`}
+                      key={`${id}-${columnKey(column)}`}
                       style={{
                         textAlign: "left",
                         padding: "10px 12px",
@@ -1685,14 +1736,14 @@ export const TableComponent: React.FC<Props> = ({
                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                         <span>{column.label}</span>
                         <ColumnSort
-                          column={column}
-                          currentSort={sortConfig}
-                          onSortChange={handleSortChange}
+                          label={column.label}
+                          direction={orderedBy === column ? chosenOrder?.direction : undefined}
+                          onSort={() => handleSortChange(column)}
                         />
                         <ColumnFilter
                           column={column}
-                          onFilterChange={handleFilterChange}
-                          currentValue={columnFilters[column.field] || ""}
+                          onFilterChange={(value) => handleFilterChange(column, value)}
+                          currentValue={columnFilters[filterKeyOf(column) ?? ""] || ""}
                         />
                       </div>
                     </th>
@@ -1704,7 +1755,7 @@ export const TableComponent: React.FC<Props> = ({
                   ))}
                   {resolvedOptions.rowActions.length > 0 && <th style={{ padding: "10px 4px" }}></th>}
                   {resolvedOptions.actionButtons && (
-                    <th style={{ textAlign: "center", padding: "10px 4px", fontWeight: 600, width: "40px", minWidth: "40px", maxWidth: "40px", overflow: "hidden" }}></th>
+                    <th className="table-actions" aria-label="Actions"></th>
                   )}
                 </tr>
               </thead>
@@ -1712,14 +1763,14 @@ export const TableComponent: React.FC<Props> = ({
             <tbody>
               {filteredRows.length === 0 && (
                 <tr>
-                  <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "#64748b" }}>
-                    {`No ${entityLabel.toLowerCase() || "row"} matches the filters. `}
+                  <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "var(--ds-muted, #64748b)" }}>
+                    {`No ${entityLabel.toLowerCase() || "row"} matches the ${searchText ? "search" : "filters"}. `}
                     <button
                       type="button"
-                      onClick={() => setColumnFilters({})}
-                      style={{ background: "none", border: "none", padding: 0, color: "#2563eb", textDecoration: "underline", cursor: "pointer" }}
+                      onClick={clearFilters}
+                      style={{ background: "none", border: "none", padding: 0, color: "var(--ds-primary, #2563eb)", textDecoration: "underline", cursor: "pointer" }}
                     >
-                      Clear filters
+                      {searchText ? "Clear search" : "Clear filters"}
                     </button>
                   </td>
                 </tr>
@@ -1731,6 +1782,7 @@ export const TableComponent: React.FC<Props> = ({
                 return (
                 <tr
                   key={`${id}-row-${rowKey ?? rowIndex}`}
+                  className={resolvedOptions.stripedRows ? "table-row table-row-striped" : "table-row"}
                   aria-selected={isSelected}
                   tabIndex={0}
                   onKeyDown={(event) => {
@@ -1742,52 +1794,35 @@ export const TableComponent: React.FC<Props> = ({
                   onClick={(event) => {
                     setSelectedRow(id, row);
                     console.log(`[TableComponent] Row selected in table ${id}:`, row);
-                    // A button in the row (edit, delete, a row action) does its own thing.
-                    if (resolvedOptions.rowLink && navigate && !(event.target as HTMLElement).closest("button")) {
-                      navigate(resolveRowLink(resolvedOptions.rowLink, row));
-                    }
-                  }}
-                  style={{
-                    backgroundColor: isSelected
-                      ? "#dbeafe"
-                      : resolvedOptions.stripedRows && rowIndex % 2 === 1
-                        ? "#f8fafc"
-                        : "#ffffff",
-                    borderBottom: "1px solid #e2e8f0",
-                    cursor: "pointer",
-                    transition: "background-color 0.2s",
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) {
-                      e.currentTarget.style.backgroundColor = "#f1f5f9";
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected) {
-                      e.currentTarget.style.backgroundColor = 
-                        resolvedOptions.stripedRows && rowIndex % 2 === 1
-                          ? "#f8fafc"
-                          : "#ffffff";
+                    // A button (edit, delete, a row action) or a link in the row does its own thing.
+                    const target = rowTarget(row);
+                    if (target && navigate && !(event.target as HTMLElement).closest("button, a")) {
+                      navigate(target);
                     }
                   }}
                 >
                   {columns.map((column) => {
-                    const cellValue = getCellValue(row, column);
+                    const separator = column.format === "badge" || column.format === "image" ? " " : ", ";
 
                     return (
                       <td
-                        key={`${id}-row-${rowIndex}-cell-${column.field}`}
+                        key={`${id}-row-${rowIndex}-cell-${columnKey(column)}`}
                         style={{
                           padding: "10px 12px",
-                          color: "#1f2937",
                           whiteSpace: "nowrap",
                           textOverflow: "ellipsis",
                           overflow: "hidden",
                           maxWidth: "200px",
                         }}
-                        title={formatValue(cellValue, column.type)}
+                        title={getCellText(row, column)}
                       >
-                        {formatValue(cellValue, column.type)}
+                        {getCellValues(row, column).map((value, index) => (
+                          <React.Fragment key={index}>
+                            {index > 0 && separator}
+                            <FieldValue value={value} type={column.itemType ?? column.type} format={column.format}
+                                        options={column.options} />
+                          </React.Fragment>
+                        ))}
                       </td>
                     );
                   })}
@@ -1813,19 +1848,12 @@ export const TableComponent: React.FC<Props> = ({
                     </td>
                   )}
                   {resolvedOptions.actionButtons && (
-                    <td style={{ textAlign: "center", padding: "10px 2px", width: "40px", minWidth: "40px", maxWidth: "40px", overflow: "hidden" }}>
-                      <div style={{ display: "flex", flexDirection: "row", justifyContent: "center", alignItems: "center", gap: "2px", width: "100%" }}>
+                    <td className="table-actions">
+                      <div>
                         <button
-                          style={{
-                            background: "none",
-                            border: "none",
-                            padding: "2px",
-                            cursor: "pointer",
-                            display: "flex",
-                            alignItems: "center",
-                          }}
                           type="button"
                           title="Edit"
+                          aria-label={`Edit this ${entityLabel.toLowerCase() || "row"}`}
                           onClick={() => {
                             setModalMode('edit');
                             setEditRowData(row);
@@ -1835,19 +1863,15 @@ export const TableComponent: React.FC<Props> = ({
                           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f59e42" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
                         </button>
                         <button
-                          style={{
-                            background: "none",
-                            border: "none",
-                            padding: "2px",
-                            cursor: "pointer",
-                            display: "flex",
-                            alignItems: "center",
-                          }}
                           type="button"
                           title="Remove"
+                          aria-label={`Remove this ${entityLabel.toLowerCase() || "row"}`}
                           onClick={() => {
+                            const name = entityLabel.toLowerCase() || "row";
                             // Same confirmation as CrudButton: a delete cannot be undone
-                            if (window.confirm(`Delete this ${entityLabel.toLowerCase() || "row"}? This cannot be undone.`)) {
+                            if (window.confirm(relation?.removePath
+                              ? `Take this ${name} off the list? The ${name} itself is kept.`
+                              : `Delete this ${name}? This cannot be undone.`)) {
                               deleteRow(row);
                             }
                           }}
@@ -1873,13 +1897,13 @@ export const TableComponent: React.FC<Props> = ({
             justifyContent: "space-between",
             gap: "12px",
             fontSize: minimumFontSize("13px"),
-            color: "#475569",
+            color: "var(--ds-muted, #475569)",
           }}
         >
           <span>
             Showing {visibleRows.length} of {sortedAndFilteredRows.length} rows
-            {Object.keys(columnFilters).length > 0 && (
-              <span style={{ color: "#2563eb", marginLeft: "4px" }}>
+            {filteredRows.length < normalizedRows.length && (
+              <span style={{ color: "var(--ds-primary, #2563eb)", marginLeft: "4px" }}>
                 (filtered from {normalizedRows.length})
               </span>
             )}
@@ -1889,13 +1913,7 @@ export const TableComponent: React.FC<Props> = ({
               type="button"
               onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}
               disabled={currentPage === 1}
-              style={{
-                padding: "6px 12px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5f5",
-                backgroundColor: currentPage === 1 ? "#e2e8f0" : "#ffffff",
-                cursor: currentPage === 1 ? "not-allowed" : "pointer",
-              }}
+              className="table-page-button"
             >
               Prev
             </button>
@@ -1908,15 +1926,7 @@ export const TableComponent: React.FC<Props> = ({
                 setCurrentPage((prev) => Math.min(totalPages, prev + 1))
               }
               disabled={currentPage === totalPages}
-              style={{
-                padding: "6px 12px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5f5",
-                backgroundColor:
-                  currentPage === totalPages ? "#e2e8f0" : "#ffffff",
-                cursor:
-                  currentPage === totalPages ? "not-allowed" : "pointer",
-              }}
+              className="table-page-button"
             >
               Next
             </button>

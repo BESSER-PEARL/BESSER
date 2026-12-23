@@ -56,18 +56,19 @@ def test_the_templates_get_the_new_values(build_app):
     assert [field["field"] for field in nodes["all-details"]["fields"]] == ["title", "price"]
     # The page a click would open shows no record, so there is nothing to open
     assert nodes["books"]["list"] == {
-        "layout": "list", "titleField": "title", "badgeField": "price", "sortField": "price", "sortDirection": "asc"}
+        "layout": "list", "titleField": "title", "badgeField": "price", "sortField": "price", "sortDirection": "asc",
+        "fieldTypes": {"title": "str", "price": "float"}}
     assert nodes["books"]["data_binding"]["context_end"] == "books"
     assert (nodes["edit"]["mode"], nodes["edit"]["success_path"], nodes["edit"]["success_message"]) == (
         "edit", "/authors", "Saved")
     assert _context(app)["currency"] == "USD"
 
 
-def test_the_new_components_are_empty_elements_without_their_editor_settings(build_app, jsx):
+def test_the_new_components_do_not_carry_their_editor_settings(build_app, jsx):
     page = _library(build_app).page("Author")
 
-    for component_id in ("details", "books"):
-        element = jsx(page, "div", f'id="{component_id}"')
+    for tag, component_id in (("div", "details"), ("CardListBlock", "books")):
+        element = jsx(page, tag, f'id="{component_id}"')
         for setting in ("fields=", "layout=", "data-source", "title-field"):
             assert setting not in element
 

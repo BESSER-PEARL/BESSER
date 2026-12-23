@@ -4,8 +4,10 @@ import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
 import { humanize } from "./runtime/humanize";
-import { coerceLookupTarget } from "./runtime/lookup";
+import { coerceLookupTarget, fetchLookupOptions } from "./runtime/lookup";
 import { recordPath } from "./runtime/recordPath";
+import { useOpenRecordKey } from "./runtime/useRecords";
+import "./MethodButton.css";
 
 export interface MethodParameter {
   name: string;
@@ -28,6 +30,11 @@ export interface MethodButtonProps {
   instanceSourceTableId?: string;
   // Identifying attribute of the class when it is not `id`
   instanceKeyFields?: string[];
+  // The class of an instance method and the attribute that names one of its records
+  instanceEntity?: string;
+  instanceDisplayField?: string;
+  // The button stands on a page that shows one record of that class: it runs on that record
+  usesOpenRecord?: boolean;
   // Asked before the method runs (the button's "Confirmation required")
   confirmMessage?: string;
   
@@ -88,6 +95,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   isInstanceMethod = false,
   instanceSourceTableId,
   instanceKeyFields,
+  instanceEntity = "",
+  instanceDisplayField,
+  usesOpenRecord = false,
   confirmMessage,
   entityType,
   entityId,
@@ -130,6 +140,21 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
   // Access table context to get selected row
   const tableContext = useTableContext();
+
+  // The record an instance method runs on: the row selected in its table, the record the page shows, or one the
+  // user chooses in the dialog
+  const needsRecord = /\{[^}]+\}/.test(endpointProp ?? "");
+  const selectedRow = instanceSourceTableId ? tableContext.getSelectedRow(instanceSourceTableId) : undefined;
+  const openRecordKey = useOpenRecordKey();
+  const shownRecordPath = usesOpenRecord && openRecordKey ? encodeURIComponent(openRecordKey) : undefined;
+  const waitsForSelection = needsRecord && Boolean(instanceSourceTableId) && !selectedRow;
+  const choosesRecord = needsRecord && !instanceSourceTableId && !shownRecordPath;
+  const [records, setRecords] = useState<any[]>([]);
+  const [chosenPath, setChosenPath] = useState("");
+  const chosenRecord = selectedRow ?? records.find((record) => recordPath(record, instanceKeyFields) === chosenPath);
+  const recordName = instanceDisplayField ? chosenRecord?.[instanceDisplayField] : undefined;
+  const entityLabel = humanize(instanceEntity).toLowerCase() || "record";
+  const hasDialog = parameters.length > 0 || choosesRecord;
 
   const formatMethodResult = (data: any): string => {
     if (data === null || data === undefined) {
@@ -188,11 +213,19 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   };
 
   useEffect(() => {
+    if (showModal && choosesRecord && instanceEntity) {
+      fetchLookupOptions(instanceEntity)
+        .then(setRecords)
+        .catch(() => setError(`The ${entityLabel} list could not be loaded.`));
+    }
+  }, [showModal, choosesRecord, instanceEntity, entityLabel]);
+
+  useEffect(() => {
     if (!showModal) {
       return;
     }
 
-    const fetchLookupOptions = async () => {
+    const fetchParameterOptions = async () => {
       const optionsByParam: Record<string, any[]> = {};
 
       for (const param of parameters) {
@@ -227,7 +260,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       setLookupOptions(optionsByParam);
     };
 
-    fetchLookupOptions();
+    fetchParameterOptions();
   }, [showModal, parameters, backendUrl]);
 
   const handleExecute = async () => {
@@ -244,24 +277,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         // New JSON-based configuration
         finalEndpoint = endpointProp;
         
-        // If this is an instance method, we need to replace {book_id} or similar placeholders
-        if (isInstanceMethod && instanceSourceTableId) {
-          const selectedRow = tableContext.getSelectedRow(instanceSourceTableId);
-          
-          if (!selectedRow) {
-            throw new Error(`Please select a row in the table first`);
-          }
-          
-          // Get the ID from the selected row
-          const rowId = recordPath(selectedRow, instanceKeyFields);
+        // An instance method runs on one record: its key replaces {book_id} or a similar placeholder
+        if (needsRecord) {
+          const rowId = instanceSourceTableId ? recordPath(selectedRow, instanceKeyFields) : shownRecordPath ?? chosenPath;
           if (!rowId) {
-            throw new Error("Selected row does not have an ID");
+            throw new Error(selectedRow ? "Selected row does not have an ID" : `Select a ${entityLabel} first`);
           }
-          
-          // Replace placeholders like {book_id}, {entity_id}, etc.
           finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => rowId);
-          
-          console.log(`[MethodButton] Using selected row ID: ${rowId}`);
         }
         
         // Ensure endpoint starts with /
@@ -322,12 +344,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       }
 
       // Close modal and show success toast
-      if (parameters.length > 0) {
-        setShowModal(false);
-      }
+      setShowModal(false);
       
-      // Show brief success confirmation, unless the method declined to act
-      if (!wasDeclined) {
+      // Show brief success confirmation, unless the result dialog already says how it went
+      if (!formattedResult) {
         setShowSuccessToast(true);
         setTimeout(() => setShowSuccessToast(false), 3000);
       }
@@ -392,7 +412,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       
       // Keep modal open on error so user can retry
       // Show error toast only if no modal (for methods without parameters)
-      if (parameters.length === 0) {
+      if (!hasDialog) {
         setShowErrorToast(true);
         setTimeout(() => setShowErrorToast(false), 5000);
       }
@@ -406,14 +426,15 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   };
 
   const handleClick = () => {
+    if (waitsForSelection) return;
     // Reset error and result state when opening modal or executing
     setError(null);
     setResult(null);
     setShowResultModal(false);
     setResultMessage("");
     
-    // If method has parameters, show modal for input
-    if (parameters.length > 0) {
+    // If there is something to enter or choose, show modal for input
+    if (hasDialog) {
       setShowModal(true);
     } else {
       // Execute directly if no parameters
@@ -649,11 +670,15 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         id={id}
         onClick={handleClick}
         disabled={loading}
+        aria-disabled={waitsForSelection || undefined}
         className={hasOwnClass ? className : `method-button ${className}`.trim()}
-        style={loading ? { ...style, opacity: 0.6, cursor: "not-allowed" } : style}
+        style={loading || waitsForSelection ? { ...style, opacity: 0.5, cursor: "not-allowed" } : style}
       >
         {loading ? "Executing..." : label || methodName}
       </button>
+      {waitsForSelection && (
+        <span role="status" className="method-button-hint">{`Select a row (${entityLabel}) in the table first`}</span>
+      )}
 
       {/* Success toast */}
       {showSuccessToast && (
@@ -729,7 +754,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               color: "#1e293b",
               fontSize: "18px",
             }}>
-              {declined ? "Not applied" : "Method Result"}
+              {declined ? "Not applied" : [label || methodName, recordName].filter(Boolean).join(": ")}
             </h4>
             {/* The backend states WHY it refused -- {"result": false, "message":
                 "Booking already has a Bill"} -- and this panel used to discard it
@@ -756,6 +781,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               wordBreak: "break-word",
               border: "1px solid #e2e8f0",
               fontSize: "14px",
+              // Only a list or an object reads better in columns
+              fontFamily: /^[{[]/.test(resultMessage) ? "monospace" : "inherit",
             }}>
               {resultMessage}
             </pre>
@@ -798,8 +825,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             backgroundColor: "white",
             padding: "24px",
             borderRadius: "12px",
-            minWidth: "400px",
-            maxWidth: "500px",
+            width: "min(500px, calc(100vw - 32px))",
+            boxSizing: "border-box",
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
             position: "relative",
           }}>
@@ -810,7 +837,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               fontWeight: 700,
               color: "#1e293b",
             }}>
-              {label} - Parameters
+              {label || methodName}
             </h3>
 
             {/* Error display inside modal */}
@@ -832,6 +859,36 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               e.preventDefault();
               handleExecute();
             }}>
+              {choosesRecord && (
+                <label style={{ display: "block", marginBottom: "15px", fontWeight: 600, color: "#334155", fontSize: "14px" }}>
+                  {humanize(instanceEntity)}
+                  <span style={{ color: "#ef4444", marginLeft: "4px" }}>*</span>
+                  <select
+                    value={chosenPath}
+                    onChange={(e) => setChosenPath(e.target.value)}
+                    required
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      marginTop: "5px",
+                      padding: "8px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5f5",
+                      fontSize: "15px",
+                      fontWeight: 400,
+                      color: "#1e293b",
+                      background: "#f8fafc",
+                      boxSizing: "border-box",
+                    }}
+                  >
+                    <option value="">-- Select {entityLabel} --</option>
+                    {records.map((record) => {
+                      const path = recordPath(record, instanceKeyFields);
+                      return path && <option key={path} value={path}>{getOptionLabel(record, instanceDisplayField)}</option>;
+                    })}
+                  </select>
+                </label>
+              )}
               {parameters.map(param => (
                 <div key={param.name} style={{ marginBottom: "15px" }}>
                   <label style={{ 

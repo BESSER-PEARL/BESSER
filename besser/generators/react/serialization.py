@@ -362,8 +362,12 @@ class GuiSerializationMixin:
 
                     # An association class has two key fields but one id in its method routes
                     key_fields = self._row_key_fields(method_class)
-                    if is_instance and len(key_fields) == 1 and key_fields != ["id"]:
+                    if not class_level and len(key_fields) == 1 and key_fields != ["id"]:
                         attributes['instance-key-fields'] = key_fields
+                    if not class_level:
+                        attributes['instance-entity'] = class_name
+                        attributes['instance-display-field'] = self._select_display_field(
+                            sort_by_timestamp(list(method_class.all_attributes())))
 
                     # Same default message as a CRUD button's confirmation
                     if getattr(element, "confirmation_required", False):
@@ -482,20 +486,18 @@ class GuiSerializationMixin:
             sources = []
             for source in self._sorted_by_name(element.list_sources):
                 domain_name = getattr(getattr(source, "dataSourceClass", None), "name", None)
-                field_names = [
-                    getattr(field, "name", None)
-                    for field in getattr(source, "fields", [])
-                    if getattr(field, "name", None)
-                ]
-                if not field_names and getattr(source, "field_names", None):
-                    field_names = list(getattr(source, "field_names"))
-                fields = sorted(field_names) if field_names else None
+                # field_names keeps the order the fields were chosen in
+                fields = list(getattr(source, "field_names", None) or []) or sorted(
+                    field.name for field in getattr(source, "fields", []))
                 label_field_name = getattr(getattr(source, "label_field", None), "name", None) or getattr(
                     source, "label_field_name", None
                 )
                 value_field_name = getattr(getattr(source, "value_field", None), "name", None) or getattr(
                     source, "value_field_name", None
                 )
+                attributes = sort_by_timestamp(source.dataSourceClass.all_attributes()) if domain_name else []
+                fields = (fields or [name for name in (label_field_name, value_field_name) if name]
+                          or [self._select_display_field(attributes)])
                 sources.append(
                     self._clean_dict(
                         {
@@ -504,19 +506,29 @@ class GuiSerializationMixin:
                             "fields": fields,
                             "label_field": label_field_name,
                             "value_field": value_field_name,
+                            "field_types": {attribute.name: self._field_type(attribute)
+                                            for attribute in attributes if attribute.name in fields},
                         }
                     )
                 )
             if sources:
                 node["data_sources"] = sources
             if component_type == "card-list":
+                title_field = element.title_field
+                if title_field is None and element.data_binding is not None:
+                    title_field = display_attribute(
+                        sort_by_timestamp(element.data_binding.domain_concept.all_attributes()))
+                shown = (title_field, element.subtitle_field, element.badge_field, element.image_field, element.sort_field)
                 node["list"] = self._clean_dict(
                     {
                         "layout": element.layout,
-                        "titleField": getattr(element.title_field, "name", None),
+                        "titleField": getattr(title_field, "name", None),
                         "subtitleField": getattr(element.subtitle_field, "name", None),
                         "badgeField": getattr(element.badge_field, "name", None),
                         "imageField": getattr(element.image_field, "name", None),
+                        "badgeOptions": _enum_options(element.badge_field.type)
+                        if element.badge_field and isinstance(element.badge_field.type, Enumeration) else None,
+                        "fieldTypes": {field.name: self._field_type(field) for field in shown if field is not None},
                         **self._record_collection_options(element),
                     }
                 )
@@ -642,11 +654,11 @@ class GuiSerializationMixin:
                     "rowsPerPage": element.rows_per_page,
                     "actionButtons": getattr(element, "action_buttons", False),
                     **({} if element.searchable else {"searchable": False}),
+                    # The editor used to store #2c3e50 on every table, whatever colour the app showed
+                    "headerColor": element.primary_color if element.primary_color != "#2c3e50" else None,
                     **self._record_collection_options(element),
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("background") or "#2c3e50"
 
             # Serialize columns from Column objects
             columns = []
@@ -678,15 +690,15 @@ class GuiSerializationMixin:
                     column_dict["path"] = col.path.name if hasattr(col.path, "name") else str(col.path)
                     column_dict["entity"] = col.path.type.name if hasattr(col.path, "type") and hasattr(col.path.type, "name") else ""
                     column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
-                    # Determine type based on path multiplicity
-                    if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "max"):
-                        is_list = col.path.multiplicity.max > 1 or col.path.multiplicity.max == "*"
-                        if is_list:
-                            column_dict["type"] = "list"
-                        else:
-                            column_dict["type"] = getattr(col.field, "type", {}).name if hasattr(getattr(col.field, "type", None), "name") else "str"
-                    else:
-                        column_dict["type"] = getattr(col.field, "type", {}).name if hasattr(getattr(col.field, "type", None), "name") else "str"
+                    field_type = getattr(col.field, "type", None)
+                    column_dict["type"] = getattr(field_type, "name", "str")
+                    if isinstance(field_type, Enumeration):
+                        column_dict["type"] = "enum"
+                        column_dict["options"] = _enum_options(field_type)
+                    # Several related records: the values of one cell, each of the attribute's type
+                    if getattr(getattr(col.path, "multiplicity", None), "max", 1) > 1:
+                        column_dict["itemType"] = column_dict["type"]
+                        column_dict["type"] = "list"
 
                     # Check if the lookup path is required based on minimum multiplicity
                     if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "min"):
@@ -910,15 +922,19 @@ class GuiSerializationMixin:
 
     def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
         """The path the backend serves a method on, and whether that route is class-level."""
-        if not self._api_context:
-            self._api_context = api_client_context(self.model)
-        entity = self._api_context["api_routes"].get(class_name, {"methods": []})
+        entity = self._class_routes(class_name)
         for route in entity["methods"]:
             if route["op"] == method_name:
                 return route["path"], route["class_level"]
         # A class outside the domain model has no route: addressed as an instance method
         lower = class_name.lower()
         return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False
+
+    def _class_routes(self, class_name: str) -> Dict[str, Any]:
+        """The backend routes of a class grouped by kind; none for a class outside the domain model."""
+        if not self._api_context:
+            self._api_context = api_client_context(self.model)
+        return self._api_context["api_routes"].get(class_name, {"methods": []})
 
     @staticmethod
     def _target_key(cls, attributes: List[Any]) -> Tuple[str, str]:
@@ -1374,7 +1390,38 @@ class GuiSerializationMixin:
                 "filter": str(data_filter) if data_filter else None,
                 "filter_expression": binding.filter_expression or None,
                 "context_end": binding.context_end.name if binding.context_end is not None else None,
+                "context": self._record_context(binding.context_end),
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
+            }
+        )
+
+    @staticmethod
+    def _field_type(attribute: Property) -> str:
+        """The type of an attribute as the runtime formats its values."""
+        return "enum" if isinstance(attribute.type, Enumeration) else getattr(attribute.type, "name", "str")
+
+    def _record_context(self, end: Optional[Property]) -> Optional[Dict[str, Any]]:
+        """How the runtime finds the records at ``end`` of the record a page shows.
+
+        ``list`` and ``remove`` are the backend's routes for the end (a to-many end; ``remove`` only for a
+        many-to-many one); ``end`` is the end that leads from such a record back to the open one, whose key
+        attribute is ``key``.
+        """
+        if end is None:
+            return None
+        back = end.opposite_end()
+        routes = self._class_routes(back.type.name).get("relations", {}).get(end.name, {})
+        if not routes and not back.is_navigable:
+            logger.warning("The records of %s cannot be listed by their %s: the association %r is navigable in no "
+                           "way the backend serves; the component stays empty.",
+                           end.type.name, back.type.name, getattr(end.owner, "name", None))
+        return self._clean_dict(
+            {
+                "list": routes.get("list", {}).get("path"),
+                # The path up to the related record's own key
+                "remove": routes["list"]["path"] if "remove" in routes else None,
+                "end": back.name if back.is_navigable else None,
+                "key": self._row_key_fields(back.type)[0],
             }
         )
 

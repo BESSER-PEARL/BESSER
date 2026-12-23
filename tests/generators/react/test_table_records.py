@@ -1,0 +1,245 @@
+"""What a table does with its records: formulas, formats, search, start order, row click, related records."""
+import json
+import re
+
+import pytest
+
+CLASSES = {
+    "Shop": [("name", "str"), ("city", "str")],
+    "Product": [("name", "str"), ("price", "float"), ("stock", "int")],
+    "Tag": [("label", "str")],
+}
+ASSOCIATIONS = [
+    ("sells", ("Shop", "shop", "1"), ("Product", "products", "0..*")),
+    ("marks", ("Product", "items", "0..*"), ("Tag", "tags", "0..*")),
+]
+LOOKUP = {"columnType": "lookup", "field": "shop"}
+COLUMNS = [
+    {"columnType": "field", "field": "name", "label": "Name"},
+    {"columnType": "field", "field": "price", "label": "Price", "format": "currency"},
+    {**LOOKUP, "lookupField": "name", "label": "Shop"},
+    {**LOOKUP, "lookupField": "city", "label": "City"},
+    {"columnType": "expression", "label": "Total", "expression": "price * stock"},
+]
+
+
+def _table(component_id="products", **attributes):
+    return {"type": "table", "attributes": {
+        "id": component_id, "data-source": "cls-Product", "columns": COLUMNS,
+        **{key.replace("_", "-"): value for key, value in attributes.items()}}}
+
+
+def _function(source, start):
+    """A top-level arrow function, up to the empty line after it."""
+    begin = source.index(start)
+    return source[begin:source.index("\n\n", begin) + 1]
+
+
+@pytest.fixture
+def values(build_app, run_ts, ts_modules):
+    """Run a script against the modules that read, format, sort and search a table's values."""
+    app = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS)
+    source = ts_modules(app, "components/runtime/humanize.ts", "components/runtime/bindingData.ts",
+                        "components/runtime/formula.ts", "components/table/tableData.ts")
+    # formatField is in a .tsx file, which Node does not run
+    field_value = app.file("components", "runtime", "FieldValue.tsx")
+    formats = field_value[field_value.index("const NUMBER_FORMATS"):field_value.index("const BADGE_COLORS")]
+    formats = formats.replace("export ", "")
+
+    def run(expression):
+        return run_ts('const API_BASE_URL = ""; const apiUrl = (path: string) => path; const APP_CURRENCY = "EUR";\n'
+                      "type FieldFormat = string;\n" + source + "\n" + formats
+                      + f"\nconsole.log(JSON.stringify({expression}));")
+
+    return run
+
+
+def test_a_formula_column_shows_the_result(values):
+    """Its cells were empty: the app looked for an attribute called like the column."""
+    formulas = {
+        "price * stock": 41, "price*(stock+1)-0.5": 61, "-price / 4": -5.125, "0.1 + 0.2": 0.3, "2 - 3 - 4": -5,
+        "12 / 2 / 3": 2, "größe + 1": 8, "missing * 2": None, "text + 1": None, "price /": None, "price; alert(1)": None,
+        "constructor": None, "price / 0": None, "": None, "(price": None, "price stock": None, "quoted * 2": 6,
+    }
+    row = {"price": 20.5, "stock": 2, "größe": 7, "text": "a", "quoted": "3"}
+    results = values(f"{json.dumps(list(formulas))}.map((formula: string) => evaluateFormula(formula, {json.dumps(row)}))")
+
+    assert dict(zip(formulas, results)) == formulas
+
+
+def test_a_formula_column_sorts_filters_and_exports(values):
+    column = {"field": "Total", "label": "Total", "columnType": "expression", "expression": "price * stock", "type": "float"}
+    rows = [{"id": 1, "price": 3, "stock": 3}, {"id": 2, "price": 10, "stock": 1}, {"id": 3, "price": None, "stock": 1}]
+    script = (f"(() => {{ const rows = {json.dumps(rows)}; const column = {json.dumps(column)};"
+              " return [sortRows(rows, column, 'desc').map((row) => row.id),"
+              " rows.filter((row) => matchesFilter(getCellValue(row, column), 'gt:9', 'float')).map((row) => row.id),"
+              " toCsv(rows, [column])]; })()")
+
+    assert values(script) == [[2, 1, 3], [2], "\ufeffTotal\r\n9\r\n10\r\n\r\n"]
+
+
+def test_two_columns_of_one_relation_are_told_apart(values):
+    """Sorting or filtering "City" also marked "Shop": both had the relation as their key."""
+    shop = {"field": "shop", "columnType": "lookup", "lookupField": "name"}
+    city = {**shop, "lookupField": "city"}
+    columns = json.dumps([{"field": "name"}, shop, city])
+
+    assert values(f"[findColumn({columns}, columnKey({json.dumps(city)}))?.lookupField,"
+                  # A filter preset by the name of the relation alone still finds a column
+                  f" findColumn({columns}, 'shop')?.lookupField, findColumn({columns}, 'nothing') ?? null]"
+                  ) == ["city", "name", None]
+
+
+def test_the_search_reads_what_the_cells_show(values):
+    rows = [{"id": 1, "price": 1234.5, "due": "2026-03-10", "shop": {"name": "North"}},
+            {"id": 2, "price": 7, "due": None, "shop": None}]
+    columns = [{"field": "price", "type": "float", "format": "currency"}, {"field": "due", "type": "date"},
+               {"field": "shop", "columnType": "lookup", "lookupField": "name"}]
+    found = values(f"['1,234.50', ' NORTH ', 'Mar', '7', 'west', ''].map((text) => "
+                   f"searchRows({json.dumps(rows)}, {json.dumps(columns)}, text).map((row) => row.id))")
+
+    assert found == [[1], [1], [1], [2], [], [1, 2]]
+
+
+def test_the_values_of_several_related_records_are_formatted_one_by_one(values):
+    """A column of the orders of a product read "2026-01-02T10:30:00, 2026-01-03T10:30:00"."""
+    column = json.dumps({"field": "orders", "columnType": "lookup", "lookupField": "due", "type": "list", "itemType": "date"})
+    row = json.dumps({"id": 1, "orders": [{"due": "2026-03-10"}, {"due": None}, {"due": "2026-04-01"}]})
+
+    assert values(f"[getCellText({row}, {column}), searchRows([{row}], [{column}], 'apr').length,"
+                  f" getCellText({{ id: 2 }}, {column})]") == ["Mar 10, 2026, Apr 1, 2026", 1, ""]
+
+
+def test_a_relation_column_carries_the_type_of_its_attribute(build_app):
+    columns = [{"columnType": "lookup", "field": "tags", "lookupField": "label", "label": "Tags"}, COLUMNS[2]]
+    page = build_app(CLASSES, {"Products": [_table(columns=columns)]}, ASSOCIATIONS).page("Products")
+
+    options = json.loads(re.search(r"options=\{(\{.*?\})\}", page, re.DOTALL).group(1))
+    tags, shop = options["columns"]
+    assert (tags["type"], tags["itemType"], shop["type"]) == ("list", "str", "str")
+    assert "itemType" not in shop
+
+
+def test_a_column_format_changes_what_is_shown(values):
+    shown = values("[formatField(1234.5, 'float', 'currency'), formatField(1234.567, 'float', 'number'),"
+                   " formatField(25, 'int', 'percent'), formatField(null, 'float', 'currency'),"
+                   " formatField('n/a', 'str', 'number'), formatField(1234.5, 'float')]")
+
+    assert shown == ["€1,234.50", "1,234.57", "25%", "", "n/a", "1234.5"]
+
+
+def test_only_web_and_mail_addresses_become_links_and_pictures(values):
+    texts = ["https://example.com/a", "mailto:ana@example.com", "ana@example.com", "javascript:alert(1)",
+             "data:text/html,x", "example.com", " HTTP://X.LU ", "", None, 5]
+    links, images = values(f"[linkTarget, imageSource].map((read) => {json.dumps(texts)}.map((text) => read(text) ?? null))")
+
+    assert links == ["https://example.com/a", "mailto:ana@example.com", "mailto:ana@example.com", None, None, None,
+                     "HTTP://X.LU", None, None, None]
+    assert images == ["https://example.com/a", None, None, None, None, None, "HTTP://X.LU", None, None, None]
+
+
+def test_the_currency_of_the_app_reaches_the_formats(build_app):
+    app = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS)
+    assert 'export const APP_CURRENCY = "USD";' in app.file("components", "runtime", "currency.ts")
+
+
+def test_a_header_colour_the_user_chose_is_passed_on(build_app):
+    """The app ignored it. #2c3e50 is no choice: the editor stored it on every table."""
+    page = build_app(CLASSES, {"Products": [_table("a", chart_color="#fde68a"), _table("b", chart_color="#2c3e50"),
+                                            _table("c")]}, ASSOCIATIONS).page("Products")
+    assert page.count('"headerColor"') == 1 and '"headerColor": "#fde68a"' in page
+
+
+def test_text_on_a_header_can_be_read(build_app, run_ts):
+    table = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS).file("components", "table", "TableComponent.tsx")
+    colours = run_ts(_function(table, "const textColorOn = ") + '\nconsole.log(JSON.stringify('
+                     '["#fde68a", "#ffffff", "#1e293b", "#2563eb", "teal"].map(textColorOn)));')
+    assert colours == ["#0f172a", "#0f172a", "#ffffff", "#ffffff", "#ffffff"]
+
+
+def test_a_row_opens_its_record_page(build_app, run_ts, ts_function):
+    app = build_app(CLASSES, {
+        "Products": [_table(row_screen="page:page-product")],
+        "Product": {"record_class": "cls-Product", "components": []},
+    }, ASSOCIATIONS)
+    assert '"rowScreenPath": "/product"' in app.page("Products")
+    table = app.file("components", "table", "TableComponent.tsx")
+    paths = run_ts("\n".join([
+        app.file("components", "runtime", "recordPath.ts"),
+        "const resolveRowLink = (template: string, row: any) => template + row.id;",
+        "const target = (resolvedOptions: any, rowKeyFields: string[], row: any) => {",
+        ts_function(table, "  const rowTarget = "), "return rowTarget(row) ?? null; };",
+        'console.log(JSON.stringify([target({ rowScreenPath: "/product" }, ["id"], { id: 7 }),'
+        ' target({ rowScreenPath: "/product/" }, ["sku"], { sku: "A#1" }), target({}, ["id"], { id: 7 }),'
+        ' target({ rowScreenPath: "/product", rowLink: "/own/" }, ["id"], { id: 7 })]));',
+    ]), name="snippet.mts")
+    assert paths == ["/product/7", "/product/A%231", None, "/own/7"]
+
+
+def _context(app, page_name):
+    page = app.page(page_name)
+    binding = page[page.index("dataBinding={") + len("dataBinding={"):]
+    return json.JSONDecoder().raw_decode(binding)[0].get("context")
+
+
+def _record_page(build_app, record_class, bound_class, end, associations=None):
+    return _context(build_app(CLASSES, {"One": {"record_class": f"cls-{record_class}", "components": [
+        {"type": "table", "attributes": {"id": "t", "data-source": f"cls-{bound_class}", "context-end": end}}]},
+    }, associations or ASSOCIATIONS), "One")
+
+
+def test_a_record_page_knows_how_to_find_the_related_records(build_app):
+    assert _record_page(build_app, "Shop", "Product", "products") == {
+        "list": "/shop/{shop_id}/products/", "end": "shop", "key": "id"}
+    # Taking a tag off a product removes the link, not the tag
+    assert _record_page(build_app, "Product", "Tag", "tags") == {
+        "list": "/product/{product_id}/tags/", "remove": "/product/{product_id}/tags/", "end": "items", "key": "id"}
+    # The one shop of a product: the backend has no list route for it
+    assert _record_page(build_app, "Product", "Shop", "shop") == {"end": "products", "key": "id"}
+
+
+def test_only_the_records_related_to_the_open_one_are_kept(build_app, run_ts):
+    source = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS).file("components", "runtime", "useRecords.ts")
+    functions = "\n".join(_function(source, f"export const {name} = ") for name in ("contextPath", "isRelatedTo"))
+    kept, path = run_ts(
+        "type RecordContext = any;\n" + functions + """
+const rows = [{ id: 1, shop_id: 7 }, { id: 2, shop_id: 70 }, { id: 3, shop: { id: 7 } }, { id: 4, shop: [{ id: 1 }, { id: 7 }] },
+              { id: 5, shop: null, shop_id: null }, { id: 6 }];
+console.log(JSON.stringify([rows.filter((row) => isRelatedTo(row, { end: "shop", key: "id" }, "7")).map((row) => row.id),
+                            contextPath("/shop/{shop_id}/products/", "A$&/1")]));""")
+    assert kept == [1, 3, 4]
+    assert path == "/shop/A%24%26%2F1/products/"
+
+
+def test_a_column_that_is_left_out_is_reported(build_app, caplog):
+    columns = [*COLUMNS, {"columnType": "field", "label": "Gone", "field": "weight"},
+               {"columnType": "lookup", "label": "Owner", "field": "owner", "lookupField": "name"},
+               {"columnType": "expression", "label": "Nothing", "expression": ""},
+               {"columnType": "expression", "label": "Typo", "expression": "prise * stock"}]
+    with caplog.at_level("WARNING"):
+        page = build_app(CLASSES, {"Products": [_table(columns=columns)]}, ASSOCIATIONS).page("Products")
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+
+    for text in ("'Gone' of a table of Product is left out: no attribute 'weight'",
+                 "'Owner' of a table of Product is left out: no association to 'owner'",
+                 "'Nothing' of a table of Product is left out: it has no formula",
+                 "formula of the column 'Typo' uses 'prise'"):
+        assert text in messages
+    assert '"label": "Typo"' in page and '"label": "Gone"' not in page and "'Total'" not in messages
+
+
+def test_a_relation_column_added_by_hand_is_kept(build_app):
+    """The editor stored only the class of the relation, not its end: the column was missing in the app."""
+    column = {"columnType": "lookup", "label": "Shop", "field": "", "lookupEntity": "cls-Shop", "lookupField": ""}
+    page = build_app(CLASSES, {"Products": [_table(columns=[column])]}, ASSOCIATIONS).page("Products")
+    assert '"path": "shop"' in page
+
+
+def test_a_failed_load_offers_to_try_again_and_keeps_the_title(build_app):
+    app = build_app(CLASSES, {"Products": [_table()]}, ASSOCIATIONS)
+    block = app.file("components", "runtime", "TableBlock.tsx")
+    failed = block[block.index("if (failed || !rows) {"):]
+    assert failed.index("{title && <h3") < failed.index("<LoadError onRetry={retry} />")
+    # While the rows are loaded again the table stays: its page, search and open dialog are not lost
+    assert "liveData" in block
+    assert "if (!liveData) {" in app.file("components", "table", "TableComponent.tsx")

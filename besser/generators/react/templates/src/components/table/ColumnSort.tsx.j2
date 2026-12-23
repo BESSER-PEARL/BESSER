@@ -1,41 +1,20 @@
 import React from "react";
 
 interface ColumnSortProps {
-  column: {
-    field: string;
-    label: string;
-    type?: string;
-  };
-  currentSort: { field: string; direction: "asc" | "desc" } | null;
-  onSortChange: (field: string) => void;
+  label: string;
+  // The direction the table is sorted in by this column; undefined when it is not
+  direction?: "asc" | "desc";
+  onSort: () => void;
 }
 
-export const ColumnSort: React.FC<ColumnSortProps> = ({ column, currentSort, onSortChange }) => {
-  const isActive = currentSort?.field === column.field;
-  const direction = currentSort?.direction || "asc";
-
+export const ColumnSort: React.FC<ColumnSortProps> = ({ label, direction, onSort }) => {
+  const action = `Sort by ${label}, ${direction === "asc" ? "descending" : "ascending"}`;
   return (
-    <button
-      type="button"
-      onClick={() => onSortChange(column.field)}
-      style={{
-        background: "transparent",
-        border: "none",
-        color: isActive ? "#fff" : "#94a3b8",
-        cursor: "pointer",
-        padding: "4px",
-        borderRadius: "4px",
-        fontSize: "12px",
-        marginLeft: "4px",
-        transition: "all 0.2s",
-        display: "inline-flex",
-        alignItems: "center",
-      }}
-      title={`Sort ${isActive && direction === "asc" ? "descending" : "ascending"}`}
-    >
-      {!isActive && "⇅"}
-      {isActive && direction === "asc" && "↑"}
-      {isActive && direction === "desc" && "↓"}
+    <button type="button" className="table-header-button" data-active={Boolean(direction)} onClick={onSort}
+            title={action} aria-label={action}>
+      {!direction && "⇅"}
+      {direction === "asc" && "↑"}
+      {direction === "desc" && "↓"}
     </button>
   );
 };

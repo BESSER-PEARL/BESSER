@@ -691,3 +691,14 @@ def test_remove_parent_drops_the_inherited_columns_add_screen_and_add_parent_wro
     assert "field=work_code" not in (tmp_path / "model.py").read_text()
     assert besser("validate", "model.py", "--ocl").returncode == 0
     assert besser("generate", "web_app", "model.py", "-o", "out").returncode == 0
+
+
+def test_a_rename_into_another_class_names_the_commands_that_move_an_attribute(project, change, refused):
+    """Before: "'Book.email' is not a name (letters, digits, _)", which does not say how to move it."""
+    change("set-attribute", "Author.email", ":str(80)?")
+    assert ("'Book.email' is not a name: rename keeps an attribute in its class. To move it: besser model remove "
+            "Author.email, then besser model add-attribute Book \"email:str(80)?\" (the values stored in Author.email "
+            "are lost)") in refused("rename", "Author.email", "Book.email")
+    assert "write the new name alone, besser model rename Author.email mail" in refused(
+        "rename", "Author.email", "Author.mail")
+    assert "to move it, remove it and add it to Book" in refused("rename", "Author.books", "Book.books")

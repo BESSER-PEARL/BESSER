@@ -1397,7 +1397,26 @@ def _rename_model(editor: ModelEditor, model: Any, new_name: str) -> Edited:
                   editor.warnings, gui_check=None if kind is DomainModel else gui_check)
 
 
+def _refuse_move(editor: ModelEditor, path: str, new_name: str) -> None:
+    """Refuse ``rename Author.name Book.name`` with the commands that do what it asks."""
+    owner, _, name = new_name.partition(".")
+    if "." not in path or not re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", new_name):
+        return
+    if owner == path.split(".")[0]:
+        raise EditError(f"'{new_name}' is not a name: write the new name alone, besser model rename {path} {name}")
+    element = editor.resolve(path)
+    if not isinstance(element, Property) or not isinstance(element.owner, Class):
+        raise EditError(f"'{new_name}' is not a name: rename keeps {path} where it is; to move it, remove it and add "
+                        f"it to {owner}")
+    default = None if element.default_value is None else _default_text(element.default_value)
+    spec = _attribute_text(_type_name(element.type), element.max_length, element.is_optional, default)
+    raise EditError(f"'{new_name}' is not a name: rename keeps an attribute in its class. To move it: besser model "
+                    f"remove {path}, then besser model add-attribute {owner} \"{name}:{spec}\" (the values stored in "
+                    f"{path} are lost)")
+
+
 def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = False) -> Edited:
+    _refuse_move(editor, path, new_name)
     if not re.fullmatch(r"[A-Za-z_]\w*", new_name):
         raise EditError(f"'{new_name}' is not a name (letters, digits, _)")
     # A model by its own name, when no element of it has that name: the starter's 'Library' becomes the

@@ -1,5 +1,7 @@
 import datetime
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Union
 from besser.BUML.metamodel.structural import (
     Class,
@@ -13,6 +15,20 @@ from besser.BUML.metamodel.structural import (
     ValidationIssue,
     Metadata,
 )
+
+_removed: ContextVar = ContextVar("besser_removed_links", default=None)
+
+
+@contextmanager
+def removed_links():
+    """The links that go inside the ``with`` block because an association end gets other objects, in a list."""
+    removed = []
+    token = _removed.set(removed)
+    try:
+        yield removed
+    finally:
+        _removed.reset(token)
+
 
 class AttributeLink():
     """An attribute link is a named slot in an instance, which holds the value of an attribute
@@ -246,7 +262,8 @@ class Object(Instance):
 
     def add_link(self, target: "Object", end_name: str):
         """Link this object to ``target`` at the association end ``end_name`` and keep every other link, also
-        one the multiplicity of the association does not allow: ``ObjectModel.validate`` reports it.
+        one the multiplicity of the association does not allow: ``ObjectModel.validate`` reports it. Calling it
+        twice with the same object stores two links.
 
         Raises:
             ValueError: The class of this object has no association end ``end_name``.
@@ -255,20 +272,20 @@ class Object(Instance):
         tgt_end = next((end for end in self.classifier.all_association_ends() if end.name == end_name), None)
         if tgt_end is None:
             raise ValueError(f"Association end '{end_name}' not found in class '{self.classifier.name}'")
-        self._check_objects(end_name, [target], target)
+        self._check_objects(end_name, [target], target, "Object")
         self._create_link(next(end for end in tgt_end.owner.ends if end is not tgt_end), tgt_end, target, tgt_end.owner)
 
     def _objects_for(self, key: str, value) -> set:
         """The objects of ``value``, an object or a set of objects, for the association end ``key``."""
         objects = value if isinstance(value, set) else [value]
-        self._check_objects(key, objects, value)
+        self._check_objects(key, objects, value, "Object or set of Objects")
         return set(objects)
 
     @staticmethod
-    def _check_objects(key: str, objects, value):
+    def _check_objects(key: str, objects, value, expected: str):
         if not all(isinstance(target, Object) for target in objects):
             raise TypeError(
-                f"Invalid value type for association end '{key}': expected Object or set of Objects, "
+                f"Invalid value type for association end '{key}': expected {expected}, "
                 f"but received {type(value).__name__} with value '{value}'."
             )
 
@@ -474,6 +491,9 @@ class Link(NamedElement):
         """Take the link from the objects it connects."""
         for end in self.connections:
             end.object._delete_link(self)
+        removed = _removed.get()
+        if removed is not None:
+            removed.append(self)
 
     def add_to_connection(self, linkEnd):
         """Method to add linkend"""

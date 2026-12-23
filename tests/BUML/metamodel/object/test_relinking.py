@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from besser.BUML.metamodel.object import Link, LinkEnd, ObjectModel
+from besser.BUML.metamodel.object import Link, LinkEnd, ObjectModel, removed_links
 from besser.BUML.metamodel.structural import BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property
 from besser.utilities.buml_code_builder.domain_model_builder import domain_model_to_code
 
@@ -209,6 +209,18 @@ def test_add_link_keeps_the_other_links():
         x.add_link("b", "books")
 
 
+def test_removed_links_are_collected():
+    writer, book = _classes()
+    [x, y], [a, b] = _build(writer, "xy"), _build(book, "ab")
+    x.books = {a, b}
+    with removed_links() as removed:
+        x.books = {a, b}
+        a.author = y
+        x.books = None
+    a.author = x
+    assert sorted(link.name for link in removed) == ["x_to_a", "x_to_b"]
+
+
 def test_a_list_is_refused_as_the_type_it_is():
     """It said ``unhashable type: 'list'``."""
     writer, book = _classes()
@@ -218,7 +230,7 @@ def test_a_list_is_refused_as_the_type_it_is():
     with pytest.raises(TypeError, match="'books': expected Object or set of Objects, but received list"):
         writer("y").link([a], "books").build()
     for wrong in (None, {a}):
-        with pytest.raises(TypeError, match="expected Object"):
+        with pytest.raises(TypeError, match="'books': expected Object, but received"):
             x.add_link(wrong, "books")
     with pytest.raises(TypeError, match="expected Object"):
         writer("y").link(None, "books").build()

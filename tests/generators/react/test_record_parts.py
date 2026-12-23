@@ -82,8 +82,19 @@ def test_a_record_starts_with_what_names_it_and_shows_no_password(build_app):
     details = app.file("components", "runtime", "RecordDetails.tsx")
     assert 'titleField="starts_at" titleType="datetime"' in app.page("Home")
     assert nodes["visit"]["fields"][0]["lookup_type"] == "datetime"
-    assert "formatValue(open.record[titleField], titleType)" in details
+    assert 'formatValue(open.record[titleField ?? ""], titleType) || humanize(name)' in details
     assert 'formatValue(related[field.lookup_field ?? ""], field.lookup_type)' in details
+
+
+def test_the_page_of_a_link_is_headed_by_its_class_and_starts_with_the_two_records(build_app):
+    app = build_app(
+        {"Student": [("name", "str")], "Course": [("title", "str")], "Enrollment": [("note", "str")]},
+        {"Home": [_component("record-details", "link", data_source="cls-Enrollment")]},
+        [("takes", ("Student", "students", "0..*"), ("Course", "courses", "0..*"))], {"takes": "Enrollment"})
+    link = _nodes(app)[1]["link"]
+
+    assert "title_field" not in link and "titleField" not in app.page("Home")
+    assert [field["field"] for field in link["fields"]] == ["students", "courses", "note"]
 
 
 def test_the_new_components_do_not_carry_their_editor_settings(build_app, jsx):

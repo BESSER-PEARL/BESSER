@@ -20,7 +20,7 @@ export interface DetailField {
 export interface RecordDetailsProps {
   id: string;
   entity?: string;
-  // The attribute that names the record in the heading
+  // The attribute that names the record in the heading; without one it shows the class
   titleField?: string;
   titleType?: string;
   fields?: DetailField[];
@@ -59,7 +59,7 @@ export const RecordDetails: React.FC<RecordDetailsProps> = ({ id, entity, titleF
     <section id={id} className={`record-details bsr-runtime ${className ?? ""}`.trim()}>
       {open.status === "ready" ? (
         <>
-          {titleField && <h2 className="record-title">{formatValue(open.record[titleField], titleType) || humanize(name)}</h2>}
+          <h2 className="record-title">{formatValue(open.record[titleField ?? ""], titleType) || humanize(name)}</h2>
           <dl className="record-fields">
             {(fields ?? []).map((field) => (
               <div key={field.field} className="record-field">

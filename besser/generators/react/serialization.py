@@ -548,8 +548,10 @@ class GuiSerializationMixin:
                 )
 
         if isinstance(element, RecordDetails):
-            if element.data_binding is not None:
-                heading = heading_attribute(sort_by_timestamp(element.data_binding.domain_concept.all_attributes()))
+            cls = element.data_binding.domain_concept if element.data_binding is not None else None
+            # A link is known by the two records it joins: no attribute names it
+            if cls is not None and not isinstance(cls, AssociationClass):
+                heading = heading_attribute(sort_by_timestamp(cls.all_attributes()))
                 if heading is not None:
                     node["title_field"], node["title_type"] = heading.name, self._field_type(heading)
             node["fields"] = self._record_detail_fields(element, node.get("title_field"))
@@ -898,15 +900,15 @@ class GuiSerializationMixin:
 
     def _record_detail_fields(self, details: RecordDetails, title_field: Optional[str]) -> List[Dict[str, Any]]:
         """The fields of a record as table-like columns. When none is chosen: its ``shown_attributes`` without the
-        heading, and each single related record (the customer of an order)."""
+        heading, and each single related record (the customer of an order; for a link the two it joins, first)."""
         fields = details.fields
         if not fields and details.data_binding is not None:
             cls = details.data_binding.domain_concept
             linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
             single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
             attributes = shown_attributes(sort_by_timestamp(cls.all_attributes()))
-            fields = [*(attr for attr in attributes if attr.name != title_field),
-                      *sort_by_timestamp([*linked, *single])]
+            fields = [*sort_by_timestamp(linked), *(attr for attr in attributes if attr.name != title_field),
+                      *sort_by_timestamp(single)]
         columns = []
         for field in fields:
             if isinstance(field.type, Class):

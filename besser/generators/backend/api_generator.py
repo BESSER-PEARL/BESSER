@@ -55,6 +55,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
+    key_attribute,
     NAME_WORDS_PATTERN,
     PASSWORD_TRAILING_WORDS,
     PASSWORD_WORD_PATTERN,
@@ -164,19 +165,13 @@ def method_body(code: str) -> str:
 def get_pk_names(model: DomainModel) -> Dict[str, str]:
     """Map every class name to the name of its primary-key attribute.
 
-    Mirrors the SQLAlchemy generator's selection: the ``is_id`` attribute,
-    else one literally named ``id``, else the surrogate ``id`` column. Used
-    by the ``pk`` Jinja filter so routers address each resource by its real
-    primary key (e.g. ``Seat.code``), not a hardcoded ``.id``.
+    The attribute of ``structural_utils.key_attribute``, like the SQLAlchemy
+    generator, else the ``id`` column of its table. Used by the ``pk`` Jinja
+    filter so routers address each resource by its real primary key (e.g.
+    ``Seat.code``), not a hardcoded ``.id``.
     """
-    pk_names: Dict[str, str] = {}
-    for cls in model.get_classes():
-        attributes = sort_by_timestamp(cls.attributes)
-        id_attr = next((attr.name for attr in attributes if attr.is_id), None)
-        if not id_attr:
-            id_attr = next((attr.name for attr in attributes if attr.name == "id"), None)
-        pk_names[cls.name] = id_attr or "id"
-    return pk_names
+    keys = {cls.name: key_attribute(cls) for cls in model.get_classes()}
+    return {name: key.name if key else "id" for name, key in keys.items()}
 
 
 def get_association_classes(model: DomainModel) -> Dict[str, dict]:

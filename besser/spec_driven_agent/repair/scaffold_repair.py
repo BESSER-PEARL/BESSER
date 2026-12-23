@@ -115,6 +115,35 @@ def _project_has_npm_lockfile(output_dir: str) -> bool:
     return False
 
 
+def _npm_lockfile_is_stale(folder: str) -> bool:
+    """True when the npm lockfile in ``folder`` declares other dependencies than its package.json.
+
+    ``npm ci`` refuses such a pair, which is what a package added to package.json by hand
+    leaves behind; ``npm install`` brings the lockfile up to date. False when there is no
+    lockfile, or an npm 6 one, which does not list what package.json declared.
+    """
+    lockfiles = [path for path in (os.path.join(folder, name) for name in ("npm-shrinkwrap.json", "package-lock.json"))
+                 if os.path.isfile(path)]
+    if not lockfiles:
+        return False
+    try:
+        locked = json.loads(_read_text(lockfiles[0]))["packages"][""]
+        manifest = json.loads(_read_text(os.path.join(folder, "package.json")))
+        return any((locked.get(section) or {}) != (manifest.get(section) or {})
+                   for section in ("dependencies", "devDependencies", "optionalDependencies"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _project_can_run_npm_ci(output_dir: str) -> bool:
+    """True when the project has an npm lockfile and none is behind its package.json."""
+    for root, dirs, files in walk_plain(output_dir):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", _SNAPSHOT_DIR)]
+        if "package.json" in files and _npm_lockfile_is_stale(root):
+            return False
+    return _project_has_npm_lockfile(output_dir)
+
+
 def _ensure_requirements_txt(docker_dir: str) -> bool:
     """Write a sensible requirements.txt next to a Dockerfile when it's missing.
 
@@ -179,7 +208,8 @@ _AUTOMATIC_JSX_PACKAGES = frozenset({
 _VITE_DEFAULT_DEV_PORT = 5173
 
 _PLUGIN_REACT_VERSION = "^4.3.4"
-_VITE_VERSION = "^5.4.8"
+# The majors of vite and react-router-dom are those of the React generator's package.json.j2.
+_VITE_VERSION = "^6.4.6"
 
 # Bare imports a generated frontend commonly makes without declaring. Only
 # packages actually observed, with a pinned major: a guessed package is a
@@ -188,7 +218,7 @@ _FRONTEND_IMPORT_TO_DEPENDENCY = {
     "axios": "^1.7.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.26.2",
+    "react-router-dom": "^7.18.8",
 }
 
 _FRONTEND_SOURCE_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs")

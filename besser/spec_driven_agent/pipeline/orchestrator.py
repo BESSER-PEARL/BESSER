@@ -85,6 +85,8 @@ from besser.spec_driven_agent.repair.scaffold_repair import (
     _ensure_requirements_txt,
     _is_dockerfile,
     besser_readmes,
+    _npm_lockfile_is_stale,
+    _project_can_run_npm_ci,
     _project_has_npm_lockfile,
     _strip_missing_lockfile_copy,
     ensure_frontend_scaffold,
@@ -473,6 +475,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         gui_model=None,
         agent_model=None,
         agent_config: dict | None = None,
+        openai_api_key: str | None = None,
         output_dir: str | None = None,
         max_turns: int | None = None,
         max_cost_usd: float = 5.0,
@@ -590,6 +593,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             gui_model=gui_model,
             agent_model=agent_model,
             agent_config=agent_config,
+            openai_api_key=openai_api_key,
             quantum_circuit=quantum_circuit,
             object_model=object_model,
             bpmn_model=bpmn_model,
@@ -1546,6 +1550,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self.output_dir, self.domain_model, generator_name,
                 )
                 logger.info("Phase 1: Generated %d files", len(result.get("files", [])))
+                if result.get("note") and self.on_phase_details:
+                    self.on_phase_details("generate", result["note"])
                 self._install_scaffold_frontend_dependencies()
                 if self._asks_for_frontend() and not self._has_frontend_files():
                     note = (f"{generator_name} has no UI; the frontend "
@@ -4414,13 +4420,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     try:
                         with open(fpath, "r", encoding="utf-8") as f:
                             content = f.read()
-                        # npm ci without a lock file -> should be npm install.
+                        # npm ci without a lock file, or with one behind its
+                        # package.json -> should be npm install.
                         # Searched across the WHOLE project, not just beside the
                         # Dockerfile: a root Dockerfile.frontend typically COPYs
                         # from a frontend/ subdirectory, so its own directory alone
                         # would miss lockfiles that exist.
                         if "npm ci" in content:
-                            if not _project_has_npm_lockfile(self.output_dir):
+                            if not _project_can_run_npm_ci(self.output_dir):
                                 # Auto-fix this common mistake
                                 # Later repairs must start from this content, or
                                 # they write ``npm ci`` back.
@@ -4429,7 +4436,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                     with harness_writes(self.output_dir, "dockerfile_repair", EXCLUDED_OUTPUT_NAMES), \
                                             open_plain_write(fpath, "w", root=self.output_dir, encoding="utf-8") as f:
                                         f.write(content)
-                                    logger.info("Auto-fixed: %s: npm ci -> npm install (no lock file)", rel)
+                                    logger.info("Auto-fixed: %s: npm ci -> npm install (no up-to-date lock file)", rel)
                         # COPY of a package-lock.json that does not exist is a
                         # HARD build failure ("failed to compute cache key"), and
                         # the LLM cannot write a lockfile - npm resolves it from
@@ -4701,8 +4708,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 continue
             reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             # A lockfile pins every version; no install scripts (registry code), which the
-            # generated frontend builds and renders without (S06 kill experiment).
-            command = "ci" if {"package-lock.json", "npm-shrinkwrap.json"} & set(files) else "install"
+            # generated frontend builds and renders without (S06 kill experiment). npm ci refuses a
+            # lockfile behind its package.json (an earlier run or a person added a package there).
+            stale = _npm_lockfile_is_stale(folder)
+            if stale:
+                logger.warning("The lockfile of %s is behind its package.json; npm install updates it",
+                               os.path.relpath(folder, self.output_dir))
+            has_lockfile = bool({"package-lock.json", "npm-shrinkwrap.json"} & set(files))
+            command = "ci" if has_lockfile and not stale else "install"
             try:
                 # Sandboxed on a private network like run_command: a continued repo
                 # supplies its own package.json.

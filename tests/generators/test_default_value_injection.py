@@ -19,7 +19,7 @@ from besser.BUML.metamodel.structural import (
     PrimitiveDataType,
 )
 from besser.generators.default_literals import (
-    InvalidDefaultValueError, enum_default, python_default,
+    InvalidDefaultValueError, enum_default, python_default, temporal_default,
 )
 
 PAYLOAD = '__import__("os").system("touch /tmp/pwned")'
@@ -182,3 +182,51 @@ def test_a_legitimate_association_class_default_still_renders(tmp_path):
     code = _generate(SQLAlchemyGenerator, _assoc_model("5"), tmp_path)
     assert "default=5" in code
     assert not re.search(r"=\s*__import__", code)
+
+
+_TEMPORAL = {"day": ("date", "2024-01-31"), "opened": ("datetime", "2024-01-31T10:30"), "at": ("time", "10:30")}
+
+
+def _temporal_model():
+    attributes = {Property(name=name, type=PrimitiveDataType(type_name), default_value=default)
+                  for name, (type_name, default) in _TEMPORAL.items()}
+    return DomainModel(name="M", types={Class(name="Event", attributes=attributes)})
+
+
+def test_a_date_default_is_an_object_in_the_database_code(tmp_path):
+    """SQLAlchemy refuses text for a date column: a row added without the value failed on insert."""
+    from datetime import date, datetime, time
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+
+    namespace = {"__name__": "sql_alchemy"}
+    exec(compile(_generate(SQLAlchemyGenerator, _temporal_model(), tmp_path), "sql_alchemy.py", "exec"), namespace)
+    engine = create_engine("sqlite://")
+    namespace["Base"].metadata.create_all(engine)
+    with Session(engine) as session:
+        event = namespace["Event"]()
+        session.add(event)
+        session.commit()
+        assert (event.day, event.opened, event.at) == (date(2024, 1, 31), datetime(2024, 1, 31, 10, 30), time(10, 30))
+    engine.dispose()
+
+
+def test_a_date_default_is_java_in_the_spring_entity(tmp_path):
+    """The generator stopped with a TypeError: it took a dict of year, month and day only."""
+    from besser.generators.spring import SpringBackendGenerator
+
+    SpringBackendGenerator(_temporal_model(), output_dir=str(tmp_path)).generate()
+    entity = next(tmp_path.rglob("Event.java")).read_text(encoding="utf-8")
+
+    assert 'day = LocalDate.parse("2024-01-31");' in entity
+    assert 'opened = LocalDateTime.parse("2024-01-31T10:30:00");' in entity
+    assert 'at = LocalTime.parse("10:30:00");' in entity
+
+
+@pytest.mark.parametrize("raw, type_name", [("now", "date"), (PAYLOAD, "datetime"), ("2024-01-31", "str"),
+                                            ("2024-02-31", "date"), (5, "time")])
+def test_what_is_no_moment_is_no_temporal_default(raw, type_name):
+    assert temporal_default(raw, type_name) is None

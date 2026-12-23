@@ -78,6 +78,8 @@
     {%- if attribute.default_value is not none %}, default=
         {%- if attribute.type.__class__.__name__ == 'Enumeration' -%}
             {{ enum_default(attribute.default_value, attribute.type.name, members=attribute.type.literals, owner=class.name ~ '.' ~ attribute.name) }}
+        {%- elif temporal_default(attribute.default_value, attribute.type.name) is not none -%}
+            {{ mapped_type(attribute.type.name) }}.fromisoformat({{ temporal_default(attribute.default_value, attribute.type.name).isoformat() | python_default('str') }})
         {%- else -%}
             {{ attribute.default_value | python_default(attribute.type.name, owner=class.name ~ '.' ~ attribute.name) }}
         {%- endif %}{% endif %}){% endtrace %}

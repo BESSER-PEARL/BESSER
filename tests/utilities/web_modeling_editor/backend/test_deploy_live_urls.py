@@ -118,14 +118,8 @@ def test_a_web_app_deploy_fixes_no_localhost_address(github, monkeypatch):  # no
     pushed = github.files(github.repos["ana/library"])
     settings = [line for line in pushed["frontend/.env"][1].decode().splitlines() if not line.startswith("#")]
     assert settings == []
-    # The README of the repository gives the commands of the generated app's own.
-    readme = pushed["README.md"][1].decode()
-    assert "\ncd backend\npip install -r requirements.txt\npython main_api.py\n" in readme
-    assert '\npython "Q&A_Agent.py"\n' in readme and "\nnpm run dev\n" in readme
-    assert "http://<address of this computer>:3000" in readme
-    headings = [line for line in readme.splitlines() if line.startswith("## ")]
-    assert headings.index("## Deploy") < headings.index("## Run it") < headings.index("## Tech Stack")
-    assert len(headings) == len(set(headings))
+    # Without a host, uvicorn answers the computer it runs on only.
+    assert "uvicorn main_api:app --reload --host 0.0.0.0\n" in pushed["README.md"][1].decode()
 
 
 def test_the_local_settings_of_a_deployed_web_app_hold_no_address():

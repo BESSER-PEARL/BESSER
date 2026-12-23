@@ -521,7 +521,6 @@ async def deploy_webapp_to_github(
             # Add README before push so everything lands in one commit
             write_generation_provenance(temp_dir, "web_app", {"target": deploy_target})
             readme_path = os.path.join(temp_dir, "README.md")
-            run_instructions = _run_instructions(_read_text(readme_path))
             with open(readme_path, "w", encoding="utf-8") as f:
                 f.write(github.generate_readme_content(
                     body.get("name", repo_name),
@@ -530,7 +529,6 @@ async def deploy_webapp_to_github(
                     repo_name=repo_name,
                     deployment_type="webapp",
                     description=body.get("description", ""),
-                    run_instructions=run_instructions,
                 ))
             records_read = not reused_repo or await repo_model.fetch_attribution_records(
                 github, username, repo_name, default_branch, temp_dir)
@@ -1073,12 +1071,6 @@ _LOCAL_ENV = """# Local development needs no address here. The app calls port 80
 # chat its agent's port there, from docker-compose.yml. To use another backend:
 # VITE_API_URL=https://api.example.com
 """
-
-
-def _run_instructions(app_readme: Optional[str]) -> str:
-    """The sections of a generated web app's README (how to run it, its data), without its title and introduction."""
-    _, heading, sections = (app_readme or "").partition("\n## ")
-    return heading.strip("\n") + sections
 
 
 def _add_deployment_configs(

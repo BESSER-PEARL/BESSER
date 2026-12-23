@@ -426,6 +426,17 @@ def test_windows_line_endings_are_kept(besser, tmp_path):
     assert b"\n" not in data.replace(b"\r\n", b"")
 
 
+def test_mixed_line_endings_stay_on_their_lines(besser, tmp_path):
+    lines = INLINE.splitlines()
+    before = [f"{line}\r\n" if number % 3 else f"{line}\n" for number, line in enumerate(lines)]
+    (tmp_path / "model.py").write_bytes("".join(before).encode())
+
+    assert besser("model", "add-attribute", "Book", "isbn:str").returncode == 0
+
+    after = (tmp_path / "model.py").read_bytes().decode().splitlines(keepends=True)
+    assert [line for line in after if "isbn" not in line] == before
+
+
 def test_a_file_with_carriage_return_line_ends_is_edited(besser, tmp_path):
     # Python ends a line at a lone "\r" too (old Mac line ends): the change lands where ast places it.
     (tmp_path / "model.py").write_bytes(INLINE.replace("\n", "\r").encode())

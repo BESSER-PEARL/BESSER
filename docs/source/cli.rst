@@ -1052,7 +1052,7 @@ How the file keeps its form: the file is executed, as every command that reads
 it does, so each element and the top-level variable holding it are known;
 Python's ``ast`` gives where each is written. Only the characters of the
 change are replaced or inserted, and everything else, comments, blank lines
-and layout included, stays byte for byte (``\r\n`` line endings too). A new
+and layout included, stays byte for byte (each line keeps its line ending). A new
 element follows its neighbours: a variable of its own when they have one (the
 form ``besser convert`` writes), inline in its set otherwise (the form
 ``besser new`` writes), on a line of its own in a set written one item per

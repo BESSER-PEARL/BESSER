@@ -103,7 +103,7 @@ from besser.generators.runner import (
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.provenance import get_besser_version
-from besser.utilities.three_way_merge import merge_available
+from besser.utilities.three_way_merge import merge_available, with_endings_of
 
 # Model kinds the editor has no diagram for, so ``convert`` cannot write them to JSON.
 _KINDS_WITHOUT_DIAGRAM = frozenset({"deployment", "feature"})
@@ -2815,7 +2815,7 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
                                 f"'besser convert {path} -o model.py' first", data=data)
     raw = _read_model_text(path)
     # Edits are made on "\n" lines, without a byte order mark; a file written with "\r\n" or one gets them back.
-    crlf, bom = "\r\n" in raw, "\ufeff" if raw.startswith("\ufeff") else ""
+    bom = "\ufeff" if raw.startswith("\ufeff") else ""
     text = raw.removeprefix(bom).replace("\r\n", "\n")
     if any("\ud800" <= char <= "\udfff" for operation in operations for char in operation.line):
         return failure("model", f"an argument is not valid UTF-8 text ({path} not changed)", data=data)
@@ -2879,7 +2879,7 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
         return failure("model", f"{path} was changed by another program meanwhile, and is not changed by this "
                                 "command: run it again", EXIT_FAILED, data)
     try:
-        write_file(path, bom + (text.replace("\n", "\r\n") if crlf else text))
+        write_file(path, with_endings_of(raw.encode("utf-8"), (bom + text).encode("utf-8")))
     except OSError as exc:
         return failure("model", f"{path} cannot be written: {exc.strerror} ({path} not changed)", EXIT_FAILED, data, exc)
     warnings = [warning for edited in edits for warning in edited.warnings]

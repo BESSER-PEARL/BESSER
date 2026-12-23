@@ -7,6 +7,7 @@ A merge where, for every file, a side is unchanged needs nothing more. A real me
 
 from __future__ import annotations
 
+import difflib
 import tempfile
 from typing import NamedTuple
 
@@ -113,6 +114,19 @@ def same_text(a: bytes | None, b: bytes | None) -> bool:
 
 
 def with_endings_of(current: bytes, merged: bytes) -> bytes:
-    """``merged`` (LF) with CRLF endings when every line of ``current`` ends with CRLF."""
-    lines = current.count(b"\n")
-    return merged.replace(b"\n", b"\r\n") if lines and current.count(b"\r\n") == lines else merged
+    """``merged`` (LF) with the line endings of ``current``. When those are mixed, each line keeps its own and a
+    new one takes that of the line above it."""
+    crlf = current.count(b"\r\n")
+    if not crlf:
+        return merged
+    if crlf == current.count(b"\n"):
+        return merged.replace(b"\n", b"\r\n")
+    old, (*new, last) = current.split(b"\n")[:-1], merged.split(b"\n")
+    cr = [b"\r" if line.endswith(b"\r") else b"" for line in old]
+    same = difflib.SequenceMatcher(None, [line.removesuffix(b"\r") for line in old], new, autojunk=False)
+    lines, ending = [], cr[0]
+    for _, start, end, new_start, new_end in same.get_opcodes():
+        for number, line in enumerate(new[new_start:new_end], start):
+            ending = cr[number] if number < end else ending
+            lines.append(line + ending)
+    return b"\n".join([*lines, last])

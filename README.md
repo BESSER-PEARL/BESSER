@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./docs/source/_static/besser_logo_light.png" alt="BESSER" width="420"/>
+  <img src="https://raw.githubusercontent.com/BESSER-PEARL/BESSER/master/docs/source/_static/besser_logo_light.png" alt="BESSER" width="420"/>
 
   <h3>Draw a model. Get a working app.</h3>
 
@@ -24,7 +24,7 @@
 
 BESSER is a [low-modeling](https://modeling-languages.com/welcome-to-the-low-modeling-revolution/) [low-code](https://lowcode-book.com/) open-source platform. BESSER (Building bEtter Smart Software fastER) is funded thanks to an [FNR Pearl grant](https://modeling-languages.com/a-smart-low-code-platform-for-smart-software-in-luxembourg-goodbye-barcelona/) led by the [Luxembourg Institute of Science and Technology](https://www.list.lu/) with the participation of the [SnT/University of Luxembourg](https://www.uni.lu/snt-en/) and open to all your contributions!
 
-![Draw a model in the BESSER editor, generate a web app, and run it](./docs/source/img/besser_quickstart.gif)
+![Draw a model in the BESSER editor, generate a web app, and run it](https://raw.githubusercontent.com/BESSER-PEARL/BESSER/master/docs/source/img/besser_quickstart.gif)
 
 ## Quickstart
 
@@ -47,6 +47,7 @@ model = DomainModel(name="Library", types={book})
 BackendGenerator(model, output_dir="library_api").generate()   # FastAPI + SQLAlchemy + Pydantic
 ```
 
+    pip install -r library_api/requirements.txt
     python library_api/main_api.py      # then open http://localhost:8000/docs
 
 That's a working REST API with a database, CRUD endpoints and validation, generated from five lines of model.
@@ -85,7 +86,7 @@ See the [full list of generators](https://besser.readthedocs.io/en/latest/genera
 
 ## Contributing
 
-Contributions are welcome: new generators, metamodels, bug fixes and docs. Start with [CONTRIBUTING.md](CONTRIBUTING.md) (local setup, tests) and the [Contributor Guide](https://besser.readthedocs.io/en/latest/contributor_guide.html). Look for [`good first issue`](https://github.com/BESSER-PEARL/BESSER/labels/good%20first%20issue) to get started.
+Contributions are welcome: new generators, metamodels, bug fixes and docs. Start with [CONTRIBUTING.md](https://github.com/BESSER-PEARL/BESSER/blob/master/CONTRIBUTING.md) (local setup, tests) and the [Contributor Guide](https://besser.readthedocs.io/en/latest/contributor_guide.html). Look for [`good first issue`](https://github.com/BESSER-PEARL/BESSER/labels/good%20first%20issue) to get started.
 
 If BESSER is useful to you, a ⭐ helps others find it.
 
@@ -94,6 +95,6 @@ If BESSER is useful to you, a ⭐ helps others find it.
 BESSER is built on [B-UML](https://besser.readthedocs.io/en/latest/buml_language.html), our Python-based interpretation of a "Universal Modeling Language", heavily inspired by UML.
 
 - **Cite:** use the "Cite this repository" button (CITATION.cff).
-- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · **Governance:** [GOVERNANCE.md](GOVERNANCE.md)
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](https://github.com/BESSER-PEARL/BESSER/blob/master/CODE_OF_CONDUCT.md) · **Governance:** [GOVERNANCE.md](https://github.com/BESSER-PEARL/BESSER/blob/master/GOVERNANCE.md)
 - **Contact:** [info@besser-pearl.org](mailto:info@besser-pearl.org) · [besser-pearl.org](https://besser-pearl.org) · [LinkedIn](https://www.linkedin.com/company/besser-pearl)
-- **License:** [MIT](LICENSE.md). Some optional features rely on third-party software; see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- **License:** [MIT](https://github.com/BESSER-PEARL/BESSER/blob/master/LICENSE.md). Some optional features rely on third-party software; see [THIRD_PARTY_LICENSES.md](https://github.com/BESSER-PEARL/BESSER/blob/master/THIRD_PARTY_LICENSES.md).

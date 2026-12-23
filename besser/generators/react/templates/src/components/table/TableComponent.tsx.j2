@@ -12,6 +12,8 @@ import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
 import { recordPath, recordQuery } from "../runtime/recordPath";
 import { SearchSelect } from "../runtime/SearchSelect";
+import { LongText } from "../runtime/LongText";
+import { SideScroll } from "../runtime/SideScroll";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import { type DataColumn, columnKey, findColumn, getCellText, getCellValue, getCellValues, matchesFilter, searchRows, sortRows, textColorOn, toCsv } from "./tableData";
@@ -163,6 +165,11 @@ const getRowKey = (row: any, keyFields?: string[]): string | undefined => {
     ? JSON.stringify(parts)
     : undefined;
 };
+
+// A cell with a longer text shows its first lines
+const LONG_TEXT = 140;
+// Values that stay on one line
+const ONE_LINE_TYPES = ["int", "float", "date", "datetime", "time", "bool"];
 
 export const TableComponent: React.FC<Props> = ({
   id,
@@ -1177,9 +1184,8 @@ export const TableComponent: React.FC<Props> = ({
                   minHeight: 0,
                 }}
               >
-                <div style={{
+                <div className="bsr-modal-fields" style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                   gap: "14px 18px",
                   alignItems: "start",
                   overflowY: "auto",
@@ -1675,7 +1681,7 @@ export const TableComponent: React.FC<Props> = ({
           {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${canAdd ? " Add the first one." : ""}`}
         </div>
       ) : (
-        <div className="table-scroll">
+        <SideScroll className="table-scroll">
           <table style={tableStyle}>
             {resolvedOptions.showHeader && (
               <thead>
@@ -1781,31 +1787,26 @@ export const TableComponent: React.FC<Props> = ({
                   )}
                   {columns.map((column) => {
                     const separator = column.format === "badge" || column.format === "image" ? " " : ", ";
+                    const values = getCellValues(row, column).map((value, index) => (
+                      <React.Fragment key={index}>
+                        {index > 0 && separator}
+                        <FieldValue value={value} type={column.itemType ?? column.type} format={column.format}
+                                    options={column.options} />
+                      </React.Fragment>
+                    ));
 
                     return (
                       <td
                         key={`${id}-row-${rowIndex}-cell-${columnKey(column)}`}
-                        style={{
-                          padding: "10px 12px",
-                          whiteSpace: "nowrap",
-                          textOverflow: "ellipsis",
-                          overflow: "hidden",
-                          maxWidth: "200px",
-                        }}
-                        title={getCellText(row, column)}
+                        className={ONE_LINE_TYPES.includes(column.type ?? "") ? "table-cell table-cell-short" : "table-cell"}
+                        data-label={column.label}
                       >
-                        {getCellValues(row, column).map((value, index) => (
-                          <React.Fragment key={index}>
-                            {index > 0 && separator}
-                            <FieldValue value={value} type={column.itemType ?? column.type} format={column.format}
-                                        options={column.options} />
-                          </React.Fragment>
-                        ))}
+                        {getCellText(row, column).length > LONG_TEXT && column.format !== "image" ? <LongText>{values}</LongText> : values}
                       </td>
                     );
                   })}
                   {(extraColumns ?? []).map((column, index) => (
-                    <td key={`${id}-extra-${index}`} style={{ padding: "10px 8px" }}>
+                    <td key={`${id}-extra-${index}`} className="table-cell" data-label={column.label}>
                       {column.render(row)}
                     </td>
                   ))}
@@ -1864,7 +1865,7 @@ export const TableComponent: React.FC<Props> = ({
               })}
             </tbody>
           </table>
-        </div>
+        </SideScroll>
       )}
 
       {resolvedOptions.showPagination && normalizedRows.length > 0 && (

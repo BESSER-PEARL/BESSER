@@ -37,12 +37,30 @@
 }
 
 .table-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.5);
+  background-color: var(--ds-muted, #94a3b8);
   border-radius: 9999px;
 }
 
 .table-scroll::-webkit-scrollbar-track {
   background-color: transparent;
+}
+
+.side-scroll-hint {
+  margin-top: -8px;
+  color: var(--ds-muted, #64748b);
+  font-size: 13px;
+  text-align: right;
+}
+
+.table-cell {
+  min-width: 72px;
+  max-width: 320px;
+  padding: 10px 12px;
+  overflow-wrap: break-word;
+}
+
+.table-cell-short {
+  white-space: nowrap;
 }
 
 .table-title {
@@ -206,7 +224,92 @@
   }
 }
 
+/* On a phone each row is a card with every value under the name of its column: no column is cut off. */
+@media (max-width: 640px) {
+  .table-wrapper {
+    padding: 14px;
+  }
+
+  .table-scroll :is(table, thead, tbody, tr, td, th) {
+    display: block;
+    width: auto;
+  }
+
+  .table-scroll .table-header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 12px;
+    margin-bottom: 12px;
+    padding: 4px 12px;
+    border-radius: 6px;
+  }
+
+  .table-header th {
+    padding: 0 !important;
+  }
+
+  .table-header th:empty {
+    display: none;
+  }
+
+  .table-row {
+    margin-bottom: 10px;
+    padding: 6px 0;
+    border: 1px solid var(--ds-border, #e2e8f0);
+    border-radius: 8px;
+  }
+
+  .table-scroll .table-cell {
+    display: grid;
+    grid-template-columns: minmax(80px, 28%) minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: baseline;
+    max-width: none;
+    padding: 6px 14px;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .table-cell::before {
+    content: attr(data-label);
+    grid-row: 1 / span 2;
+    color: var(--ds-muted, #64748b);
+    font-size: 0.93em;
+  }
+
+  .table-scroll .table-cell:empty {
+    display: none;
+  }
+
+  .table-select {
+    padding: 8px 14px;
+  }
+
+  .table-scroll .table-actions {
+    position: static;
+    padding: 0 8px;
+  }
+
+  .table-actions::before {
+    display: none;
+  }
+
+  .table-actions > div {
+    justify-content: flex-end;
+  }
+}
+
 /* ── Add/Edit modal ─────────────────────────────────────────────── */
+
+.bsr-modal-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 640px) {
+  .bsr-modal-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 
 .bsr-modal input:focus,
 .bsr-modal select:focus,

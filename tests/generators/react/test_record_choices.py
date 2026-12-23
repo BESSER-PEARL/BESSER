@@ -54,3 +54,26 @@ def test_a_choice_is_shown_as_a_person_reads_it(build_app, run_ts, ts_modules):
           lookupOptionLabel({ entity: "Event", lookupField: "at" }, { id: 7 })]));''')
     assert "T18" not in shown[0] and "2027" in shown[0]
     assert shown[1:] == ["0", "ID: 7"]
+
+
+def test_every_single_choice_is_the_same_dropdown_with_a_search(build_app):
+    app = build_app(CLASSES, {"Books": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Book"}}]})
+    table, form, button = (app.file("components", *path) for path in (
+        ("table", "TableComponent.tsx"), ("runtime", "LookupSelect.tsx"), ("MethodButton.tsx",)))
+    assert (table.count("<SearchSelect"), form.count("<SearchSelect"), button.count("<SearchSelect")) == (1, 1, 2)
+    assert "-- Select" not in table + form + button
+
+
+def test_a_related_table_offers_no_second_record_and_no_error_without_a_record(build_app):
+    app = build_app(CLASSES, {"Books": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Book"}}]})
+    assert "!(relation?.single && tableData.length > 0)" in app.file("components", "table", "TableComponent.tsx")
+    for block in ("TableBlock.tsx", "CardListBlock.tsx"):
+        assert "if (gone) return null;" in app.file("components", "runtime", block)
+
+
+def test_a_row_is_a_card_on_a_phone(build_app):
+    """The last columns were cut off under the row buttons, and a text ended after 200 pixels."""
+    app = build_app(CLASSES, {"Books": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Book"}}]})
+    table, css = (app.file("components", "table", f"TableComponent.{kind}") for kind in ("tsx", "css"))
+    assert "data-label={column.label}" in table and "content: attr(data-label);" in css
+    assert "textOverflow" not in table and "<LongText>" in table and "<SideScroll" in table

@@ -103,10 +103,9 @@ def test_the_table_shows_formatted_values_and_keeps_the_raw_ones(tmp_path):
     flat = re.sub(r"\s+", " ", table)
 
     assert "formatCellValue" not in table
-    cell = flat[flat.index("key={`${id}-row-${rowIndex}-cell-${columnKey(column)}`}"):]
+    cell = flat[flat.index("const values = getCellValues(row, column).map("):]
     cell = cell[:cell.index("</td>")]
-    assert "title={getCellText(row, column)}" in cell
-    assert "<FieldValue value={value} type={column.itemType ?? column.type} format={column.format} options={column.options} />" in " ".join(cell.split())
+    assert "<FieldValue value={value} type={column.itemType ?? column.type} format={column.format} options={column.options} />" in cell
     # Column filters and sorting still compare the API's values.
     table_data = (components / "table" / "tableData.ts").read_text(encoding="utf-8")
     assert "format" not in table_data[table_data.index("const compareValues = "):table_data.index("export const searchRows")]

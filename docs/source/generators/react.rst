@@ -72,6 +72,9 @@ Dynamic data tables with:
   table says so and offers to clear them
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
+- A text wraps, and one longer than three lines ends with "Show more". A table that is still too
+  wide scrolls sideways under a line that says so, with the row buttons in view. On a phone
+  (up to 640 px) each row is a card with every value beside the name of its column
 - Values shown by their attribute's type (``formatValue`` in
   ``runtime/humanize.ts``): a date, datetime or time in the browser's locale,
   a boolean as Yes/No (empty when not set), an enumeration literal as words

@@ -150,7 +150,7 @@ def test_the_cells_the_filter_and_the_sort_read_one_value(build_app):
     app = build_app(CLASSES, PAGES, ASSOCIATIONS)
     table = re.sub(r"\s+", " ", app.file("components", "table", "TableComponent.tsx"))
 
-    assert "{getCellValues(row, column).map((value, index) =>" in table
+    assert "const values = getCellValues(row, column).map((value, index) =>" in table
     assert "getCellText(row, column) : getCellValue(row, column), filterValue, column.type)" in table
     assert "sortRows(filteredRows, orderedBy, chosenOrder.direction)" in table
     assert "new Date(" not in table

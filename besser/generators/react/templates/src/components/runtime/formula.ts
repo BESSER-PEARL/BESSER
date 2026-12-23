@@ -36,6 +36,7 @@ export const evaluateFormula = (formula: string, record: any): number | null => 
     const token = tokens[position++];
     if (token === undefined) return NaN;
     if (token === "-") return -operand();
+    if (token === "+") return operand();
     if (token === "(") {
       const value = sum();
       return tokens[position++] === ")" ? value : NaN;

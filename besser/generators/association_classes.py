@@ -1,0 +1,112 @@
+"""Association classes as generators need them: a class with an ordinary link to each class it connects."""
+
+import copy
+from collections.abc import Iterable
+
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, Multiplicity, Property, UNLIMITED_MAX_MULTIPLICITY,
+)
+from besser.generators.python_names import free_name, link_rows_names
+
+
+class LinkAssociation(BinaryAssociation):
+    """The many-to-one association from an association class to one of the classes it links.
+
+    An association class ``Enrollment`` on ``Student.courses`` -- ``Course.students`` has two. In the one to ``Student``:
+
+    Attributes:
+        link_class (AssociationClass): ``Enrollment``.
+        end (Property): ``Course.students``, the end of the original association that ``role`` stands for.
+        role (Property): ``Enrollment.students``: the one student of a link, required. It is the composite end,
+            because a link is deleted with either object it links.
+        rows (Property): ``Student.enrollments``, the links of a student.
+        others (list[LinkAssociation]): The associations from ``Enrollment`` to its other ends (to ``Course``).
+        is_unique (bool): Whether an object has one link at most, because each opposite end holds one object.
+    """
+
+    def __init__(self, name: str, link_class: AssociationClass, end: Property, role_name: str, rows_name: str):
+        association = link_class.association
+        self.link_class = link_class
+        self.end = end
+        self.others: list[LinkAssociation] = []
+        self.is_unique = all(other.multiplicity.max == 1 for other in association.ends if other is not end)
+        self.role = Property(role_name, end.type, multiplicity=Multiplicity(1, 1), is_composite=True,
+                             timestamp=end.timestamp, metadata=end.metadata, id=end.id)
+        self.rows = Property(rows_name, link_class, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY),
+                             timestamp=end.timestamp)
+        super().__init__(name, {self.role, self.rows}, timestamp=association.timestamp,
+                         metadata=association.metadata, id=association.id)
+
+
+def with_association_class_links(model: DomainModel, keep_direct: bool = False) -> DomainModel:
+    """``model`` with each association class linked to the classes it connects by ordinary associations.
+
+    The names are those of ``sql_alchemy.py``: the class has the ends of its association, and a linked class lists
+    its links under ``link_rows_names``. When one object can be at both ends (a self association), the list says
+    at which: ``requirements_as_prerequisite``. A name the class has already gets a trailing underscore.
+
+    Args:
+        model: The model; never modified.
+        keep_direct: Keep the association itself (``Student.courses``) as well. A generator of code that links
+            objects leaves it out, or the same link would be stored twice.
+
+    Returns:
+        ``model`` itself when it has no association class; otherwise a copy.
+    """
+    if not any(isinstance(cls, AssociationClass) for cls in model.get_classes()):
+        return model
+    linked = copy.deepcopy(model)
+    link_classes = sorted((cls for cls in linked.get_classes() if isinstance(cls, AssociationClass)),
+                          key=lambda cls: cls.name)
+    rows_names = link_rows_names(linked)
+    association_names = {association.name for association in linked.associations}
+    for link_class in link_classes:
+        ends = sorted(link_class.association.ends, key=lambda end: end.name)
+        holders = [{end.type, *end.type.all_specializations()} for end in ends]
+        shared = len(set().union(*holders)) < sum(map(len, holders))
+        links = []
+        for end in ends:
+            rows_name = rows_names[link_class.name] + (f"_as_{end.name}" if shared else "")
+            name = _unused(f"{link_class.association.name}_{end.name}", association_names)
+            association_names.add(name)
+            links.append(LinkAssociation(name, link_class, end, _unused(end.name, _member_names(link_class)),
+                                         _unused(rows_name, _member_names(end.type))))
+        for link in links:
+            link.others = [other for other in links if other is not link]
+        direct = set() if keep_direct else {link_class.association}
+        linked.associations = (linked.associations - direct) | set(links)
+    return linked
+
+
+def class_links(cls: Class, inherited: bool = False) -> list[LinkAssociation]:
+    """The associations from the association class ``cls`` to the classes it links, by the name of their end;
+    with those of its parents when ``inherited``. Empty for any other class."""
+    owners = {cls, *cls.all_parents()} if inherited else {cls}
+    return sorted((association for owner in owners for association in owner.associations
+                   if isinstance(association, LinkAssociation) and association.link_class is owner),
+                  key=lambda link: link.role.name)
+
+
+def linked_rows(cls: Class) -> list[LinkAssociation]:
+    """The associations by which the instances of ``cls`` are linked through an association class, by the name
+    of the list of links."""
+    return sorted((association for association in cls.associations
+                   if isinstance(association, LinkAssociation) and association.end.type is cls),
+                  key=lambda link: link.rows.name)
+
+
+def unlink_name(cls: Class) -> str:
+    """The method that takes a link of the association class ``cls`` off the objects it links."""
+    return _unused("unlink", _member_names(cls))
+
+
+def _member_names(cls: Class) -> set[str]:
+    """The names of the attributes, association ends and methods of every class an instance of ``cls`` can be."""
+    reach = {cls, *cls.all_specializations()}
+    reach |= {parent for member in reach for parent in member.all_parents()}
+    return {member.name for owner in reach
+            for member in (*owner.attributes, *owner.association_ends(), *owner.methods)}
+
+
+def _unused(name: str, taken: Iterable[str]) -> str:
+    return free_name(name, taken) if name in taken else name

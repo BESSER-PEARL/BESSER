@@ -1,0 +1,96 @@
+{# The members of an association class, which holds the objects it links, and of the classes it links. #}
+{% macro fields(class_obj) %}
+{% for link in class_links(class_obj) %}
+    {% trace link, "association" %}{% trace link.role, "association_end" %}
+    private {{ link.role.type.name }} {{ link.role.name }};
+    {% endtrace %}{% endtrace %}
+{% endfor %}
+{% for link in linked_rows(class_obj) %}
+    {% trace link, "association" %}
+    final List<{{ link.link_class.name }}> {{ link.rows.name }} = new ArrayList<>();
+    {% endtrace %}
+{% endfor %}
+{% endmacro %}
+
+{% macro accessor(name) %}{{ name[0]|upper ~ name[1:] }}{% endmacro %}
+
+{% macro accessors(class_obj) %}
+{% set links = class_links(class_obj) %}
+{% for link in links %}
+
+{% trace link, "association" %}{% trace link.role, "association_accessors" %}
+    public {{ link.role.type.name }} get{{ accessor(link.role.name) }}() {
+        return this.{{ link.role.name }};
+    }
+
+    public void set{{ accessor(link.role.name) }}({{ link.role.type.name }} {{ link.role.name }}) {
+        this.link({% for other in links %}{{ "this." if other is not sameas link }}{{ other.role.name }}{{ ", " if not loop.last }}{% endfor %});
+    }
+{% endtrace %}{% endtrace %}
+{% endfor %}
+{% if links %}
+
+    /** Links these objects. All are required, and only one {{ class_obj.name }} links the same objects. */
+    private void link({% for link in links %}{{ link.role.type.name }} {{ link.role.name }}{{ ", " if not loop.last }}{% endfor %}) {
+        if ({% for link in links %}{{ link.role.name }} == null{{ " || " if not loop.last }}{% endfor %}) {
+            throw new IllegalArgumentException("{{ class_obj.name }} needs {{ links | map(attribute='role.name') | join(' and ') }}");
+        }
+        if ({{ links[0].role.name }}.{{ links[0].rows.name }}.stream().anyMatch(link -> link != this
+                {%- for other in links[0].others %} && link.get{{ accessor(other.role.name) }}() == {{ other.role.name }}{% endfor %})) {
+            throw new IllegalArgumentException("These objects are already linked by another {{ class_obj.name }}");
+        }
+{% for link in links if link.is_unique %}
+        if ({{ link.role.name }}.{{ link.rows.name }}.stream().anyMatch(link -> link != this)) {
+            throw new IllegalArgumentException("This {{ link.role.type.name }} already has another {{ class_obj.name }}");
+        }
+{% endfor %}
+{% for link in links %}
+        if (this.{{ link.role.name }} != null) {
+            this.{{ link.role.name }}.{{ link.rows.name }}.remove(this);
+        }
+{% endfor %}
+{% for link in links %}
+        this.{{ link.role.name }} = {{ link.role.name }};
+        {{ link.role.name }}.{{ link.rows.name }}.add(this);
+{% endfor %}
+    }
+
+    /** Removes this link from the objects it links. */
+    public void {{ unlink_name(class_obj) }}() {
+{% for link in links %}
+        this.{{ link.role.name }}.{{ link.rows.name }}.remove(this);
+{% endfor %}
+{% if class_links(class_obj, inherited=true) | length > links | length %}
+        super.{{ unlink_name(class_obj) }}();
+{% endif %}
+    }
+{% endif %}
+{% for link in linked_rows(class_obj) %}
+
+{% trace link, "association" %}
+    /** The {{ link.link_class.name }} objects that link this one: each adds itself when it is created. */
+    public List<{{ link.link_class.name }}> get{{ accessor(link.rows.name) }}() {
+        return java.util.Collections.unmodifiableList(this.{{ link.rows.name }});
+    }
+{% for other in link.others if link.others | length == 1 and other.end.is_navigable %}
+
+{% trace other.end, "association_accessors" %}
+    /** The objects linked by {{ link.rows.name }}: a new {{ link.link_class.name }} links another one. */
+{% if other.end.multiplicity.max > 1 %}
+    public List<{{ other.end.type.name }}> get{{ accessor(other.end.name) }}() {
+        List<{{ other.end.type.name }}> linked = new ArrayList<>();
+        for ({{ link.link_class.name }} link : this.{{ link.rows.name }}) {
+            linked.add(link.get{{ accessor(other.role.name) }}());
+        }
+        return java.util.Collections.unmodifiableList(linked);
+    }
+{% else %}
+    public {{ other.end.type.name }} get{{ accessor(other.end.name) }}() {
+        return this.{{ link.rows.name }}.isEmpty() ? null : this.{{ link.rows.name }}.get(0).get{{ accessor(other.role.name) }}();
+    }
+{% endif %}
+{% endtrace %}
+{% endfor %}
+{% endtrace %}
+{% endfor %}
+{% endmacro %}

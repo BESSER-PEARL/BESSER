@@ -2,6 +2,7 @@
 package {{ package_name }};
 {% endif %}
 {% import "java_fields.py.j2" as java_fields %}
+{% import "java_association_class.py.j2" as association_class %}
 {% set attribs = [] %}
 {% set attr_objs = [] %}
 {% set assoc_ends = [] %}
@@ -50,7 +51,8 @@ public class {{ class_obj.name }} {{ extends }}{
     {% endtrace %}
 {% endfor %}
 {% for association in class_obj.associations|sort(attribute='name') %}
-    {% if association.ends|length == 2 and association.name not in processed_associations %}
+    {% if association.ends|length == 2 and association.name not in processed_associations
+          and association.link_class is not defined %}
         {% set ends_list = association.ends | sort(attribute='name') | list %}
         {% set is_self_assoc = (ends_list[0].type.name == ends_list[1].type.name) %}
         {% if is_self_assoc %}
@@ -124,19 +126,24 @@ public class {{ class_obj.name }} {{ extends }}{
         {% endif %}
     {% endif %}
 {% endfor %}
-
+{{ association_class.fields(class_obj) }}
 {# The opening of a constructor: its parameters, the call of the parent's constructor and the class's own fields. #}
 {% macro constructor(params) %}
     public {{ class_obj.name }} ({{ params | join(', ') }}) {
 {% if inheritance %}
-        super({{ inherited | map(attribute='name') | join(', ') }});
+        super({{ (inherited | map(attribute='name') | list + parent_roles | map(attribute='name') | list) | join(', ') }});
 {% endif %}
 {% for attr in attr_objs %}
         this.{{ attr.name }} = {{ attr.name }};
 {% endfor %}
+{% if roles %}
+        this.link({{ roles | map(attribute='name') | join(', ') }});
+{% endif %}
 {% endmacro %}
+{% set roles = class_links(class_obj) | map(attribute='role') | list %}
+{% set parent_roles = class_links(class_obj, inherited=true) | map(attribute='role') | reject('in', roles) | list %}
 {% set params = [] %}
-{% for attr in attr_objs + inherited %}
+{% for attr in attr_objs + inherited + roles + parent_roles %}
     {% do params.append(java_fields.get_field(attr.type.name) + ' ' + attr.name) %}
 {% endfor %}
 {{ constructor(params) }}
@@ -206,7 +213,8 @@ public class {{ class_obj.name }} {{ extends }}{
     {% endif %}
 {% endtrace %}{% endtrace %}
 {% endfor %}
-{% set generated_assoc_methods = [] %}
+{{ association_class.accessors(class_obj) }}
+{%- set generated_assoc_methods = [] %}
 {% for i in range(0, assocs|length, 2) %}
     {% if assocs[i][:4] == "List" %}
         {% set element_type = assocs[i][5:-1] %}

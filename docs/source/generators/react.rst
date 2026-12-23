@@ -185,8 +185,8 @@ Executes class and instance methods with:
   shows, or asks for the record in the dialog; a parameter typed by a
   class is chosen from that class's records and sent as their key. A method
   without ``self`` needs no row
-- Detailed error display for 500 errors; a method modeled without an
-  implementation (the backend answers 501) shows "This action is not
+- A refused request in a plain sentence (``runtime/errorText.ts``, as in tables and forms); a
+  method modeled without an implementation (the backend answers 501) shows "This action is not
   available yet."
 - Modal stays open on error for retry
 - A reload of the data shown on the page after execution (see `Data refresh`_)

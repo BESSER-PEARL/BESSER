@@ -1,7 +1,8 @@
 import React, { CSSProperties, createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ApiError, apiRequest } from "../../api/generated/client";
+import { apiRequest } from "../../api/generated/client";
 import { notifyDataChanged } from "./dataVersion";
+import { errorText } from "./errorText";
 import { FormBlockField, KeptValue, formPayload, initialValues, keptPayload } from "./formData";
 import { humanize } from "./humanize";
 import { useRecord } from "./recordContext";
@@ -34,24 +35,6 @@ const RECORD_TEXTS = {
   loading: "Loading...",
   missing: "This record does not exist any more.",
   error: "The record could not be loaded. Please try again.",
-};
-
-const errorText = (err: unknown, fields: FormBlockField[]): string => {
-  if (err instanceof ApiError && err.status > 0) {
-    const data = err.body as any;
-    const detail = data?.detail;
-    if (Array.isArray(detail)) {
-      const label = (name: unknown) =>
-        fields.find((field) => field.field === name)?.label ?? humanize(String(name ?? "field"));
-      return detail
-        .map((e: any) => `${label(e.loc?.[e.loc.length - 1])}: ${e.type === "missing" ? "please fill this in" : e.msg}`)
-        .join("; ");
-    }
-    if (typeof detail === "string") return detail;
-    if (detail) return JSON.stringify(detail);
-    return data?.message || "Could not save. Please check your input.";
-  }
-  return "Network error. Please try again.";
 };
 
 const SubmitContext = createContext<Partial<FormBlockProps> & { saving: boolean }>({ saving: false });
@@ -136,7 +119,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
       setStatus({ ok: true, text: successMessage || `${entity ? humanize(entity) : "Record"} saved.` });
     } catch (err) {
       console.error("[FormBlock] Error saving:", err);
-      setStatus({ ok: false, text: errorText(err, fields) });
+      setStatus({ ok: false, text: errorText(err, Object.fromEntries(fields.map(({ field, label }) => [field, label]))) });
     } finally {
       setSaving(false);
     }

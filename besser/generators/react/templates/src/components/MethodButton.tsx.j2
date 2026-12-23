@@ -4,6 +4,7 @@ import axios from "axios";
 import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
+import { errorText } from "./runtime/errorText";
 import { humanize } from "./runtime/humanize";
 import { coerceLookupTarget, fetchLookupOptions } from "./runtime/lookup";
 import { useRecord } from "./runtime/recordContext";
@@ -361,61 +362,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     } catch (err: any) {
       console.error(`[MethodButton] Error executing method:`, err);
       
-      // Handle different error response formats
-      let errorMessage = "Error executing method";
-      const statusCode = err.response?.status;
-      // 501: the method is modeled without an implementation; the backend's detail addresses developers
-      const notImplemented = statusCode === 501;
-      
-      if (notImplemented) {
-        errorMessage = "This action is not available yet.";
-      } else if (err.response?.data) {
-        const data = err.response.data;
-        
-        // Try to extract error message from various formats
-        if (data.detail) {
-          const detail = data.detail;
-          
-          // If detail is an array (FastAPI validation errors - 422)
-          if (Array.isArray(detail)) {
-            errorMessage = detail.map((e: any) => {
-              const field = e.loc ? e.loc[e.loc.length - 1] : 'field';
-              return `${field}: ${e.msg}`;
-            }).join('; ');
-          } 
-          // If detail is an object
-          else if (typeof detail === 'object') {
-            errorMessage = detail.message || detail.error || JSON.stringify(detail);
-          }
-          // If detail is a string
-          else {
-            errorMessage = String(detail);
-          }
-        } else if (data.message) {
-          errorMessage = data.message;
-        } else if (data.error) {
-          errorMessage = data.error;
-        } else if (typeof data === 'string') {
-          errorMessage = data;
-        } else {
-          // For 500 errors, try to show something useful
-          errorMessage = `Server error (${statusCode || 'unknown'}): ${JSON.stringify(data).substring(0, 200)}`;
-        }
-      } else if (err.message) {
-        // Network errors or other axios errors
-        if (statusCode) {
-          errorMessage = `HTTP ${statusCode}: ${err.message}`;
-        } else {
-          errorMessage = err.message;
-        }
-      }
-      
-      // Add status code prefix for server errors if not already included
-      if (!notImplemented && statusCode && statusCode >= 500 && !errorMessage.includes(String(statusCode))) {
-        errorMessage = `Server Error (${statusCode}): ${errorMessage}`;
-      }
-      
-      setError(errorMessage);
+      // Without an answer of the server the message is this component's own ("Select a book first")
+      setError(err.isAxiosError ? errorText(err) : err.message);
       
       // Keep modal open on error so user can retry
       // Show error toast only if no modal (for methods without parameters)

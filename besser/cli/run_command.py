@@ -175,8 +175,11 @@ class _NoMigrations:
 
 MIGRATION_MODULES = _NoMigrations()
 '''
-# Opens the admin's list of each model, which reads its table; an exception in one ends it with that traceback.
+# Opens the admin's list of each model, which reads its table.
 _DJANGO_CHECK_LISTS = '''\
+import sys
+import traceback
+
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.test import Client
@@ -187,7 +190,12 @@ user.save()
 client = Client(SERVER_NAME="localhost")
 client.force_login(user)
 for model in admin.site._registry:
-    client.get(reverse(f"admin:{model._meta.app_label}_{model._meta.model_name}_changelist"))
+    page = reverse(f"admin:{model._meta.app_label}_{model._meta.model_name}_changelist")
+    try:
+        client.get(page)
+    except Exception:
+        traceback.print_exc()
+        sys.exit(f"GET {page} fails")
 '''
 
 
@@ -831,9 +839,11 @@ class _Run:
             process.stop()
         if code != 0:
             project = self.app.env.get(_COMPOSE_PROJECT)
-            self.result.warnings.append(f"containers may be left: run '{_command_line(argv)}' in "
-                                        f"{self.app.cwd.as_posix()}"
-                                        + (f", with {_COMPOSE_PROJECT}={project}" if project else ""))
+            if project:  # of a check, whose folder can be gone: Docker finds its containers by the name
+                left = f"{_command_line([*argv[:2], '--project-name', project, *argv[2:]])}'"
+            else:
+                left = f"{_command_line(argv)}' in {self.app.cwd.as_posix()}"
+            self.result.warnings.append(f"containers may be left: run '{left}")
 
     def install(self) -> Result | None:
         """Install the application's packages in the output's own environment; the result when that fails."""

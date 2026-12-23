@@ -408,7 +408,7 @@ def test_a_check_of_a_django_project_leaves_it_as_it_was(shop, capsys):
         """), encoding="utf-8")
     result = run_json(capsys, str(shop.parent), "--check", "--port", str(free_port()))
     assert result["exit_code"] == 1
-    assert "RuntimeError: the reason it fails" in result["output_tail"]
+    assert result["output_tail"][-2:] == ["RuntimeError: the reason it fails", "GET /admin/myapp/book/ fails"]
 
 
 def test_a_django_project_with_an_old_database_says_what_to_delete(shop, capsys):
@@ -550,6 +550,18 @@ def test_the_containers_of_a_check_are_removed_whatever_happens(tmp_path, monkey
     up, down = log.read_text().splitlines()[-2:]
     project = f"besser-check-{os.getpid()} compose"  # not the user's own containers and data
     assert (up, down) == (f"{project} up --build", f"{project} down --volumes --rmi local")
+
+
+@posix_only
+def test_containers_a_check_could_not_remove_are_named_without_its_folder(tmp_path, monkeypatch, capsys):
+    port = free_port()
+    script = FAKE_DOCKER.format(python=sys.executable, log=str(tmp_path / "docker.log"), port=port)
+    write(tmp_path / "bin" / "docker", script + 'elif "down" in arguments:\n    sys.exit(1)\n')
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    warning, = run_json(capsys, str(tmp_path / "web"), "--check")["warnings"]
+    assert warning.endswith(f"compose --project-name besser-check-{os.getpid()} down --volumes --rmi local'")
 
 
 def compose_plan(folder: Path, monkeypatch, model: dict, existing_volume: str = "") -> run_command.App:

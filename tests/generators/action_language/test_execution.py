@@ -63,6 +63,25 @@ def test_remainder_has_the_precedence_of_multiplication(expression, value):
 
 
 @pytest.mark.parametrize("returns, body, value", [
+    ("float", "return this.rate * this.n % 4;", 3.0),
+    ("float", "return this.rate % 1;", 0.5),
+    ("float", "return this.n % this.rate;", 1.0),
+    ("float", "x: float = 7.5 / 2.0 % 2; return x;", 1.75),
+    ("float", "x = this.rate * this.n % 4; return x;", 3.0),
+    ("int", "return this.n * 3 % 4;", 2),
+    ("int", "x = this.n % 4; return x;", 2),
+])
+def test_the_remainder_of_a_float_is_a_float(returns, body, value):
+    """It was typed int, so ``rate * n % 4`` was refused where a float is expected."""
+    assert run(body, returns) == value
+
+
+def test_the_remainder_of_a_float_is_no_int():
+    with pytest.raises(ValueError, match="returns float rather than int"):
+        run("return this.rate % 4;", "int")
+
+
+@pytest.mark.parametrize("returns, body, value", [
     ("float", "x = this.rate * 2; return x;", 3.0),
     ("float", "x = this.rate * this.n * 2; return x;", 30.0),
     ("float", "x = this.rate + 1; return x;", 2.5),

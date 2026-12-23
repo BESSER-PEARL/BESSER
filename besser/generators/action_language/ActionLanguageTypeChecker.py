@@ -508,7 +508,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         if right != IntType() and right != RealType():
             context.add_error(Error("right-hand side of a reminder operation is not a number", "\n".join(repr)))
 
-        return IntType()
+        return RealType() if left == RealType() or right == RealType() else IntType()
 
     def visit_Mult(self, node: Mult, context: TypeCheckingContext) -> Type:
         left = node.left.accept(self, context)

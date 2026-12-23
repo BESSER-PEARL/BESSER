@@ -240,6 +240,8 @@ Operators are applied in this order, from the first to the last; operators on th
 
 Parentheses change the order, as in ``(a ?? b) + 1``.
 
+An arithmetic operation, ``%`` included, gives a ``float`` when one of its operands is a ``float``.
+
 Object-Oriented Features
 """"""""""""""""""""""""""
 

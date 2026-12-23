@@ -393,7 +393,6 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
             case '/':
                 return Div(left, right)
             case '%':
-                self.__current_type = IntType()
                 return Remain(left, right)
 
 

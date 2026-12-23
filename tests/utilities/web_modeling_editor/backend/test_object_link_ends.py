@@ -59,6 +59,15 @@ def test_a_self_association_link_joins_two_different_objects():
     assert [end.object.name for end in links["anaMentorsBen"].connections] == ["ana", "ben"]
 
 
+def test_a_self_association_link_leads_to_the_end_it_is_named_after():
+    """``ana.mentee = ben`` is imported as a link "mentee" from ana to ben; it was read as ana being ben's mentee."""
+    domain, person, team = _domain()
+    for role, other in (("mentee", "mentor"), ("mentor", "mentee")):
+        link = _links([_link("l1", "o-ana", "o-ben", role)], domain, person, team)[role]
+        assert [(end.association_end.name, end.object.name) for end in link.connections] == [
+            (other, "ana"), (role, "ben")]
+
+
 def test_the_b_uml_export_writes_links_in_a_stable_order(tmp_path):
     from besser.utilities.buml_code_builder.domain_model_builder import object_model_to_code
 

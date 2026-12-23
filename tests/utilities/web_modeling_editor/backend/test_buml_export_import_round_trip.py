@@ -217,6 +217,32 @@ def test_object_values_and_links_survive_the_round_trip(client):
             ["buml-import-partial"] if endpoint == "get-json-model" else [])
 
 
+def test_imported_objects_work_with_the_class_diagram_already_in_the_project(client):
+    """The export holds no ids, so the imported ``classId`` and ``associationId`` are new and match nothing in the
+    project. The editor does not keep ``referenceDiagramData``: with the project's own class diagram the import
+    answered "Could not find class for object 'joe'" on validation and on every B-UML export."""
+    classes = _model("ClassDiagram", [_class("p", "Party"), _class("o", "Class")], [
+        _edge(name, "ClassBidirectional", "p", "o", name=name, sourceRole=f"{name}_by", targetRole=role,
+              sourceMultiplicity="0..1", targetMultiplicity="0..*")
+        for name, role in (("cancels", "cancelled"), ("places", "orders"))])
+    objects = _model("ObjectDiagram", [
+        _node("joe", "objectName", name="joe", classId="p", attributes=[]),
+        _node("o1", "objectName", name="o1", classId="o", attributes=[]),
+    ], [_edge("l", "ObjectLink", "joe", "o1", name="l", associationId="places")])
+    found, _ = _import(client, "get-json-model", _export(client, objects, referenceDiagramData=classes))
+    [imported] = found["ObjectDiagram"]
+    assert {n["data"]["name"]: n["data"]["className"] for n in imported["nodes"]} == {"joe": "Party", "o1": "Class"}
+    del imported["referenceDiagramData"]
+
+    body = {"title": "Demo", "model": {**imported, "referenceDiagramData": classes}}
+    assert client.post("/besser_api/validate-diagram", json=body).json()["isValid"]
+    project = _project(ClassDiagram=[classes], ObjectDiagram=[imported])
+    for source in (_export(client, imported, referenceDiagramData=classes),
+                   _export(client, project, "export-project-as-buml")):
+        # The association comes back from the end the link is named after.
+        assert "joe_obj.orders = o1_obj" in source
+
+
 @pytest.mark.parametrize("endpoint", IMPORTS)
 def test_an_exported_quantum_circuit_comes_back(client, endpoint):
     circuit = {"type": "QuantumCircuitDiagram", "cols": [["H", 1], ["\u2022", "X"]]}

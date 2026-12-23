@@ -41,8 +41,9 @@ For a folder generated without one, name it:
     besser push ana/shop out/api --model library.py --create
 
 It is written to ``buml/`` in the repository, not in your folder. A ``.py`` model is executed to load it.
-Elements the repository's model already has keep their ids, and class, state machine and agent diagrams the
-places they were given in the editor.
+Elements the repository's model already has keep their ids, and diagrams the places they were given in the
+editor, so a diagram arranged or a page edited there meanwhile is merged with your change. The places in the repository also win over those a ``.py`` model states
+(``layout``, in a BPMN, component or deployment diagram): move such a diagram in the editor.
 A push without a model sends the code and warns that the editor cannot open the repository.
 
 What is never sent

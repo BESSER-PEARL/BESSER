@@ -622,6 +622,72 @@ def test_a_model_change_keeps_the_ids_and_the_layout_of_the_repository(github, p
     assert "isbn" in {row["name"] for row in nodes(after)["Book"]["data"]["attributes"]}
 
 
+@pytest.mark.parametrize("kind, diagram, old, new", [
+    ("object", "ObjectDiagram", "pages=412", "pages=413"),
+    ("nn", "NNDiagram", "rate=0.2", "rate=0.3"),
+    ("bpmn", "BPMN", 'name="Ship order"', 'name="Send order"'),
+    ("component", "ComponentDiagram", 'name="PaymentGateway"', 'name="PayGateway"'),
+    ("uml_deployment", "DeploymentDiagram", 'Artifact(name="web_ui"', 'Artifact(name="web_page"'),
+])
+def test_a_diagram_arranged_in_the_editor_meanwhile_keeps_its_places(github, project, push, kind, diagram, old, new):
+    """Before: only class, state machine and agent diagrams did. The push of any other conflicted with an
+    arrangement made in the editor, or was refused from a new copy of the folder."""
+    path = "buml/diagrams.json"
+    assert push("diagram.py", "--kind", kind, command="new").status == 0
+    assert push("ana/shop", "app", "--model", "diagram.py", "--create").status == 0
+    repo = github.repos["ana/shop"]
+    saved = json.loads(texts(github, repo)[path])
+
+    def places(document):
+        nodes = document["project"]["diagrams"][diagram][0]["model"]["nodes"]
+        return {node["id"]: node["position"] for node in nodes}
+
+    for place in places(saved).values():
+        place["x"] += 1000
+    github.commit_files(repo, {path: json.dumps(saved, indent=2)}, "Arranged in the editor")
+    text = (project / "diagram.py").read_text(encoding="utf-8")
+    assert old in text
+    (project / "diagram.py").write_text(text.replace(old, new), encoding="utf-8")
+
+    result = push("ana/shop", "app", "--model", "diagram.py")
+
+    assert (result.status, result.json["status"]) == (0, "merged"), result.error
+    files = texts(github, repo)
+    assert places(json.loads(files[path])) == places(saved)
+    assert new.partition("=")[2].strip('"') in files[path]
+
+    # A new copy of the folder, which has no record of a push, was refused: its diagram was another version.
+    (project / "app" / ".besser_github_source.json").unlink()
+    again = push("ana/shop", "app", "--model", "diagram.py")
+    assert again.status == 0, again.error
+    assert places(json.loads(texts(github, repo)[path])) == places(saved)
+
+
+def test_a_page_edited_in_the_editor_meanwhile_is_merged(github, project, push):
+    """Before: any change of the GUI gave the frame of every page another id, a conflict with every page edited."""
+    path = "buml/diagrams.json"
+    assert push("app.py", "--kind", "gui", command="new").status == 0
+    assert push("ana/shop", "app", "--model", "app.py", "--create").status == 0
+    repo = github.repos["ana/shop"]
+    saved = json.loads(texts(github, repo)[path])
+
+    def pages(document):
+        return {page["name"]: page["frames"][0] for page in
+                document["project"]["diagrams"]["GUINoCodeDiagram"][0]["model"]["pages"]}
+
+    pages(saved)["Books"]["component"]["style"] = {"color": "red"}
+    github.commit_files(repo, {path: json.dumps(saved, indent=2)}, "Coloured in the editor")
+    text = (project / "app.py").read_text(encoding="utf-8")
+    (project / "app.py").write_text(text.replace('content="Authors"', 'content="Writers"'), encoding="utf-8")
+
+    result = push("ana/shop", "app", "--model", "app.py")
+
+    assert (result.status, result.json["status"]) == (0, "merged"), result.error
+    after = pages(json.loads(texts(github, repo)[path]))
+    assert after["Books"] == pages(saved)["Books"]
+    assert after["Authors"]["id"] == pages(saved)["Authors"]["id"] and "Writers" in json.dumps(after["Authors"])
+
+
 def test_the_pages_of_an_app_still_name_its_classes_after_a_model_change(github, project, push):
     """A page refers to its class by id, so the ids of both have to move together."""
     (project / "besser.toml").write_text(CONFIG.replace("library.py", "app.py"), encoding="utf-8")
@@ -634,8 +700,7 @@ def test_the_pages_of_an_app_still_name_its_classes_after_a_model_change(github,
 
     assert push("ana/shop", "app", "--model", "app.py").status == 0
     after = set(EDITOR_ID.findall(texts(github, repo)["buml/diagrams.json"]))
-    # Only the frame of a page that shows the new attribute is a new one.
-    assert {held for held in before - after if not held.startswith("frame-")} == set()
+    assert before - after == set()
 
 
 def test_commits_made_since_are_merged(github, project, push, pushed):

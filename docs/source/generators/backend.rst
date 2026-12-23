@@ -497,9 +497,10 @@ Known limits:
   deleted (``409``) until the cycle is broken. In a one-to-many from a class to
   itself that is not a composition, deleting a record whose to-one end points
   at the record itself answers ``500``; clear that end with an update first.
-* With ``nested_creations=True``, a many-to-many end that carries a new object
-  instead of an id answers ``500``; create the related record first and send
-  its id.
+* With ``nested_creations=True``, only ``POST /x/`` creates the new objects of a
+  many-to-many end, with their attributes and not their own relations. ``PUT`` takes
+  ids there and answers ``500`` for an object: create the related record first
+  and send its id.
 
 .. versionchanged:: 8.0.0
    The request bodies of ``POST`` and ``PUT`` (the Pydantic ``<Class>Create``

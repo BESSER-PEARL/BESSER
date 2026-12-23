@@ -4,6 +4,7 @@ import contextlib
 import http.server
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from besser.cli import processes, run_command
+from besser.cli import agent_chat, processes, run_command
 from besser.cli.main import main
 from besser.generators.regeneration import RECORD_FILENAME
 
@@ -110,16 +111,21 @@ def assert_nothing_left(folder: Path) -> None:
     assert [pid for pid in pids if is_running(pid)] == []
 
 
-@contextlib.contextmanager
-def running(folder: Path, *args: str, env: dict | None = None, **streams):
-    """'besser run ARGS' in ``folder``, once it has started. It ends with this test, and with a test run that is
-    killed, and stops its application."""
+def start(folder: Path, *args: str, env: dict | None = None, **streams) -> subprocess.Popen:
+    """'besser run ARGS' in ``folder``, in a process group of its own."""
     # A test runner started in the background ignores SIGINT, and its children with it.
-    process = subprocess.Popen(
+    return subprocess.Popen(
         [sys.executable, "-m", "besser", "run", *args], cwd=folder, text=True, start_new_session=True,
         env={**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]), **(env or {})},
         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler),
         **{"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **streams})
+
+
+@contextlib.contextmanager
+def running(folder: Path, *args: str, env: dict | None = None, **streams):
+    """'besser run ARGS' once it has started. It ends with this test, and with a test run that is killed, and stops
+    its application."""
+    process = start(folder, *args, env=env, **streams)
     with processes.guarded(process.pid, folder, {}):
         try:
             process.started = next((line for line in process.stderr if line.startswith("Started")), None)
@@ -487,10 +493,10 @@ def test_generated_agent(generated, capsys):
     assert "set platforms.websocket.port in" in error_of(capsys, str(folder), "--port", "9000")
 
 
-# An agent of BAF as a client sees it: it greets, sends a step of its reasoning before a reply, and says nothing
-# to a message it has no answer for.
+# An agent of BAF as a client sees it: it greets, sends a step of its reasoning before a reply, options as BAF
+# encodes them, and nothing to a message it has no answer for.
 FAKE_AGENT = """
-import json
+import json, os, subprocess, sys, time
 from websockets.sync.server import serve
 
 def talk(chat):
@@ -504,17 +510,30 @@ def talk(chat):
                 reply("again")
         if said == "hang up":
             return
+        if said == "crash":
+            print("the reason it crashed", flush=True)
+            os._exit(3)
+        if said == "hm":
+            continue
+        if said == "slow":
+            time.sleep(3)
+        if said == "speech":
+            reply({"audio_data_base64": "AAAA" * 1000, "metadata": {}}, "audio")
+            continue
         reply({"step": 1}, "reasoning_step")
         reply(f"You said: {said}")
-        reply(["Yes", "No"], "options")
+        reply(json.dumps({"0": "Yes", "1": "No"}), "options")
 
 class Agent:
     def run(self):
         # platform.use_websocket_platform(use_ui=False)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        open("pids.txt", "w").write(f"{os.getpid()} {child.pid}")
         serve(talk, "localhost", PORT).serve_forever()
 
 def main(agent):
     open("application.log", "w").close()
+    print("a line of its log", flush=True)
     agent.run()
 
 main(Agent())
@@ -536,11 +555,11 @@ def test_a_check_says_messages_to_an_agent_and_prints_its_replies(chatbot, proje
     assert main(["run", "bot", "--check", "--say", "Hello", "--say", "for 4"]) == 0
     printed = capsys.readouterr().out
     assert printed.split("\n", 1)[1].splitlines() == [
-        "Welcome!", "> Hello", "You said: Hello", '["Yes", "No"]', "> for 4", "You said: for 4", '["Yes", "No"]']
+        "Welcome!", "> Hello", "You said: Hello", '{"0": "Yes", "1": "No"}', "> for 4", "You said: for 4", '{"0": "Yes", "1": "No"}']
     assert not (project / "bot" / "application.log").exists()
     talk = run_json(capsys, "bot", "--check", "--say", "Hello")["conversation"]
     assert talk == [{"say": None, "replies": ["Welcome!"]},
-                    {"say": "Hello", "replies": ["You said: Hello", '["Yes", "No"]']}]
+                    {"say": "Hello", "replies": ["You said: Hello", '{"0": "Yes", "1": "No"}']}]
 
 
 def test_an_agent_that_never_stops_replying_does_not_hold_the_check(chatbot, capsys):
@@ -556,6 +575,176 @@ def test_an_agent_that_hangs_up_fails_the_check(chatbot, capsys):
 def test_say_is_for_the_check_of_an_agent(project, capsys):
     assert error_of(capsys, "api", "--say", "Hello") == "--say is what --check says to an agent: give it with --check"
     assert error_of(capsys, "api", "--check", "--say", "Hello") == "--say is for an agent, and api holds the FastAPI backend"
+
+
+def test_the_audio_of_a_spoken_reply_is_not_printed(chatbot, capsys):
+    assert run_json(capsys, "bot", "--check", "--say", "speech")["conversation"][1]["replies"] == ["(speech)"]
+
+
+@posix_only
+def test_a_signal_ends_a_conversation_that_waits_for_a_reply(chatbot, project):
+    process = start(project, "bot", "--check", "--say", "hm", "--say", "hm", "--say", "hm", "-v")
+    with processes.guarded(process.pid, project, {}):
+        assert any("a line of its log" in line for line in process.stderr)
+        time.sleep(3)
+        process.send_signal(signal.SIGTERM)
+        _, errors = process.communicate(timeout=15)  # not the 60 s of three messages without a reply
+    assert process.returncode == 1 and "stopped before the check was over" in errors
+    assert_nothing_left(project / "bot")
+
+
+# ── --chat ──────────────────────────────────────────────────────────────────
+
+def chat(project: Path, typed: str | None, *args: str) -> subprocess.CompletedProcess:
+    """'besser run bot --chat' with ``typed`` on standard input, which is not a terminal; None: /dev/null."""
+    process = start(project, "bot", "--chat", *args, stdin=subprocess.DEVNULL if typed is None else subprocess.PIPE)
+    with processes.guarded(process.pid, project, {}):
+        out, errors = process.communicate(typed, timeout=90)
+    return subprocess.CompletedProcess(process.args, process.returncode, out, errors)
+
+
+@posix_only
+def test_a_conversation_from_a_pipe(chatbot, project):
+    done = chat(project, "Hello\n\nslow\n/quit\nnever said\n")
+    offered = "Choose one, and type it:\n  - Yes\n  - No\n"
+    assert done.stdout == (f"Welcome!\n> Hello\nYou said: Hello\n{offered}> slow\nYou said: slow\n{offered}"
+                           "Stopped the agent.\n")
+    assert done.returncode == 0
+    assert_nothing_left(project / "bot")
+
+
+@posix_only
+def test_a_conversation_without_input_ends_after_the_greeting(chatbot, project):
+    done = chat(project, None)
+    assert (done.returncode, done.stdout) == (0, "Welcome!\nStopped the agent.\n")
+    assert_nothing_left(project / "bot")
+
+
+@posix_only
+@pytest.mark.parametrize("message, error, last", [
+    ("crash", "the agent stopped by itself (exit status 3)", "the reason it crashed"),
+    ("hang up", "the conversation with the agent broke off: the agent closed it", "a line of its log")])
+def test_a_conversation_the_agent_ends(chatbot, project, message, error, last):
+    done = chat(project, f"{message}\nmore\n")
+    assert done.returncode == 1
+    assert f"error: {error}\n" in done.stderr and done.stdout.splitlines()[-1] == last
+    assert "more" not in done.stdout
+    assert_nothing_left(project / "bot")
+
+
+class Terminal:
+    """A terminal in which a shell runs 'besser run bot --chat', then says whether it is usable."""
+
+    def __init__(self, project: Path):
+        import fcntl
+        import pty
+        import termios
+
+        self._master, slave = pty.openpty()
+
+        def control() -> None:
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        script = "trap : INT HUP; python=$1; shift; \"$python\" -m besser run bot --chat; echo \"status $?\"; stty -a"
+        self.process = subprocess.Popen(
+            ["sh", "-c", script, "sh", sys.executable], cwd=project, stdin=slave, stdout=slave, stderr=slave,
+            env={**os.environ, "PYTHONPATH": str(Path(run_command.__file__).parents[2]), "TERM": "xterm"},
+            start_new_session=True, preexec_fn=control)
+        os.close(slave)
+        self.seen = ""
+
+    def wait_for(self, text: str) -> None:
+        """Until ``text`` appears after what was waited for before."""
+        deadline, new = time.monotonic() + 60, ""
+        while text not in new:
+            assert time.monotonic() < deadline, f"no {text!r} in {new!r}"
+            if select.select([self._master], [], [], 0.1)[0]:
+                new += os.read(self._master, 1000).decode(errors="replace")
+        self.seen += new
+
+    def type(self, keys: str) -> None:
+        os.write(self._master, keys.encode())
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            os.close(self._master)
+
+
+@pytest.fixture
+def terminal(chatbot, project):
+    terminal = Terminal(project)
+    with processes.guarded(terminal.process.pid, project, {}):
+        try:
+            terminal.wait_for("Welcome!\r\n> ")
+            yield terminal
+        finally:
+            terminal.close()  # which ends besser, and the shell
+            terminal.process.wait(60)
+    assert_nothing_left(project / "bot")
+
+
+@posix_only
+@pytest.mark.parametrize("keys", ["\x04", "\x03", "/quit\n", "half a line\x03"])
+def test_a_conversation_in_a_terminal(terminal, keys):
+    terminal.type("Hello\n")
+    terminal.wait_for("You said: Hello\r\nChoose one, and type it:\r\n  - Yes\r\n  - No\r\n> ")
+    terminal.type(keys)
+    terminal.wait_for("\r\nStopped the agent.\r\nstatus 0\r\n")
+    terminal.wait_for(" cs8 ")
+    settings = terminal.seen.rpartition("status 0")[2].split()
+    assert "echo" in settings and "icanon" in settings
+    assert "a line of its log" in terminal.seen.partition("Started")[0]
+
+
+@posix_only
+def test_a_late_reply_keeps_what_is_being_typed(terminal):
+    pytest.importorskip("readline")
+    terminal.type("slow\n")
+    terminal.wait_for("slow\r\n> ")  # the prompt is back before the reply
+    terminal.type("half")
+    terminal.wait_for("You said: slow\r\n> half")
+    time.sleep(0.5)
+    terminal.type(" a line\n")
+    terminal.wait_for("You said: half a line")
+
+
+@posix_only
+def test_a_terminal_that_closes_ends_the_conversation(terminal):
+    terminal.close()  # nothing is left: see the fixture
+
+
+@pytest.mark.parametrize("kind, content, shown", [
+    ("str", "a\r\nb\x1b[2J", "a\nb\\x1b[2J"),
+    ("markdown", "**Open** daily", "**Open** daily"),
+    ("html", "<style>p {}</style><h2>Hours</h2>\n<p>Mon &amp; <b>Tue</b>,\n see <a href='/map'>the map</a></p>"
+             "<ul><li>10:00</li><li>18:00</li></ul>", "Hours\nMon & Tue, see the map (/map)\n- 10:00\n- 18:00"),
+    ("options", '{"0": "Yes", "1": "No", "label": "Sure?"}', "Sure?\n  - Yes\n  - No"),
+    ("options", '["Yes"]', "Choose one, and type it:\n  - Yes"),
+    ("rag", {"answer": "At ten.", "docs": [{"content": "..."}]}, "At ten."),
+    ("file", {"name": "map.pdf", "base64": "AAAA"}, "(the file map.pdf)"),
+    ("image", "AAAA", "(an image)"),
+    ("location", {"latitude": 1.5}, '{"latitude": 1.5}'),
+])
+def test_what_a_person_reads_of_a_reply(kind, content, shown):
+    assert agent_chat.readable(kind, content) == shown
+
+
+def test_chat_is_for_a_person_and_an_agent(project, capsys, monkeypatch):
+    for option in ("--check", "--json"):
+        assert main(["run", "api", "--chat", option]) == 2
+        assert "'--check --say MESSAGE' says messages you prepared" in "".join(capsys.readouterr())
+    # Refused before --install downloads the packages of the backend.
+    write(project / "api" / "requirements.txt", "uvicorn\n")
+    assert main(["run", "api", "--chat", "--install"]) == 2
+    assert "error: --chat is for an agent, and api holds the FastAPI backend\n" in capsys.readouterr().err
+    assert not (project / "api" / ".venv").exists()
+    write(project / "bot" / "Bot.py", "def main(agent):\n    agent.run()\n")
+    write(project / "bot" / "config.yaml", "")
+    assert main(["run", "bot", "--chat"]) == 2
+    assert "bot holds an agent without a websocket, which --chat needs" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "stdin", None)
+    assert main(["run", "bot", "--chat"]) == 2
+    assert "standard input, which is closed" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("taken", [False, True])

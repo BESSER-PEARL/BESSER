@@ -354,7 +354,8 @@ One ``.tsx`` file is written per page in the GUI model, named after that page
 (PascalCase), and ``App.tsx`` wires them into the router. A page whose name is one
 the app's code already uses gets the suffix ``Page`` (a page "Routes" is
 ``RoutesPage.tsx``); its route and title stay as modelled. ``MapBlock.tsx`` is
-only emitted when the model contains a ``Map`` component, and
+only emitted when the model contains a ``Map`` component, ``TableBlock.tsx`` and
+``components/table/`` only when it contains a table, and
 ``components/AgentComponent.tsx`` with its ``public/img`` background only when
 it contains an agent component.
 

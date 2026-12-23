@@ -155,6 +155,10 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         if os.path.basename(rel_path) == "MapBlock.tsx":
             return "Map" in used_component_types
 
+        # TableBlock imports the table components, which ship with a table (component_template_map below).
+        if os.path.basename(rel_path) == "TableBlock.tsx":
+            return "Table" in used_component_types
+
         # The agent chat widget and its background image only ship with an agent component.
         if os.path.basename(rel_path) in ("AgentComponent.tsx.j2", "agent_back.png"):
             return "AgentComponent" in used_component_types

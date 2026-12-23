@@ -1,4 +1,4 @@
-# Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
+# Generated from BESSERActionLanguage.g4 by ANTLR 4.13.2
 from antlr4 import *
 import sys
 if sys.version_info[1] > 5:
@@ -234,5 +234,3 @@ class BESSERActionLanguageLexer(Lexer):
         self._interp = LexerATNSimulator(self, self.atn, self.decisionsToDFA, PredictionContextCache())
         self._actions = None
         self._predicates = None
-
-

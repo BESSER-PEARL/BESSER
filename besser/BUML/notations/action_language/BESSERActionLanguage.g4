@@ -82,15 +82,14 @@ instanceof: instance=instanceof 'instanceof' the_type=classifier_type | arithmet
 
 arithmetic: plus_minus;
 plus_minus: left=plus_minus op=('+'|'-') right=mult_div | mult_div;
-mult_div: left=mult_div op=('*'|'/') right=remain | remain;
-remain: left=remain '%' right=primary | primary;
+mult_div: left=mult_div op=('*'|'/'|'%') right=primary | primary;
 
 
 primary
     : selection_expression #Select
-    | '-' expr=expression #Minus
-    | '!' expr=expression #Not
-    | '(' as=classifier_type ')' expr=expression #Cast
+    | '-' expr=primary #Minus
+    | '!' expr=primary #Not
+    | '(' as=classifier_type ')' expr=primary #Cast
     | nullable=primary '??' elze=expression #NullCoalessing
 ;
 

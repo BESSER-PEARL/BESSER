@@ -1,4 +1,4 @@
-# Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
+# Generated from BESSERActionLanguage.g4 by ANTLR 4.13.2
 from antlr4 import *
 if "." in __name__:
     from .BESSERActionLanguageParser import BESSERActionLanguageParser
@@ -201,11 +201,6 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#mult_div.
     def visitMult_div(self, ctx:BESSERActionLanguageParser.Mult_divContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by BESSERActionLanguageParser#remain.
-    def visitRemain(self, ctx:BESSERActionLanguageParser.RemainContext):
         return self.visitChildren(ctx)
 
 

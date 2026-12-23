@@ -379,16 +379,9 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
                 return Mult(left, right)
             case '/':
                 return Div(left, right)
-
-
-    # Visit a parse tree produced by BESSERActionLanguageParser#remain.
-    def visitRemain(self, ctx:BESSERActionLanguageParser.RemainContext):
-        if ctx.left is None or ctx.right is None:
-            return self.visitChildren(ctx)
-        left = self.visit(ctx.left)
-        right = self.visit(ctx.right)
-        self.__current_type = IntType()
-        return Remain(left, right)
+            case '%':
+                self.__current_type = IntType()
+                return Remain(left, right)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#primary.

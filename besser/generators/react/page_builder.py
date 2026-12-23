@@ -420,7 +420,7 @@ class PageBuilderMixin:
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
                     "<a"
-                    + (f" href={json.dumps(url)}" if url else "")
+                    + (f" {self._format_prop('href', url)}" if url else "")
                     + (' aria-current="page"' if item.get("current") else "")
                     + on_click
                     + (f" target={json.dumps(target)}" if target else "")
@@ -1474,7 +1474,9 @@ class PageBuilderMixin:
             body = ("\n" + pad).join(
                 json.dumps(value, ensure_ascii=False, indent=2).splitlines())
             return f"{name}={{{body}}}"
-        return f"{name}={json.dumps(value, ensure_ascii=False)}"
+        text = json.dumps(value, ensure_ascii=False)
+        # A quoted attribute of JSX knows no escapes, and reads "&copy;" as a character
+        return f"{name}={text}" if text == f'"{value}"' and "&" not in value else f"{name}={{{text}}}"
 
     # ------------------------------------------------------------------ #
     # Style helpers for page rendering
@@ -1707,12 +1709,13 @@ class PageBuilderMixin:
             [
                 _TRACED_TEXT.render(
                     element=p.get("element"), label="route",
-                    text=f"            <Route path={json.dumps(self._route_pattern(p))} element={{{self._page_element(p)}}} />",
+                    text=f"            <Route {self._format_prop('path', self._route_pattern(p))} element={{{self._page_element(p)}}} />",
                 )
                 for p in page_infos
             ]
         )
 
+        to_start_page = f"<Navigate {self._format_prop('to', default_route)} replace />"
         app_contents = (
             "import React from \"react\";\n"
             "import { Routes, Route, Navigate } from \"react-router-dom\";\n"
@@ -1731,8 +1734,8 @@ class PageBuilderMixin:
             + routes
             + "\n"
             "            {extensionRoutes()}\n"
-            f"            <Route path=\"/\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
-            f"            <Route path=\"*\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
+            f"            <Route path=\"/\" element={{{to_start_page}}} />\n"
+            f"            <Route path=\"*\" element={{{to_start_page}}} />\n"
             "          </Routes>\n"
             "        </main>\n"
             + (_BUILT_WITH_BESSER if self.built_with_besser else "")

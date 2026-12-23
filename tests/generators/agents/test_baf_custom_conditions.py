@@ -80,7 +80,7 @@ def test_intent_matcher_with_a_guard_is_refused(tmp_path):
     start, reply = agent.new_state("start", initial=True), agent.new_state("reply")
     greet = agent.new_intent("greet", ["hello"])
     start.when_intent_matched(greet).with_condition(Condition("condition", source=ONE_ARGUMENT)).go_to(reply)
-    with pytest.raises(ValueError, match="'intent_matched' has no function"):
+    with pytest.raises(ValueError, match="'intent_matched' does not define a function"):
         _generate(agent, tmp_path)
 
 
@@ -88,3 +88,12 @@ def test_condition_with_another_signature_is_refused():
     """BAF accepts (session) and (session, params) only and raises at start-up for anything else."""
     with pytest.raises(ValueError, match=r"Condition 'ready' takes \(session, limit\)"):
         takes_params(Condition("ready", source="def ready(session, limit=3):\n    return True"))
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("ready = lambda session: True", False), ("ready = lambda session, params: True", True),
+    ("from functools import partial\nready = partial(print)", False),
+])
+def test_condition_can_be_an_assignment(source, expected):
+    """A name bound to a lambda is as good as a function definition."""
+    assert takes_params(Condition("ready", source=source)) is expected

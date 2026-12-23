@@ -129,6 +129,15 @@ def test_state_and_intent_names_must_be_identifiers(tmp_path, name):
     agent.new_intent(name, ["hi"])
     with pytest.raises(ValueError, match="Intent name"):
         _source(agent, tmp_path / "intent")
+    agent = _agent()
+    agent.states[0].set_body(Body(name, actions=[AgentReply("Ok")]))
+    with pytest.raises(ValueError, match="Body name"):
+        _source(agent, tmp_path / "body")
+    profile = _agent()
+    profile.new_intent(name, ["hi"])
+    mapping = [{"name": "Ana", "configuration": {}, "user_profile": {}, "agent_model": profile}]
+    with pytest.raises(ValueError, match="Intent name"):
+        _source(_agent(), tmp_path / "profile", config={"personalizationMapping": mapping})
 
 
 def test_personalization_profile_with_an_apostrophe(tmp_path):
@@ -187,4 +196,12 @@ def test_unknown_llm_name_is_refused(tmp_path):
     with pytest.raises(ValueError, match="'missing'"):
         agent.validate()
     with pytest.raises(ValueError, match="'missing'"):
+        _source(agent, tmp_path)
+
+
+def test_tool_code_with_a_syntax_error_is_refused(tmp_path):
+    """tools.py is imported by the agent, so a tool that does not parse stopped it as well."""
+    agent = _agent()
+    agent.new_tool("lookup", description="Looks up", code="def lookup(:\n    return 1\n")
+    with pytest.raises(ValueError, match="'tools.py' is not valid Python"):
         _source(agent, tmp_path)

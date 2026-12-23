@@ -382,12 +382,18 @@ def takes_params(condition: Condition) -> bool:
         tree = ast.parse(textwrap.dedent(condition.code or ''))
     except SyntaxError:
         return False  # reported by require_parsing
-    function = next((node for node in tree.body
-                     if isinstance(node, ast.FunctionDef) and node.name == condition.name), None)
+    function = None
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == condition.name:
+            function = node
+        elif isinstance(node, ast.Assign) and condition.name in [getattr(t, 'id', None) for t in node.targets]:
+            function = node.value
     if function is None:
         raise ValueError(
-            f"Condition '{condition.name}' has no function of that name, so it cannot be combined with "
-            f"other conditions or called by the generated agent.")
+            f"Condition '{condition.name}' does not define a function of that name, "
+            f"so the generated agent cannot call it.")
+    if not isinstance(function, (ast.FunctionDef, ast.Lambda)):
+        return False
     arguments = function.args
     names = [arg.arg for arg in (*arguments.posonlyargs, *arguments.args, arguments.vararg,
                                  *arguments.kwonlyargs, arguments.kwarg) if arg]
@@ -417,7 +423,7 @@ def condition_argument(conditions: list, suffix: str) -> str:
 
 
 def require_agent_identifiers(agent: Agent) -> None:
-    """Refuse an agent whose states, intents or entities could not be Python variables.
+    """Refuse an agent whose states, intents, entities or bodies could not be Python names.
 
     The generated agent uses these names as written, so ``ask?`` does not parse
     and ``f();x`` would run as code.
@@ -425,7 +431,8 @@ def require_agent_identifiers(agent: Agent) -> None:
     Raises:
         InvalidIdentifierError: With every offending name, one per line.
     """
-    named = [("State", agent.states), ("Intent", agent.intents), ("Entity", agent.entities)]
+    bodies = [body for state in agent.states for body in (state.body, state.fallback_body) if body]
+    named = [("State", agent.states), ("Intent", agent.intents), ("Entity", agent.entities), ("Body", bodies)]
     errors = [
         f"{label} name {element.name!r} cannot be used in the generated Python code. Use letters, "
         f"digits and '_' only, not starting with a digit, and no Python keyword."
@@ -437,7 +444,7 @@ def require_agent_identifiers(agent: Agent) -> None:
 
 
 def require_parsing(file_name: str, code: str) -> None:
-    """Refuse generated agent code that does not parse, such as a code action with a syntax error.
+    """Refuse a generated file that does not parse, such as one with a syntax error in a code action.
 
     Raises:
         ValueError: With the line that does not parse.
@@ -446,7 +453,7 @@ def require_parsing(file_name: str, code: str) -> None:
         ast.parse(code)
     except SyntaxError as exc:
         raise ValueError(
-            f"The generated agent '{file_name}' is not valid Python: {exc.msg} "
+            f"The generated file '{file_name}' is not valid Python: {exc.msg} "
             f"(line {exc.lineno}: {(exc.text or '').strip()!r}). Check the custom code of the agent."
         ) from exc
 
@@ -767,6 +774,10 @@ class BAFGenerator(GeneratorInterface):
             )
 
         if config_for_personalization and 'personalizationMapping' in config_for_personalization:
+            for mapping in config_for_personalization['personalizationMapping']:
+                profile_agent = mapping.get('agent_model', mapping.get('model'))
+                if profile_agent:
+                    require_agent_identifiers(profile_agent)
             logger.info("Generating agent with personalization mappings")
             rendered = agent_template.render(
                 agent=self.model,
@@ -823,7 +834,8 @@ class BAFGenerator(GeneratorInterface):
             tools = getattr(self.model, 'tools', []) or []
             if tools and not self.deployment_component_metadata:
                 tools_path = self.build_generation_path(file_name="tools.py")
-                self._write_traced("tools.py", env.get_template('tools.py.j2').render(tools=tools))
+                require_parsing("tools.py", self._write_traced(
+                    "tools.py", env.get_template('tools.py.j2').render(tools=tools)))
                 logger.info("Tools file generated at %s", tools_path)
 
             # Generate skills/ directory — one .md file per skill

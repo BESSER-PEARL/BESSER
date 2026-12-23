@@ -269,3 +269,11 @@ def test_the_palettes_own_button_shows_its_label(build_app):
     """The canvas draws only the label of an ``action-button``."""
     app = build_app(CLASSES, {"Home": [{**_button(), "components": [ICON]}]})
     assert re.search(r'<button id="go"[^\n]*>\{"Go"\}</button>', app.page("Home"))
+
+
+def test_an_alert_shows_its_icon_beside_the_text(build_app):
+    """The class ds-field of the editor's alert block stacks its content."""
+    alert = {"type": "gui-alert", "classes": ["gui-alert", "ds-field"],
+             "attributes": {"id": "a", "data-gui-type": "Alert", "data-content": "Closed"}}
+    blocks = build_app(CLASSES, {"Home": [alert]}).file("components", "InputComponents.tsx")
+    assert 'flexDirection: "row"' in blocks[blocks.index('role="alert"'):][:200]

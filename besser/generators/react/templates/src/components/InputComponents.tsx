@@ -31,7 +31,7 @@ export function AlertBlock({
       className={className}
       role="alert"
       style={{
-        display: "flex", alignItems: "flex-start", gap: "10px",
+        display: "flex", flexDirection: "row", alignItems: "flex-start", gap: "10px",
         padding: "10px 14px", borderRadius: "6px",
         border: `1px solid ${colors.border}`,
         background: colors.bg, color: colors.text, fontSize: "0.88em",

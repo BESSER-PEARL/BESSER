@@ -12,6 +12,8 @@ from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.cli.agent_edit import AGENT_OPERATIONS, SHARED_OPERATIONS, AgentEditor, names_element
+from besser.cli.element_edit import ELEMENT_EDITORS, ELEMENT_OPERATIONS, SHARED_ELEMENT_OPERATIONS, makes
+from besser.cli.element_edit import names_element as names_model_element
 from besser.cli.loading import LoadedModels
 from besser.cli.model_edit import DOMAIN_OPERATIONS, EditError, Edited, ModelEditor, Operation, pick_model
 from besser.cli.model_edit import resolve as resolve_in_domain
@@ -40,9 +42,13 @@ EDITORS: dict[str, KindEditor] = {
     "domain": KindEditor(ModelEditor, {name: run for name, (_, run) in DOMAIN_OPERATIONS.items()}, _names_in_domain),
     "agent": KindEditor(AgentEditor, {**{name: run for name, (_, run) in AGENT_OPERATIONS.items()},
                                       **SHARED_OPERATIONS}, names_element),
+    **{kind: KindEditor(editor, {**{name: run for name, (_, run) in ELEMENT_OPERATIONS.items()},
+                                 **SHARED_ELEMENT_OPERATIONS}, names_model_element)
+       for kind, editor in ELEMENT_EDITORS.items()},
 }
 # Operation name -> its summary with the arguments it takes, for help and batch lines.
-OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {**DOMAIN_OPERATIONS, **AGENT_OPERATIONS}.items()}
+OPERATIONS: dict[str, str] = {name: summary for name, (summary, _) in {
+    **DOMAIN_OPERATIONS, **AGENT_OPERATIONS, **ELEMENT_OPERATIONS}.items()}
 
 
 def kinds_of(operation_name: str) -> list[str]:
@@ -65,15 +71,21 @@ def model_kind_of(operation: Operation, loaded: LoadedModels, use: Sequence[str]
     named = [kind for kind in held if any(model.names & set(use) for model in loaded.of_kind(kind))]
     if len(held) == 1 or len(named) == 1:
         return named[0] if len(named) == 1 else held[0]
-    path = operation.args.get("path")
+    class_name, path = operation.args.get("class_name"), operation.args.get("path", operation.args.get("source"))
+    if class_name is not None:
+        makers = [kind for kind in held if makes(kind, loaded, class_name)]
+        if len(makers) < 2:
+            return makers[0] if makers else held[0]
+        held = makers
     if path is None:
         raise EditError(f"{loaded.path} holds several models '{operation.name}' can change ({', '.join(held)}): "
                         "name one with --use")
     holders = [kind for kind in held if EDITORS[kind].names(pick_model(loaded, use, kind).model, path)]
     if len(holders) > 1:
-        models = " and ".join(f"the {kind} model" if kind == "domain" else f"the {kind}" for kind in holders)
-        raise EditError(f"both {models} of {loaded.path} have '{path}': name the model with --use, or write "
-                        f"state.{path}, intent.{path} (or llm., tool., ...) for the agent's")
+        models = " and ".join(f"the {kind}" if kind == "agent" else f"the {kind} model" for kind in holders)
+        agent = f", or write state.{path}, intent.{path} (or llm., tool., ...) for the agent's" \
+            if "agent" in holders else ""
+        raise EditError(f"both {models} of {loaded.path} have '{path}': name the model with --use{agent}")
     return holders[0] if holders else held[0]
 
 

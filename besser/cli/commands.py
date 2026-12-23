@@ -60,6 +60,7 @@ from besser.cli.output import (
 )
 from besser.cli.model_edit import EditError, Edited, Operation, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
+from besser.cli.element_edit import ELEMENT_KINDS
 from besser.cli.operations import OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
 from besser.cli.summary import (
@@ -2607,7 +2608,9 @@ def schema(topic: str | None = None) -> Result:
             "The operations of 'besser model', which changes a .py model file in place ('besser model OPERATION "
             "--help' explains the arguments):",
             *(line for kind, title in (("domain", "classes and screens"), ("agent", "a conversational agent (rename and "
-                                                                                    "remove work on it too)"))
+                                                                                    "remove work on it too)"),
+                                       (ELEMENT_KINDS[0], "the other kinds (rename and "
+                                                          "remove work on them too)"))
               for line in ["", f"{title}:", *(f"  {entry['operation'].ljust(width)}  {entry['summary']}"
                                               for entry in data["operations"] if entry["model"] == kind)])])
     elif topic == "project":

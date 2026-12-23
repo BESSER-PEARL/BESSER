@@ -303,8 +303,12 @@ class _Text:
         after = self.text[end:line_end].strip()
         if self.text[line_start:start].strip() or (after and not after.startswith("#")):
             raise EditError(f"line {statement.lineno} holds other code too; edit it by hand")
-        # A block between blank lines takes one of them along, so no gap is left behind.
-        blank_before = line_start == 0 or not self.text[self.line_start(line_start - 1):line_start].strip()
+        # A block between blank lines takes one of them along, so no gap is left behind. The statements deleted
+        # just above are of the same block.
+        top = line_start
+        while (above := next((low for low, high in self.deleted() if high == top), None)) is not None:
+            top = above
+        blank_before = top == 0 or not self.text[self.line_start(top - 1):top].strip()
         next_end = self.line_end(line_end)
         if blank_before and line_end < len(self.text) and not self.text[line_end:next_end].strip():
             line_end = next_end
@@ -481,7 +485,7 @@ class ModelEditor:
         self.use = use
         self.src = _Text(text)
         try:
-            loaded, namespace = load_python_text(path, text)
+            loaded, namespace = self._load()
         except ModelLoadError as exc:
             raise EditError(str(exc)) from exc
         self.loaded = loaded
@@ -498,6 +502,9 @@ class ModelEditor:
         # Metamodel module -> the names of it the new text uses and the file does not import.
         self.needed: dict[str, set[str]] = {}
         self.warnings: list[str] = []
+
+    def _load(self) -> tuple[LoadedModels, dict[str, Any]]:
+        return load_python_text(self.path, self.src.text)
 
     # names
 

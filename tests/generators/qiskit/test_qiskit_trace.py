@@ -63,8 +63,8 @@ def test_registers_operations_and_function_gates_are_regions_with_their_code(tmp
     assert _lines(text, regions[("id-measure", "operation")]) == ["qc.measure(q[0], c[0])"]
     assert _lines(text, regions[("id-fn", "operation")])[0].startswith("qc.append(_function_gate_my_fn_")
     definition = _lines(text, regions[("id-fn", "function_gate")])
-    assert definition[0].startswith("def _function_gate_my_fn_") and definition[-1] == "    return qc_func.to_instruction()"
-    assert "    qc_func.h(0)" in definition and "    qc_func.x(1)" in definition
+    assert definition[0] == "def _function_gate_my_fn_1(num_qubits):" and definition[-1] == "    return qc_func.to_gate()"
+    assert "    qc_func.append(HGate(), [0])" in definition and "    qc_func.append(XGate(), [1])" in definition
     assert [s.element.element_id for s in generator.traced_files["qiskit_circuit.py"].sources] == ["id-circuit"]
 
 

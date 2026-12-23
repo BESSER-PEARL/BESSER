@@ -8,7 +8,7 @@ This document provides a comprehensive overview of all gates available in the BE
 |--------|---------|
 | ✅ | **Native Support** - Maps directly to Qiskit gates |
 | 🔧 | **Custom Implementation** - Implemented via helper class |
-| ⚠️ | **Placeholder** - Generates runnable code but no actual operation |
+| ⚠️ | **Placeholder** - Generates runnable code but no actual operation, with a warning |
 | 📝 | **Comment/Special** - Generates a comment or handled specially |
 
 ---
@@ -22,6 +22,20 @@ This document provides a comprehensive overview of all gates available in the BE
 | Pauli-Y | Y | ✅ | `YGate()` |
 | Pauli-Z | Z | ✅ | `ZGate()` |
 | Swap | SWAP | ✅ | `SwapGate()` |
+| Identity | I | ✅ | `IGate()` |
+
+---
+
+## Two-Qubit Gates
+
+| Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
+|-------------|--------|---------------|----------------|
+| CNOT, CX, CY, CZ, CH | ●X, ●Y, ●Z, ●H | ✅ | the gate with `.control(1)` |
+| CPhase, CRX, CRY, CRZ | ●P, ●Rx, ●Ry, ●Rz | ✅ | the rotation with `.control(1)` |
+| RXX, RYY, RZZ, RZX | RXX, … | ✅ | `RXXGate(θ)`, … |
+| iSwap | iSWAP | ✅ | `iSwapGate()` |
+| √Swap | √SWAP | ✅ | `SwapGate().power(1/2)` |
+| Bell | Bell | 🔧 | `Bell()` helper class (H, then CNOT) |
 
 ---
 
@@ -58,9 +72,9 @@ This document provides a comprehensive overview of all gates available in the BE
 | X Power | X^t | ✅ | `RXGate(θ)` |
 | Y Power | Y^t | ✅ | `RYGate(θ)` |
 | Z Power | Z^t | ✅ | `RZGate(θ)` / `PhaseGate(θ)` |
-| Exp X | e^(iXt) | ✅ | `RXGate(2t)` |
-| Exp Y | e^(iYt) | ✅ | `RYGate(2t)` |
-| Exp Z | e^(iZt) | ✅ | `RZGate(2t)` |
+| Exp X | e^(iXt) | ✅ | `RXGate(2t)` for a number t, else a placeholder |
+| Exp Y | e^(iYt) | ✅ | `RYGate(2t)`, likewise |
+| Exp Z | e^(iZt) | ✅ | `RZGate(2t)`, likewise |
 
 ---
 
@@ -68,8 +82,8 @@ This document provides a comprehensive overview of all gates available in the BE
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
-| QFT | QFT | ✅ | `QFT(n).to_instruction()` |
-| QFT Dagger | QFT† | ✅ | `QFT(n, inverse=True).to_instruction()` |
+| QFT | QFT | ✅ | `QFT(n).to_gate()` |
+| QFT Dagger | QFT† | ✅ | `QFT(n, inverse=True).to_gate()` |
 | Phase Gradient | ∇φ | 🔧 | `PhaseGradient(n)` helper class |
 | Phase Gradient Dagger | ∇φ† | 🔧 | `PhaseGradient(n, inverse=True)` |
 | Phase Gradient Inverse | ∇φ⁻¹ | 🔧 | `PhaseGradient(n, inverse=True)` |
@@ -118,9 +132,9 @@ This document provides a comprehensive overview of all gates available in the BE
 |-------------|--------|---------------|----------------|
 | Increment | +1 | 🔧 | `Increment(n)` helper class |
 | Decrement | -1 | 🔧 | `Decrement(n)` helper class |
-| Add | +A | ✅ | `DraperQFTAdder(n)` |
-| Subtract | -A | ✅ | `DraperQFTAdder(n).inverse()` |
-| Multiply | ×A | ✅ | `HRSCumulativeMultiplier(n)` |
+| Add | +A | ✅ | `DraperQFTAdder(n)`, with n input qubits; else a placeholder |
+| Subtract | -A | ✅ | `DraperQFTAdder(n).inverse()`, with n input qubits; else a placeholder |
+| Multiply | ×A | ✅ | `HRSCumulativeMultiplier(n)`, with 3n+1 input qubits; else a placeholder |
 | Add AB | +AB | ⚠️ | Placeholder |
 | Subtract AB | -AB | ⚠️ | Placeholder |
 | Multiply Inverse | ×A⁻¹ | ⚠️ | Placeholder |
@@ -130,6 +144,8 @@ This document provides a comprehensive overview of all gates available in the BE
 ---
 
 ## Modular Arithmetic Gates
+
+A modulo of 2ⁿ, for n target qubits, is the arithmetic gate above. Any other one is a placeholder.
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
@@ -174,6 +190,8 @@ This document provides a comprehensive overview of all gates available in the BE
 ---
 
 ## Time-Dependent (Spinning) Gates
+
+These need a number for `t` (`0.5`, `np.pi/4`); with `t` itself they are placeholders.
 
 | Editor Gate | Symbol | Qiskit Status | Qiskit Mapping |
 |-------------|--------|---------------|----------------|
@@ -247,10 +265,13 @@ This document provides a comprehensive overview of all gates available in the BE
 ## Notes
 
 ### Placeholders
-Placeholder gates generate valid, runnable Qiskit code but do not perform actual quantum operations. They appear as labeled barriers in the circuit visualization. This is intentional for:
+Placeholder gates generate valid, runnable Qiskit code but do not perform actual quantum operations. They appear as labeled boxes in the circuit visualization. This is intentional for:
 - **Modeling purposes** - Users can design complete algorithms even if some gates aren't implemented
 - **Future extensibility** - Implementations can be added later
 - **Documentation** - The circuit clearly shows what operations are intended
+
+### Gates Qiskit Has No Equivalent For
+An unknown `type_name` or `scalar_type` and a rotation without an angle raise `ValueError`: no script is written.
 
 ### Custom Implementations
 Helper classes (like `Increment`, `ReverseBits`, etc.) are **only included in the generated code when used**. This keeps simple circuits clean and minimal.

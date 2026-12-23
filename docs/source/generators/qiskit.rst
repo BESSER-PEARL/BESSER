@@ -30,10 +30,16 @@ Gate Mapping
 
 The generator automatically maps BESSER quantum gates to their Qiskit equivalents:
 
-* **Standard Gates**: ``H``, ``X``, ``Y``, ``Z``, ``S``, ``T``, ``RX``, ``RY``, ``RZ``, ``Phase``, ``Swap`` map directly to Qiskit gates.
-* **Controlled Gates**: Controlled versions (e.g., ``CX``, ``CY``, ``CZ``, ``CRX``) are generated using Qiskit's control mechanism.
-* **Function Gates**: Nested circuits defined in ``FunctionGate`` are generated as separate Python functions that return a Qiskit instruction, which is then appended to the main circuit.
-* **Arithmetic & Custom**: Complex gates like ``ArithmeticGate`` or ``CustomGate`` are currently generated as placeholders or specific library calls (e.g., ``DraperQFTAdder``) if supported.
+* **Standard Gates**: ``H``, ``X``, ``Y``, ``Z``, ``S``, ``T``, ``I``, ``RX``, ``RY``, ``RZ``, ``Phase``, ``Swap``, ``iSwap``, ``RXX``, ``RYY``, ``RZZ``, ``RZX`` map directly to Qiskit gates; a square root of Swap and a Bell pair are built from them.
+* **Controlled Gates**: Controlled versions (``CNOT``, ``CX``, ``CY``, ``CZ``, ``CH``, ``CPhase``, ``CRX``, ``CRY``, ``CRZ``, and any gate with ``control_qubits``) are generated using Qiskit's control mechanism.
+* **Function Gates**: Nested circuits defined in ``FunctionGate`` are generated as separate Python functions that return a Qiskit gate, which is then appended to the main circuit. A measurement or display inside one is left out, with a warning.
+* **Arithmetic Gates**: ``Add`` and ``Subtract`` (with as many ``input_qubits`` as targets), ``Increment`` and ``Decrement`` add modulo 2\ :sup:`n`. A ``ModularArithmeticGate`` does the same when its ``modulo`` is that number.
+* **Placeholders**: The other arithmetic and comparison gates, a ``CustomGate``, and a time-dependent gate whose expression has no value (``t``) become a named gate that does nothing. A post-selection becomes a comment. The generator logs a warning for each, which ``besser generate`` prints.
+
+Qubits and classical bits are numbered across the registers of the circuit, whatever the registers are called: with
+registers ``q`` of 2 qubits and ``anc`` of 1, qubit 2 is ``anc[0]``. An operation on a qubit or bit the circuit does
+not have, and one with no Qiskit gate (an unknown ``type_name``, a rotation without an angle), raise ``ValueError``
+and nothing is written.
 
 Web Modeling Editor Support
 ---------------------------

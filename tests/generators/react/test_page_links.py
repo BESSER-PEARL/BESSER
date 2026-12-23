@@ -3,9 +3,14 @@
 A page route in a plain ``<a href>`` reloads the whole single-page app; a
 link whose target is one of the GUI's own pages goes through the router.
 """
+import json
+import os
+import re
+
 import pytest
 
 from besser.BUML.metamodel.gui import Link, Menu
+from besser.generators.react.routes import page_route
 
 CLASSES = {"Order": [("reference", "str")]}
 
@@ -186,9 +191,34 @@ def test_a_link_to_the_root_opens_the_start_page_in_the_app(build_app, jsx):
 
 
 def test_an_unknown_page_reference_falls_back_to_the_address(build_app):
-    app = build_app(CLASSES, _pages(_anchor("Orders", href="/order-list", **{"data-navigate-to": "page:gone"})))
+    app = build_app(CLASSES, _pages(_anchor("Orders", href="/Order List", **{"data-navigate-to": "page:gone"})))
 
     assert _elements(app.gui_model, Link)[0].url == "/order-list"
+
+
+def test_pages_with_an_accent_or_another_script_open(build_app):
+    """JSX attributes know no ``\\u`` escapes: the route never matched, and the link opened the start page."""
+    names = ["Über uns", "日本", "東京"]
+    links = [_anchor(name, href=page_route(name)) for name in names]
+    menu = {"type": "menu", "tagName": "nav", "components": links}
+    app = build_app(CLASSES, {name: [menu, *links] for name in names})
+
+    routes = app.file("App.tsx")
+    assert re.findall(r'<Route path="([^"]*)"', routes) == ["/über-uns", "/日本", "/東京", "/", "*"]
+    assert routes.count('<Navigate to="/über-uns" replace />') == 2
+    pages = os.listdir(os.path.join(app.src, "pages"))
+    assert len(pages) == 3
+    for file_name in pages:
+        page = app.page(file_name.removesuffix(".tsx"))
+        assert page.count('href="/über-uns"') == 2
+
+
+
+def test_an_address_with_quotes_or_escapes_stays_as_it_is(build_app):
+    address = 'https://example.org/?q="a\\b"&copy;=1'
+    app = build_app(CLASSES, _pages(_anchor("Docs", href=address), {"type": "menu", "components": [_anchor("Docs", href=address)]}))
+
+    assert app.page("Home").count(f"href={{{json.dumps(address)}}}") == 2
 
 
 def _screen_menu(current):

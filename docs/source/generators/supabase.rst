@@ -130,8 +130,9 @@ without one it stays ``TEXT``.
   ``PRIMARY KEY`` over them. Both FKs use ``ON DELETE CASCADE``. If either
   endpoint is per-user, the junction itself becomes per-user: it gets a
   denormalized ``user_id`` column, an index, and the full RLS policy set
-  (unless one of the FK columns is already named ``user_id``, in which case
-  it does double duty).
+  (unless one end is called ``user`` and is the user-root: its FK column
+  ``user_id`` does double duty). An end ``user`` to another class, here or in
+  a 1:N association, gives ``user_<class>_id``.
 
 **For each enumeration:**
 

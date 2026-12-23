@@ -296,3 +296,17 @@ def test_info_says_how_to_replace_a_starter_nobody_changed(besser):
     assert hint in besser("info", "model.py", output=None).stdout
     assert besser("model", "batch", "-", stdin="remove Book\nremove Author\nrename Library Shop\n").returncode == 0
     assert "starter" not in besser("info", "model.py", output=None).stdout
+
+
+def test_an_attribute_of_several_values_shows_its_multiplicity(besser, write):
+    """It read as an optional one: tags:str?"""
+    write("post.puml", "@startuml\nclass Post {\n  title : str\n  tags : List<String>\n  scores : int [1..3]\n}\n@enduml\n")
+    imported = besser("convert", "post.puml", "-o", "post.py")
+    assert "Post.tags (line 4), Post.scores (line 5)" in imported.stderr
+
+    assert "title:str, tags:str[*], scores:int[1..3]" in besser("info", "post.py").stdout
+    assert "tags:str[*]" in besser("info", "post.py", "--class", "Post").stdout
+    attributes = besser("info", "post.py", "--json").json["models"][0]["classes"][0]["attributes"]
+    assert [attribute.get("multiplicity") for attribute in attributes] == [None, "*", "1..3"]
+    warnings = besser("validate", "post.py").stdout
+    assert "Multi-valued attribute: attribute 'tags' of class 'Post' holds several values" in warnings

@@ -684,7 +684,7 @@ it is bound to in a ``.py`` file, the diagram's title in an editor export),
 with its class and, in quotes, its own name when that differs. Then come the
 counts of what it holds (classes, objects, screens, states, ...) and, for a
 domain model, its classes with their attributes (``name:type``, ``?`` marks
-an optional one, ``=value`` its default), methods and parents, its
+an optional one, ``[*]`` one of several values, ``=value`` its default), methods and parents, its
 enumerations, its associations (each end as ``role:Class[multiplicity]``) and
 its constraints (the OCL after ``context X inv name:``), in the order they were
 defined, then the routes the ``backend`` generator writes for a plain class,
@@ -737,7 +737,8 @@ models of a kind with none current (see :ref:`cli-several-diagrams`).
 with ``name``, ``route``, ``main``, ``tables``, each table's ``name``,
 ``class`` and ``columns`` (attribute names), and ``opens``, the screens its
 buttons open) and, for a domain model, ``classes``
-(each attribute with ``name``, ``type``, ``optional`` and ``default``),
+(each attribute with ``name``, ``type``, ``optional`` and ``default``, and with
+``multiplicity`` when it holds several values),
 ``enumerations``, ``associations``, ``constraints`` (``name``, ``context``,
 ``expression``) and ``backend_endpoints`` (class name -> ``"METHOD /path/"``
 for create, read, update, delete, bulk, count, paginated, search and each

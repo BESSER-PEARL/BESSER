@@ -111,10 +111,7 @@ def _domain_details(model: DomainModel) -> dict[str, Any]:
                 "is_abstract": cls.is_abstract,
                 "parents": sorted(_name(parent) for parent in cls.parents()),
                 "attributes": [
-                    {"name": attribute.name, "type": _name(attribute.type), "optional": attribute.is_optional,
-                     "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
-                     "read_only": bool(attribute.is_read_only)}
-                    for attribute in sort_by_timestamp(cls.attributes)
+                    _attribute(attribute) for attribute in sort_by_timestamp(cls.attributes)
                 ],
                 "methods": [method.name for method in sort_by_timestamp(cls.methods)],
             }
@@ -238,8 +235,11 @@ def describe_model(loaded: LoadedModel, current: bool = False) -> dict[str, Any]
 
 
 def attribute_text(attribute: dict[str, Any]) -> str:
-    """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``?`` when optional, ``=default``."""
-    text = f"{attribute['name']}:{attribute['type']}{'?' if attribute.get('optional') else ''}"
+    """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``?`` when optional, ``=default``;
+    one of several values, which only another tool or a script makes, as ``name:type[*]``."""
+    several = attribute.get("multiplicity")
+    text = f"{attribute['name']}:{attribute['type']}"
+    text += f"[{several}]" if several else "?" if attribute.get("optional") else ""
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
     return text + (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
 
@@ -396,7 +396,8 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
 def _attribute(attribute: Any) -> dict[str, Any]:
     return {"name": attribute.name, "type": _name(attribute.type), "optional": attribute.is_optional,
             "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
-            "read_only": bool(attribute.is_read_only)}
+            "read_only": bool(attribute.is_read_only),
+            **({"multiplicity": _multiplicity(attribute)} if attribute.multiplicity.max > 1 else {})}
 
 
 def class_lines(entry: dict[str, Any]) -> list[str]:

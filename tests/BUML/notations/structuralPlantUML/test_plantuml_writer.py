@@ -36,7 +36,8 @@ def round_trip(tmp_path):
         path.write_text(text, encoding="utf-8")
         back, said = read_plantuml(str(path))
         assert structure(back) == structure(model)
-        assert [message.partition(":")[0] for message in said] == ["notes were left out"] * bool(model.constraints)
+        lost = [message for message in said if not message.startswith("hold several values")]
+        assert [message.partition(":")[0] for message in lost] == ["notes were left out"] * bool(model.constraints)
         assert domain_model_to_plantuml(back)[0] == "".join(
             line for line in text.splitlines(keepends=True) if not line.startswith("note "))
         return text, messages

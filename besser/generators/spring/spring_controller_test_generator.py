@@ -53,6 +53,7 @@ class SpringControllerTestGenerator(SpringSubGenerator):
 
         imports: set[str] = {*TEST_IMPORTS, f"{self.entity_package_name}.{class_name}"}
         values = self._sample_values(cls, imports)
+        linked = self._linked_samples(cls, imports)
         id_attr = get_id_attribute(cls)
         id_type: str = java_type_for(id_attr.type, self.model_type_names)
         # The update round trip changes a String attribute other than the key, when there is one.
@@ -66,7 +67,7 @@ class SpringControllerTestGenerator(SpringSubGenerator):
             "route": class_name[0].lower() + class_name[1:],
             "values": values,
             "links": self._sample_links(cls),
-            "linked": self._linked_samples(cls, imports),
+            "linked": linked,
             "id_type": id_type,
             "id_accessor": to_java_accessor_suffix(id_attr.name),
             "updated": updated,
@@ -94,8 +95,13 @@ class SpringControllerTestGenerator(SpringSubGenerator):
         for linked in sorted(found, key=lambda c: c.name):
             name = to_java_class_name(linked.name)
             imports.add(f"{self.entity_package_name}.{name}")
+            values = self._sample_values(linked, imports)
+            for value in values:
+                # Each call saves a new object: saving the same two twice would link the same pair twice.
+                if value["is_id"] and value["type"] == "String":
+                    value["literal"] = "java.util.UUID.randomUUID().toString()"
             samples.append({"cls": name, "route": name[0].lower() + name[1:],
-                            "values": self._sample_values(linked, imports), "links": self._sample_links(linked)})
+                            "values": values, "links": self._sample_links(linked)})
         return samples
 
     @staticmethod

@@ -168,6 +168,9 @@ The rotation gates (``RXGate``, ``RYGate``, ``RZGate``, ``PhaseGate``, their con
 ``RYYGate``, ``RZZGate`` and ``RZXGate``) keep their angle when a circuit is opened in the editor and exported again. It
 became 0. The editor shows the angle in the gate, ``Rx(0.5)``. An angle that is no number is refused.
 
+The Qiskit generator refuses a function gate whose own gates use a qubit the function does not have. It wrote a script
+that Qiskit refused.
+
 PlantUML
 --------
 

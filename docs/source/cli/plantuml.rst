@@ -73,7 +73,8 @@ What an import reads
 Besides the spelling above, what people usually write: classes without a body, ``interface`` and
 ``entity``, ``extends`` and ``implements``, quoted names and ``as``, ``String name`` as well as
 ``name : String``, ``List<Book>`` or ``List[Book]``, ``str?`` or ``str | None``, ``class Color <<enumeration>>``,
-arrows with a direction or a colour, ``Book : title : str``, several attributes or literals on one line, and
+arrows with a direction or a colour, ``Book : title : str``, several attributes or literals on one line, a
+member on the line of the ``{`` or the ``}``, and
 classes that appear only in a relationship. ``"many"`` at an end is ``0..*``, as ``"*"`` is.
 
 Members can be written as in Java or TypeScript: ``private``, ``public`` and ``protected`` are the visibility,

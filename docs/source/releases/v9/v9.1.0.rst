@@ -167,3 +167,9 @@ Quantum circuits
 The rotation gates (``RXGate``, ``RYGate``, ``RZGate``, ``PhaseGate``, their controlled forms, ``RXXGate``,
 ``RYYGate``, ``RZZGate`` and ``RZXGate``) keep their angle when a circuit is opened in the editor and exported again. It
 became 0. The editor shows the angle in the gate, ``Rx(0.5)``. An angle that is no number is refused.
+
+PlantUML
+--------
+
+A class or an enumeration can have a member on the line of its ``{`` or of its ``}``: ``class Order { status : str`` with
+the other attributes on the next lines. The class was lost, and an attribute became a class.

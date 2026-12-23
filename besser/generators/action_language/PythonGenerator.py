@@ -216,7 +216,9 @@ class BALPythonGenerator(BALVisitor[PythonGenerationContext, list[str]]):
         args = []
         for arg in node.arguments:
             args.append(arg.accept(self, context)[0])
-        return [f"{node.function.name}({', '.join(args)})"]
+        # a name that is no function is a Reference; the type checker prints it in its error excerpt
+        name = node.function.symbol if isinstance(node.function, Reference) else node.function.name
+        return [f"{name}({', '.join(args)})"]
 
     def visit_This(self, node: This, context: PythonGenerationContext) -> list[str]:
         return ["self"]

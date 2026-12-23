@@ -119,7 +119,7 @@ def test_the_left_side_of_the_null_coalescing_operator_runs_once():
     ("i = 0; for (x in int[]{5..7}) { i = i + 1; } return i;", 3),
     ("s = 0; for (x in int[]{1..2}) { s = s + x; } for (x in int[]{1..3}) { s = s + x; } return s;", 9),
     ("s = 0; for (x in int[]{1..3}, y in int[]{10, 20}) { s = s + x * y; } return s;", 50),
-    ("s = 0; xs: any = int[]{1..3}; for (x in xs) { s = s + 1; } return s;", 3),
+    ("s = 0; xs: any = int[]{1..3}; for (x in xs) { last = x; s = s + 1; } return s;", 3),
 ])
 def test_a_loop_visits_its_sequences(body, value):
     """The type checker refused a loop over a sequence literal or a range and accepted one over a number.
@@ -130,4 +130,4 @@ def test_a_loop_visits_its_sequences(body, value):
 
 def test_a_loop_over_a_number_is_refused():
     with pytest.raises(ValueError, match="Iterator over a non-sequence type"):
-        run("for (x in this.n) { y = 1; } return 0;")
+        run("for (x in this.n) { y = x; } return 0;")

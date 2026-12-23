@@ -146,3 +146,13 @@ def test_a_literal_named_like_a_python_keyword_is_read_by_name():
     code = "def mood() -> str {{ mood = Mood::{}; return 'x'; }}"
     for literal, expected in (("None", 'Mood["None"]'), ("GOOD", "Mood.GOOD")):
         assert expected in bal_to_rest(parse_bal(model, library, code.format(literal)), library.name)
+
+
+def test_new_takes_the_inherited_attributes_first():
+    """The order was that of a set, so it could change from one generation to the next."""
+    child = Class("Novel", {Property("genre", StringType), Property("words", IntegerType)})
+    parent = Class("Work", {Property("title", StringType), Property("id", IntegerType)})
+    model = DomainModel("M", types={child, parent}, generalizations={Generalization(general=parent, specific=child)})
+    code = "def f() -> Novel { return new Novel('Emma', 'romance', 160000); }"
+    assert "NovelCreate(title = 'Emma', genre = 'romance', words = 160000)" in bal_to_rest(
+        parse_bal(model, child, code), "Novel")

@@ -138,6 +138,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         if isinstance(self.__current_type, SequenceType):
             var_name.declared_type = self.__current_type.elementsType
             var_name.multiplicity = Multiplicity(True, False)
+        else:
+            var_name.declared_type = AnyType()
         self.__current_type = None
         return Iterator(var_name, sequence)
 
@@ -612,9 +614,9 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
                 return ProcedureCall(f, args)
             else:
                 self.__current_type = AnyType()
-                return ProcedureCall(None, args)
+                return ProcedureCall(Reference(decl, symbol=ctx.name.text), args)
         self.__current_type = AnyType()
-        return ProcedureCall(None, args)
+        return ProcedureCall(Reference(None, symbol=ctx.name.text), args)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#this.

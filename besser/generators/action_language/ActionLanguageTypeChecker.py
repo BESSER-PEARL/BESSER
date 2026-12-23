@@ -62,9 +62,10 @@ def _action_type(model_type) -> Type:
 
 
 def constructor_attributes(clazz: Class) -> list[Property]:
-    """The attributes the arguments of ``new`` set, in order: as declared, without those only the server sets."""
-    return [attribute for attribute in sort_by_timestamp(clazz.all_attributes())
-            if not is_server_owned_attribute(attribute)]
+    """The attributes the arguments of ``new`` set, in order: the inherited ones, then its own,
+    as declared, without those only the server sets."""
+    attributes = sort_by_timestamp(clazz.inherited_attributes()) + sort_by_timestamp(clazz.attributes)
+    return [attribute for attribute in attributes if not is_server_owned_attribute(attribute)]
 
 
 def check_bal(method: FunctionDefinition) -> (list[Warning], list[Error]):
@@ -382,9 +383,8 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
         return node.function_type.return_type
 
     def visit_ProcedureCall(self, node: ProcedureCall, context: TypeCheckingContext) -> Type:
-        if node.function is None:
-            repr = node.accept(self.__to_text_visitor, self.__to_text_context)
-            context.add_error(Error("Function call on a non function object", "\n".join(repr)))
+        if isinstance(node.function, Reference):
+            context.add_error(Error(f"\"{node.function.symbol}\" is not a function"))
             return NoType()
 
         if node.function.parameters is None:

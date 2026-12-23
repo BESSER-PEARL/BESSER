@@ -270,7 +270,7 @@ Finally, instance creation is done using the "new" notation (i.e., as Java) spec
 
     new ClassName(expression1, expression2)
 
-The arguments set the attributes of the class in the order in which they are declared, inherited attributes included.
+The arguments set the attributes of the class in the order in which they are declared, the inherited ones first.
 Attributes that only the server sets (``id``, creation and update times, derived and read-only attributes) are left out.
 
 These features allow BAL to directly manipulate instances of B-UML model elements.

@@ -37,7 +37,7 @@ def test_code_under_the_seeded_comment_is_generated(client):
 @pytest.mark.parametrize("code, reason", [
     ("def add() -> nothing {\n    this.n = = 3;\n}", "line 2, column 14: unexpected '='"),
     ("def add() -> nothing { this.n = 'three'; }", "A value of type str cannot be assigned"),
-    ("def add() -> nothing { missing(1); }", "could not be checked"),
+    ("def add() -> nothing { x = missing(1) + 1; }", '"missing" is not a function'),
     ("def add() { return 1; }", "returning an invalid type"),
 ], ids=["syntax", "type", "unknown function", "no return type"])
 def test_an_error_in_the_code_is_a_warning_and_refuses_generation(client, code, reason):

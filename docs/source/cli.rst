@@ -186,7 +186,10 @@ A ``<model>`` is one of:
    :ref:`project's own generators <cli-own-generator>` included, so only run
    ``besser`` in a project you trust. For example, ``besser model`` and
    ``info --class`` also import the one that ``besser.toml`` gives the ``.py``
-   model they load. ``besser validate`` loads the ``.py`` files it finds in a
+   model they load. Without ``-f``, ``besser model`` loads the ``model.py`` of
+   the folder unless ``besser.toml`` has a top-level ``model``, and
+   ``besser init`` does when there is no ``besser.toml``.
+   ``besser validate`` loads the ``.py`` files it finds in a
    directory only with ``--exec-py``. A model file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
@@ -435,7 +438,9 @@ the generated code nor this documentation. The guide follows ``besser.toml``:
 ``besser init`` turns both options on, so a new project reads the short guide.
 ``besser build`` (and so ``apply``) keeps the guide in ``AGENTS.md`` in step with
 ``besser.toml``, as it keeps ``.ignore``; an ``AGENTS.md`` without the guide's block
-is left alone. ``--json`` puts it in ``guide``.
+is left alone. A build that does not run one of the
+:ref:`project's own generators <cli-own-generator>` leaves the guide as it is and warns.
+``--json`` puts it in ``guide``.
 
 ``besser schema``
 -----------------
@@ -747,6 +752,8 @@ relationship routes under
 adding and removing a link), the routes of each method, and a ``backend
 passwords:`` line when the model has a password attribute: ``POST`` sets it, no
 answer carries it and ``PUT`` leaves it as it is (see :doc:`generators/backend`).
+Where ``besser.toml`` limits the ``http_methods`` of the backend it generates from
+the file, the routes it then does not write are left out.
 An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
 ``bool`` one; not a derived one, a ``str`` one whose name marks a secret (``password``,
 ``apiToken``) or one with the name of an association end the class navigates.
@@ -1807,6 +1814,9 @@ themselves:
   guide gets those texts alone; one that mixes them with BESSER's generators
   gets BESSER's guide, then theirs. A build writes it, as it imports the class:
   before the first one ``AGENTS.md`` and ``besser guide`` have BESSER's guide.
+  ``besser build NAME`` runs no other generator of the project: when there is
+  one, the guide in ``AGENTS.md`` stays as it is, with a warning that it can be
+  out of date. ``besser build`` without a name brings it up to date.
 
 Two optional class methods let the generator answer the commands that run
 before a build. Both have a default on ``GeneratorInterface`` (no check,
@@ -2044,8 +2054,9 @@ also written as RDF: ``-o`` with ``.ttl`` (Turtle), ``.owl`` or ``.rdf``
 the labels. What RDF has no place for (a literal no edge reaches, an edge label
 that is not the name of its IRI, two nodes of one IRI) is named in a warning. An
 import is not validated: run ``besser validate`` on the result.
-What an importer could not take (a draw.io edge whose end is missing, the
-Python files past the code import's cap of 2000) is a warning of the result.
+What an importer could not take (a draw.io edge whose end is missing, a Python
+file with a syntax error or larger than 512 KB, the Python files past the code
+import's cap of 2000) is a warning of the result.
 An input that gives no model (an RDF file with no triple, a CSV or code import
 with no class) is exit status 2, and a class diagram derived with no class or
 enumeration is left out with a warning, or, when no graph gives one, is exit

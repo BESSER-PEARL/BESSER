@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
@@ -504,7 +504,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     outputs = _outputs()
     backend = not outputs or not all(map(_is_own, outputs))
     if class_name is not None:
-        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend)
+        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend, outputs)
 
     warnings = [*loaded.errors, *loaded.warnings]
     notes = [
@@ -519,8 +519,9 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                                       for model in loaded.of_kind("domain"))
     for model in loaded.models:
         is_current = id(model) in current
+        http_methods = _backend_methods(outputs, loaded, model)
         try:
-            entry = describe_model(model, current=is_current, everything=everything)
+            entry = describe_model(model, current=is_current, everything=everything, http_methods=http_methods)
             if not backend and "backend_endpoints" in entry:
                 entry["backend_endpoints"] = {}  # not this project's routes: --class X has its generator's
         except Exception as exc:  # a model too broken to walk: say so and keep its name and kind
@@ -528,7 +529,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                      "current": is_current, "counts": {}}
             warnings.append(f"{model.name}: cannot be summarised: {type(exc).__name__}: {exc}")
         models.append(entry)
-        lines.extend(summary_lines(entry, overview, full=everything))
+        lines.extend(summary_lines(entry, overview, full=everything, http_methods=http_methods))
     if overview:
         lines.append(f"A large model: names only. 'besser info {loaded.path} --class X' shows a class in full with "
                      f"its page; --all shows everything.")
@@ -560,9 +561,10 @@ def _can_generate(spec: GeneratorSpec, loaded: LoadedModels) -> bool:
 
 
 def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own: Sequence[_OwnGenerator] = (),
-                backend: bool = True) -> Result:
+                backend: bool = True, outputs: Sequence[OutputConfig] = ()) -> Result:
     """``info --class``: one class of the file's domain models, in full; ``own``: the project's generators
-    that describe what they write for it, in place of BESSER's backend unless ``backend``."""
+    that describe what they write for it, in place of BESSER's backend unless ``backend``, whose routes are
+    those of the ``outputs``."""
     found = [(model, model.model.get_class_by_name(class_name)) for model in loaded.of_kind("domain")]
     found = [(model, cls) for model, cls in found if cls is not None]
     if not found:
@@ -588,7 +590,8 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
                 continue
             if said:
                 described.setdefault(generator.spec.id, {label: list(texts) for label, texts in said.items()})
-        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described)})
+        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described,
+                                                              _backend_methods(outputs, loaded, model))})
     for entry in entries:  # and where the class shows: the screens with a table of it
         entry["pages"] = [page for gui in loaded.of_kind("gui") for page in class_pages(gui.model, entry["name"])]
     lines = []
@@ -643,25 +646,27 @@ def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str])
     return written
 
 
-def _generated_dirs(config_path: Path, built: bool = False) -> list[GeneratedDir]:
+def _generated_dirs(config_path: Path, ran: Collection[str] = ()) -> list[GeneratedDir]:
     """The output folders the configuration file at ``config_path`` lists, relative to its folder; none
     when there is no such file or it does not load (``build`` reports that). The class of a project's own
-    generator is imported only when ``built``, after the build that ran it: else its folder is ``unknown``."""
+    generator is imported only when it is among ``ran``, the generators a build just ran: else its folder is
+    ``unknown``."""
     dirs = []
     for output in _outputs(str(config_path)):
         try:
             path = Path(output.output_dir).relative_to(config_path.parent).as_posix()
         except ValueError:  # outside the project: nothing of the project to keep out of searches
             continue
+        left_out = _is_own(output) and output.generator not in ran
         try:
             spec = get_generator(output.generator)
-            cls = spec.load_class() if built or spec.category != _PROJECT else None
+            cls = None if left_out else spec.load_class()
             kinds = () if cls is None or cls.extension_file or spec.category in ("web_framework", "frontend") \
                 or getattr(cls, "agent_guide", None) else spec.models
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
             cls = None
         if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
-            dirs.append(GeneratedDir(path, unknown=True))
+            dirs.append(GeneratedDir(path, unknown=True, left_out=left_out))
             continue
         guide = getattr(cls, "agent_guide", None)
         on = {name: output.options.get(name) is True if name in spec.options else None
@@ -1065,6 +1070,26 @@ def _is_own(output: OutputConfig) -> bool:
         return get_generator(output.generator).category == _PROJECT
     except KeyError:
         return False
+
+
+def _backend_methods(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> set[str] | None:
+    """The ``http_methods`` of the backends that ``outputs`` generate from ``model`` of the file ``loaded``; None, for
+    all methods, when one of them has no such option set or there is no backend."""
+    methods: set[str] = set()
+    for output in outputs:
+        if output.generator not in _INIT_TEST_FIXTURES or Path(output.model).resolve() != loaded.path.resolve():
+            continue
+        try:
+            if _models_for(get_generator(output.generator), loaded, output.use)[0]["domain"] is not model:
+                continue
+        except GeneratorInputError:  # build reports it
+            continue
+        given = output.options.get("http_methods") if output.generator == "backend" else None
+        if not given:
+            return None
+        given = option_assignments({"http_methods": given})
+        methods.update(parse_options(get_generator("backend"), given)["http_methods"])
+    return methods or None
 
 
 def _own_generators(hook: str, model_path: Path) -> list[_OwnGenerator]:
@@ -1558,13 +1583,18 @@ class _Tee:
         self._partial = ""
 
 
+# What a generator logs of a README it leaves alone: a warning of the result, as a --json caller must know of it.
+_KEPT_README = "was not written by BESSER and is kept as it is"
+
+
 class _LogLines(logging.Handler):
     """Keeps the messages logged at warning level or above; each still reaches standard error as it would
-    without this handler (Python's last-resort handler, when no other handler takes it)."""
+    without this handler (Python's last-resort handler, when no other handler takes it). The one of
+    ``_KEPT_README`` goes to ``warnings`` instead, which the command prints."""
 
-    def __init__(self, lines: collections.deque[str]):
+    def __init__(self, lines: collections.deque[str], warnings: list[str]):
         super().__init__(logging.WARNING)
-        self._lines = lines
+        self._lines, self._warnings = lines, warnings
 
     def _handled_elsewhere(self, name: str) -> bool:
         logger: logging.Logger | None = logging.getLogger(name)
@@ -1575,17 +1605,22 @@ class _LogLines(logging.Handler):
         return False
 
     def emit(self, record: logging.LogRecord) -> None:
+        if _KEPT_README in record.getMessage():
+            if record.getMessage() not in self._warnings:  # a run repeated without a record says it again
+                self._warnings.append(record.getMessage())
+            return
         self._lines.extend(line for line in record.getMessage().splitlines() if line.strip())
         if logging.lastResort is not None and not self._handled_elsewhere(record.name):
             logging.lastResort.handle(record)
 
 
 @contextlib.contextmanager
-def _generator_said() -> Iterator[collections.deque[str]]:
+def _generator_said(warnings: list[str]) -> Iterator[collections.deque[str]]:
     """Send what is printed to standard error (``stdout_to_stderr``) and keep the last lines a generator
-    prints or logs (warnings and errors) while it runs, for a run that writes nothing to say why."""
+    prints or logs (warnings and errors) while it runs, for a run that writes nothing to say why. That it kept
+    the user's README is added to ``warnings``."""
     lines: collections.deque[str] = collections.deque(maxlen=_GENERATOR_SAID_LINES)
-    handler = _LogLines(lines)
+    handler = _LogLines(lines, warnings)
     root = logging.getLogger()
     with stdout_to_stderr():
         tee = _Tee(sys.stdout, lines)
@@ -1636,7 +1671,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     """
     warnings, notes = given.warnings, given.notes
     try:
-        with _generator_said() as said:
+        with _generator_said(warnings) as said:
             plan, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: preview_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
     except regeneration.RegenerationError as exc:
@@ -1689,7 +1724,7 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _alone("generate", output_dir, data), _generator_said() as said:
+        with _alone("generate", output_dir, data), _generator_said(warnings) as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
             if data["recorded"]:
@@ -2517,7 +2552,7 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     lines.append(verdict)
     if not dry_run:
         config_file = Path(config_path)
-        generated = _generated_dirs(config_file, built=True)
+        generated = _generated_dirs(config_file, ran=[output.generator for output in selected])
         updated = sync_ignore(config_file.parent, generated, result.warnings)
         result.files.extend(updated)
         result.notes.extend(f"updated {path}: the generated folders of {config_path}" for path in updated)

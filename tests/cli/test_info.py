@@ -406,3 +406,45 @@ net.add_configuration(Configuration(batch_size=4, epochs=1, learning_rate=0.01, 
                                     loss_function="mse", metrics=["mae"]))
 """, encoding="utf-8")
     assert "forecaster" in besser("info", "series.py", "--json").json["generators"]
+
+
+def test_the_routes_http_methods_leaves_out_are_not_listed(besser, write):
+    """Before: POST, PUT and DELETE routes of a backend that has none of them."""
+    write("m.py", SHAPES_MODEL)
+    output = '[output.{0}]\ngenerator = "{1}"\nmodel = "{2}"\ndir = "{0}"\noptions = {{ {3} }}\n'
+    read_only = output.format("api", "backend", "m.py", 'http_methods = ["GET"]')
+    write("besser.toml", read_only)
+
+    summary = besser("info", "m.py").stdout
+    assert ("    backend routes per class X: GET /x/, GET /x/{x_id}/, GET /x/count/, GET /x/paginated/, "
+            "GET /x/search/\n") in summary
+    assert "    Solo routes:" not in summary  # still those of a plain class
+    prod = ["GET /prod/", "GET /prod/{prod_id}/", "GET /prod/count/", "GET /prod/paginated/", "GET /prod/search/"]
+    assert besser("info", "m.py", "--json").json["models"][0]["backend_endpoints"]["Prod"] == prod
+    assert besser("info", "m.py", "--class", "Prod", "--json").json["classes"][0]["backend_endpoints"] == prod
+
+    # With two backends of the model, what either has; a model of another output has every route.
+    write("besser.toml", read_only + output.format("writes", "backend", "m.py", 'http_methods = ["PUT"]'))
+    assert "X: GET /x/, GET|PUT /x/{x_id}/, GET /x/count/" in besser("info", "m.py").stdout
+    write("besser.toml", read_only + output.format("full", "backend", "m.py", ""))
+    assert "X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in besser("info", "m.py").stdout
+    write("besser.toml", output.format("api", "backend", "other.py", 'http_methods = ["GET"]'))
+    assert "X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in besser("info", "m.py").stdout
+
+
+def test_each_model_of_a_file_has_the_routes_of_its_own_backend(besser, write):
+    """Before: both had the routes of the two backends together, and a class without any an empty line."""
+    write("two.py", TWO_DOMAIN_MODELS + """
+from besser.BUML.metamodel.structural import Class
+book.attributes |= {Property(name="password", type=StringType)}
+draft.types |= {Class(name="Note", is_read_only=True, attributes={Property(name="text", type=StringType)})}
+""")
+    write("besser.toml", "".join(
+        f'[output.{name}]\ngenerator = "backend"\nmodel = "two.py"\nuse = ["{name}"]\ndir = "{name}"\n'
+        f'options = {{ http_methods = ["{method}"] }}\n' for name, method in (("LibraryModel", "GET"), ("Draft", "PUT"))))
+
+    library, draft = besser("info", "two.py").stdout.split("(DomainModel 'Draft')")
+    assert "X: GET /x/, GET /x/{x_id}/," in library and "PUT" not in library
+    assert "backend passwords: Book.password: in no answer\n" in library
+    assert "X: PUT /x/{x_id}/\n    Note routes: none\n" in draft
+    assert "backend routes: PUT /idea/{idea_id}/\n" in besser("info", "two.py", "--class", "Idea").stdout

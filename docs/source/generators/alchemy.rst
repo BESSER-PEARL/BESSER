@@ -83,7 +83,8 @@ A default value of an attribute is written twice: as ``default=`` (the ORM appli
 ``server_default=`` (the ``DEFAULT`` clause of ``CREATE TABLE``, which the database applies). Without the
 second, a row inserted by plain SQL leaves the column empty. The value is always written as a literal of the
 attribute's type: a number as ``text("42")``, a ``bool`` as ``true()`` / ``false()`` (each database spells it
-its own way), and a ``str``, a date or an enumeration member as a quoted string. Oracle gets typed date
+its own way), a date or an enumeration member as a quoted string, and a ``str`` as a quoted string in parentheses,
+which MySQL requires for a ``TEXT`` column. Oracle gets typed date
 literals. A ``timedelta`` attribute, an ``any`` attribute and a multi-valued attribute keep ``default=``
 only, with a warning in the log. See the :doc:`sql` generator for the resulting DDL.
 

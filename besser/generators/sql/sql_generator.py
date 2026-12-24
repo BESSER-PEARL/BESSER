@@ -123,6 +123,7 @@ class SQLGenerator(GeneratorInterface):
 from sqlalchemy import create_mock_engine as _create_mock_engine
 from sqlalchemy.schema import CreateTable
 import os
+import re
 
 # Dialect only: building it does not import the DBAPI driver.
 _ddl_dialect = _create_mock_engine("DIALECT_URL_PLACEHOLDER", lambda *args, **kwargs: None).dialect
@@ -183,7 +184,7 @@ for table in Base.metadata.sorted_tables:
                 for search_str, check_col_ref in search_patterns:
                     if search_str in ddl:
                         # Work line-by-line so we only modify the correct column definition
-                        ddl_lines = ddl.splitlines()
+                        ddl_lines = ddl.split("\\n")
                         for i, line in enumerate(ddl_lines):
                             if search_str in line:
                                 # Use the same column reference style (quoted/unquoted) in CHECK
@@ -210,8 +211,10 @@ for table in Base.metadata.sorted_tables:
                     print(f"WARNING: Could not inject CHECK constraint for enum column '{col_name}' in table '{table.name}'", file=_sys.stderr)
     ddl_statements.append(ddl)
 
-# CreateTable pads a statement with blank lines and leaves a space after each comma.
-tidy_statements = ["\\n".join(line.rstrip() for line in stmt.strip().splitlines()) + ";" for stmt in ddl_statements]
+# CreateTable pads a statement with blank lines and leaves a space after each comma. A quoted text (a default)
+# keeps its own spaces and line breaks.
+tidy_statements = [re.sub(r"('(?:[^']|'')*')|[ \\t]+$", lambda match: match[1] or "", stmt.strip(), flags=re.M) + ";"
+                   for stmt in ddl_statements]
 with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
     f.write("\\n\\n".join(tidy_statements) + "\\n")
 '''

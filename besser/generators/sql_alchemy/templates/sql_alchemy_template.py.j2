@@ -15,7 +15,7 @@ import os
 from typing import List, Optional, List as List_, Optional as Optional_
 from sqlalchemy import (
     create_engine, Enum, UniqueConstraint as _UniqueConstraint, event as _sa_event,
-    text as _text, true as _sa_true, false as _sa_false,
+    text as _text, true as _sa_true, false as _sa_false, literal as _sa_literal,
 {%- if check_constraints %}
     CheckConstraint as _CheckConstraint, and_ as _sa_and, column as _sa_column,
 {%- endif %}
@@ -33,6 +33,7 @@ from sqlalchemy.orm import (
     column_property, DeclarativeBase, Mapped, Mapped as Mapped_, mapped_column,
     relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
+from sqlalchemy.sql.elements import Grouping as _sa_Grouping
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
 from uuid import uuid4 as _uuid4
 

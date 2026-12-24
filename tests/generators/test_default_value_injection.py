@@ -10,6 +10,7 @@ These tests are the guard rail. They assert the same thing for every template
 that renders a default: a hostile value either raises at generation time or is
 emitted as an inert literal, and legitimate defaults still work.
 """
+import ast
 import re
 
 import pytest
@@ -202,9 +203,13 @@ def test_server_default_rejects_an_unknown_enum_member():
 
 def test_server_default_turns_a_str_payload_into_an_inert_string():
     from besser.generators.default_literals import server_default
-    assert eval(server_default(PAYLOAD, "str", dbms="sqlite")) == PAYLOAD
+    names = {"_sa_Grouping": lambda value: value, "_sa_literal": lambda value: value}
     hostile = 'x" + __import__("os").getcwd() + "'
-    assert eval(server_default(hostile, "str", dbms="oracle")) == hostile
+    for text, dbms in ((PAYLOAD, "sqlite"), (hostile, "oracle"), ("'); DROP TABLE book; --", "mysql")):
+        source = server_default(text, "str", dbms=dbms)
+        call = ast.parse(source, mode="eval").body
+        assert isinstance(call.args[0].args[0], ast.Constant)
+        assert eval(source, names) == text
 
 
 def test_a_number_cannot_carry_sql_into_the_ddl():

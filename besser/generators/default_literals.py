@@ -176,7 +176,8 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
     if members is not None:
         return repr(_enum_member(raw, type_name, members=members, owner=owner))
     if name in ("str", "string"):
-        return repr(str(raw))
+        # In parentheses: MySQL takes no other default for a TEXT column, and every database takes this one.
+        return f"_sa_Grouping(_sa_literal({str(raw)!r}))"
     if name in ("bool", "boolean"):
         return "_sa_true()" if _as_bool(raw) else "_sa_false()"
     try:
@@ -201,8 +202,7 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
         text, oracle_type = value.isoformat(), "TIMESTAMP"
     if dbms != "oracle":
         return repr(text)
-    # Oracle takes no ISO string for a date. It has no TIME either: SQLAlchemy keeps a time in a DATE
-    # column, so the time is written on a fixed day.
+    # Oracle takes no ISO string for a date. It has no time type either, so a time is written on a fixed day.
     if oracle_type == "TIMESTAMP" and not isinstance(value, datetime):
         text = "1970-01-01 " + text
     return f"_text({f'{oracle_type} {chr(39)}{text}{chr(39)}'!r})"

@@ -778,10 +778,11 @@ def test_a_default_is_written_as_a_default_clause(tmpdir, dialect, type_name, de
     model = _model_with_default(PrimitiveDataType(type_name), default)
     SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
     line = _column_line(_read_sql(tmpdir, dialect))
-    shown = {"str": "'Untitled'", "date": "'2024-01-02'", "datetime": "'2024-01-02 03:04:05'",
+    shown = {"str": "('Untitled')", "date": "'2024-01-02'", "datetime": "'2024-01-02 03:04:05'",
              "time": "'03:04:05'", "int": default, "float": default}[type_name]
+    clause = f"DEFAULT {literal.get(dialect, shown)}"
     # SQLite and MySQL wrap a number that is not a bare digit string, such as -5, in parentheses
-    assert f"DEFAULT {literal.get(dialect, shown)}" in line.replace("DEFAULT (", "DEFAULT ").replace(") NOT", " NOT")
+    assert clause in line or f"DEFAULT ({shown})" in line
 
 
 @pytest.mark.parametrize("dialect, true, false", [
@@ -808,7 +809,17 @@ def test_an_enumeration_default_is_written_as_a_default_clause(tmpdir, dialect):
 def test_a_quote_and_a_percent_sign_in_a_default_are_escaped(tmpdir, dialect):
     model = _model_with_default(StringType, "it's 100%")
     SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
-    assert "DEFAULT 'it''s 100%'" in _column_line(_read_sql(tmpdir, dialect))
+    assert "DEFAULT ('it''s 100%')" in _column_line(_read_sql(tmpdir, dialect))
+
+
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_a_default_of_several_lines_keeps_its_spaces_and_line_breaks(tmpdir, dialect):
+    text = "one  \ntwo, \r\nthree \u2028four"
+    model = _model_with_default(StringType, text)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    with open(str(tmpdir.join(f"tables_{dialect}.sql")), encoding="utf-8", newline="") as file:
+        # SQL Server marks a text outside ASCII with N
+        assert f"DEFAULT ({'N' if dialect == 'mssql' else ''}'{text}')" in file.read()
 
 
 @pytest.mark.parametrize("dialect", _ALL_DIALECTS)

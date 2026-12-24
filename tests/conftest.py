@@ -214,14 +214,14 @@ def player_team_domain_model(player_class, team_class):
 # Scaling: whether work grows linearly with its input, without a wall-clock bound
 # ---------------------------------------------------------------------------
 
-# time(4n) / time(n) is about 4 for linear work and 16 for quadratic work. Under xdist on a busy
-# host the larger input misses the caches more and linear work measured up to 9, so the bound is
-# 10 (doubling, 2 against 4, could not be told apart at all). A ratio, not a duration, so a slow
-# host does not fail the test either.
+# time(4n) / time(n) is about 4 for linear work and 16 for quadratic work; the bound leaves room for
+# a busy host on both sides (doubling, 2 against 4, could not be told apart at all). A ratio, not a
+# duration, so a slow host does not fail the test either.
 SCALING_FACTOR = 4
 LINEAR_SCALING_MAX_RATIO = 10.0
-# The smaller input is grown until its work takes this long: a few milliseconds are mostly noise.
-SCALING_MIN_SECONDS = 0.05
+# The smaller input is grown until SCALING_FACTOR runs of its work take this long together: a few
+# milliseconds are mostly noise.
+SCALING_MIN_SECONDS = 0.1
 
 
 @pytest.fixture
@@ -230,33 +230,42 @@ def assert_scales_linearly():
     ``LINEAR_SCALING_MAX_RATIO``.
 
     ``make(size)`` builds the input (not timed) and returns a no-argument callable doing the
-    work (timed); ``n`` is doubled until that work takes ``SCALING_MIN_SECONDS``. Each size keeps its best of ``repeats`` runs, so a slow run does not count;
-    the garbage collector is off while timing (as in ``timeit``), since a collection costs what
+    work (timed). The time of ``n`` is that of ``SCALING_FACTOR`` runs in a row, each on its own
+    input. That is as much linear work as one run of ``4n``, so a busy host slows both alike: a
+    single run of ``n`` can fit between two interruptions, when no run of ``4n`` does. Whenever that
+    time is below ``SCALING_MIN_SECONDS``, ``n`` is doubled and the measuring starts again, so no
+    slow run can settle on an ``n`` that is too small. Each size keeps its best of ``repeats`` times.
+
+    The garbage collector is off while timing (as in ``timeit``), since a collection costs what
     the whole process holds, not what the work does.
-    CPU time is measured, as the tests that run at the same time take turns on the processors.
+    CPU time is measured, as the tests that run at the same time take turns on the processors. On a
+    busy CI host it still varies: the same work has taken seven times as long.
     """
     import gc
     import time
 
-    def timed(make, size):
-        work = make(size)
+    def timed(make, size, runs=1):
+        works = [make(size) for _ in range(runs)]
         gc.collect()
         gc.disable()
         try:
             started = time.thread_time()
-            work()
+            for work in works:
+                work()
             return time.thread_time() - started
         finally:
             gc.enable()
 
     def check(make, n, repeats=5):
-        while timed(make, n) < SCALING_MIN_SECONDS:
-            n *= 2
-        # The two sizes alternate, so a burst of load on a shared host slows both alike.
-        small, large = float("inf"), float("inf")
-        for _ in range(repeats):
-            small = min(small, timed(make, n))
-            large = min(large, timed(make, SCALING_FACTOR * n))
+        rounds = []
+        while len(rounds) < repeats:
+            small = timed(make, n, runs=SCALING_FACTOR)
+            if small < SCALING_MIN_SECONDS:
+                n, rounds = 2 * n, []
+            else:
+                rounds.append((small, timed(make, SCALING_FACTOR * n)))
+        small, large = (min(times) for times in zip(*rounds))
+        small /= SCALING_FACTOR
         assert large / small <= LINEAR_SCALING_MAX_RATIO, (
             f"{SCALING_FACTOR}x the input ({n}) took {large / small:.1f}x as long ({small:.3f}s -> {large:.3f}s): "
             "not linear")

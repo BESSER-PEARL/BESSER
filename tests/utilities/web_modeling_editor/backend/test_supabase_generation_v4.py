@@ -143,7 +143,7 @@ class TestSupabaseGenerateOutputV4:
         assert "auth.users" not in body
         assert "handle_new_user" not in body
         assert body.count("ENABLE ROW LEVEL SECURITY;") == 2
-        assert "_own" not in body
+        assert '_own" ON' not in body  # no policy of an owner
         # The tables themselves are still emitted.
         assert 'CREATE TABLE IF NOT EXISTS public."user"' in body
         assert 'CREATE TABLE IF NOT EXISTS public."note"' in body

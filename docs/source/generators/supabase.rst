@@ -262,9 +262,19 @@ PostgreSQL allows what any policy of the table allows. That matters when a table
 
 - **From shared to per-user** (the class is now linked to the user class): the new file removes
   ``<table>_select_shared``. Remove the policies you added yourself.
-- **From per-user to shared** (the link is gone, or the user class was renamed and ``user_root`` was not): the new file
-  makes all rows readable by every signed-in user. Before you run a new file on a database with private rows, check
-  that no table of theirs has a ``<table>_select_shared`` policy in it.
+- **From per-user to shared** (the link is gone, or the user class was renamed and ``user_root`` was not): sharing the
+  table would let every signed-in user read the rows of all the others. The new file stops with an error when the
+  table still has one of its four ``_own`` policies. If the table should stay private, correct the model or
+  ``user_root`` and generate again. To share it, remove these policies and run the file again:
+
+.. code-block:: sql
+
+    DROP POLICY IF EXISTS "category_select_own" ON public."category";
+    DROP POLICY IF EXISTS "category_insert_own" ON public."category";
+    DROP POLICY IF EXISTS "category_update_own" ON public."category";
+    DROP POLICY IF EXISTS "category_delete_own" ON public."category";
+
+The file recognises these policies by name. It does not see a private table whose policies you wrote or renamed yourself.
 
 Conventions
 -----------

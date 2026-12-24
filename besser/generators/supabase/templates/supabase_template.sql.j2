@@ -192,11 +192,21 @@ CREATE POLICY "{{ t.name }}_delete_own" ON public."{{ t.name }}"
 -- shared table: signed-in users can read; nobody can write through the API. Add a policy to allow it.
 ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
-CREATE POLICY "{{ t.name }}_select_shared" ON public."{{ t.name }}"
-    AS PERMISSIVE FOR SELECT
-    TO authenticated
-    USING (true);
+{# Table names are lower case, so none can contain $SHARED$. ::name cuts a long name as PostgreSQL does. Two policy names
+   can then be the same: qual tells an "_own" policy from the shared one, and the DROP has to wait for the check. #}
+DO $SHARED$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_policies
+               WHERE schemaname = 'public' AND tablename = '{{ t.literal }}'::name AND qual IS DISTINCT FROM 'true'
+                 AND policyname IN ('{{ t.literal }}_select_own'::name, '{{ t.literal }}_insert_own'::name,
+                                    '{{ t.literal }}_update_own'::name, '{{ t.literal }}_delete_own'::name)) THEN
+        RAISE EXCEPTION 'The rows of table "%" belong to users in this database, but not in this file, which would let every signed-in user read them. Link the class to the user class or set user_root, or drop the four "_own" policies of the table to share it.', '{{ t.literal }}';
+    END IF;
+    DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
+    CREATE POLICY "{{ t.name }}_select_shared" ON public."{{ t.name }}"
+        AS PERMISSIVE FOR SELECT
+        TO authenticated
+        USING (true);
+END $SHARED$;
 
 {% endtrace %}
 {% endfor %}

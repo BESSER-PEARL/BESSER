@@ -50,11 +50,19 @@ def _shared_policy(table):
     return f'''-- shared table: signed-in users can read; nobody can write through the API. Add a policy to allow it.
 ALTER TABLE public."{table}" ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS "{table}_select_shared" ON public."{table}";
-CREATE POLICY "{table}_select_shared" ON public."{table}"
-    AS PERMISSIVE FOR SELECT
-    TO authenticated
-    USING (true);
+DO $SHARED$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_policies
+               WHERE schemaname = 'public' AND tablename = '{table}'::name AND qual IS DISTINCT FROM 'true'
+                 AND policyname IN ('{table}_select_own'::name, '{table}_insert_own'::name,
+                                    '{table}_update_own'::name, '{table}_delete_own'::name)) THEN
+        RAISE EXCEPTION 'The rows of table "%" belong to users in this database, but not in this file, which would let every signed-in user read them. Link the class to the user class or set user_root, or drop the four "_own" policies of the table to share it.', '{table}';
+    END IF;
+    DROP POLICY IF EXISTS "{table}_select_shared" ON public."{table}";
+    CREATE POLICY "{table}_select_shared" ON public."{table}"
+        AS PERMISSIVE FOR SELECT
+        TO authenticated
+        USING (true);
+END $SHARED$;
 '''
 
 
@@ -122,6 +130,28 @@ def test_a_table_that_gets_an_owner_loses_the_shared_policy(tmp_path):
     for table in ("user", "note"):
         drop = f'DROP POLICY IF EXISTS "{table}_select_shared" ON public."{table}";'
         assert sql.index(drop) < sql.index(f'CREATE POLICY "{table}_select_own"')
+
+
+def test_the_shared_policy_is_only_created_when_the_table_has_no_owner_policies(tmp_path):
+    """A database made with 9.0 has the rows of each user in "user"; without user_root the new file opened them all.
+
+    On PostgreSQL 16 a signed-in user read 2 rows of "user" instead of 1. The policy is in the block that stops, so it
+    is not created either when the client goes on after an error.
+    """
+    sql = _sql(_notes(), tmp_path, user_root=None)
+
+    assert sorted(re.findall(r"RAISE EXCEPTION .*, '(\w+)';", sql)) == ["category", "note", "user"]
+    for block in re.findall(r"DO \$SHARED\$ BEGIN\n(.*?)END \$SHARED\$;", sql, re.S):
+        assert block.index("RAISE EXCEPTION") < block.index("CREATE POLICY")
+        assert block.index("RAISE EXCEPTION") < block.index("DROP POLICY")  # a long name: this can be "_select_own"
+    assert not re.search(r"^(CREATE|DROP) POLICY", sql, re.M)
+
+
+def test_a_table_name_cannot_end_the_check(tmp_path):
+    sql = _sql(DomainModel("Odd", types={_class("It's\"$$")}), tmp_path)
+
+    assert "tablename = 'it''s\"$$'::name" in sql  # as stored: one double quote
+    assert sql.count("$SHARED$") == 2
 
 
 @pytest.mark.parametrize("model, options", [(_library, {}), (_notes, {"user_root": None})])

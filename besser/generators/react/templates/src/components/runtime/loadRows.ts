@@ -1,4 +1,4 @@
-import { apiRequest } from "../../api/generated/client";
+import { ApiError, apiRequest } from "../../api/generated/client";
 import { applyFilter, buildFilteredRequest, extractRows, isNestedField, parseFilterExpression } from "./bindingData";
 
 export interface RowsRequest {
@@ -20,5 +20,11 @@ export const loadRows = async ({ endpoint, customEndpoint, filter, fields = [] }
     preferSearch: !!parsedFilter?.serverCompatible && !detailed,
     custom: Boolean(customEndpoint),
   });
-  return applyFilter(extractRows(await apiRequest<unknown>("GET", path, { query })), parsedFilter);
+  const payload = await apiRequest<unknown>("GET", path, { query }).catch((error) => {
+    // The class has no search route, or the route refuses a value the filter below can compare ("open" for OPEN)
+    const refused = error instanceof ApiError && [404, 422].includes(error.status);
+    if (path === endpoint || !refused) throw error;
+    return apiRequest<unknown>("GET", endpoint);
+  });
+  return applyFilter(extractRows(payload), parsedFilter);
 };

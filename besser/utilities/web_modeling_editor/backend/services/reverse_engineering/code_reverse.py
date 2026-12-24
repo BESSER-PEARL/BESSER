@@ -220,8 +220,8 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
         tree = _Unalias(_import_aliases(tree)).visit(tree)
         _read_module(tree, module)
         trees.append((_shown(path, root), tree))
-    if unread:
-        analysis.left_out.append(f"{_UNREAD}: {_listed(unread)}")
+    if unread:  # all of them, not _listed: each can hold classes that the model misses
+        analysis.left_out.append(f"{_UNREAD}: {', '.join(unread)}")
         logger.warning("%s", analysis.left_out[0])
     for rel, tree in trees:
         for node in ast.walk(tree):

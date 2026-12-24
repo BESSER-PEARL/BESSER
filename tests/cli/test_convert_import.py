@@ -232,6 +232,16 @@ def test_the_files_the_code_import_cannot_read_are_named(besser, write, tmp_path
     assert "; files that cannot be read were left out: data.py" in nothing.stderr
 
 
+def test_every_file_the_code_import_cannot_read_is_named(besser, write):
+    """Before: the first 8 of an older code base, and 'and 4 more'."""
+    write("app/models.py", "from dataclasses import dataclass\n\n@dataclass\nclass Book:\n    title: str\n")
+    names = [f"old{number:02}.py" for number in range(12)]
+    for name in names:
+        write(f"app/{name}", 'print "x"\n')
+    [warning] = besser("convert", "app", "-o", "model.py", "--from", "code", "--json").json["warnings"]
+    assert [name for name in names if f"{name} (line 1: " not in warning] == [] and "more" not in warning
+
+
 def test_an_rdf_file_with_no_triple_is_no_model(besser, write, tmp_path):
     write("empty.ttl", "@prefix ex: <http://example.org/> .\n")
     run = besser("convert", "empty.ttl", "-o", "graph.py", "--json")

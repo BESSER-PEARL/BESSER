@@ -233,7 +233,21 @@ code {
     }
     input:is([type="checkbox"], [type="radio"]):checked::before {
       border-color: var(--ds-primary, #2563eb);
-      background: var(--ds-primary, #2563eb) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5'%3E%3Cpath d='M3 8.5l3.2 3.2L13 5'/%3E%3C/svg%3E") center / 14px no-repeat;
+      background: var(--ds-primary, #2563eb);
+    }
+    input:is([type="checkbox"], [type="radio"]):checked::after {
+      content: "";
+      align-self: center;
+      width: 6px;
+      height: 11px;
+      margin: -2px 0 0 7px;
+      border: solid var(--ds-on-primary, #ffffff);
+      border-width: 0 2.5px 2.5px 0;
+      transform: rotate(45deg);
+    }
+    input:is([type="checkbox"], [type="radio"])::before,
+    input:is([type="checkbox"], [type="radio"])::after {
+      grid-area: 1 / 1;
     }
   }
   /* Below 16 px, a phone's browser zooms the page in when a field takes the focus. */

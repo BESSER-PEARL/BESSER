@@ -220,6 +220,19 @@ def test_a_ticked_box_has_the_main_colour_of_the_theme(build_app, lay_out):
         assert lay_out(css + theme, '<label><input type="checkbox" checked>Returned</label>', measure, width=390) == colour
 
 
+def test_the_tick_of_a_box_has_the_colour_that_reads_on_the_main_colour(build_app, lay_out):
+    """A white tick did not show on the light main colour of a theme."""
+    css = build_app(CLASSES, PAGES).file("index.css")
+    measure = """[...document.querySelectorAll("input")].map((input) => {
+      const tick = getComputedStyle(input, "::after");
+      return tick.content === "none" ? null : [tick.borderRightColor, tick.borderBottomColor]; })"""
+    boxes = '<label><input type="checkbox" checked>Returned</label><label><input type="checkbox">Lost</label>'
+
+    for theme, colour in (("", "rgb(255, 255, 255)"),
+                          (":root { --ds-primary: #fde047; --ds-on-primary: #1c1917; }", "rgb(28, 25, 23)")):
+        assert lay_out(css + theme, boxes, measure, width=390) == [[colour, colour], None]
+
+
 def test_the_legend_of_a_chart_can_be_tapped(build_app):
     app = build_app(CLASSES, {"Charts": [{"type": f"{kind}-chart", "attributes": {"id": kind}} for kind in ("bar", "line", "radar")]})
 

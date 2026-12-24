@@ -431,12 +431,12 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         return param.typeField ? { [param.targetField ?? "id"]: sent, [param.typeField]: option[param.typeField] } : sent;
       };
       const optionKey = (sent: any): string => (sent && typeof sent === "object" ? JSON.stringify(sent) : String(sent ?? ""));
+      const chosenValue = (chosen: string): any => options.map(valueOf).find((sent) => optionKey(sent) === chosen) ?? "";
       return (
         <div>
           <SearchSelect
             value={optionKey(value)}
-            onChange={(chosen) => handleParamChange(
-              param.name, options.map(valueOf).find((sent) => optionKey(sent) === chosen) ?? "")}
+            onChange={(chosen) => handleParamChange(param.name, chosenValue(chosen))}
             required={param.required}
             options={options.filter((option: any) => getLookupKey(param, option) != null).map((option: any) => (
               { value: optionKey(valueOf(option)), label: getOptionLabel(option, param.lookupField, param.lookupType) }

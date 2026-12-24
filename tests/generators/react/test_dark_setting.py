@@ -109,6 +109,7 @@ DEFAULT_SCREEN = (
     ".screen-content{padding-top:40px;background-color:rgb(245, 245, 245)}\n"
     ".screen-title{color:%s;font-size:32px}\n"
     ".screen-intro{color:rgb(102, 102, 102)}\n"
+    ".screen-charts > *{background-color:var(--ds-surface, #ffffff)}\n"
     ".mine{color:rgb(51, 51, 51);background-color:rgb(245, 245, 245)}\n"
 )
 
@@ -128,6 +129,7 @@ def test_the_editors_default_screens_go_dark(build_app, tmp_path):
     assert ".screen-content{padding-top:40px;background-color:var(--bsr-page, rgb(245, 245, 245))}" in css
     assert ".screen-title{color:var(--bsr-text, rgb(51, 51, 51));font-size:32px}" in css
     assert ".screen-intro{color:var(--bsr-muted, rgb(102, 102, 102))}" in css
+    assert ".screen-charts > *{background-color:var(--ds-surface, var(--bsr-surface, rgb(255, 255, 255)))}" in css
 
 
 def test_a_colour_the_user_chose_stays(build_app, tmp_path):
@@ -236,9 +238,9 @@ def _text(tag, element_id, style, content):
             "components": [{"type": "textnode", "content": content}]}
 
 
-def test_the_older_default_screens_go_dark(build_app, jsx):
-    """The bundled Library project and every app generated before the class rules carry the colours inline."""
-    page = build_app(CLASSES, {"Books": [
+def test_the_older_default_screens_go_dark(build_app):
+    """The bundled Library project and every app generated before the class rules carry the colours on each element."""
+    design = build_app(CLASSES, {"Books": [
         {"tagName": "main", "attributes": {"id": "content"}, "style": {"background": "#f5f5f5", "flex": "1"}, "components": [
             _text("h1", "title", {"color": "#333"}, "Book"),
             _text("p", "intro", {"color": "#666"}, "Manage Book data"),
@@ -246,29 +248,41 @@ def test_the_older_default_screens_go_dark(build_app, jsx):
         ]},
         {"tagName": "div", "attributes": {"id": "card"}, "style": {"background": "#ffffff"},
          "components": [_text("p", "grey", {"color": "#666"}, "Mine")]},
-    ]}).page("Books")
+    ]}).file("design.css")
 
-    assert '"background": "var(--bsr-page, rgb(245, 245, 245))"' in jsx(page, "main")
-    assert '"color": "var(--bsr-text, rgb(51, 51, 51))"' in jsx(page, "h1")
-    assert '"color": "var(--bsr-muted, rgb(102, 102, 102))"' in jsx(page, "p", 'id="intro"')
+    assert "#content{background:var(--bsr-page, rgb(245, 245, 245));flex:1}" in design
+    assert "#title{color:var(--bsr-text, rgb(51, 51, 51))}" in design
+    assert "#intro{color:var(--bsr-muted, rgb(102, 102, 102))}" in design
     # What the user coloured stays, also where it is a colour the editor uses elsewhere.
-    assert '"color": "#c2410c"' in jsx(page, "p", 'id="warning"')
-    assert '"background": "#ffffff"' in jsx(page, "div", 'id="card"')
-    assert '"color": "#666"' in jsx(page, "p", 'id="grey"')
+    assert "#warning{color:#c2410c}" in design
+    assert "#card{background:#ffffff}" in design
+    assert "#grey{color:#666}" in design
 
 
-def test_the_border_of_a_field_is_the_designs_when_it_sets_one(build_app, jsx):
+def test_the_border_of_a_field_is_the_designs_when_it_sets_one(build_app):
     def field(name, **attributes):
         return {"type": "gui-input-text", "tagName": "div", "attributes": {
             "id": name, "class": "gui-input-field", "data-gui-type": "Text", "data-label": name, "data-field-name": name,
             **attributes}}
 
-    page = build_app(CLASSES, {"Form": [
-        field("plain"), field("styled", style="border: 1px solid #cbd5e1")]}).page("Form")
+    app = build_app(CLASSES, {"Form": [
+        field("plain"), field("styled", style="border: 1px solid #cbd5e1")]})
 
-    assert "var(--bsr-border, #cbd5e1)" in jsx(page, "input", 'id="plain"')
-    assert "--bsr-border" not in jsx(page, "input", 'id="styled"')
-    assert "#cbd5e1" in jsx(page, "input", 'id="styled"')
+    default_look = app.file("index.css").split("  .bsr-control {")[1].split("}")[0]
+    assert "border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));" in default_look
+    design = app.file("design.css")  # in no layer, so it wins over the default look
+    assert "#styled{border:1px solid #cbd5e1}" in design and "#plain" not in design
+
+
+def test_the_marks_of_a_page_reach_its_elements(build_app, lay_out):
+    """The colours surfaces.ts gives a light part were in layer base, whose reset is taken back inside the pages."""
+    css = build_app(CLASSES, PAGES).file("index.css").replace("(prefers-color-scheme: dark)", "(min-width: 1px)")
+    colours = lay_out(css, """<div class="app-container"><div class="app-main"><div>
+<section data-surface style="--design-text: rgb(1, 2, 3)">Light</section>
+<p data-lightened style="--design-text: rgb(4, 5, 6); color: #000">Lighter</p>
+</div></div></div>""", """[...document.querySelectorAll("[data-surface], p")].map((e) => getComputedStyle(e).color)""")
+
+    assert colours == ["rgb(1, 2, 3)", "rgb(4, 5, 6)"]
 
 
 # Just enough of a browser for surfaces.ts: elements with the colours a browser would compute for them.

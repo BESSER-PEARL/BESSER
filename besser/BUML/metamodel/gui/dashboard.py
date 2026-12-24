@@ -1,7 +1,7 @@
 import warnings
 from enum import Enum
 from typing import Optional, Sequence
-from besser.BUML.metamodel.gui.graphical_ui import ViewComponent
+from besser.BUML.metamodel.gui.graphical_ui import RecordCollection, ViewComponent, _require_choice
 from besser.BUML.metamodel.gui.style import Alignment
 from besser.BUML.metamodel.gui.binding import DataBinding
 from besser.BUML.metamodel.gui.style import Styling
@@ -849,17 +849,24 @@ class RadialBarChart(Chart):
             f"end_angle={self.end_angle}, inner_radius={self.inner_radius})"
         )
 
+COLUMN_FORMATS = ("auto", "number", "currency", "percent", "badge", "link", "image")
+
+
 class Column:
     """Represents a column in a table.
 
     Args:
         label (str): The display label of the column.
+        format (str): How the values are shown: ``"auto"`` (from the attribute's type), ``"number"``,
+            ``"currency"``, ``"percent"``, ``"badge"``, ``"link"`` or ``"image"`` (default: ``"auto"``).
 
     Attributes:
         label (str): The display label of the column.
+        format (str): How the values are shown.
     """
-    def __init__(self, label: str):
+    def __init__(self, label: str, format: str = "auto"):
         self.label = label
+        self.format = format
 
     @property
     def label(self) -> str:
@@ -870,6 +877,20 @@ class Column:
     def label(self, value: str):
         """Property: Set the label of the column."""
         self._label = value
+
+    @property
+    def format(self) -> str:
+        """Property: Get how the values of the column are shown."""
+        return self._format
+
+    @format.setter
+    def format(self, value: str):
+        """Property: Set how the values of the column are shown.
+
+        Raises:
+            ValueError: If the value is not one of ``COLUMN_FORMATS``.
+        """
+        self._format = _require_choice(value, COLUMN_FORMATS, "format")
 
 class FieldColumn(Column):
     """Represents a field column in a table.
@@ -882,8 +903,8 @@ class FieldColumn(Column):
         field (Property): The property representing the field.
     """
 
-    def __init__(self, label: str, field: Property):
-        super().__init__(label)
+    def __init__(self, label: str, field: Property, format: str = "auto"):
+        super().__init__(label, format)
         self.field = field
 
     @property
@@ -917,9 +938,10 @@ class LookupColumn(Column):
         self,
         label: str,
         path: Property,
-        field: Property
+        field: Property,
+        format: str = "auto",
     ):
-        super().__init__(label)
+        super().__init__(label, format)
         self.path = path
         self.field = field
 
@@ -958,8 +980,8 @@ class ExpressionColumn(Column):
         expression (str): The expression used to compute the column value.
     """
 
-    def __init__(self, label: str, expression: str):
-        super().__init__(label)
+    def __init__(self, label: str, expression: str, format: str = "auto"):
+        super().__init__(label, format)
         self.expression = expression
 
     @property
@@ -975,8 +997,10 @@ class ExpressionColumn(Column):
     def __repr__(self):
         return f"ExpressionColumn(label={self.label}, expression={self.expression})"
 
-class Table(ViewComponent):
+class Table(RecordCollection):
     """Represents a table component in the dashboard.
+
+    ``row_screen``, ``sort_field`` and ``sort_direction`` are those of :class:`RecordCollection`.
 
     Args:
         name (str): The name of the table.
@@ -986,12 +1010,14 @@ class Table(ViewComponent):
         rows_per_page (int): Number of rows shown per page.
         title (str | None): Optional title of the table.
         primary_color (str | None): Optional primary color used for the header/background.
+        searchable (bool): Whether the table has a search box (default: True).
 
     Attributes:
         show_header (bool): Whether to render the table header.
         striped_rows (bool): Whether to alternate row backgrounds.
         show_pagination (bool): Whether to display pagination controls.
         rows_per_page (int): Number of rows per page when pagination is enabled.
+        searchable (bool): Whether the table has a search box.
     """
 
     def __init__(
@@ -1005,6 +1031,7 @@ class Table(ViewComponent):
         primary_color: Optional[str] = None,
         columns: Optional[Sequence[Column]] = None,
         action_buttons: bool = False,
+        searchable: bool = True,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
@@ -1016,6 +1043,7 @@ class Table(ViewComponent):
         self.rows_per_page = rows_per_page
         self.columns = list(columns or [])
         self.action_buttons = action_buttons
+        self.searchable = searchable
 
     @property
     def title(self) -> Optional[str]:
@@ -1103,6 +1131,16 @@ class Table(ViewComponent):
     def action_buttons(self, value: bool):
         """Property: Set whether action buttons are displayed."""
         self._action_buttons = bool(value)
+
+    @property
+    def searchable(self) -> bool:
+        """Property: Get whether the table has a search box."""
+        return self._searchable
+
+    @searchable.setter
+    def searchable(self, value: bool):
+        """Property: Set whether the table has a search box."""
+        self._searchable = bool(value)
 
     def __repr__(self):
         return (
@@ -1443,7 +1481,7 @@ class MapLayer(ViewComponent):
         # Attribute-name inspection of the bound domain class
         domain_class = self.data_binding.domain_concept if self.data_binding else None
         if domain_class is not None:
-            attr_names = {a.name.lower() for a in domain_class.attributes}
+            attr_names = {a.name.lower() for a in domain_class.all_attributes()}
             if "geometry" in attr_names:
                 return MapLayerType.choropleth if "value" in attr_names else MapLayerType.geojson
             has_lat = bool(attr_names & {"latitude", "lat"})
@@ -1460,6 +1498,10 @@ class MapLayer(ViewComponent):
         )
 
 
+# The centre and zoom of a map nobody set them on: this metamodel's, and what the web editor writes.
+_DEFAULT_MAP_VIEWS = {(0.0, 0.0, 10), (49.6116, 6.1319, 12)}
+
+
 class Map(ViewComponent):
     """Represents an interactive map component that displays OpenStreetMap tiles via Leaflet.
 
@@ -1474,6 +1516,8 @@ class Map(ViewComponent):
         center_latitude (float): Initial map centre latitude (default: 0.0).
         center_longitude (float): Initial map centre longitude (default: 0.0).
         zoom (int): Initial zoom level (default: 10).
+        fit_to_data (bool | None): Whether the map opens on its markers and shapes instead of the
+            centre and zoom. ``None`` (default) decides: see :meth:`effective_fit_to_data`.
         layers (list[MapLayer] | None): Data layers to render; defaults to an empty list.
         data (list | None): Deprecated, ignored — kept so pre-7.14 ``Map(name, data=[...])``
             callers fail softly instead of binding the list to another parameter.
@@ -1488,6 +1532,7 @@ class Map(ViewComponent):
         center_latitude: float = 0.0,
         center_longitude: float = 0.0,
         zoom: int = 10,
+        fit_to_data: Optional[bool] = None,
         layers: Optional[list] = None,
         data: Optional[list] = None,
         **kwargs,
@@ -1497,6 +1542,7 @@ class Map(ViewComponent):
         self.center_latitude = center_latitude
         self.center_longitude = center_longitude
         self.zoom = zoom
+        self.fit_to_data = fit_to_data
         self.layers = layers
         if data is not None:
             warnings.warn(
@@ -1549,6 +1595,23 @@ class Map(ViewComponent):
     def zoom(self, value: Optional[int]):
         """Set the initial zoom level."""
         self._zoom = value
+
+    # --- fit_to_data ---
+    @property
+    def fit_to_data(self) -> Optional[bool]:
+        """Optional[bool]: Whether the map opens on its data; ``None`` when it was not said."""
+        return self._fit_to_data
+
+    @fit_to_data.setter
+    def fit_to_data(self, value: Optional[bool]):
+        """Set whether the map opens on its data."""
+        self._fit_to_data = value
+
+    def effective_fit_to_data(self) -> bool:
+        """Whether the map opens on its data: as set, else when nobody chose a centre or a zoom."""
+        if self._fit_to_data is not None:
+            return self._fit_to_data
+        return (self.center_latitude, self.center_longitude, self.zoom) in _DEFAULT_MAP_VIEWS
 
     # --- layers ---
     @property

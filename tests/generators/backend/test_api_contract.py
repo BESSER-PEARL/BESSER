@@ -117,7 +117,8 @@ def _abstract_parent_model():
 
 def _concrete_root_model():
     """An abstract Shape with no association, so mapped without a table of its own."""
-    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)})
+    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)},
+                  methods={Method(name="scale", code="def scale(self):\n    pass")})
     circle = Class(name="Circle", attributes={Property(name="radius", type=FloatType)})
     square = Class(name="Square", attributes={Property(name="side", type=FloatType)})
     return DomainModel(name="Shapes", types={shape, circle, square},
@@ -177,6 +178,7 @@ print(json.dumps({
                                                         "project": project["project"]["id"]}).json()),
     "not_found": client.get("/task/999/").json(),
     "invalid": client.post("/task/", json={"done": "maybe"}).json(),
+    "limits": {n: client.get(f"/task/paginated/?limit={n}").status_code for n in (0, 1, 1000, 1001)},
     "delete": sorted(client.delete(f"/task/{task_id}/").json()),
 }))
 """
@@ -197,6 +199,15 @@ def test_responses_have_the_shapes_the_contract_states(run_generated_backend):
     # The two error shapes the client turns into one ApiError.
     assert served["not_found"] == {"error": "Task not found", "message": "Task not found", "detail": "Task not found"}
     assert {item["loc"][-1] for item in served["invalid"]["detail"]} >= {"title", "project", "done"}
+
+    page = next(route for route in build_api_contract(model)["routes"] if route["path"] == "/task/paginated/")
+    limit = next(query for query in page["query"] if query["name"] == "limit")
+    assert (limit["min"], limit["max"]) == (1, 1000)
+    assert served["limits"] == {"0": 422, "1": 200, "1000": 200, "1001": 422}
+
+
+def test_api_md_states_the_limit_of_a_page():
+    assert "`limit` int = 100 (1 to 1000)" in render_api_markdown(build_api_contract(_task_model()), "Tasks")
 
 
 def test_api_md_lists_every_route(tmp_path):
@@ -242,3 +253,16 @@ def test_method_parameters_are_described_as_the_route_reads_them():
     assert params["to"] == {"name": "to", "type": "Level", "required": False, "enum": True}
     assert params["after"] == {"name": "after", "type": "timedelta", "required": False}
     assert params["by"] == {"name": "by", "type": "int", "required": False, "record": "Owner"}
+
+
+def test_a_link_in_detail_carries_the_records_it_links(run_generated_backend):
+    """GET /enrollment/?detailed=true answered only students_id and courses_id: nobody could tell whose grade it was."""
+    model = _enrollment_model()
+    [link] = run_generated_backend(model, """
+client.post("/course/", json={"code": "ART", "title": "Art"})
+client.post("/student/", json={"name": "Ann", "courses": [{"target": "ART", "term": "S1"}]})
+print(json.dumps(client.get("/enrollment/?detailed=true").json()))
+""")
+    assert (link["students"]["name"], link["courses"]["code"], link["term"]) == ("Ann", "ART", "S1")
+    entity = next(entity for entity in build_api_contract(model)["entities"] if entity["name"] == "Enrollment")
+    assert sorted(link) == sorted(field["name"] for field in entity["read"] + entity["detailed"])

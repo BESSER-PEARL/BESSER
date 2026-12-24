@@ -20,18 +20,23 @@ ROWS = [
 
 
 @pytest.fixture
-def kept(build_app, run_ts, ts_modules):
+def kept_of(build_app, run_ts, ts_modules):
     source = ts_modules(build_app(CLASSES, PAGES), "components/runtime/bindingData.ts")
 
-    def run(filters):
-        rows = run_ts(
+    def run(rows, filters):
+        """The ids of the rows each filter keeps."""
+        kept = run_ts(
             f'const API_BASE_URL = ""; const apiUrl = (path: string, query?: any) => path;\n{source}\n'
-            f"const rows = {json.dumps(ROWS)};\n"
             f"console.log(JSON.stringify({json.dumps(filters)}.map((filter: string) =>"
-            f" applyFilter(rows, parseFilterExpression(filter)).map((row) => row.id))));\n")
-        return dict(zip(filters, rows))
+            f" applyFilter({json.dumps(rows)}, parseFilterExpression(filter)).map((row: any) => row.id))));\n")
+        return dict(zip(filters, kept))
 
     return run
+
+
+@pytest.fixture
+def kept(kept_of):
+    return lambda filters: kept_of(ROWS, filters)
 
 
 def test_a_list_and_a_quoted_value_are_read_whole(kept):
@@ -85,3 +90,79 @@ def test_a_condition_in_parentheses_is_applied(kept):
         "not (n > 2)": [],
     }
     assert kept(list(expected)) == expected
+
+
+def test_what_the_editor_writes_is_read_back(kept_of):
+    """The texts the editor's "Only show records where" rows write (conditionTrait.test.ts pins the same ones)."""
+    rows = [
+        {"id": 1, "status": "Open", "total": 11, "paid": False, "note": "O'Brien", "customer": {"full_name": "Smith, John and co"}},
+        {"id": 2, "status": "Done", "total": 10.5, "paid": True, "note": "12' 3\"", "customer": {"full_name": "Ana"}},
+    ]
+    expected = {
+        "status = 'Open'": [1],
+        "total > 10.5 and paid != true": [1],
+        "paid = true": [2],
+        "customer.full_name contains 'Smith, John and co'": [1],
+        'note = "O\'Brien"': [1],
+        '[{"field":"note","op":"=","value":"12\' 3\\""}]': [2],
+    }
+    assert kept_of(rows, list(expected)) == expected
+
+
+def test_a_condition_on_a_to_many_relation_reads_every_related_record(kept_of):
+    """Only the first related record was read: a visit tagged a and b was not one tagged b."""
+    rows = [
+        {"id": 1, "tags": [{"title": "a", "weight": 1}, {"title": "b", "weight": 9}]},
+        {"id": 2, "tags": [{"title": "b", "weight": 9}]},
+        {"id": 3, "tags": [{"title": "a", "weight": 1}, {"title": None, "weight": 2, "group": {"names": [{"n": "x"}, {"n": "y"}]}}]},
+        {"id": 4, "tags": []},
+    ]
+    expected = {
+        "tags.title = 'b'": [1, 2],
+        "tags.title != 'b'": [3, 4],
+        "tags.title in (b, c)": [1, 2],
+        "tags.title not in (b, c)": [3, 4],
+        "tags.title contains 'B'": [1, 2],
+        # Not in one tag: the texts of two are not read as one.
+        "tags.title contains 'a b'": [],
+        "tags.weight > 5": [1, 2],
+        "tags.weight <= 2": [1, 3],
+        "tags.group.names.n = 'y'": [3],
+    }
+    assert kept_of(rows, list(expected)) == expected
+
+
+def test_a_condition_on_one_value_still_reads_a_missing_one(kept_of):
+    rows = [
+        {"id": 1, "note": None, "customer": {"name": "Ana"}},
+        {"id": 2, "note": "x", "customer": None},
+    ]
+    expected = {
+        "note = null": [1],
+        "note != 'x'": [1],
+        "note contains x": [2],
+        "customer.name = 'Ana'": [1],
+        "customer.name != 'Ana'": [2],
+        "customer.name contains 'null'": [],
+    }
+    assert kept_of(rows, list(expected)) == expected
+
+
+def test_a_time_is_compared_as_a_time(kept_of):
+    """The API writes seconds and the editor's time picker does not; both were compared as text or not at all."""
+    rows = [
+        {"id": 1, "starts": "09:00:00"},
+        {"id": 2, "starts": "10:15:00"},
+        {"id": 3, "starts": "08:30:00.250000"},
+        {"id": 4, "starts": None},
+    ]
+    expected = {
+        "starts = '09:00'": [1],
+        "starts != '09:00'": [2, 3, 4],
+        "starts > '09:00'": [2],
+        "starts >= '09:00'": [1, 2],
+        "starts < '09:00'": [3],
+        "starts <= '09:00:00'": [1, 3],
+        "starts in ('10:15', '09:00')": [1, 2],
+    }
+    assert kept_of(rows, list(expected)) == expected

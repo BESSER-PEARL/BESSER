@@ -1,14 +1,16 @@
 import React, { CSSProperties, useCallback, useState } from "react";
 import {
-  Legend,
   PolarAngleAxis,
   PolarGrid,
   PolarRadiusAxis,
   Radar,
   RadarChart,
-  ResponsiveContainer,
   Tooltip,
 } from "recharts";
+import { chartColors } from "./chartColors";
+import { ChartFrame, useChartBox } from "./ChartFrame";
+import { labelsAround } from "./chartLabels";
+import { AXIS_COLOR, compactNumber, GRID_COLOR, hasFractions, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -28,9 +30,8 @@ interface Props {
   options?: Record<string, any>;
   styles?: CSSProperties;
   className?: string;
+  children?: React.ReactNode;
 }
-
-const defaultSeriesColors = ["#4a90e2", "#10B981", "#F97316", "#F43F5E", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
 
 // Helper to get nested values using dot notation (e.g., "measures.value")
 const getNestedValue = (obj: any, path: string): any => {
@@ -48,16 +49,6 @@ const getNestedValue = (obj: any, path: string): any => {
   return current;
 };
 
-const pickColor = (
-  explicit?: string,
-  options?: Record<string, any>,
-  styles?: CSSProperties
-) =>
-  explicit ||
-  options?.lineColor ||
-  (styles && (styles as any)["--chart-line-color"]) ||
-  "#0EA5E9";
-
 export const RadarChartComponent: React.FC<Props> = ({
   id,
   title,
@@ -69,6 +60,7 @@ export const RadarChartComponent: React.FC<Props> = ({
   options,
   styles,
   className,
+  children,
 }) => {
   const [hiddenSeries, setHiddenSeries] = useState<Set<string>>(new Set());
 
@@ -97,17 +89,11 @@ export const RadarChartComponent: React.FC<Props> = ({
       ? series[0]?.name || 'value'
       : (isNestedField(labelField) || isNestedField(dataField)) ? 'value' : dataField;
 
-  const containerStyle: CSSProperties = {
-    width: "100%",
-    height: "400px",
-    marginBottom: "20px",
-    ...styles,
-  };
-
-  const showGrid = options?.showGrid ?? true;
-  const showTooltip = options?.showTooltip ?? true;
-  const showLegend = options?.showLegend ?? true;
-  const showRadiusAxis = options?.showRadiusAxis ?? true;
+  const { ref, width, theme } = useChartBox();
+  const drawn: SeriesConfig[] = series && series.length > 0 ? series : [{ name: actualDataField, color }];
+  const colors = chartColors(drawn.length, drawn.map((s) => s.color), theme);
+  const decimals = hasFractions(chartData, drawn.map((s) => s.name));
+  const { radius, tick } = labelsAround(chartData.map((row: any) => String(row[actualLabelField] ?? "")), width, 320);
 
   const handleLegendClick = useCallback((dataKey: string) => {
     setHiddenSeries((prev) => {
@@ -118,61 +104,43 @@ export const RadarChartComponent: React.FC<Props> = ({
     });
   }, []);
 
-  const renderLegend = (props: any) => {
-    const { payload } = props;
-    if (!payload) return null;
-    return (
-      <div style={{ display: "flex", justifyContent: "center", gap: "14px", flexWrap: "wrap", padding: "8px" }}>
-        {payload.map((entry: any, index: number) => (
-          <div
-            key={`legend-${index}`}
-            onClick={() => handleLegendClick(entry.dataKey)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-              minHeight: "var(--bsr-tap, auto)",
-              minWidth: "var(--bsr-tap, auto)",
-              cursor: "pointer",
-              opacity: hiddenSeries.has(entry.dataKey) ? 0.4 : 1,
-              textDecoration: hiddenSeries.has(entry.dataKey) ? "line-through" : "none",
-            }}
-          >
-            <span style={{ width: 12, height: 12, backgroundColor: entry.color, borderRadius: 2 }} />
-            <span style={{ fontSize: 13, color: "var(--bsr-text, #374151)" }}>{entry.value}</span>
-          </div>
-        ))}
-      </div>
-    );
-  };
-
   return (
-    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
-      <ResponsiveContainer width="100%" height={360}>
-        <RadarChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-          {showGrid && <PolarGrid gridType={options?.gridType || "polygon"} />}
-          {PolarAngleAxis({ dataKey: actualLabelField })}
-          {showRadiusAxis && <PolarRadiusAxis />}
-          {showTooltip && <Tooltip />}
-          {showLegend && <Legend content={renderLegend} />}
-          {(series && series.length > 0 ? series : [{ name: title || actualDataField, color }]).map(
-            (s, index) => (
-              <Radar
-                key={s.name || index}
-                name={s.label || s.name || actualDataField}
-                dataKey={s.name || actualDataField}
-                stroke={s.color || pickColor(color, options, styles) || defaultSeriesColors[index % defaultSeriesColors.length]}
-                fill={s.color || pickColor(color, options, styles) || defaultSeriesColors[index % defaultSeriesColors.length]}
-                fillOpacity={0.35}
-                dot={{ r: options?.dotSize || 3 }}
-                strokeWidth={options?.strokeWidth || 2}
-                hide={hiddenSeries.has(s.name || actualDataField)}
-              />
-            )
+    <ChartFrame
+      id={id}
+      title={title}
+      legend={(options?.showLegend ?? true) ? drawn.map((s, index) => ({ key: s.name, text: s.label || s.name, color: colors[index] })) : []}
+      legendPosition={options?.legendPosition}
+      hidden={hiddenSeries}
+      onToggle={handleLegendClick}
+      plotRef={ref}
+      height={320}
+      styles={styles}
+      className={className}
+      plot={width > 0 && (
+        <RadarChart data={chartData} width={width} height={320} outerRadius={radius}>
+          {(options?.showGrid ?? true) && <PolarGrid stroke={GRID_COLOR} gridType={options?.gridType || "polygon"} />}
+          {PolarAngleAxis({ dataKey: actualLabelField, stroke: GRID_COLOR, tick })}
+          {(options?.showRadiusAxis ?? true) && (
+            <PolarRadiusAxis angle={90} axisLine={false} stroke={AXIS_COLOR} tick={{ fontSize: 11 }} tickFormatter={compactNumber} allowDecimals={decimals} />
           )}
+          {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
+          {drawn.map((s, index) => (
+            <Radar
+              key={s.name}
+              name={s.label || s.name}
+              dataKey={s.name}
+              stroke={colors[index]}
+              fill={colors[index]}
+              fillOpacity={0.3}
+              dot={{ r: options?.dotSize || 3, fill: colors[index], fillOpacity: 1 }}
+              strokeWidth={options?.strokeWidth || 2}
+              hide={hiddenSeries.has(s.name)}
+            />
+          ))}
         </RadarChart>
-      </ResponsiveContainer>
-    </div>
+      )}
+    >
+      {children}
+    </ChartFrame>
   );
 };

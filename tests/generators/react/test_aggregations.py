@@ -74,12 +74,29 @@ def test_metric_cards_aggregate_all_records(build_app, jsx):
 
     block = app.file("components", "runtime", "MetricCardBlock.tsx")
     assert "getLastValue" not in block
-    assert 'normalizeAggregation(aggregation) ?? (dataField ? "sum" : "count")' in block
     assert "setValue(metricValue(data, dataBinding?.data_field, dataBinding?.aggregation));" in block
 
-    runtime = app.file("components", "runtime", "aggregate.ts")
-    assert 'if (aggregation === "count") return rows.length;' in runtime
-    assert "values.reduce((total, value) => total + value, 0) / values.length" in runtime
+
+def test_a_metric_card_without_a_value_has_none(build_app, run_ts, ts_modules):
+    """The average of no records was 0, which reads as a real average."""
+    app = build_app(CLASSES, {"Dashboard": [_metric("tasks", "Tasks")]})
+    block = app.file("components", "runtime", "MetricCardBlock.tsx")
+    start = block.index("const metricValue")
+    source = ts_modules(app, "components/runtime/aggregate.ts") + block[start:block.index("\n};\n", start) + 4]
+
+    def value(rows, *arguments):
+        arguments = ", ".join("undefined" if one is None else f'"{one}"' for one in arguments)
+        return run_ts(f"{source}\nconst rows: any[] = {rows};\nconsole.log(JSON.stringify(metricValue(rows, {arguments})));")
+
+    rows = '[{ hours: 1, tags: [{ n: 2 }, { n: 3 }] }, { hours: 4, tags: [] }, { hours: null, tags: [{ n: 5 }] }]'
+    assert value(rows, None, None) == 3
+    assert value(rows, None, "avg") == 3
+    assert value(rows, "hours", None) == 5
+    assert value(rows, "hours", "average") == 2.5
+    assert value(rows, "tags.n", "sum") == 10
+    assert value("[]", "hours", "sum") == 0 and value("[]", None, "count") == 0
+    for aggregation in ("avg", "min", "max", "median", "first", "last"):
+        assert value("[]", "hours", aggregation) is None
 
 
 def test_a_chart_series_counts_or_sums_per_label(build_app, jsx):
@@ -89,11 +106,6 @@ def test_a_chart_series_counts_or_sums_per_label(build_app, jsx):
     by_status = jsx(page, "ChartBlock", 'id="by-status"')
     assert '"aggregation": "count"' in by_status and '"labelField": "status"' in by_status
     assert '"aggregation": "sum"' in jsx(page, "ChartBlock", 'id="hours"')
-
-    block = app.file("components", "runtime", "ChartBlock.tsx")
-    assert "combined[key][s.name || \"Series\"] = aggregate(rows, aggregation, s.dataField);" in block
-    # A bound series with no value field counts records per label.
-    assert '? "count"' in block
 
 
 def test_the_aggregation_survives_export_and_reimport(build_app):
@@ -140,27 +152,19 @@ def test_a_chart_without_series_groups_by_its_own_binding(build_app, jsx, run_ts
         bindings.append(json.JSONDecoder().raw_decode(block[start:])[0])
 
     runtime = app.file("components", "runtime", "ChartBlock.tsx")
-    binding_series = runtime[runtime.index("const bindingSeries = "):runtime.index("export const ChartBlock")]
     rows = [{"title": "b", "status": "OPEN", "hours": 1, "day": "2026-03-10"},
             {"title": "a", "status": "OPEN", "hours": 2, "day": "2026-01-05"},
             {"title": "b", "status": "DONE", "hours": 6, "day": "2026-01-05"}]
     points = run_ts("\n".join([
-        ts_modules(app, "components/runtime/aggregate.ts", "components/runtime/bindingData.ts"),
-        "type ChartSeries = any;", binding_series, ts_function(runtime, "  const prepareChartDataFromSeries = ("),
-        f"const rows = {json.dumps(rows)};",
-        f"console.log(JSON.stringify({json.dumps(bindings)}.map((binding: any) =>",
-        "  prepareChartDataFromSeries(bindingSeries(binding, rows, 'Tasks'), {}))));",
+        ts_modules(app, *(f"components/runtime/{name}.ts" for name in ("aggregate", "humanize", "chartData"))),
+        "type ChartBlockProps = any;",
+        runtime[runtime.index("const boundSeries = ("):runtime.index("export const ChartBlock")],
+        f"console.log(JSON.stringify({json.dumps(bindings)}.map((dataBinding: any) => {{",
+        f"  const [series] = boundSeries({{ dataBinding }}); return chartRows([series], {{ [series.name]: {json.dumps(rows)} }})",
+        "    .map((row: any) => row[series.name]); })));",
     ]))
-    assert points == [
-        [{"name": "OPEN", "value": 2}, {"name": "DONE", "value": 1}],
-        [{"name": "b", "value": 7}, {"name": "a", "value": 2}],
-        # Dates in the order of time, not of the records.
-        [{"name": "2026-01-05", "value": 4}, {"name": "2026-03-10", "value": 1}],
-    ]
-    assert run_ts("\n".join([
-        ts_modules(app, "components/runtime/aggregate.ts"), "type ChartSeries = any;", binding_series,
-        # Rows of an endpoint that are computed already are drawn as they come.
-        "console.log(JSON.stringify(bindingSeries({ endpoint: '/stats', label_field: 'region' }, [{}])));"])) == []
+    # One value per status and per title; dates in the order of time, not of the records.
+    assert points == [[2, 1], [7, 2], [4, 1]]
 
 
 def test_pie_and_radial_charts_draw_their_series(build_app):
@@ -168,9 +172,7 @@ def test_pie_and_radial_charts_draw_their_series(build_app):
     ``value``; the radial chart had no height, and its angles were on an axis of categories."""
     app = build_app(CLASSES, {"Dashboard": [_chart("by-status", "count")]})
     pie = app.file("components", "charts", "PieChartComponent.tsx")
-    assert "value: item?.[effectiveDataField] ?? item?.value," in pie
-    assert "seriesForPie\n      ? 'value'" in pie
-    assert "pieColors = [seriesForPie.color, ...defaultPalette];" in pie  # a slice each, not one color
+    assert "const dataKey = series[0].name;" in pie
+    assert "chartColors(data.length," in pie  # a slice each, not one color
     radial = app.file("components", "charts", "RadialBarChartComponent.tsx")
-    assert '<ResponsiveContainer width="100%" height={320}>' in radial
-    assert "PolarAngleAxis" not in radial
+    assert "height={HEIGHT}" in radial and 'PolarAngleAxis({ type: "number"' in radial

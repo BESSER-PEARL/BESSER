@@ -211,8 +211,9 @@ _FORBIDDEN_ATTRIBUTES: Set[str] = {
 
 
 def _is_dunder(name: str) -> bool:
-    """Return True for names starting with ``_`` (includes dunders)."""
-    return name.startswith("_")
+    """Return True for names starting with ``_`` (includes dunders), except the ``_2024_report``
+    the builders write for a name that starts with a digit."""
+    return name.startswith("_") and not name[1:2].isdigit()
 
 
 

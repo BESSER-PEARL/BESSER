@@ -1,11 +1,14 @@
-import React, { CSSProperties, useEffect, useState } from "react";
-import { apiRequest } from "../../api/generated/client";
-import { useDataVersion } from "./dataVersion";
+import React, { CSSProperties } from "react";
+import { DataMessage, FAILED_TEXT } from "./DataMessage";
+import { formatValue } from "./humanize";
+import { useRecords } from "./useRecords";
 
 export interface DataSourceConfig {
   name?: string;
   domain?: string;
+  // The attributes shown of each record, in order, and their types
   fields?: string[];
+  field_types?: Record<string, string>;
   label_field?: string;
   value_field?: string;
   endpoint?: string;
@@ -19,28 +22,19 @@ export interface DataListBlockProps {
 }
 
 export const DataListBlock: React.FC<DataListBlockProps> = ({ id, dataSources, style, className }) => {
-  const [listData, setListData] = useState<any[]>([]);
-  const dataVersion = useDataVersion();
-
-  useEffect(() => {
-    if (!dataSources || dataSources.length === 0) return;
-    const source = dataSources[0];
-    const endpoint = source.endpoint || (source.domain ? `/${source.domain.toLowerCase()}/` : "");
-    if (!endpoint) return;
-
-    apiRequest<any>("GET", endpoint)
-      .then((body) => {
-        const data = Array.isArray(body) ? body : body?.results || [];
-        setListData(data);
-      })
-      .catch(() => setListData([]));
-  }, [JSON.stringify(dataSources || []), dataVersion]);
+  const source = dataSources?.[0];
+  const endpoint = source?.endpoint || (source?.domain ? `/${source.domain.toLowerCase()}/` : undefined);
+  const { rows, failed, retry } = useRecords({ endpoint }, false);
+  const fields = source?.fields ?? [];
 
   return (
     <div id={id} style={style} className={className}>
+      {failed && <DataMessage text={FAILED_TEXT} onRetry={retry} />}
       <ul>
-        {listData.map((item, index) => (
-          <li key={index}>{JSON.stringify(item)}</li>
+        {(rows ?? []).map((row, index) => (
+          <li key={index}>
+            {fields.map((field) => formatValue(row[field], source?.field_types?.[field])).filter(Boolean).join(" · ")}
+          </li>
         ))}
       </ul>
     </div>

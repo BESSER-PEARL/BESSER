@@ -1,3 +1,6 @@
+.. meta::
+   :description: BESSER is an open-source low-code platform. Draw UML models in the browser or define them in Python, then generate FastAPI, React, Django and SQL code.
+
 BESSER documentation
 ====================
 

@@ -36,6 +36,19 @@ def test_whatever_is_tapped_is_big_enough(build_app):
     assert sizes == " :root { --bsr-tap: 44px; } "
 
 
+def test_what_is_tapped_in_a_page_is_big_enough(build_app, lay_out):
+    """Inside the pages the reset of layer base is taken back, and with it went a size that was set in that layer."""
+    css = build_app(CLASSES, PAGES).file("index.css")
+    sizes = lay_out(css, """<div class="app-container"><div class="app-main"><div>
+<nav><a href="#">Go</a></nav><button>Ok</button><input type="checkbox"><button style="min-height: 20px">Own</button>
+</div></div></div>""", """[...document.querySelectorAll("nav a, button, input")].map((e) => {
+const { width, height } = e.getBoundingClientRect(); return [width, height]; })""")
+
+    link, button, box, own = sizes
+    assert all(side >= 44 for side in [*link, *button, *box])
+    assert own[1] < 44  # a size of the design stays
+
+
 def test_a_link_that_is_big_enough_keeps_the_spaces_between_its_words(build_app):
     """"Read <b>more</b> here" was shown as "Readmorehere": the parts of a flex box have no spaces between them."""
     css = build_app(CLASSES, PAGES).file("index.css")
@@ -47,39 +60,30 @@ def test_a_link_that_is_big_enough_keeps_the_spaces_between_its_words(build_app)
 
 def test_a_row_is_a_card_with_its_buttons_in_view(build_app):
     app = build_app(CLASSES, PAGES)
-    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px) {")
     table = app.file("components", "table", "TableComponent.tsx")
 
-    assert ".table-scroll table, .table-scroll tbody, .table-scroll tr, .table-scroll td { display: block; }" in phone
+    assert ".table-scroll :is(table, tbody, tr, td, th) { display: block; width: auto; }" in phone
     assert re.search(r"td\[data-label\]::before \{ content: attr\(data-label\);", phone)
-    assert "position:" not in phone  # everything in the flow of the card
+    assert re.findall("position: [a-z]+", phone) == ["position: static"]  # everything in the flow of the card
     assert "data-label={" in table
-    assert 'className="table-row-buttons"' in table
+    assert '<td className="table-actions">' in table
     # The header, which holds the sorting and the filters, opens from a button.
-    assert ".table-scroll.table-columns-open thead { display: block; }" in phone
+    assert ".table-scroll.table-columns-open thead { display: block;" in phone
     assert "aria-expanded={columnsOpen}" in table and "Sort and filter" in table
 
 
-def _inline(tag):
-    """The ``style={{...}}`` of a JSX tag as an HTML style attribute."""
-    return "; ".join(f"{re.sub('[A-Z]', lambda upper: '-' + upper.group().lower(), name)}: {value}"
-                     for name, value in re.findall(r'(\w+): "([^"]*)"', tag))
-
-
 @pytest.mark.parametrize("width", [36, 60, 80, 300])
-def test_edit_and_delete_are_in_reach_in_a_card_of_any_width(build_app, jsx, lay_out, width):
+def test_edit_and_delete_are_in_reach_in_a_card_of_any_width(build_app, lay_out, width):
     """Placed from the right edge of the card, Edit lay left of a card narrower than both buttons, where nothing
     scrolls to: the side menu of the bundled Library project left its tables 36 px, and no book could be edited."""
     app = build_app(CLASSES, PAGES)
-    table = app.file("components", "table", "TableComponent.tsx")
-    cell = jsx(table, "td", 'className="table-row-buttons"')
-    row = table[table.index(cell) + len(cell):]
-    button = f'<button style="{_inline(jsx(row, "button"))}"><svg width="16" height="16"></svg></button>'
+    button = '<button><svg width="16" height="16"></svg></button>'
     css = app.file("index.css") + app.file("components", "table", "TableComponent.css")
 
     card, buttons = lay_out(css, f"""<div style="width: {width}px"><div class="table-scroll"><table><tbody><tr>
-<td class="table-value" data-label="Title" style="padding: 10px 12px"><span>Sketch of the Analytical Engine</span></td>
-<td class="table-row-buttons" style="{_inline(cell)}"><div style="{_inline(jsx(row, "div"))}">{button}{button}</div></td>
+<td class="table-cell" data-label="Title"><div>Sketch of the Analytical Engine</div></td>
+<td class="table-actions"><div>{button}{button}</div></td>
 </tr></tbody></table></div></div>""", """(() => {
 const box = (e) => { const { left, right, top, width, height } = e.getBoundingClientRect(); return { left, right, top, width, height }; };
 const card = document.querySelector(".table-scroll");
@@ -98,9 +102,9 @@ return [{ ...box(card), scrolls: card.scrollWidth > card.clientWidth }, [...docu
 def test_a_narrow_card_keeps_its_width_for_the_values(build_app):
     """With 12 px on both sides of the card and of each value, a value of the Library had 12 px: one letter a line."""
     app = build_app(CLASSES, PAGES)
-    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px) {")
 
-    assert "padding: 4px min(12px, 4%) !important;" in _block(phone, ".table-scroll .table-value {")
+    assert "padding: 4px min(14px, 4%);" in _block(phone, ".table-scroll .table-cell {")
     assert "flex: 0 1 116px;" in _block(phone, "td[data-label]::before")  # and a long label breaks, too
     assert "--bsr-table-padding: min(12px, 4%);" in app.file("index.css")
 
@@ -109,25 +113,25 @@ def test_a_table_without_its_header_shows_its_values_in_full(build_app):
     """Only a cell with a label could wrap and take the width of its card, and a table without a header has no
     labels: its first value was cut."""
     app = build_app(CLASSES, PAGES)
-    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px) {")
     table = app.file("components", "table", "TableComponent.tsx")
 
-    assert re.search(r"\.table-scroll td \{ white-space: normal !important; \}", phone)
-    assert "max-width: none !important;" in _block(phone, ".table-scroll .table-value {")
+    cell = _block(phone, ".table-scroll .table-cell {")
+    assert "white-space: normal;" in cell and "max-width: none;" in cell
     assert re.findall(r"\[data-label\][^{]*", phone) == ["[data-label]::before "]  # a label is all that needs one
     cells = re.findall(r"<td\b[^>]*?data-label=", table)
-    assert len(cells) == 2 and all('className="table-value"' in cell for cell in cells)
+    assert len(cells) == 2 and all('table-cell' in cell for cell in cells)
 
 
 def test_a_value_goes_below_its_label_where_it_has_no_room_beside_it(build_app):
     """At 320 px the label left the first value 24 px: it broke every two or three letters."""
     app = build_app(CLASSES, PAGES)
-    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px) {")
 
-    assert "flex-wrap: wrap;" in _block(phone, ".table-scroll .table-value {")
-    assert re.search(r"\.table-value > \* \{ flex: 1 1 80px; min-width: 0; \}", phone)
+    assert "flex-wrap: wrap;" in _block(phone, ".table-scroll .table-cell {")
+    assert re.search(r"\.table-cell > \* \{ flex: 1 1 80px; min-width: 0; \}", phone)
     # A bare text is no element: no rule could give it that width.
-    assert "<span>{formatValue(cellValue, column.type)}</span>" in app.file("components", "table", "TableComponent.tsx")
+    assert re.search(r"<div>\{getCellText\(row, column\)[^\n]* : values\}</div>", app.file("components", "table", "TableComponent.tsx"))
 
 
 def test_a_refused_delete_is_shown_also_from_the_last_row(build_app, run_ts, ts_function):
@@ -140,8 +144,9 @@ def test_a_refused_delete_is_shown_also_from_the_last_row(build_app, run_ts, ts_
 
     steps = run_ts("""
 const API_BASE_URL = "", getEndpoint = () => "/book/", getRowId = (row: any) => row.id, recordNames = () => ({});
-const nameRecords = (text: string) => text, notifyDataChanged = () => {};
-const axios = { isAxiosError: () => true, delete: async (url: string) => {
+const nameRecords = (text: string) => text, notifyDataChanged = () => {}, errorText = (err: any) => err.response.data.detail;
+const relation: any = undefined, rowTypeField = undefined, recordQuery = () => "";
+const axios = { delete: async (url: string) => {
   if (url !== "/book/9/") throw { response: { data: { detail: "Cannot delete it" } } }; } };
 console.error = () => {};
 let rowActionError = "", before = "", scrolled: any[] = [];
@@ -161,37 +166,44 @@ console.log(JSON.stringify([steps, scrolled[0]]));
     assert steps == [[["Cannot delete it", 1], ["Cannot delete it", 2], ["", 2]], {"block": "nearest"}]
 
 
-def test_the_buttons_of_a_wide_table_cover_it_only_on_a_touch_screen(build_app):
-    """Pinned with a mouse too, they lay over the filter of the last column in view, which took no click."""
-    css = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.css")
-    touch = _block(css, "@media (pointer: coarse) and (width > 640px)")  # on a phone the rows are cards
+def test_the_buttons_of_a_wide_table_do_not_cover_its_filters(build_app, lay_out):
+    """Pinned in the header too, they lay over the filter of the last column in view, which took no click."""
+    app = build_app(CLASSES, PAGES)
+    css = app.file("index.css") + app.file("components", "table", "TableComponent.css")
+    header = '<th style="min-width: 300px"><button style="float: right">Filter</button></th>'
 
-    assert re.search(r"\.table-scroll td\.table-row-buttons \{ position: sticky; right: 0;", touch)
-    assert css.count("position: sticky") == 1  # nowhere else, and not the header, which holds the filters
-    # What they cover ends at a line. A browser draws no shadow on a cell of a table with collapsed borders.
-    assert "background: linear-gradient(var(--bsr-border, #cbd5e1) 0 0) left / 1px 100% no-repeat;" in touch
-    assert "box-shadow" not in touch
+    hit, buttons_in_view = lay_out(css, f"""<div class="table-scroll" style="width: 700px"><table><thead>
+<tr class="table-header">{header}{header}<th style="min-width: 80px"><button>Filter</button></th><th class="table-actions"></th></tr></thead>
+<tbody><tr class="table-row"><td>One</td><td>Two</td><td>Three</td>
+<td class="table-actions"><div><button>Edit</button><button>Delete</button></div></td></tr></tbody></table></div>""", """(() => {
+const box = document.querySelector(".table-scroll").getBoundingClientRect();
+const last = document.querySelectorAll("th button")[2].getBoundingClientRect();
+const remove = document.querySelector(".table-row").lastElementChild.getBoundingClientRect();
+return [document.elementFromPoint(last.left + 5, last.top + 5).tagName, remove.right <= box.right + 1 && remove.left < last.right];
+})()""", width=800)
+
+    assert hit == "BUTTON"
+    assert buttons_in_view  # over the end of the row
 
 
 def test_the_labels_of_a_card_read_on_a_selected_and_a_touched_row(build_app, contrast):
     app = build_app(CLASSES, PAGES)
     label = _block(app.file("components", "table", "TableComponent.css"), "td[data-label]::before")
-    colour = re.search(r"color: var\(--bsr-muted, (#\w{6})\)", label).group(1)
-    table = app.file("components", "table", "TableComponent.tsx")
-    rows = [re.search(pattern, table).group(1) for pattern in (
-        r'isSelected \? "var\(--bsr-selected, (#\w{6})\)"', r'style\.backgroundColor = "var\(--bsr-raised, (#\w{6})\)"')]
-
-    for row in rows:
-        assert contrast(colour, row) >= 4.5, row
+    colour = re.search(r"color: var\(--ds-muted, var\(--bsr-muted, (#\w{6})\)\)", label).group(1)
+    css = app.file("components", "table", "TableComponent.css")
+    for state in (".table-row:hover", '.table-row[aria-selected="true"]'):
+        mixed, share = re.search(r", (#\w{6})\) (\d+)%, var\(--ds-surface, #ffffff\)", _block(css, state)).groups()
+        row = "#" + "".join(f"{round(255 - (255 - int(mixed[i:i + 2], 16)) * int(share) / 100):02x}" for i in (1, 3, 5))
+        assert contrast(colour, row) >= 4.5, state
 
 
 def test_a_label_is_level_with_its_value_and_a_checkbox_in_line_with_the_fields(build_app):
     app = build_app(CLASSES, PAGES)
-    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px)")
+    phone = _block(app.file("components", "table", "TableComponent.css"), "@media (max-width: 640px) {")
     # The link or button of an extension column is 44 px high: its label lay above it.
-    assert re.search(r"\.table-value \{ display: flex; flex-wrap: wrap; align-items: baseline;", phone)
+    assert re.search(r"\.table-cell \{ display: flex; flex-wrap: wrap; align-items: baseline;", phone)
 
-    assert _block(phone, ".table-scroll .table-value a {").strip() == "baseline-source: first;"  # of several lines, too
+    assert _block(phone, ".table-scroll .table-cell a {").strip() == "baseline-source: first;"  # of several lines, too
 
     touch = _block(app.file("index.css"), "@media (max-width: 640px), (pointer: coarse)")
     control, box = re.findall(r'input:is\(\[type="checkbox"\], \[type="radio"\]\)(?:::before)? \{([^}]*)\}', touch)[:2]
@@ -200,12 +212,34 @@ def test_a_label_is_level_with_its_value_and_a_checkbox_in_line_with_the_fields(
     assert "margin-right: -24px;" in control  # its label keeps its place beside the box
 
 
+def test_a_ticked_box_has_the_main_colour_of_the_theme(build_app, lay_out):
+    css = build_app(CLASSES, PAGES).file("index.css")
+    measure = 'getComputedStyle(document.querySelector("input"), "::before").backgroundColor'
+
+    for theme, colour in (("", "rgb(37, 99, 235)"), (":root { --ds-primary: #1f6b47; }", "rgb(31, 107, 71)")):
+        assert lay_out(css + theme, '<label><input type="checkbox" checked>Returned</label>', measure, width=390) == colour
+
+
+def test_the_tick_of_a_box_has_the_colour_that_reads_on_the_main_colour(build_app, lay_out):
+    """A white tick did not show on the light main colour of a theme."""
+    css = build_app(CLASSES, PAGES).file("index.css")
+    measure = """[...document.querySelectorAll("input")].map((input) => {
+      const tick = getComputedStyle(input, "::after");
+      return tick.content === "none" ? null : [tick.borderRightColor, tick.borderBottomColor]; })"""
+    boxes = '<label><input type="checkbox" checked>Returned</label><label><input type="checkbox">Lost</label>'
+
+    for theme, colour in (("", "rgb(255, 255, 255)"),
+                          (":root { --ds-primary: #fde047; --ds-on-primary: #1c1917; }", "rgb(28, 25, 23)")):
+        assert lay_out(css + theme, boxes, measure, width=390) == [[colour, colour], None]
+
+
 def test_the_legend_of_a_chart_can_be_tapped(build_app):
     app = build_app(CLASSES, {"Charts": [{"type": f"{kind}-chart", "attributes": {"id": kind}} for kind in ("bar", "line", "radar")]})
 
+    frame = app.file("components", "charts", "ChartFrame.tsx")
+    assert '...(onToggle && { minWidth: "var(--bsr-tap, auto)", minHeight: "var(--bsr-tap, auto)" })' in frame
     for kind in ("Bar", "Line", "Radar"):
-        chart = app.file("components", "charts", f"{kind}ChartComponent.tsx")
-        assert re.search(r"""minHeight: ["']var\(--bsr-tap, auto\)["'],\s*minWidth: ["']var\(--bsr-tap, auto\)["']""", chart), kind
+        assert "onToggle=" in app.file("components", "charts", f"{kind}ChartComponent.tsx"), kind
 
 
 def test_a_form_has_one_column_and_its_dialog_fits(build_app):
@@ -225,8 +259,14 @@ def test_a_chat_scrolls_its_messages_not_the_page(build_app):
     chat = build_app(CLASSES, PAGES).file("components", "AgentComponent.tsx")
 
     assert "scrollIntoView(" not in chat
-    assert "messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight" in chat
-    assert "<div ref={messagesRef} style={messagesStyle}>" in chat
+    assert "list?.scrollTo({ top: list.scrollHeight" in chat
+    assert "<div ref={messageListRef} style={messagesStyle}>" in chat
+
+
+def _inline(tag):
+    """The ``style={{...}}`` of a JSX tag as an HTML style attribute."""
+    return "; ".join(f"{re.sub('[A-Z]', lambda upper: '-' + upper.group().lower(), name)}: {value}"
+                     for name, value in re.findall(r'(\w+): "([^"]*)"', tag))
 
 
 def test_a_chart_beside_a_side_menu_keeps_its_minimum_width(build_app):

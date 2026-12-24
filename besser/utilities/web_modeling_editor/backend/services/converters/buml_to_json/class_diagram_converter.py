@@ -457,7 +457,7 @@ def class_buml_to_json(domain_model):
                 literals_iter = [current.pop(lit.name) for lit in ordered_literals if lit.name in current]
                 literals_iter += sort_by_timestamp(current.values())
             else:
-                literals_iter = sorted(type_obj.literals, key=lambda lit: lit.name)
+                literals_iter = sort_by_timestamp(type_obj.literals)
             for literal in literals_iter:
                 attribute_rows.append(_set_timestamp({
                     "id": take_id(literal),

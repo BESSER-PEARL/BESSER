@@ -57,6 +57,8 @@ ALL_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 # Attribute types that make a /search/ route; it and /paginated/ also filter by enumerations and dates (router.py.j2, lists).
 _SEARCH_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
                  "bool": "bool", "boolean": "bool"}
+# The most records one page of /paginated/ holds; a larger limit answers 422 (Limit in router.py.j2).
+PAGE_LIMIT = 1000
 # Parameters of /paginated/ that keep their name when an attribute has it.
 _PAGE_PARAMETERS = {"skip", "limit", "detailed", "sort"}
 # Method parameter types read as values (router_methods.py.j2); an enumeration is too, any other is a class.
@@ -343,15 +345,17 @@ class _ContractBuilder:
             "association_class": is_link,
             "read": self.read_fields(cls),
             "write": self.write_fields(cls),
-            "detailed": self._detailed_fields(relations),
+            "detailed": self._detailed_fields(cls, relations),
             "record_ids": [] if is_link else self._record_ids(relations),
         }
 
-    def _detailed_fields(self, relations: _Relations) -> List[dict]:
+    def _detailed_fields(self, cls: Class, relations: _Relations) -> List[dict]:
         """Keys ``GET /<class>/?detailed=true`` adds to each record (none when it adds nothing)."""
-        if not (relations.one or relations.many or relations.one_to_many or relations.links):
+        linked = _sorted_ends(cls.association) if cls.name in self.assoc_classes else []
+        if not (linked or relations.one or relations.many or relations.one_to_many or relations.links):
             return []
-        fields = [_field(x[2], x[0], nullable=True) for x in relations.one]
+        fields = [_field(end.name, end.type.name, nullable=True) for end in linked]
+        fields += [_field(x[2], x[0], nullable=True) for x in relations.one]
         fields += [_field(x[1], x[0], nullable=True) for x in relations.one_to_many if x[4]]
         fields += [_field(x[1], x[2], nullable=True) for x in relations.reverse_one]
         fields += [_field(x[3], x[1], many=True) for x in relations.many]
@@ -396,15 +400,15 @@ class _ContractBuilder:
             routes.append(route)
 
         if "GET" in self.http_methods:
-            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(relations) else []
+            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
             add("list", "GET", base, {"kind": "records", "entity": name,
                                       "detailed": "records_detailed" if list_query else None},
                 query=list_query)
             add("count", "GET", f"{base}count/", {"kind": "count"})
             filters = self._filter_attributes(cls)
             add("page", "GET", f"{base}paginated/", {"kind": "page", "entity": name},
-                query=[{"name": "skip", "type": "int", "default": 0},
-                       {"name": "limit", "type": "int", "default": 100},
+                query=[{"name": "skip", "type": "int", "default": 0, "min": 0},
+                       {"name": "limit", "type": "int", "default": 100, "min": 1, "max": PAGE_LIMIT},
                        {"name": "detailed", "type": "bool", "default": False},
                        {"name": "sort", "type": "str", "default": None, "match": "sort"},
                        *(query for attribute in filters for query in _filter_query(attribute, cls)
@@ -782,6 +786,7 @@ def _route_line(route: dict, contract: dict, entities: dict) -> str:
     parts = [f"- `{route['method']} {route['path']}`"]
     query = ", ".join(
         f"`{q['name']}` {q['type']}" + (f" = {_json_literal(q['default'])}" if q.get("default") is not None else "")
+        + (f" ({q['min']} to {q['max']})" if "max" in q else "")
         + {"contains": " (substring match)", "from": " (or later)", "to": " (or earlier)",
            "sort": " (attributes, comma-separated, `-` before one for descending)",
            "class": " (the record's class, needed when several have the id: 409)"}.get(q.get("match"), "")

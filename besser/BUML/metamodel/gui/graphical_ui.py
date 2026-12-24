@@ -1,9 +1,28 @@
+import re
 from enum import Enum
 from typing import Dict, List, Optional
 
 from besser.BUML.metamodel.structural import NamedElement, Class, Property, Model, Element
 from besser.BUML.metamodel.gui.style import Styling, Layout
 from besser.BUML.metamodel.gui.binding import DataBinding
+
+SORT_DIRECTIONS = ("asc", "desc")
+LIST_LAYOUTS = ("cards", "list")
+FORM_MODES = ("create", "edit")
+
+
+def _require_optional(value, expected: type, attribute: str):
+    """Return ``value`` when it is None or an ``expected`` instance, else raise a TypeError."""
+    if value is not None and not isinstance(value, expected):
+        raise TypeError(f"{attribute} must be an instance of {expected.__name__} or None")
+    return value
+
+
+def _require_choice(value: str, allowed: tuple[str, ...], attribute: str) -> str:
+    """Return ``value`` when it is one of ``allowed``, else raise a ValueError."""
+    if value not in allowed:
+        raise ValueError(f"{attribute} must be one of {', '.join(allowed)}; got {value!r}")
+    return value
 
 
 # FileSourceType
@@ -416,14 +435,15 @@ class ViewElement(NamedElement):
         css_classes: list = None,
         custom_attributes: dict = None,
         display_order: float = None,
+        component_type: str = None,
         **kwargs,
     ):
-        super().__init__(name, visibility, timestamp)
+        super().__init__(name, visibility=visibility, timestamp=timestamp)
         self.description: str = description
         self.styling: Styling = styling
         self._owner: "ViewContainer" = None
         self.component_id: str | None = component_id
-        self.component_type: str | None = None
+        self.component_type: str | None = component_type
         self.tag_name: str | None = tag_name
         self.css_classes: list[str] = css_classes if css_classes is not None else []
         self.custom_attributes: dict = custom_attributes if custom_attributes is not None else {}
@@ -610,6 +630,8 @@ class Screen(ViewContainer):
         screen_size (str): The size of the screen.
         is_main_page (bool): Indicates whether this screen is the main page.
         layout (Layout | None, optional): The layout settings (Defaults to None).
+        record_class (Class | None, optional): The class of which this screen shows one
+            record, addressed by ``<route_path>/:id`` (Defaults to None).
 
     Attributes:
         name (str): The name of the screen.
@@ -621,6 +643,7 @@ class Screen(ViewContainer):
         screen_size (str): The size of the screen.
         is_main_page (bool): wether this screen serves as the main page.
         layout (Layout | None, optional): The layout settings (Defaults to None)
+        record_class (Class | None): The class of which this screen shows one record.
     """
 
     def __init__(
@@ -636,6 +659,7 @@ class Screen(ViewContainer):
         layout: Layout = None,
         styling: Styling = None,
         route_path: str | None = None,
+        record_class: Class | None = None,
         **kwargs,
     ):
         super().__init__(
@@ -652,6 +676,7 @@ class Screen(ViewContainer):
         self.screen_size: str = screen_size
         self.is_main_page: bool = is_main_page
         self.route_path = route_path or f"/{name}"
+        self.record_class = record_class
 
     @property
     def x_dpi(self) -> str:
@@ -713,6 +738,20 @@ class Screen(ViewContainer):
         """bool: Set whether the screen is main page."""
         self.__is_main_page = is_main_page
 
+    @property
+    def record_class(self) -> Class | None:
+        """Class | None: Get the class of which the screen shows one record."""
+        return self.__record_class
+
+    @record_class.setter
+    def record_class(self, record_class: Class | None):
+        """Class | None: Set the class of which the screen shows one record.
+
+        Raises:
+            TypeError: If the value is neither a Class nor None.
+        """
+        self.__record_class = _require_optional(record_class, Class, "record_class")
+
     def __repr__(self):
         return (
             f"Screen({self.name}, description={self.description}, {self.x_dpi}, {self.y_dpi}, "
@@ -756,26 +795,97 @@ class Module(NamedElement):
     def __repr__(self):
         return f'Module({self.name}, {self.screens}, {self.visibility}, timestamp={self.timestamp})'
 
-# DataList is a type of ViewComponent
-class DataList(ViewComponent):
-    """Represents a list component that encapsulates properties unique to lists, such as list sources.
+class RecordCollection(ViewComponent):
+    """What components listing the records of their data binding share (``Table``, ``DataList``).
+
+    Args:
+        row_screen (Screen | None): The record page a click on a record opens.
+        sort_field (Property | None): The attribute the records are first sorted by.
+        sort_direction (str): ``"asc"`` or ``"desc"`` (default: ``"asc"``).
+    """
+
+    def __init__(self, *args, row_screen: Screen | None = None, sort_field: Property | None = None,
+                 sort_direction: str = "asc", **kwargs):
+        super().__init__(*args, **kwargs)
+        self.row_screen = row_screen
+        self.sort_field = sort_field
+        self.sort_direction = sort_direction
+
+    @property
+    def row_screen(self) -> Screen | None:
+        """Screen | None: Get the record page a click on a record opens."""
+        return self.__row_screen
+
+    @row_screen.setter
+    def row_screen(self, row_screen: Screen | None):
+        """Screen | None: Set the record page a click on a record opens."""
+        self.__row_screen = _require_optional(row_screen, Screen, "row_screen")
+
+    @property
+    def sort_field(self) -> Property | None:
+        """Property | None: Get the attribute the records are first sorted by."""
+        return self.__sort_field
+
+    @sort_field.setter
+    def sort_field(self, sort_field: Property | None):
+        """Property | None: Set the attribute the records are first sorted by."""
+        self.__sort_field = _require_optional(sort_field, Property, "sort_field")
+
+    @property
+    def sort_direction(self) -> str:
+        """str: Get the direction of the first sort, ``"asc"`` or ``"desc"``."""
+        return self.__sort_direction
+
+    @sort_direction.setter
+    def sort_direction(self, sort_direction: str):
+        """str: Set the direction of the first sort.
+
+        Raises:
+            ValueError: If the value is neither ``"asc"`` nor ``"desc"``.
+        """
+        self.__sort_direction = _require_choice(sort_direction, SORT_DIRECTIONS, "sort_direction")
+
+
+# DataList lists named data sources, or the records of its data binding
+class DataList(RecordCollection):
+    """Represents a list: of named data sources, or of the records of its ``data_binding`` as cards or rows.
+
+    ``row_screen``, ``sort_field`` and ``sort_direction`` are those of :class:`RecordCollection`.
 
     Args:
         name (str): The name of the list.
         timestamp (datetime): Object creation datetime (default is current time).
         list_sources (set[DataSource]): The set of data sources associated with the list.
         styling (Styling, optional): The styling configuration, which includes size, position, and color settings (default: None).
+        layout (str): How the records are shown, ``"cards"`` or ``"list"`` (default: ``"cards"``).
+        title_field (Property | None): The attribute shown as a record's title.
+        subtitle_field (Property | None): The attribute shown under the title.
+        badge_field (Property | None): The attribute shown as a badge.
+        image_field (Property | None): The attribute holding the address of a record's picture.
 
     Attributes:
         name (str): The name of the list.
         timestamp (datetime): Inherited from NamedElement; object creation datetime (default is current time).
         list_sources (set[DataSource]): The set of data sources associated with the list.
         styling (Styling, optional): The styling configuration, which includes size, position, and color settings (default: None).
+        layout (str): How the records are shown, ``"cards"`` or ``"list"``.
+        title_field (Property | None): The attribute shown as a record's title.
+        subtitle_field (Property | None): The attribute shown under the title.
+        badge_field (Property | None): The attribute shown as a badge.
+        image_field (Property | None): The attribute holding the address of a record's picture.
     """
 
-    def __init__(self, name: str, description: str, list_sources: set[DataSource], visibility: str = "public", timestamp: int = None, styling: Styling = None, **kwargs):
+    def __init__(self, name: str, description: str = "", list_sources: set[DataSource] = None, visibility: str = "public",
+                 timestamp: int = None, styling: Styling = None, layout: str = "cards", title_field: Property | None = None,
+                 subtitle_field: Property | None = None, badge_field: Property | None = None,
+                 image_field: Property | None = None, **kwargs):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
-        self.list_sources: set[DataSource] = list_sources
+        self.list_sources: set[DataSource] = list_sources if list_sources is not None else set()
+        self.layout = layout
+        self.title_field = title_field
+        self.subtitle_field = subtitle_field
+        self.badge_field = badge_field
+        self.image_field = image_field
 
     @property
     def list_sources(self) -> set[DataSource]:
@@ -791,8 +901,102 @@ class DataList(ViewComponent):
                 raise ValueError("A list cannot have two items with the same name.")
         self.__list_sources = list_sources
 
+    @property
+    def layout(self) -> str:
+        """str: Get how the records are shown, ``"cards"`` or ``"list"``."""
+        return self.__layout
+
+    @layout.setter
+    def layout(self, layout: str):
+        """str: Set how the records are shown.
+
+        Raises:
+            ValueError: If the value is neither ``"cards"`` nor ``"list"``.
+        """
+        self.__layout = _require_choice(layout, LIST_LAYOUTS, "layout")
+
+    @property
+    def title_field(self) -> Property | None:
+        """Property | None: Get the attribute shown as a record's title."""
+        return self.__title_field
+
+    @title_field.setter
+    def title_field(self, title_field: Property | None):
+        """Property | None: Set the attribute shown as a record's title."""
+        self.__title_field = _require_optional(title_field, Property, "title_field")
+
+    @property
+    def subtitle_field(self) -> Property | None:
+        """Property | None: Get the attribute shown under the title."""
+        return self.__subtitle_field
+
+    @subtitle_field.setter
+    def subtitle_field(self, subtitle_field: Property | None):
+        """Property | None: Set the attribute shown under the title."""
+        self.__subtitle_field = _require_optional(subtitle_field, Property, "subtitle_field")
+
+    @property
+    def badge_field(self) -> Property | None:
+        """Property | None: Get the attribute shown as a badge."""
+        return self.__badge_field
+
+    @badge_field.setter
+    def badge_field(self, badge_field: Property | None):
+        """Property | None: Set the attribute shown as a badge."""
+        self.__badge_field = _require_optional(badge_field, Property, "badge_field")
+
+    @property
+    def image_field(self) -> Property | None:
+        """Property | None: Get the attribute holding the address of a record's picture."""
+        return self.__image_field
+
+    @image_field.setter
+    def image_field(self, image_field: Property | None):
+        """Property | None: Set the attribute holding the address of a record's picture."""
+        self.__image_field = _require_optional(image_field, Property, "image_field")
+
     def __repr__(self):
         return f'DataList({self.name}, {self.description}, {self.list_sources}, {self.visibility}, {self.timestamp}, {self.styling})'
+
+# RecordDetails is a type of ViewComponent
+class RecordDetails(ViewComponent):
+    """Shows fields of the open record of a page, read-only (see ``Screen.record_class``).
+
+    Args:
+        name (str): The name of the component.
+        description (str): The description of the component.
+        fields (list[Property] | None): The attributes or association ends shown, in order.
+
+    Attributes:
+        name (str): The name of the component.
+        description (str): The description of the component.
+        fields (list[Property]): The attributes or association ends shown, in order.
+        data_binding (DataBinding | None): Inherited; its domain concept is the class of the record.
+    """
+
+    def __init__(self, name: str, description: str = "", fields: list[Property] | None = None, **kwargs):
+        super().__init__(name, description, **kwargs)
+        self.fields = fields
+
+    @property
+    def fields(self) -> list[Property]:
+        """list[Property]: Get the attributes or association ends shown, in order."""
+        return self.__fields
+
+    @fields.setter
+    def fields(self, fields: list[Property] | None):
+        """list[Property]: Set the attributes or association ends shown, in order (None becomes empty).
+
+        Raises:
+            TypeError: If an entry is not a Property.
+        """
+        fields = list(fields or [])
+        if not all(isinstance(field, Property) for field in fields):
+            raise TypeError("fields must contain only instances of Property")
+        self.__fields = fields
+
+    def __repr__(self):
+        return f'RecordDetails({self.name}, fields={[field.name for field in self.fields]})'
 
 # Button is a type of ViewComponent
 class Button(ViewComponent):
@@ -806,6 +1010,10 @@ class Button(ViewComponent):
         buttonType (ButtonType): The visual type of the button.
         actionType (ButtonActionType): The action performed when clicked.
         targetScreen (Screen | None): Target screen for navigation actions.
+        target_url (str | None): Address the button opens instead of a screen of the app
+            (``https:``, ``http:`` or ``mailto:``).
+        content (list[ViewComponent]): What the button shows instead of its label when it holds more than
+            text, such as an icon, in the order it is shown.
         method_btn (Method | None): The actual Method object to execute (Run Method action).
         entity_class (Class | None): Target class for CRUD operations (Create/Update/Delete actions).
         instance_source (ViewComponent | str | None): Table/component providing instance data, or component ID.
@@ -824,12 +1032,15 @@ class Button(ViewComponent):
                  timestamp: int = None, visibility: str = "public", styling: Styling = None,
                  # Legacy parameters (kept for backward compatibility)
                  method_entity: Class = None, method_entity_id = None, method_parameters: dict = None,
-                 method_class: Class = None, method_name: str = None, method = None, **kwargs):
+                 method_class: Class = None, method_name: str = None, method = None,
+                 target_url: str = None, content: list["ViewComponent"] = None, **kwargs):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
         self.label = label
+        self.content = content
         self.buttonType = buttonType
         self.actionType = actionType
         self.targetScreen = targetScreen
+        self.target_url = target_url
         # Method execution properties
         self.method_btn = method_btn or method  # Support new name and legacy 'method'
         # CRUD properties
@@ -854,6 +1065,15 @@ class Button(ViewComponent):
         self.__label = label
 
     @property
+    def content(self) -> list["ViewComponent"]:
+        """list[ViewComponent]: What the button shows instead of its label, such as an icon and words."""
+        return self.__content
+
+    @content.setter
+    def content(self, content: Optional[list["ViewComponent"]]):
+        self.__content = list(content or [])
+
+    @property
     def buttonType(self) -> ButtonType:
         return self.__buttonType
 
@@ -868,6 +1088,23 @@ class Button(ViewComponent):
     @actionType.setter
     def actionType(self, actionType: ButtonActionType):
         self.__actionType = actionType
+
+    @property
+    def target_url(self) -> Optional[str]:
+        """str | None: The address the button opens instead of a screen of the app."""
+        return self.__target_url
+
+    @target_url.setter
+    def target_url(self, target_url: Optional[str]):
+        """
+        Set the address the button opens.
+
+        Raises:
+            ValueError: If it is not an ``https:``, ``http:`` or ``mailto:`` address.
+        """
+        if target_url and not target_url.lower().startswith(("https://", "http://", "mailto:")):
+            raise ValueError(f"A button opens an https:, http: or mailto: address, not {target_url!r}.")
+        self.__target_url = target_url or None
 
     @property
     def targetScreen(self) -> Screen:
@@ -1136,6 +1373,8 @@ class InputField(ViewComponent):
         disabled (bool): Whether the field is visible but non-interactive.
         readonly (bool): Whether the field value is shown but cannot be edited.
         multiple (bool): Whether multiple values can be selected (File / MultiSelect).
+        rows (int | None): Number of text lines a TextArea shows.
+        accept (str | None): File types a File field offers, as in HTML (``"image/*,.pdf"``).
         validationRules (str): Free-text validation rules (legacy).
         timestamp (int | None): Creation timestamp.
         visibility (str): Visibility scope.
@@ -1163,6 +1402,8 @@ class InputField(ViewComponent):
         validationRules: str = None,
         visibility: str = "public",
         styling: Styling = None,
+        rows: int | None = None,
+        accept: str | None = None,
         **kwargs,
     ):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
@@ -1179,6 +1420,8 @@ class InputField(ViewComponent):
         self.disabled: bool = disabled
         self.readonly: bool = readonly
         self.multiple: bool = multiple
+        self.rows: int | None = rows
+        self.accept: str | None = accept
         self.validationRules: str = validationRules
 
     @property
@@ -1299,6 +1542,24 @@ class InputField(ViewComponent):
         self.__multiple = bool(multiple)
 
     @property
+    def rows(self) -> int | None:
+        """int | None: Number of text lines a TextArea shows."""
+        return self.__rows
+
+    @rows.setter
+    def rows(self, rows: int | None):
+        self.__rows = rows
+
+    @property
+    def accept(self) -> str | None:
+        """str | None: File types a File field offers."""
+        return self.__accept
+
+    @accept.setter
+    def accept(self, accept: str | None):
+        self.__accept = accept
+
+    @property
     def validationRules(self) -> str:
         """str: Validation rules for the input field."""
         return self.__validationRules
@@ -1314,19 +1575,27 @@ class InputField(ViewComponent):
             f'{self.timestamp}, {self.validationRules}, {self.visibility}, {self.styling})'
         )
 
-# Form is a type of ViewComponent
-class Form(ViewComponent):
+# Form is a ViewComponent that also contains other elements
+class Form(ViewComponent, ViewContainer):
     """Represents a form component.
+
+    ``view_elements`` is the content of the form as it is drawn: headings, layout containers, its
+    input fields in their places and its buttons. A form without content shows its ``inputFields``
+    one below the other, then the submit button.
 
     Args:
         name (str): The name of the form.
         description (str): The description of the form.
-        inputFields (set[InputField]): The set of input fields contained in the form.
+        inputFields (set[InputField]): The set of input fields contained in the form, at any depth.
         title (str | None): Optional heading displayed above the form fields.
         submit_label (str): Text shown on the primary submit button (default: "Submit").
         show_cancel (bool): Whether to render a secondary cancel button (default: False).
         cancel_label (str): Text shown on the cancel button (default: "Cancel").
         columns (int): Number of equal-width columns for the field grid layout (1–4, default: 1).
+        mode (str): ``"create"`` adds a record, ``"edit"`` changes the open record of the page (default: ``"create"``).
+        success_screen (Screen | None): The screen opened after a successful submit.
+        success_message (str | None): The text shown after a successful submit.
+        view_elements (set[ViewElement]): The content of the form (default: none).
         visibility (str): Visibility scope.
         timestamp (int | None): Creation timestamp.
         styling (Styling | None): Visual styling configuration.
@@ -1338,6 +1607,10 @@ class Form(ViewComponent):
         show_cancel (bool): Whether a cancel button is shown.
         cancel_label (str): Label for the cancel button.
         columns (int): Number of layout columns (1–4).
+        mode (str): ``"create"`` or ``"edit"``.
+        success_screen (Screen | None): The screen opened after a successful submit.
+        success_message (str | None): The text shown after a successful submit.
+        view_elements (set[ViewElement]): The content of the form.
     """
 
     def __init__(
@@ -1353,15 +1626,23 @@ class Form(ViewComponent):
         visibility: str = "public",
         timestamp: int = None,
         styling: Styling = None,
+        mode: str = "create",
+        success_screen: Screen | None = None,
+        success_message: str | None = None,
+        view_elements: "set[ViewElement] | None" = None,
         **kwargs,
     ):
-        super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
+        super().__init__(name, description, visibility, timestamp, styling=styling,
+                         view_elements=view_elements or set(), **kwargs)
         self.inputFields: set = inputFields
         self.title: str | None = title
         self.submit_label: str = submit_label
         self.show_cancel: bool = show_cancel
         self.cancel_label: str = cancel_label
         self.columns: int = columns
+        self.mode: str = mode
+        self.success_screen: Screen | None = success_screen
+        self.success_message: str | None = success_message
 
     @property
     def inputFields(self) -> set:
@@ -1419,6 +1700,33 @@ class Form(ViewComponent):
         if not isinstance(columns, int) or not (1 <= columns <= 4):
             raise ValueError("Form columns must be an integer between 1 and 4.")
         self.__columns = columns
+
+    @property
+    def mode(self) -> str:
+        """str: ``"create"`` adds a record, ``"edit"`` changes the open record of the page."""
+        return self.__mode
+
+    @mode.setter
+    def mode(self, mode: str):
+        self.__mode = _require_choice(mode, FORM_MODES, "mode")
+
+    @property
+    def success_screen(self) -> Screen | None:
+        """Screen | None: The screen opened after a successful submit."""
+        return self.__success_screen
+
+    @success_screen.setter
+    def success_screen(self, success_screen: Screen | None):
+        self.__success_screen = _require_optional(success_screen, Screen, "success_screen")
+
+    @property
+    def success_message(self) -> str | None:
+        """str | None: The text shown after a successful submit (an empty text becomes None)."""
+        return self.__success_message
+
+    @success_message.setter
+    def success_message(self, success_message: str | None):
+        self.__success_message = _require_optional(success_message, str, "success_message") or None
 
     def __repr__(self):
         return (
@@ -1486,8 +1794,16 @@ class Menu(ViewComponent):
         return f'Menu({self.name},{self.description}, {self.menuItems}, {self.visibility}, {self.timestamp}, {self.styling})'
 
 #Text
+# The ``tag_name`` of a Text that is bare text beside other elements, without an element of its own
+LOOSE_TEXT_TAG = "#text"
+
+
 class Text(ViewComponent):
     """Represents a text component.
+
+    A text with bold words, links or icons in it is a ``ViewContainer`` with the tag of the text, and its
+    plain parts are ``Text`` elements whose ``tag_name`` is ``LOOSE_TEXT_TAG``. A newline in ``content`` is a
+    line break.
 
     Args:
         name (str): The name of the text component.
@@ -1631,6 +1947,7 @@ class GUIModel(Model):
         screenCompatibility (bool): Indicates whether the model has screen compatibility.
         stylesheet (str): Raw CSS shared by the whole GUI (class, compound, ``:root``,
             ``@media`` and state rules) that cannot be expressed as per-element styling.
+        currency (str): The ISO 4217 code of the currency amounts are shown in (default: ``"USD"``).
 
     Attributes:
         name (str): The name of the model.
@@ -1642,10 +1959,11 @@ class GUIModel(Model):
         description (str): The description of the model.
         screenCompatibility (bool): Indicates whether the model has screen compatibility.
         stylesheet (str): Raw CSS shared by the whole GUI.
+        currency (str): The ISO 4217 code of the currency amounts are shown in.
     """
     def __init__(self, name: str, package: str, versionCode: str, versionName: str, modules: set[Module],
                  description: str, timestamp: int = None, screenCompatibility: bool = False,
-                 style_entries: list = None, stylesheet: str = ""):
+                 style_entries: list = None, stylesheet: str = "", currency: str = "USD"):
         super().__init__(name, timestamp)
         self.package: str = package
         self.versionCode: str = versionCode
@@ -1655,6 +1973,7 @@ class GUIModel(Model):
         self.screenCompatibility: str = screenCompatibility
         self.style_entries: list = style_entries if style_entries is not None else []
         self.stylesheet: str = stylesheet
+        self.currency: str = currency
 
     @property
     def stylesheet(self) -> str:
@@ -1665,6 +1984,22 @@ class GUIModel(Model):
     def stylesheet(self, stylesheet: str):
         """str: Set the raw CSS shared by the whole GUI (None becomes an empty string)."""
         self.__stylesheet = stylesheet or ""
+
+    @property
+    def currency(self) -> str:
+        """str: Get the ISO 4217 code of the currency amounts are shown in."""
+        return self.__currency
+
+    @currency.setter
+    def currency(self, currency: str):
+        """str: Set the currency, a three-letter ISO 4217 code such as ``"EUR"`` (stored in capitals).
+
+        Raises:
+            ValueError: If the value is not a three-letter code.
+        """
+        if not isinstance(currency, str) or not re.fullmatch(r"[A-Za-z]{3}", currency):
+            raise ValueError(f"currency must be a three-letter ISO 4217 code such as 'EUR'; got {currency!r}")
+        self.__currency = currency.upper()
 
     @property
     def package(self) -> str:

@@ -1,6 +1,8 @@
 {% import "class_parameters.py.j2" as class_parameters -%}
 {% import "method_body.py.j2" as method_body -%}
 {% import "association_class.py.j2" as association_class -%}
+{# A class can be named before it is defined only in quotes -#}
+{% macro type_name(type) %}{% if type in domain.get_classes() %}"{{ type.name }}"{% else %}{{ type.name }}{% endif %}{% endmacro -%}
 from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
 {%- set ns = namespace(abstract_found=false, multiple_inheritance=false) %}
 {%- for class in domain.classes_sorted_by_inheritance() -%}
@@ -137,7 +139,7 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
     {%- if method.is_abstract %}
     @abstractmethod
     {%- endif %}
-    def {{ method.name }}(self{% if method.parameters %}, {% for param in method.parameters %}{{ param.name }}: {{ param.type.name }}{% if param.default_value %} = {{ param.default_value | python_default(param.type.name, owner=method.name ~ '(' ~ param.name ~ ')') }}{% endif %}{{ ", " if not loop.last else "" }}{% endfor %}{% endif %}){%- if method.type %} -> {{ method.type.name }}{% endif %}:
+    def {{ method.name }}(self{% if method.parameters %}, {% for param in method.parameters %}{{ param.name }}: {{ type_name(param.type) }}{% if param.default_value %} = {{ param.default_value | python_default(param.type.name, owner=method.name ~ '(' ~ param.name ~ ')') }}{% endif %}{{ ", " if not loop.last else "" }}{% endfor %}{% endif %}){%- if method.type %} -> {{ type_name(method.type) }}{% endif %}:
         {%- if method.is_abstract %}
         pass
         {%- else %}

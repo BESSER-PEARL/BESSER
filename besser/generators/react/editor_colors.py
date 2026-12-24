@@ -22,6 +22,7 @@ _SCREEN_RULES: Dict[str, Colors] = {
     ".screen-content": {"background": {"rgb(245, 245, 245)": "page"}},
     ".screen-title": {"text": {"rgb(51, 51, 51)": "text"}},
     ".screen-intro": {"text": {"rgb(102, 102, 102)": "muted"}},
+    ".screen-charts > *": {"background": {"rgb(255, 255, 255)": "surface"}},
 }
 _SCREEN_ELEMENTS: Dict[str, Colors] = {
     "main": _SCREEN_RULES[".screen-content"],

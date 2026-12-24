@@ -39,6 +39,8 @@ Optional constructor parameters:
   (the default) ``db1`` holds ``YOUR-DB-*`` placeholders to fill in. A supplied
   ``config_yaml`` gets it only when its ``db1`` is missing or still holds ``YOUR-...``
   placeholders. The :doc:`full_web_app` passes the web app's SQLite database here.
+- ``web_app_port`` and ``web_app_chat``: The port on which a web app starts the agent, and whether that web app shows
+  its chat. ``readme.txt`` then says so. The :doc:`full_web_app` passes both.
 - ``test_mode``: When ``True``, the agent is generated to be driven headlessly
   in an isolated test environment such as the Agent Simulator:
 
@@ -60,7 +62,8 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 - ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
   agent needs, and the PyArrow release that its chat page works with. For an agent without a chat page (platform
   ``websocket`` without the Streamlit UI) it gives the WebSocket address, a command to write to the agent from a
-  terminal, and the change that opens a chat page. It also says when the agent only talks to other agents.
+  terminal, and the change that opens a chat page. In a web app it gives the address at which the web app starts the
+  agent, and says when the web app shows its chat. It also says when the agent only talks to other agents.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
 - ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
   A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by
@@ -93,9 +96,12 @@ already set.
 
 An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
 ``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
-message, next to its own replies and fallbacks:
+message:
 
     The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+When the key is missing, the fallback of the state is left out for that message: no LLM read it, so "I did not
+understand" would be wrong. All other replies stay, and so does the fallback when a key is refused.
 
 When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
 OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,

@@ -1,0 +1,12 @@
+[
+  {"name": "an external id tells records apart", "attributes": [{"name": "name", "type": "str"}, {"name": "isbn", "type": "str", "isExternalId": true}], "display": "isbn"},
+  {"name": "the key the server makes does not", "attributes": [{"name": "id", "type": "int", "isExternalId": true}, {"name": "title", "type": "str"}], "display": "title"},
+  {"name": "an email before a name", "attributes": [{"name": "name", "type": "str"}, {"name": "email", "type": "str"}], "display": "email"},
+  {"name": "a name before other texts", "attributes": [{"name": "code", "type": "str"}, {"name": "name", "type": "str"}], "display": "name"},
+  {"name": "a text that is not the declared id", "attributes": [{"name": "number", "type": "str", "isId": true}, {"name": "floor", "type": "int"}, {"name": "view", "type": "str"}], "display": "view"},
+  {"name": "a required text before an optional one", "attributes": [{"name": "nickname", "type": "str", "isOptional": true}, {"name": "label", "type": "str"}], "display": "label"},
+  {"name": "an optional text before a number", "attributes": [{"name": "quantity", "type": "int"}, {"name": "note", "type": "str", "isOptional": true}], "display": "note"},
+  {"name": "what the class inherits before what it adds", "attributes": [{"name": "office", "type": "str"}], "inherited": [{"name": "full_name", "type": "str"}], "display": "full_name"},
+  {"name": "no text at all", "attributes": [{"name": "id", "type": "int"}, {"name": "quantity", "type": "int"}], "display": "quantity"},
+  {"name": "only the id", "attributes": [{"name": "id", "type": "int"}], "display": "id"}
+]

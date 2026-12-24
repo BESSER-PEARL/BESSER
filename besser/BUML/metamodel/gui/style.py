@@ -34,6 +34,7 @@ class Alignment(Enum):
     STRETCH = "stretch"
     LEFT = "left"
     RIGHT = "right"
+    JUSTIFY = "justify"
     TOP = "top"
     BOTTOM = "bottom"
     INSIDE = "inside"
@@ -539,14 +540,19 @@ class Styling:
         position (Position, optional): The position settings of the UI element (default: None).
         color (Color, optional): The color settings of the UI element (default: None).
         layout (Layout, optional): The layout settings for containers (default: None).
+        other_css (dict[str, str], optional): CSS declarations that the parts above have no attribute
+            for, by property name, e.g. ``{"float": "left"}`` (default: None).
 
     Attributes:
         size (Size | None): The size settings of the UI element.
         position (Position | None): The position settings of the UI element.
         color (Color | None): The color settings of the UI element.
         layout (Layout | None): The layout settings for containers.
+        other_css (dict[str, str]): CSS declarations that the parts above have no attribute for.
     """
-    def __init__(self, size:Size=None, position: Position=None, color: Color=None, layout=None):
+    def __init__(self, size:Size=None, position: Position=None, color: Color=None, layout=None,
+                 other_css: dict[str, str] = None):
+        self.other_css: dict[str, str] = dict(other_css or {})
         self.size: Size = size
         self.position: Position = position
         self.color: Color = color

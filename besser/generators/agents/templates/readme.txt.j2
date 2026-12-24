@@ -24,9 +24,9 @@ intent classifier:
 {% endfor %}
 {% endif %}
 
-{% set quote = '' if agent.name.isidentifier() else '"' %}
+{% set file = agent.name ~ '.py' %}
 To start the agent, run:
-    python {{ quote }}{{ agent.name }}.py{{ quote }}
+    python {{ file if agent.name.isidentifier() else file | shell_word }}
 
 {# The platform is chosen in baf_agent_template.py.j2. #}
 {% if a2a and not a2a.human_facing %}
@@ -37,15 +37,30 @@ under platforms, a2a).
 {% endif %}
 
 {% elif config and config['agentPlatform'] == 'websocket' %}
+{% if web_app_port %}
+{% set address = 'ws://localhost:' ~ web_app_port %}
+{{ 'The web app shows the chat of this agent.' if web_app_chat else 'This agent has no chat page.' }}
+Started with its command in the README.md of the web app, it answers over a WebSocket at this
+address:
+
+    {{ address }}
+
+{% if address != websocket_address %}
+The command above starts it at the address in its config.yaml instead: {{ websocket_address }}
+
+{% endif %}
+{% else %}
+{% set address = websocket_address %}
 This agent has no chat page. It answers over a WebSocket, at this address (in config.yaml,
 under platforms, websocket):
 
-    {{ websocket_address }}
+    {{ address }}
 
+{% endif %}
 To write to it from a terminal, run this command while the agent runs, with the package
 above installed:
 
-    python -m websockets {{ websocket_address }}
+    python -m websockets {{ address | shell_word if '[' in address else address }}
 
 Then type your message in this form:
 
@@ -57,6 +72,7 @@ its own, it is not connected to them. It answers you too, but it may not underst
 that they would not send.
 
 {% endif %}
+{% if not web_app_chat %}
 To get a chat page, change use_ui=False to use_ui=True in {{ agent.name }}.py and start the agent
 again. The page opens in your browser, and the terminal shows its address.
 {% if in_docker_compose %}
@@ -65,6 +81,7 @@ When Docker Compose runs this agent, the address has the port that docker-compos
 publishes for it (the first number under ports). A chat page needs its own port there.
 {% endif %}
 
+{% endif %}
 {% endif %}
 In case your agent uses an LLM, you will need to configure the LLM credentials in the config.yaml file.
 

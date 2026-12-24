@@ -1251,14 +1251,15 @@ _CRUD_FUNCTIONS = {
     "list": ("list()", "GET", ""), "listDetailed": ("listDetailed()", "GET", ""),
     "create": ("create(body)", "POST", ""), "get": ("get(id)", "GET", "{id}/"),
     "update": ("update(id, body)", "PUT", "{id}/"), "delete": ("delete(id)", "DELETE", "{id}/"),
-    "count": ("count()", "GET", "count/"), "page": ("page({skip, limit})", "GET", "paginated/"),
+    "count": ("count()", "GET", "count/"), "page": ("page({skip, limit, sort, ...filters})", "GET", "paginated/"),
     "search": ("search(filters)", "GET", "search/"), "bulkCreate": ("bulkCreate(items)", "POST", "bulk/"),
     "bulkDelete": ("bulkDelete(ids)", "DELETE", "bulk/"),
 }
 _ID_WORD = re.compile(r"\bid\b")
 _CRUD_LEGEND = (
     "CRUD(id) at P: list() listDetailed() GET P; create(body) POST P; get(id) update(id, body) delete(id) "
-    "GET, PUT, DELETE P{id}/; count() GET Pcount/; page({skip, limit}) GET Ppaginated/; search(filters) "
+    "GET, PUT, DELETE P{id}/; count() GET Pcount/; page({skip, limit, sort, ...filters}) "
+    "GET Ppaginated/, with limit from 1 to 1000 and sort \"name,-other\" (see the PageQuery types); search(filters) "
     "GET Psearch/; bulkCreate(items) POST and bulkDelete(ids) DELETE Pbulk/."
 )
 

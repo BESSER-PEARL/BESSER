@@ -10,7 +10,7 @@ New structure:
    constants.py          - Constants and mappings (TEXT_TAGS, CONTAINER_TAGS, etc.)
    utils.py              - Utility functions (sanitize_name, extract_text_content, etc.)
    styling.py            - CSS/Style processing (styling_from_css, resolve_component_styling)
-   component_helpers.py  - Component detection helpers (has_menu_structure, extract_menu_items)
+   component_helpers.py  - Component detection helpers (extract_menu_items, has_data_binding)
    component_parsers.py  - Basic component parsers (parse_button, parse_form, parse_menu, etc.)
    chart_parsers.py      - Chart component parsers (parse_line_chart, parse_bar_chart, etc.)
    processor.py          - Main orchestration logic (process_gui_diagram)

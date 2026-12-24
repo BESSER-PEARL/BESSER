@@ -95,3 +95,28 @@ def test_the_create_schema_accepts_a_bare_id_for_every_link(tmp_path):
     schema = (tmp_path / "pydantic_classes.py").read_text(encoding="utf-8")
     assert 'courses: Optional[List[Union["EnrolledLinkCreate", int]]] = None' in schema
     assert 'clubs: Optional[List[Union["ClubRoleLinkCreate", int]]] = None' in schema
+
+
+def test_an_association_class_saves_its_own_relation(run_generated_backend):
+    """An enrolment has a teacher besides its two ends: the value was dropped, so none could be created."""
+    model = _model()
+    teacher = Class(name="Teacher", attributes={Property(name="name", type=StringType)})
+    enrolled = next(type_ for type_ in model.types if type_.name == "Enrolled")
+    model.types = model.types | {teacher}
+    model.associations = model.associations | {BinaryAssociation(name="Teaching", ends={
+        Property(name="enrolments", type=enrolled, multiplicity=Multiplicity(0, "*")),
+        Property(name="teacher", type=teacher, multiplicity=Multiplicity(1, 1)),
+    })}
+    result = run_generated_backend(model, """
+    course = client.post("/course/", json={"title": "Algebra"}).json()["course"]["id"]
+    student = client.post("/student/", json={"name": "Ann", "courses": [], "clubs": []}).json()["student"]["id"]
+    teachers = [client.post("/teacher/", json={"name": name}).json()["teacher"]["id"] for name in ("Tom", "Zoe")]
+    link = {"students": student, "courses": course, "grade": 5, "teacher": teachers[0]}
+    created = client.post("/enrolled/", json=link)
+    moved = client.put(f"/enrolled/{course}/{student}/", json={**link, "teacher": teachers[1]})
+    unknown = client.put(f"/enrolled/{course}/{student}/", json={**link, "teacher": 99})
+    print(json.dumps({"created": [created.status_code, created.json().get("teacher_id") == teachers[0]],
+                      "moved": [moved.status_code, moved.json().get("teacher_id") == teachers[1]],
+                      "unknown": unknown.status_code}))
+    """)
+    assert result == {"created": [200, True], "moved": [200, True], "unknown": 400}

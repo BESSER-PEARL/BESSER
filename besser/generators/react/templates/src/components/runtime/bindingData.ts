@@ -245,6 +245,12 @@ export const parseIsoDate = (text: string): number | null => {
   return Number.isNaN(parsed) ? null : parsed;
 };
 
+// A time alone, with or without its seconds: the API writes them, a time picker does not.
+const TIME_PATTERN = /^\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+
+const parseDateOrTime = (text: string): number | null =>
+  parseIsoDate(TIME_PATTERN.test(text) ? `1970-01-01T${text}` : text);
+
 const toNumberOrDate = (value: any): number | null => {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" && !Number.isNaN(value)) return value;
@@ -253,7 +259,7 @@ const toNumberOrDate = (value: any): number | null => {
     const trimmed = value.trim();
     if (trimmed.length === 0) return null;
     if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-    return parseIsoDate(trimmed);
+    return parseDateOrTime(trimmed);
   }
   return null;
 };
@@ -266,7 +272,7 @@ const normalizeForEquality = (value: any): any => {
     const trimmed = value.trim();
     if (/^(true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === "true";
     if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
-    return parseIsoDate(trimmed) ?? trimmed.toLowerCase();
+    return parseDateOrTime(trimmed) ?? trimmed.toLowerCase();
   }
   return value;
 };
@@ -283,8 +289,15 @@ const matchValue = (actual: any, expected: any): boolean => {
   return actualValues.some((left) => expectedValues.some((right) => valuesEqual(left, right)));
 };
 
+/** What a condition compares: one value or, through a to-many relation, one of each related record. */
+const conditionValues = (item: any, path: string): any[] =>
+  item?.[path] !== undefined
+    ? [item[path]].flat()
+    : path.split(".").reduce((values: any[], key) => values.flatMap((value) => value?.[key]), [item]);
+
+// Any of the values may match; "is not" and "not in" ask that none does.
 const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
-  const actual = getNestedValue(item, condition.field) ?? item?.[condition.field];
+  const actual = conditionValues(item, condition.field);
   const expected = condition.value;
 
   switch (condition.op) {
@@ -293,9 +306,8 @@ const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
     case "neq":
       return !matchValue(actual, expected);
     case "contains": {
-      const actualText = Array.isArray(actual) ? actual.join(" ") : String(actual ?? "");
       const expectedText = Array.isArray(expected) ? expected.join(" ") : String(expected ?? "");
-      return actualText.toLowerCase().includes(expectedText.toLowerCase());
+      return actual.some((value) => String(value ?? "").toLowerCase().includes(expectedText.toLowerCase()));
     }
     case "in": {
       if (!Array.isArray(expected)) return matchValue(actual, expected);
@@ -309,8 +321,7 @@ const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
     case "gte":
     case "lt":
     case "lte": {
-      const actualValues = Array.isArray(actual) ? actual : [actual];
-      return actualValues.some((value) => {
+      return actual.some((value) => {
         const left = toNumberOrDate(value);
         const right = toNumberOrDate(expected);
         if (left === null || right === null) return false;

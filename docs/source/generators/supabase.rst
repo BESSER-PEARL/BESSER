@@ -143,26 +143,29 @@ without one it stays ``TEXT``.
 
 **For each enumeration:**
 
-- A ``CREATE TYPE ... AS ENUM`` wrapped in a ``DO $$ ... EXCEPTION WHEN
-  duplicate_object THEN NULL; END $$`` block (idempotent). Enumerations with
+- A ``CREATE TYPE ... AS ENUM`` wrapped in a ``DO ... EXCEPTION WHEN
+  duplicate_object THEN NULL; END`` block (idempotent). Enumerations with
   no literals are skipped (an empty ``ENUM ()`` is not valid Postgres).
 
 **Grants:**
 
-- A single combined ``GRANT SELECT, INSERT, UPDATE, DELETE`` on all generated
-  tables ``TO authenticated``, plus ``GRANT USAGE ON SCHEMA public``. Supabase
-  ships sensible default privileges, but emitting them explicitly makes the
-  script work on non-Supabase Postgres or projects where defaults were reset.
+- ``GRANT SELECT, INSERT, UPDATE, DELETE`` ``TO authenticated`` on each table the
+  file creates. A table that exists keeps the grants it has, see
+  :ref:`supabase-existing-tables`.
+- ``GRANT USAGE ON SCHEMA public`` when the schema is empty or has no privileges
+  at all, like one that was dropped and created again. PostgreSQL and Supabase
+  give it by default. See :ref:`supabase-existing-tables`.
 
 **Idempotency:**
 
-- ``CREATE TABLE IF NOT EXISTS``, ``CREATE INDEX IF NOT EXISTS``,
-  ``ALTER TABLE ... ADD COLUMN IF NOT EXISTS``, ``CREATE OR REPLACE FUNCTION``,
-  ``DROP TRIGGER IF EXISTS; CREATE TRIGGER``, and ``DROP POLICY IF EXISTS;
-  CREATE POLICY`` -- so the script is safe to re-run on an existing schema.
-  Note however that ``CREATE TABLE IF NOT EXISTS`` does **not** add new
-  columns to an existing table; if you change attributes on a class, drop the
-  table first or write a manual migration.
+- The script can run again on an existing schema: it creates what is missing
+  (tables, indexes, foreign keys), replaces the sign-up function and its
+  trigger, and follows :ref:`supabase-existing-tables` for the rest.
+  ``CREATE TABLE IF NOT EXISTS`` does **not** add new columns to an existing
+  table; if you change attributes on a class, drop the table first or write a
+  manual migration.
+- A table gets its row level security, grants and policies in the same statement
+  that creates it: a script that stops half-way leaves no new table without them.
 
 Sample output
 -------------
@@ -173,7 +176,8 @@ the following (abbreviated for brevity):
 .. code-block:: sql
    :force:
 
-    -- user-root mirrors auth.users (no gen_random_uuid default).
+    -- user-root mirrors auth.users (no gen_random_uuid default). In the file it is
+    -- in a statement like the one of the next table.
     -- Note: keep email/password/phone OUT of this table -- they live in
     -- auth.users. See Known limitations #3.
     CREATE TABLE IF NOT EXISTS public."user" (
@@ -181,37 +185,48 @@ the following (abbreviated for brevity):
         "display_name" TEXT  -- nullable: the trigger inserts only the key
     );
 
-    -- per-user table, with denormalized user_id and its index
+    -- per-user table, with denormalized user_id. One statement creates and closes it.
+    DO $BESSER$
+    DECLARE
+        -- NULL: there is no such table yet
+        had_row_security BOOLEAN := (SELECT rowsecurity FROM pg_tables
+            WHERE schemaname = 'public' AND tablename = 'intakeschedule'::name);
+    BEGIN
     CREATE TABLE IF NOT EXISTS public."intakeschedule" (
         "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         "time" TIMESTAMPTZ NOT NULL,
         "user_id" UUID NOT NULL REFERENCES public."user"("id") ON DELETE CASCADE
     );
+    IF had_row_security IS NULL THEN
+        ALTER TABLE public."intakeschedule" ENABLE ROW LEVEL SECURITY;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public."intakeschedule" TO authenticated;
+    END IF;
+    IF had_row_security IS NOT TRUE THEN
+        -- one RLS policy of four
+        DROP POLICY IF EXISTS "intakeschedule_update_own" ON public."intakeschedule";
+        CREATE POLICY "intakeschedule_update_own" ON public."intakeschedule"
+            AS PERMISSIVE FOR UPDATE
+            TO authenticated
+            USING ((SELECT auth.uid()) = "user_id")
+            WITH CHECK ((SELECT auth.uid()) = "user_id");
+    END IF;
+    END $BESSER$;
     CREATE INDEX IF NOT EXISTS "idx_intakeschedule_user_id"
         ON public."intakeschedule"("user_id");
 
     -- mirror trigger: SECURITY DEFINER + empty search_path + ON CONFLICT
     CREATE OR REPLACE FUNCTION public.handle_new_user()
     RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
-    AS $$
+    AS $BESSER$
     BEGIN
         INSERT INTO public."user" ("id") VALUES (NEW.id)
         ON CONFLICT ("id") DO NOTHING;
         RETURN NEW;
     END;
-    $$;
+    $BESSER$;
     DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
     CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users
         FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
-
-    -- one RLS policy of four for intakeschedule
-    ALTER TABLE public."intakeschedule" ENABLE ROW LEVEL SECURITY;
-    DROP POLICY IF EXISTS "intakeschedule_update_own" ON public."intakeschedule";
-    CREATE POLICY "intakeschedule_update_own" ON public."intakeschedule"
-        AS PERMISSIVE FOR UPDATE
-        TO authenticated
-        USING ((SELECT auth.uid()) = "user_id")
-        WITH CHECK ((SELECT auth.uid()) = "user_id");
 
 The three Supabase-specific patterns to notice:
 
@@ -229,17 +244,15 @@ Output structure
 A single ``<timestamp>_<slug>.sql`` file with sections in this order:
 
 1. Header comment + ``pgcrypto`` note
-2. Check of the shared tables (skipped if none): it stops before the first
-   change when the file would open a private or closed table
+2. Check of the tables that exist: it stops before the first change when one
+   does not fit the model (:ref:`supabase-existing-tables`)
 3. Enumerations (skipped if none)
-4. Tables (user-root first so inline FKs to it resolve), each followed by its
-   ``user_id`` index when applicable
+4. Tables (user-root first so inline FKs to it resolve), each with its row
+   level security, grants and policies, followed by its ``user_id`` index when
+   applicable
 5. ``handle_new_user`` function + trigger on ``auth.users``
 6. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
    column
-7. ``GRANT`` block
-8. ``ENABLE ROW LEVEL SECURITY`` + policies for every table (user-root first,
-   then per-user tables, then shared tables)
 
 .. _supabase-shared-tables:
 
@@ -268,14 +281,14 @@ To let the app write to it, add a policy in a migration of your own, so that a n
 
 PostgreSQL allows what any policy of the table allows. That matters when a table changes between the two kinds:
 
-- **From shared to per-user** (the class is now linked to the user class): the new file removes
-  ``<table>_select_shared``. A table that exists has no ``user_id`` yet: the file stops before that with ``column
-  "user_id" does not exist``, and every signed-in user can still read the table. Follow the steps in
-  :ref:`supabase-upgrade-shared` first.
+- **From shared to per-user** (the class is now linked to the user class): a table that exists has no ``user_id`` yet,
+  and the new file cannot tell who owns its rows. It stops before its first change, and the table stays as open as it
+  was. Follow the steps in :ref:`supabase-shared-to-users`.
 - **From per-user to shared** (the link is gone, or the user class was renamed and ``user_root`` was not): sharing the
-  table would let every signed-in user read the rows of all the others. The new file stops before its first change when
-  the table still has one of its four ``_own`` policies. If the table should stay private, correct the model or
-  ``user_root`` and generate again. To share it, replace these policies, then run the file again:
+  table would let every signed-in user read the rows of all the others. The new file does not do that: it keeps the
+  policies, and stops before its first change unless there is a ``<table>_select_shared`` or a ``<table>_select_none``.
+  If the rows belong to users, correct the model or ``user_root`` and generate again. To go on with the table as it is,
+  run the statement of the message. To share it, replace its policies, then run the file again:
 
 .. code-block:: sql
 
@@ -283,6 +296,7 @@ PostgreSQL allows what any policy of the table allows. That matters when a table
     DROP POLICY IF EXISTS "category_insert_own" ON public."category";
     DROP POLICY IF EXISTS "category_update_own" ON public."category";
     DROP POLICY IF EXISTS "category_delete_own" ON public."category";
+    DROP POLICY IF EXISTS "category_own" ON public."category";
     CREATE POLICY "category_select_shared" ON public."category" FOR SELECT TO authenticated USING (true);
 
 The table still has its mandatory ``user_id`` (the user table has none). If the new file adds a column for the link to
@@ -295,9 +309,6 @@ be added to a table with rows. Otherwise make ``user_id`` optional, so that new 
     -- or, without such a column in the new file
     ALTER TABLE public."category" ALTER COLUMN "user_id" DROP NOT NULL;
 
-The file recognises the ``_own`` policies by name. A private table whose policies you wrote or renamed yourself counts
-as closed by hand, and the file stops for it too (see :ref:`supabase-upgrade-shared`).
-
 Conventions
 -----------
 
@@ -305,11 +316,20 @@ Conventions
   (``user``, ``time``, ``order``, etc.). Embedded double-quotes in names are
   doubled (``"`` → ``""``) and enum literal single-quotes are doubled
   (``'`` → ``''``) before reaching the template, so a malicious or malformed
-  model name cannot break out of the quoted identifier or string literal.
+  model name cannot break out of the quoted identifier or string literal. The
+  ``DO`` blocks and the sign-up function are quoted with ``$BESSER$``, or with
+  ``$BESSER0$`` and so on when a name in the model contains that.
   Names containing ``NUL`` / ``CR`` / ``LF`` are rejected with ``ValueError``.
 - Class names become table names via simple lowercasing (``IntakeSchedule`` ->
   ``intakeschedule``). No automatic pluralization or snake_case conversion --
-  pick the names you want in the model.
+  pick the names you want in the model. When a class and a many-to-many
+  association have the same name (``Enrollment`` and ``enrollment``), only the
+  class gets a table. The same goes for two names that differ only in case or
+  only after their first 63 bytes. The generator logs a warning, which is in
+  the file too: rename one of them.
+- PostgreSQL keeps 63 bytes of a name. The policies of a table with a name of
+  more than 49 bytes start with the first 49, so that their endings
+  (``_select_own``, ``_select_shared``) stay whole.
 - Postgres type mapping: ``str`` → ``TEXT``, ``int`` → ``INTEGER``,
   ``float`` → ``DOUBLE PRECISION``, ``bool`` → ``BOOLEAN``, ``date`` →
   ``DATE``, ``time`` → ``TIME``, ``datetime`` → ``TIMESTAMPTZ``,
@@ -379,6 +399,71 @@ Known limitations
    non-ownership cascades (e.g., deleting a parent record wipes children
    that merely reference it) may be more aggressive than intended.
 
+.. _supabase-existing-tables:
+
+Tables that exist
+-----------------
+
+A new file gives nobody more access to a table that exists, except in a schema that was made again (see below). What you
+revoked, dropped or narrowed stays that way:
+
+- **Grants** stay as they are, column privileges included. When the app gets ``permission denied for table note``,
+  grant what it needs yourself:
+
+  .. code-block:: sql
+
+      GRANT SELECT, INSERT, UPDATE, DELETE ON public."note" TO authenticated;
+
+- **Policies** of a table with row level security stay as they are. One exception: a table that belongs to users loses
+  ``<table>_select_shared``, the policy with which every signed-in user reads a shared table.
+- **A table without row level security** gets it, with the policies of the file. They only take access away: before,
+  everyone with a grant reached every row.
+- **The schema** ``public``: signed-in users get ``USAGE`` on it when it is empty, or when it has no privileges at all,
+  as after ``DROP SCHEMA`` and ``CREATE SCHEMA``. They then also reach your own tables there that they have a grant on.
+  In any other case the file cannot tell whether somebody revoked it: it changes nothing, and warns when signed-in users
+  cannot use the schema. When the app gets ``permission denied for schema public``, run:
+
+  .. code-block:: sql
+
+      GRANT USAGE ON SCHEMA public TO authenticated;
+
+**When the file stops.** The file looks at the tables that exist before its first change. It stops when one of them does
+not fit the model, and the message names each one with what to do. Then run the file again.
+
+- **The column for the user is missing.** The rows belong to users in the model, and the table has no ``user_id``.
+  Follow :ref:`supabase-shared-to-users`. On the user table it is the key that has another name in the database: rename
+  it (step 3 of :ref:`supabase-upgrade-inheritance`).
+- **No policy for reading fits.** This is about tables with row level security, whoever turned it on: you, the
+  dashboard, or a trigger that does it for every new table. A shared table needs ``<table>_select_shared``. A table of
+  users needs any other policy for ``SELECT``, or one for ``ALL`` with another condition than ``true``. On both,
+  ``<table>_select_none`` is enough.
+
+For the second case the message has a statement that gives the access of the model, and one that adds no access:
+
+.. code-block:: sql
+
+    -- a shared table: every signed-in user reads all rows
+    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
+
+    -- a table of users: each user reads, adds, changes and deletes their own rows and no others
+    DROP POLICY "everyone" ON public."note";
+    CREATE POLICY "note_own" ON public."note" TO authenticated USING ((SELECT auth.uid()) = "user_id");
+
+    -- or, on either: add no access
+    CREATE POLICY "note_select_none" ON public."note" FOR SELECT TO authenticated USING (false);
+
+- PostgreSQL allows what any policy of the table allows. So the statement for a table of users drops every policy that
+  allows something, by name, before it creates ``<table>_own``. Look at the names before you run it. Policies made
+  ``AS RESTRICTIVE`` stay.
+- ``<table>_select_none`` allows nothing and closes nothing: your own policies and grants keep working, also a policy
+  that leaves every row open. Later files keep it.
+- When a policy of a shared table uses a function of the schema ``auth``, such as ``auth.uid()``, the rows may belong to
+  users. The message then has no statement that shares them. See :ref:`supabase-shared-tables`.
+
+``psql`` without ``ON_ERROR_STOP`` goes on after the message. The rest of the file follows the same rules: it creates
+the new tables and does not open those the message names. A table without the column for the user gives more errors, and
+is closed: it gets row level security and loses ``<table>_select_shared``, unless that policy is ``AS RESTRICTIVE``.
+
 Re-running on an existing schema
 --------------------------------
 
@@ -408,7 +493,8 @@ Upgrading a schema with shared tables from before 9.1.0
 
 Before version 9.1.0 a shared table had no row level security: every signed-in user could read, change and delete its
 rows. Running a new file closes these tables for writing, also the ones that exist. If the app writes to one of them,
-add a policy for it first (see :ref:`supabase-shared-tables`).
+add a policy for it first (see :ref:`supabase-shared-tables`). A table whose grants you revoked stays closed for reading
+as well. A table that has row level security already is not changed (see :ref:`supabase-existing-tables`).
 
 In a project with Supabase's older default privileges, the app could also read these tables without signing in. After
 the new file it gets no rows and no error. Add a policy for a table it reads before the sign-in, such as the countries
@@ -424,32 +510,32 @@ To close shared tables without running a new file, use the query of step 1 below
 
     CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
 
-**Tables you closed by hand.** The new file does not open a shared table that has row level security without the policy
-``<table>_select_shared``. It does not matter who turned it on: you, the dashboard, or a trigger that does it for every
-new table. The file stops before its first change and names the table. Run one of these for it, then the file again:
+.. _supabase-shared-to-users:
+
+A shared table that belongs to users in the new model
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Give its rows an owner before you run the new file. Do this for every table that has a ``user_id`` only in the new file,
+junction tables included.
+
+If the user class is new as well, the database has no user table yet. Run its statement from the new file first: the
+first ``DO`` block under *Tables*, after the enumerations it uses. Then add everyone who signed up already:
 
 .. code-block:: sql
 
-    -- share it: every signed-in user can read it
-    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
+    INSERT INTO public."user" ("id") SELECT id FROM auth.users ON CONFLICT DO NOTHING;
 
-    -- or leave it as it is: this policy allows nothing, and your own policies keep working
-    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (false);
-
-Later files keep the second one. They also keep a ``<table>_select_shared`` that you limited to some rows or to another
-role.
-
-**A shared table that belongs to users in the new model.** Give its rows an owner before you run the new file. Do this
-for every table that has a ``user_id`` only in the new file, junction tables included. First close the table, and remove
-the policies you added yourself as well:
+Close the table. The second statement changes nothing: it prints one line for each policy of the table. Run these lines
+as well. A policy that stays, such as a ``category_all`` of your own, would leave every row open:
 
 .. code-block:: sql
 
     ALTER TABLE public."category" ENABLE ROW LEVEL SECURITY;
-    DROP POLICY IF EXISTS "category_select_shared" ON public."category";
+    SELECT format('DROP POLICY %I ON public.%I;', policyname, tablename)
+    FROM pg_policies WHERE schemaname = 'public' AND tablename = 'category';
 
-Then add the owner, and run the new file. If the table already has a column for the link to the user class, such as
-``owner_id``, rename that one to ``user_id`` instead:
+Then add the owner and the policy for it, and run the new file. If the table already has a column for the link to the
+user class, such as ``owner_id``, rename that one to ``user_id`` instead of adding it:
 
 .. code-block:: sql
 
@@ -457,6 +543,7 @@ Then add the owner, and run the new file. If the table already has a column for 
         ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
     UPDATE public."category" SET "user_id" = '...' WHERE "id" = '...';
     ALTER TABLE public."category" ALTER COLUMN "user_id" SET NOT NULL;
+    CREATE POLICY "category_own" ON public."category" TO authenticated USING ((SELECT auth.uid()) = "user_id");
 
 .. _supabase-upgrade-inheritance:
 
@@ -484,10 +571,9 @@ security:
     WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND NOT relrowsecurity
     ORDER BY relname;
 
-Run the printed lines. The app sees no rows of a closed table until step 3 is done. If you close a shared table here,
-such as a list of countries, also create its ``<table>_select_shared`` policy (see :ref:`supabase-upgrade-shared`), or
-the new file stops in step 3. The check at the top of the new file lists the shared tables. A shared table is read-only
-after step 3, also when you leave it out here: if the app writes to it, add a policy (see
+Run the printed lines. The app sees no rows of a closed table until step 3 is done. For a shared table, such as a list
+of countries, you can create its ``<table>_select_shared`` policy right away (see :ref:`supabase-upgrade-shared`). A
+shared table is read-only after step 3, also when you leave it out here: if the app writes to it, add a policy (see
 :ref:`supabase-shared-tables`).
 
 **Step 2: give the rows an owner.** Generate the new file and compare the columns of each of its tables, junction
@@ -539,12 +625,15 @@ database has:
     FROM pg_constraint WHERE contype = 'p' AND connamespace = 'public'::regnamespace ORDER BY 1;
 
 Compare it with the ``PRIMARY KEY`` of each subclass in the new file, write a line for each name that differs above
-the first statement of the file, and run it all as one query. Foreign keys follow the rename:
+the first statement of the file, and run it all as one query. Foreign keys and policies follow the rename:
 
 .. code-block:: sql
 
     ALTER TABLE public."user" RENAME COLUMN "id" TO "party_id";
     -- the whole new file
+
+The tables you closed in step 1 have no policy yet, so the file stops, and its message has a statement for each of them
+(see :ref:`supabase-existing-tables`). Run these statements, then the renames and the file again.
 
 A foreign key called ``user_id`` that references another class than the user (an association end ``user`` to
 ``Admin``) is ``user_admin_id`` now: rename it in step 2, before adding ``user_id``.

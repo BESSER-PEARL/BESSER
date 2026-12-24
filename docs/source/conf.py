@@ -15,7 +15,9 @@ config: ConfigParser = ConfigParser()
 config.read(REPO_ROOT / 'setup.cfg')
 
 # -- Project information
-project = config.get('metadata', 'description')
+# Not the setup.cfg description: that is a full sentence, and this name ends up
+# in the title of every page.
+project = 'BESSER'
 author = config.get('metadata', 'author')
 release = config.get('metadata', 'version')
 year = datetime.date.today().year
@@ -33,6 +35,7 @@ extensions = [
     'sphinx.ext.intersphinx',  # link to other projects’ documentation
     'sphinx.ext.linkcode',  # add external links to source code
     'sphinx.ext.napoleon',  # support for Google (and also NumPy) style docstrings
+    'sphinxext.opengraph',  # description and link-preview tags on every page
 ]
 
 intersphinx_mapping = {
@@ -51,7 +54,21 @@ autodoc_mock_imports = ['deep_translator', 'pyshacl']
 
 templates_path = ['_templates']
 
-html_title = f"{project} {release}"
+html_title = f"{project} {release} documentation"
+
+# Every published version (latest, stable, development, ...) names the page in
+# ``latest`` as canonical, so search engines rank one copy. Do not use
+# READTHEDOCS_CANONICAL_URL here: it holds the URL of the version being built,
+# so each version would name itself.
+html_baseurl = "https://besser.readthedocs.io/en/latest/"
+
+# A page can set its own description with a ``.. meta::`` directive; the others
+# use their opening text.
+ogp_site_url = html_baseurl
+ogp_image = "https://besser-pearl.org/og-image.png"
+ogp_image_alt = "BESSER: better software, faster"
+ogp_description_length = 160
+ogp_social_cards = {"enable": False}
 
 # -- Options for HTML output
 html_favicon = "_static/besser_ico.ico"

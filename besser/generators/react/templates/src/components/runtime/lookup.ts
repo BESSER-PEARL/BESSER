@@ -2,12 +2,14 @@
 // class's records. Shared by the table's create/edit dialog and bound forms.
 import { apiRequest } from "../../api/generated/client";
 import { extractRows } from "./bindingData";
+import { formatValue } from "./humanize";
 
 export interface LookupTarget {
   // The related class
   entity?: string;
-  // Its attribute shown for each record
+  // Its attribute shown for each record, and the type of that attribute
   lookupField?: string;
+  lookupType?: string;
   // Its identifying attribute (not necessarily `id`) and that attribute's type
   targetField?: string;
   targetType?: string;
@@ -30,9 +32,10 @@ export const lookupOptionValue = (target: LookupTarget, option: any): string => 
   return "";
 };
 
-/** The text shown for a related record. */
-export const lookupOptionLabel = (target: LookupTarget, option: any): string =>
-  String((target.lookupField && option[target.lookupField]) || option.pages || option.stock || option.title || `ID: ${option.id}`);
+/** The text shown for a related record: a date as a person reads it. */
+export const lookupOptionLabel = ({ lookupField = "", lookupType }: LookupTarget, option: any): string =>
+  formatValue(option[lookupField], lookupType)
+  || String(option.pages || option.stock || option.title || `ID: ${option.id}`);
 
 // HTML selects store strings. Convert numeric keys only; e.g. Room.number='001'
 // is a string identifier and must never become the different identifier 1.

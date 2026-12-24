@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Collection
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
 from besser.generators.backend.api_contract import relationship_routes
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS
@@ -26,14 +26,14 @@ from besser.generators.structural_utils import (
 SEARCHABLE_TYPES = ("str", "string", "int", "integer", "float", "bool", "boolean")
 
 
-def _is_searchable(cls: Class) -> bool:
-    """Whether ``router.py.j2`` writes a ``/search/`` route: an own or inherited primitive attribute, but no
+def searchable_attributes(cls: Class) -> list[Property]:
+    """The attributes for which ``router.py.j2`` writes a ``/search/`` route: own or inherited primitive ones, but no
     stored secret or password, no derived one and none an association end stands for.
     The type is read leniently: ``besser info`` describes invalid models too."""
-    return any(getattr(attribute.type, "name", None) in SEARCHABLE_TYPES and not is_secret_attribute(attribute)
-               and not is_password_field(attribute.name, attribute.type.name)
-               and not attribute.is_derived and not is_shadowed_by_association_end(attribute)
-               for owner in (cls, *cls.all_parents()) for attribute in owner.attributes)
+    return [attribute for owner in (cls, *cls.all_parents()) for attribute in owner.attributes
+            if getattr(attribute.type, "name", None) in SEARCHABLE_TYPES and not is_secret_attribute(attribute)
+            and not is_password_field(attribute.name, attribute.type.name)
+            and not attribute.is_derived and not is_shadowed_by_association_end(attribute)]
 
 
 def _item_path(cls: Class, pk_types: dict[str, str]) -> str:
@@ -64,7 +64,7 @@ def class_endpoints(cls: Class, model: DomainModel,
     if not isinstance(cls, AssociationClass):
         routes += [*(f"{create}bulk/" for create in creates), bulk_delete]
     routes += [f"GET {path}count/", f"GET {path}paginated/"]
-    if _is_searchable(cls):
+    if searchable_attributes(cls):
         routes.append(f"GET {path}search/")
     routes = [route for route in routes
               if ("POST" if route == bulk_delete else route.partition(" ")[0]) in http_methods]

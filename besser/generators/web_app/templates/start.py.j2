@@ -2,7 +2,8 @@
 
     python3 start.py        on Windows: python start.py, or double-click this file
 
-It needs Python 3.11 or later and Node.js 22 or later, and nothing else. Ctrl+C stops everything it started.
+It needs Python 3.11 or later, on Debian and Ubuntu with the package python3-venv, and Node.js 22 or later. Ctrl+C
+stops everything it started.
 The first start installs the backend's packages in backend/.venv and the frontend's in frontend/node_modules;
 later ones skip what is still up to date. What both report while they run is in the folder logs.
 """
@@ -32,6 +33,9 @@ WINDOWS = os.name == "nt"
 VENV_PYTHON = APP / "backend" / ".venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
 # Each command leads a process group of its own, so what it starts can be stopped with it.
 OWN_GROUP = {"creationflags": 0x200} if WINDOWS else {"start_new_session": True}  # CREATE_NEW_PROCESS_GROUP
+# What pip and npm write when they cannot reach the internet.
+NO_CONNECTION = re.compile("NameResolutionError|NewConnectionError|TimeoutError|ProtocolError|ProxyError|ENOTFOUND|"
+                           "EAI_AGAIN|ETIMEDOUT|SOCKET_TIMEOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH")
 ANSWER_SECONDS = 120  # the first import of new packages is slow where a virus scanner reads them
 STOP_SECONDS = 5
 
@@ -72,10 +76,12 @@ class Part:
                                             env=dict(os.environ, **env), stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT, **OWN_GROUP)
 
+    def end_of_log(self):
+        return self.log.read_bytes().decode("utf-8", "replace").strip().splitlines()[-10:]
+
     def failed(self, reason):
         """The error for a command of this part that ended, after the end of what it wrote."""
-        lines = self.log.read_bytes().decode("utf-8", "replace").strip().splitlines()
-        say("", "The end of logs/%s:" % self.log.name, *lines[-10:])
+        say("", "The end of logs/%s:" % self.log.name, *self.end_of_log())
         return CannotRun(reason)
 
 
@@ -132,6 +138,14 @@ def check_ports():
                         "started in another window), then start the app again." % port)
 
 
+def make_logs_folder():
+    try:
+        LOGS.mkdir(exist_ok=True)
+    except FileExistsError:
+        raise CannotRun("This app writes in a folder named logs, and %s is a file: rename that file, then start the "
+                        "app again." % LOGS)
+
+
 def only_start():
     """Refuse a second start beside this one: two installations in one folder break each other. The system frees
     the lock when this program ends, however it ends."""
@@ -154,16 +168,24 @@ def only_start():
 def install_commands(backend, frontend, npm):
     """The commands that install what is missing or out of date, for each part that needs any."""
     commands = {}
-    has_python, has_pip = runs(VENV_PYTHON, "-c", ""), runs(VENV_PYTHON, "-m", "pip", "--version")
+    has_pip = runs(VENV_PYTHON, "-m", "pip", "--version")
     if not has_pip or not backend.is_installed():
         commands[backend] = [[VENV_PYTHON, "-m", "pip", "install", "--disable-pip-version-check",
                               "-r", "requirements.txt"]]
-        if not has_python:
-            commands[backend].insert(0, [sys.executable, "-m", "venv", "--clear", ".venv"])
-        elif not has_pip:  # its creation was interrupted, or a tool made it that has no use for pip
+    if not has_pip:
+        find_ensurepip = ("-c", "import ensurepip")
+        if runs(VENV_PYTHON, *find_ensurepip):  # its creation was interrupted, or a tool made it that needs no pip
             commands[backend].insert(0, [VENV_PYTHON, "-m", "ensurepip"])
+        elif runs(sys.executable, *find_ensurepip):
+            commands[backend].insert(0, [sys.executable, "-m", "venv", "--clear", ".venv"])
+        else:
+            version = "%d.%d" % sys.version_info[:2]
+            raise CannotRun("The Python %s of this computer lacks a part that this app needs, ensurepip: on Debian and "
+                            "Ubuntu, install it with 'sudo apt install python%s-venv', then start the app again."
+                            % (version, version))
     if not frontend.is_installed():
-        commands[frontend] = [[npm, "install", "--include=dev", "--no-audit", "--no-fund"]]  # Vite is a dev one
+        # Vite is a dev package. Without the log level, some versions of npm do not say why they failed.
+        commands[frontend] = [[npm, "install", "--include=dev", "--no-audit", "--no-fund", "--loglevel=http"]]
     return commands
 
 
@@ -180,8 +202,9 @@ def install(commands, pause):
             if part.process.poll() is None:
                 continue
             if part.process.returncode != 0:
-                raise part.failed("The %s could not be installed, for the reason above: check the internet connection, "
-                                  "then start the app again." % part.name)
+                offline = NO_CONNECTION.search("\n".join(part.end_of_log()))
+                raise part.failed("The %s could not be installed, for the reason above: %s, then start the app again."
+                                  % (part.name, "check the internet connection" if offline else "correct that"))
             if left:
                 part.run(left.pop(0))
                 continue
@@ -261,9 +284,12 @@ def run(parts, pause):
     if not all((APP / name).is_dir() for name in ("backend", "frontend")):
         raise CannotRun("The folders backend and frontend are not beside start.py: unpack the whole zip file, then "
                         "start the start.py in the unpacked folder.")
+    if os.pathsep in str(APP):  # it separates the folders in PATH, so neither venv nor npm works there
+        raise CannotRun("This app cannot run in %s, because of the '%s' in that path: rename the folder that has it in "
+                        "its name, then start the app again." % (APP, os.pathsep))
     npm = find_npm()
     check_ports()
-    LOGS.mkdir(exist_ok=True)
+    make_logs_folder()
     lock = only_start()  # held as long as this function runs
     backend = Part("backend", ".venv/.installed", "requirements.txt")
     frontend = Part("frontend", "node_modules/.installed", "package.json", "package-lock.json")
@@ -281,7 +307,7 @@ def run(parts, pause):
     if address:
         say("On a phone in the same network: http://%s:%d" % (address, FRONTEND_PORT))
     if (APP / "agents").is_dir():
-        say("Its agents are not started: README.md and the readme.txt of each agent say how to start them.")
+        say("Its agents are not started: the readme.txt of each agent, in the folder agents, says how to start it.")
     say("", "Press Ctrl+C to stop it.")
     open_browser(url)
     while True:
@@ -312,6 +338,9 @@ def main():
                 signal.signal(signum, request_stop)
         try:
             run(parts, pause)
+        except OSError as error:
+            raise CannotRun("This app cannot use %s (%s): correct that, or copy the app to a folder of your own, then "
+                            "start it again." % (error.filename or APP, error.strerror or error))
         finally:
             stop(parts)
     except Stopped:

@@ -95,8 +95,8 @@ else:
         path.write_text(f"#!{sys.executable}\n{source}\n", encoding="utf-8")
         path.chmod(0o755)
 
-    def start(self):
-        env = {**os.environ, "PATH": str(self.tools), "BROWSER": f"{self.tools / 'browser'} %s"}
+    def start(self, **env):
+        env = {**os.environ, "PATH": str(self.tools), "BROWSER": f"{self.tools / 'browser'} %s", **env}
         self.process = subprocess.Popen([sys.executable, str(self.folder / "start.py")], env=env, text=True,
                                         cwd=self.tools, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, start_new_session=True)
@@ -241,6 +241,7 @@ def test_a_later_start_installs_only_what_changed(app):
     install, run = app.npm_calls()
     assert install[0] == "install" and run[0] == "run"
     assert "--include=dev" in install  # Vite is one of them, and NODE_ENV=production leaves them out
+    assert "--loglevel=http" in install  # without it, npm 10 only says "Exit handler never called!" when it is offline
 
     app.start().opened()
     assert "Installing" not in app.interrupt()
@@ -327,7 +328,10 @@ def test_it_says_that_it_starts_no_agent(tmp_path):
     app = App(tmp_path, "Helper")
     app.start().opened()
 
-    assert "Its agents are not started: README.md and" in app.interrupt()
+    printed = app.interrupt()
+    assert "Its agents are not started: the readme.txt of each agent, in the folder agents, says how to" in printed
+    assert "README.md" not in printed  # that of a repository the editor pushed to has no such command
+    assert "To start the agent for the web app" in (app.folder / "agents" / "helper" / "readme.txt").read_text("utf-8")
 
 
 # ── What can go wrong: a sentence that says what to do, and nothing left running ────────────────
@@ -397,14 +401,95 @@ def test_a_port_is_in_use(app, part):
     assert app.npm_calls() == []
 
 
-@posix_only
-def test_an_installation_fails(app):
-    """The other part's installation is stopped, and what npm said is shown."""
-    app.tool("npm", 'print("npm error code ENOTFOUND"); raise SystemExit(1)')
+NPM_10_HIDES_IT = "npm error Exit handler never called!\nnpm error This is an error with npm itself."
 
-    printed = _refused(app.start(), "The frontend could not be installed, for the reason above: check the internet "
-                                    "connection, then start the app again.")
-    assert "\nThe end of logs/frontend.log:\nnpm error code ENOTFOUND\n" in printed and "Starting the app" not in printed
+
+@posix_only
+@pytest.mark.parametrize("said, advice", [
+    ("npm error code ENOTFOUND", "check the internet connection"),
+    (f"npm http fetch GET https://registry.npmjs.org/vite attempt 3 failed with EAI_AGAIN\n{NPM_10_HIDES_IT}",
+     "check the internet connection"),
+    (f"npm http fetch GET https://registry.npmjs.org/vite attempt 3 failed with SELF_SIGNED_CERT_IN_CHAIN\n{NPM_10_HIDES_IT}",
+     "correct that"),
+    ("npm error code EACCES", "correct that"),
+    ("npm error code ENOSPC", "correct that"),
+])
+def test_an_installation_fails(app, said, advice):
+    """The other part's installation is stopped, and what npm said is shown."""
+    app.tool("npm", f"print({said!r}); raise SystemExit(1)")
+
+    printed = _refused(app.start(), f"The frontend could not be installed, for the reason above: {advice}, then start "
+                                    "the app again.")
+    assert f"\nThe end of logs/frontend.log:\n{said}\n" in printed and "Starting the app" not in printed
+
+
+@posix_only
+@pytest.mark.parametrize("requirements, advice", [
+    ("--index-url http://127.0.0.1:9/simple\nfastapi\n", "check the internet connection"),  # nothing answers there
+    ("--no-such-option\n", "correct that"),
+])
+def test_the_packages_of_the_backend_cannot_be_installed(app, requirements, advice):
+    (app.folder / "backend" / "requirements.txt").write_text(requirements, encoding="utf-8")
+
+    _refused(app.start(PIP_RETRIES="1"), f"The backend could not be installed, for the reason above: {advice}, then "
+                                         "start the app again.")
+
+
+@posix_only
+@pytest.mark.parametrize("half_made", [False, True])
+def test_python_comes_without_ensurepip(app, half_made):
+    """Debian and Ubuntu have it in a package of its own. "Check the internet connection" sent people the wrong way."""
+    without = app.tools / "without"
+    without.mkdir()
+    (without / "ensurepip.py").write_text("raise ModuleNotFoundError", encoding="utf-8")
+    environment = app.folder / "backend" / ".venv"
+    if half_made:  # by "python3 -m venv .venv", which leaves it so
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", environment], check=True)
+    version = f"{sys.version_info[0]}.{sys.version_info[1]}"
+
+    printed = _refused(app.start(PYTHONPATH=str(without)), (
+        f"The Python {version} of this computer lacks a part that this app needs, ensurepip: on Debian and Ubuntu, "
+        f"install it with 'sudo apt install python{version}-venv', then start the app again."))
+    assert len(printed.strip().splitlines()) == 1
+    assert app.npm_calls() == [] and environment.exists() == half_made
+
+    app.start().opened()  # once the package is installed
+    assert "The backend is installed." in app.interrupt()
+
+
+@posix_only
+def test_a_file_is_where_the_logs_go(app):
+    logs = app.folder / "logs"
+    logs.write_text("mine", encoding="utf-8")
+
+    _refused(app.start(), f"This app writes in a folder named logs, and {logs} is a file: rename that file, then start "
+                          "the app again.")
+    assert logs.read_text(encoding="utf-8") == "mine"
+
+
+@posix_only
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root can write anywhere")
+@pytest.mark.parametrize("folder, file", [(".", "logs"), ("logs", "logs/start.log")])  # logs: a first start with sudo
+def test_a_folder_cannot_be_written_to(app, folder, file):
+    closed = app.folder / folder
+    closed.mkdir(exist_ok=True)
+    closed.chmod(0o555)
+    try:
+        _refused(app.start(), f"This app cannot use {app.folder / file} (Permission denied): correct that, or copy the "
+                              "app to a folder of your own, then start it again.")
+    finally:
+        closed.chmod(0o755)
+    assert app.npm_calls() == []
+
+
+@posix_only
+def test_a_folder_has_a_colon_in_its_name(app):
+    """The Finder of a Mac shows it as a slash. PATH cannot name such a folder, so neither venv nor npm works in it."""
+    app.folder = app.folder.rename(app.folder.with_name("24:12"))
+
+    printed = _refused(app.start(), f"This app cannot run in {app.folder}, because of the ':' in that path: rename the "
+                                    "folder that has it in its name, then start the app again.")
+    assert len(printed.strip().splitlines()) == 1 and not (app.folder / "logs").exists()
 
 
 @posix_only

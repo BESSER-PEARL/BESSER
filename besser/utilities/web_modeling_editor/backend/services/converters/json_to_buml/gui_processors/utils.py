@@ -4,11 +4,11 @@ Utility functions for GUI diagram processing.
 
 import logging
 from html.parser import HTMLParser
-import html
 import re
 from typing import Any, Dict, List, Optional
 
 from besser.BUML.metamodel.structural import AssociationClass
+from besser.generators.gui.gui_audio import text_node_text
 
 logger = logging.getLogger(__name__)
 
@@ -276,7 +276,7 @@ _VOID_TAGS = {"br", "hr", "img", "input", "wbr"}
 
 def _shown_content(component: Dict[str, Any], content: str) -> str:
     """The text that *content* shows. An element holds HTML; a text node holds text, in which ``<title>`` is no tag."""
-    return html.unescape(content) if component.get("type") == "textnode" else html_to_plain_text(content)
+    return text_node_text(content) if component.get("type") == "textnode" else html_to_plain_text(content)
 
 
 def loose_text(component: Dict[str, Any]) -> str:

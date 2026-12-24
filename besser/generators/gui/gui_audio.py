@@ -28,6 +28,14 @@ READING_TAGS = {"p", "div", "section", "article", "main", "aside", "span", "stro
 _NON_PROSE_TAGS = {"button", "input", "textarea", "select", "table", "script", "style", "code", "pre", "svg", "iframe", "audio"}
 
 
+_WRITTEN_ENTITY = re.compile(r"&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);")
+
+
+def text_node_text(content: str) -> str:
+    """The text of a GrapesJS text node, which can hold ``&amp;``. In ``?x=1&copy=2`` nothing is an entity."""
+    return _WRITTEN_ENTITY.sub(lambda entity: unescape(entity.group()), content)
+
+
 class ReadAloudAudioError(RuntimeError):
     """Read-aloud audio cannot be produced while generating (no TTS key, or the page is too large).
 
@@ -99,7 +107,7 @@ def reading_text(component, *, allowed_tags=None, skip_summaries=False):
     if not isinstance(content, str) or PROTECTED_TEXT.search(content):
         return None
     if component.get("type") == "textnode":
-        return " ".join(unescape(content).split())  # text, in which "<title>" is no tag
+        return " ".join(text_node_text(content).split())  # text, in which "<title>" is no tag
     parsed = _ReadingText(content)
     if not parsed.valid:
         return None

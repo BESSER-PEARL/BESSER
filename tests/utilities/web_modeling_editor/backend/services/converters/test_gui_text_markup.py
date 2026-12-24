@@ -47,7 +47,7 @@ def test_a_text_with_bold_words_is_a_container_of_its_parts():
         ("strong", "Summary"), ("#text", "\n"), ("#text", "Fish & chips")]
 
 
-@pytest.mark.parametrize("written", ["Use the <title> tag", "a <b>5</b>  c", "1 < 2 & 3"])
+@pytest.mark.parametrize("written", ["Use the <title> tag", "a <b>5</b>  c", "1 < 2 & 3", "/list?x=1&copy=2&region=eu"])
 @pytest.mark.parametrize("tag", ["p", "h2", "td", "li", "a", "button"])
 def test_a_text_node_shows_what_it_holds(tag, written):
     """A text node holds text: only the ``content`` of an element is HTML."""

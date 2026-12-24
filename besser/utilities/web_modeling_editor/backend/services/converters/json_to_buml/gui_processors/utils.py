@@ -300,7 +300,9 @@ def visible_text(component: Dict[str, Any]) -> str:
         return _shown_content(node, str(node.get("content") or "")) if keep_lines else loose_text(node)
 
     text = text_of(component)
-    return text.strip("\n") if keep_lines else re.sub(r" *\n *", "\n", re.sub(r" +", " ", text)).strip(" \n")
+    if not keep_lines:
+        text = "\n".join(line.strip(" ") for line in re.sub(r" +", " ", text).split("\n"))
+    return text.strip("\n")
 
 
 class _MarkupParser(HTMLParser):

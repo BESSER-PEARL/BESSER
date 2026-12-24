@@ -30,6 +30,10 @@ def _component(component):
 @pytest.mark.parametrize("stored, shown", [
     ("Summary<br/>Fish &amp; chips", "Summary\nFish & chips"),
     ("A line of\n    the source", "A line of the source"),
+    ("Two  spaces  <br/>  Fish ", "Two spaces\nFish"),
+    (" <br/> Summary <br/> \n <br/> Fish <br/> ", "Summary\n\nFish"),
+    ("Summary &#32;&#10;&#32; Fish", "Summary\nFish"),
+    ("Summary&nbsp;<br/>&nbsp;Fish", "Summary\u00a0\n\u00a0Fish"),
     ("Tom &amp; Jerry &lt;3", "Tom & Jerry <3"),
     ("Plain text stays as it is", "Plain text stays as it is"),
     ("Hello {{ name }}", "Hello {{ name }}"),

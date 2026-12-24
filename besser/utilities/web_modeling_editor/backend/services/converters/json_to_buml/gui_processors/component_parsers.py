@@ -99,11 +99,23 @@ def _attach_component_metadata(element, component: Dict[str, Any], meta: Dict[st
     element.custom_attributes = html_attributes(attributes)
 
 
+def _has_scheme(typed: str) -> bool:
+    """Whether an address starts with a scheme; the colon of "example.org:8080" is that of a port."""
+    name = re.match(r"[a-z][a-z0-9+.-]*", typed, re.IGNORECASE)
+    rest = typed[name.end():] if name else ""
+    return rest.startswith(":") and not rest[1:2].isdecimal()
+
+
+def _is_email_address(typed: str) -> bool:
+    parts = typed.split("@")
+    return len(parts) == 2 and all(parts) and "/" not in typed and not any(char.isspace() for char in typed)
+
+
 def _web_address(typed: str) -> str:
     """An address as it was typed, with the scheme people leave out (``webAddress`` in the editor)."""
-    if re.match(r"[a-z][a-z0-9+.-]*:(?!\d)|[/#]", typed, re.IGNORECASE):  # not the port of "example.org:8080"
+    if typed.startswith(("/", "#")) or _has_scheme(typed):
         return typed
-    return f"mailto:{typed}" if re.fullmatch(r"[^\s/@]+@[^\s/@]+", typed) else f"https://{typed}"
+    return f"mailto:{typed}" if _is_email_address(typed) else f"https://{typed}"
 
 
 def _picture_text(component: Dict[str, Any]) -> str:

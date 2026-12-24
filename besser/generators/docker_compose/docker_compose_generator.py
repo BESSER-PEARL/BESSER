@@ -21,14 +21,14 @@ from besser.BUML.metamodel.uml_deployment import (
 )
 from besser.generators import GeneratorInterface
 from besser.generators.agents.baf_generator import BAFGenerator
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.generators.agents.agent_dependencies import baf_dependency_extras
 from besser.generators.docker_compose.runtime_config import (
     CONTAINER_BIND_HOST,
     human_listener_ports,
     resolve_runtime_yaml,
 )
 # Tested tally engine; its source is baked into governed agents.
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.agents import governance_engine as _gov_engine
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -799,7 +799,8 @@ class DockerComposeGenerator(GeneratorInterface):
             with open(os.path.join(ctx_dir, agent_script), encoding="utf-8") as f:
                 dependency_extras = baf_dependency_extras(f.read())
             self._write_traced(f"{svc_name}/Dockerfile", dockerfile_tpl.render(
-                agent_script=agent_script, dependency_extras=dependency_extras, baf_version=BAF_VERSION),
+                agent_script=agent_script, dependency_extras=dependency_extras, baf_version=BAF_VERSION,
+                pyarrow_requirement=PYARROW_REQUIREMENT),
                 trace_source(art, "Dockerfile.j2#dockerfile"))
             logger.info("[docker_compose] baked build context: %s", ctx_dir)
 

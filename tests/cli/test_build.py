@@ -189,6 +189,8 @@ def test_paths_are_relative_to_the_configuration_file(besser, write, model, tmp_
     ('test_timeout = "10"\n', "besser.toml: test_timeout must be a positive number of seconds"),
     ('model = "library.py"\n', "besser.toml: no output to build: add an [output.NAME] table with 'generator' and 'dir'"),
     ('[output.a]\ngenerator = "python"\n', "besser.toml: [output.a]: missing dir, model (or a top-level model)"),
+    ('model = "library.py"\n[output.a]\ngenerator = "python"\ndir = "~/x"\n',
+     "besser.toml: [output.a]: dir '~/x': '~' is not read as your home folder"),
     ('[output.a]\ngenerator = "python"\ndir = "o"\nmodel = "m.py"\noption = {}\n',
      "besser.toml: [output.a]: unknown key option; an output takes generator, dir, model, use, options, overwrite"),
     ('[output.a]\ngenerator = "python"\ndir = "o"\nmodel = "m.py"\nuse = "x"\n',

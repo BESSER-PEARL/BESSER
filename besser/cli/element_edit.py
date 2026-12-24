@@ -32,12 +32,12 @@ import re
 import types
 import typing
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from besser.BUML.metamodel.feature_model import Feature, FeatureModel
 from besser.BUML.metamodel.object import Link, Object
 from besser.BUML.metamodel.quantum import QuantumCircuit
-from besser.BUML.metamodel.structural import Class, Enumeration, Model, Multiplicity
+from besser.BUML.metamodel.structural import Class, Enumeration, Metadata, Model, Multiplicity
 from besser.cli.loading import MODEL_KINDS, LoadedModels, ModelLoadError, load_python_text, model_kind
 from besser.cli.model_edit import (
     STRUCTURAL_MODULE,
@@ -55,6 +55,7 @@ from besser.cli.model_edit import (
     argument,
     multiplicity_text,
     parse_multiplicity,
+    refuse_longer,
 )
 from besser.cli.schema import KIND_PACKAGES
 
@@ -431,12 +432,41 @@ def names_element(model: Any, path: str) -> bool:
     return bool(Inventory(model, model_kind(model)).matches(path))
 
 
-def lost_elements(model: Any, written: Any) -> list[str]:
+def _options(element: Any, defaults: bool = False) -> dict[str, str]:
+    """The options of ``element``, as text, those of its metadata too: with ``defaults`` all of them, else those that
+    are not the default. Not what refers to other elements."""
+    given: dict[str, Any] = {}
+    for name, parameter in inspect.signature(type(element).__init__).parameters.items():
+        value = getattr(element, name, None)
+        if isinstance(value, Metadata):
+            given.update({key: getattr(value, key) for key in ("description", "synonyms", "uri", "icon")})
+        elif isinstance(value, Multiplicity):
+            given[name] = multiplicity_text(value.min, value.max).replace("[1]", "")
+        elif name != "timestamp" and isinstance(value, (str, int, float)) and (
+                defaults or value != parameter.default):
+            given[name] = value
+    return {name: str(value) for name, value in given.items() if value not in (None, "", [])}
+
+
+def lost_values(before: Mapping[Any, Any], after: Mapping[Any, Any]) -> list[str]:
+    """The elements of ``before``, by the text that names them, whose options those of ``after`` do not all have:
+    ``Book.tags (multiplicity)``."""
+    lost = []
+    for text, element in before.items():
+        if text in after:
+            kept = _options(after[text], defaults=True)
+            names = [name for name, value in _options(element).items() if kept.get(name) != value]
+            lost += [f"{text} ({', '.join(names)})"] if names else []
+    return lost
+
+
+def lost_elements(model: Any, written: Any, options: bool = True) -> list[str]:
     """The named elements and the edges of ``model`` that ``written``, the same model read back from another format,
-    has not. A format can rename elements (the editor names a link after its association end) or make them another
-    class (a FunctionGate is a CustomGate): lost is a name there are fewer of, of a class there are fewer of."""
-    before, after = (collections.Counter(map(Inventory.key, Inventory(held, model_kind(model)).counted()[1:]))
-                     for held in (model, written))
+    has not, and with ``options`` those of the options it has not. A format can rename elements (the editor names a link after its association end) or
+    make them another class (a FunctionGate is a CustomGate): lost is a name there are fewer of, of a class there are
+    fewer of."""
+    elements = [Inventory(held, model_kind(model)).counted()[1:] for held in (model, written)]
+    before, after = (collections.Counter(map(Inventory.key, held)) for held in elements)
     classes, names = (collections.Counter(part(key) for key in before.elements())
                       - collections.Counter(part(key) for key in after.elements())
                       for part in (operator.itemgetter(0), operator.itemgetter(1, 2)))
@@ -445,7 +475,11 @@ def lost_elements(model: Any, written: Any) -> list[str]:
     if any(key[0] in ("Lane", "AgenticLane") for key in keys):
         lost.append("a lane is drawn in a pool: add-element Collaboration NAME, then add-element Participant NAME "
                     "process=PROCESS")
-    return lost
+    if not options:
+        return lost
+    # Those that have their name alone, or it would not say which one it is.
+    return lost + lost_values(*({_key_text(key): element for element in held if (key := Inventory.key(element))[1]
+                                 and counted[key] == 1} for held, counted in zip(elements, (before, after))))
 
 
 def makes(kind: str, loaded: LoadedModels, class_name: str) -> bool:
@@ -575,18 +609,7 @@ class ElementEditor(ModelEditor):
 
     def class_name(self, module: str, cls: type) -> str:
         """How the file calls the metamodel class ``cls`` (of ``module``), imported if it does not have it."""
-        held = self.namespace.get(cls.__name__)
-        if held is cls:
-            return cls.__name__
-        own = next((name for name, value in self.namespace.items() if value is cls), None)
-        if own is not None:
-            return own
-        name = cls.__name__
-        if name in self.namespace:  # another metamodel's class of this name (Locality, Interface)
-            name = self.free_name(self.kind.title().replace("_", "") + name)
-        self.needed.setdefault(module, set()).add(
-            name if name == cls.__name__ else f"{cls.__name__} as {name}")
-        return name
+        return self._metamodel(module, cls.__name__)
 
     def element_class(self, cls: type) -> str:
         return self.class_name(KIND_PACKAGES[self.kind], cls)
@@ -1778,6 +1801,7 @@ def _attribute_value(editor: ElementEditor, attribute: Any, text: str) -> _Value
         return _Value(f"{editor.reference(type_)}.{text}", [type_])
     plain = {"int": int, "float": float, "bool": bool, "str": str, "any": str}.get(type_.name)
     if plain is not None:
+        refuse_longer(name, text, attribute.max_length)
         return editor._single(text, [plain], name)
     if type_.name in ("date", "datetime", "time"):
         try:

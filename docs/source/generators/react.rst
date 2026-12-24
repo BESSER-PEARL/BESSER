@@ -242,7 +242,11 @@ it contains. A page whose whole design lies on such an element, like the bundled
 project, therefore stays light on a dark device, with its footer and its dialogs. Only a
 text colour too dark to read on the dark page is lightened, in its own hue, to a contrast
 of at least 4.5:1. The same holds for what a hand-written column of ``src/extensions.tsx``
-shows in a table.
+shows in a table. Where the dark page shows through a see-through background, that
+background stays, and a text that does not read on the colour seen there is lightened or
+darkened to the same contrast; over a picture or a gradient it stays as it is. While the
+design itself changes colours there, for example in a ``:hover`` or ``:focus`` rule, the
+colours of the design show.
 
 Data refresh
 ^^^^^^^^^^^^

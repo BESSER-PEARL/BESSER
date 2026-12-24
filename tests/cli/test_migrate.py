@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization,
+    AssociationClass, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization,
     IntegerType, Multiplicity, Property, StringType,
 )
 from besser.cli import migrate_command
@@ -416,6 +416,29 @@ def test_a_renamed_association_and_its_ends(shop):
     assert shop.sql("PRAGMA foreign_key_check") == []
 
 
+@pytest.mark.parametrize("attributes, old", [(["days"], "Loan"), ([], "loan")])
+def test_a_renamed_association_class_is_asked_for(shop, attributes, old):
+    """Its table has a key of two columns, as that of a plain association: the rows stayed in the old one, and the
+    command that failed to see it exited with 0."""
+    def generate(name):
+        books, person = book(text("title")), book(text("name"), name="Member")
+        loans = link("loans", ("book", books), ("member", person), (0, "*"), (0, "*"))
+        shop.generate(books, person, AssociationClass(name, set(map(number, attributes)), loans), associations=[loans])
+
+    generate("Loan")
+    shop.fill("INSERT INTO member VALUES (7, 'Ana')", "INSERT INTO book VALUES (1, 'Dune')",
+              f"INSERT INTO loan (member_id, book_id{', days' if attributes else ''}) VALUES (7, 1{', 14' if attributes else ''})")
+    generate("Lending")
+    shop.create()
+
+    refused = shop.migrate()
+    assert refused["exit_code"] == 2 and refused["errors"][-1].endswith(f"besser migrate backend --rename {old}=Lending")
+    assert shop.migrate("--rename", f"{old}=Lending")["ok"]
+
+    assert shop.sql("SELECT member_id, book_id FROM lending") == [(7, 1)]
+    assert shop.sql("SELECT name FROM sqlite_master WHERE name = 'loan'") == []
+
+
 def test_a_renamed_end_is_not_taken_for_one_that_refers_to_another_class(shop):
     """Both ends of an association renamed at once: the ids of books would become ids of authors."""
     def generate(books, authors):
@@ -744,3 +767,50 @@ def test_it_is_no_tool_of_the_mcp_server():
     from besser.cli.mcp_server import tool_specs
 
     assert "generate" in tool_specs() and "migrate" not in tool_specs()
+
+
+def test_a_text_longer_than_the_new_length_is_refused(shop):
+    """SQLite keeps it, and the application would answer with a value its own model refuses."""
+    shop.generate(book(text("title", max_length=10)))
+    shop.fill("INSERT INTO book VALUES (1, 'abcdef')")
+    before = shop.hash()
+    shop.generate(book(text("title", max_length=3)))
+
+    result = shop.migrate()
+
+    assert result["exit_code"] == 1 and "holds 'abcdef', which has more than 3 characters" in str(result)
+    shop.assert_untouched(before)
+
+
+def test_an_answer_longer_than_the_attribute_is_refused(shop):
+    shop.generate(book(number("pages")))
+    shop.fill("INSERT INTO book VALUES (1, 5)")
+    before = shop.hash()
+    shop.generate(book(number("pages"), text("code", max_length=2)))
+
+    result = shop.migrate("--set", "Book.code=abc")
+    assert result["exit_code"] == 2 and "--set Book.code=abc: more than 2 characters" in str(result)
+    shop.assert_untouched(before)
+
+    assert shop.migrate("--set", "Book.code=ab")["exit_code"] == 0
+    assert shop.sql("SELECT code FROM book") == [("ab",)]
+
+
+def test_an_answer_for_an_abstract_class_is_for_its_subclasses(shop):
+    """``--rename`` took the class that has the attribute; ``--set`` and ``--drop`` asked for the subclass."""
+    def generate(*attributes):
+        item = Class("Item", attributes=set(attributes), is_abstract=True)
+        book_, film = book(number("pages")), book(number("minutes"), name="Film")
+        shop.generate(item, book_, film, generalizations={Generalization(item, book_), Generalization(item, film)})
+
+    generate(text("name"))
+    shop.fill("INSERT INTO book (id, name, pages) VALUES (1, 'Dune', 5)",
+              "INSERT INTO film (id, name, minutes) VALUES (1, 'Heat', 170)")
+    generate(text("name"), text("note"))
+    assert shop.migrate("--set", "Item.note=new")["exit_code"] == 0
+    assert shop.sql("SELECT note FROM book UNION ALL SELECT note FROM film") == [("new",), ("new",)]
+
+    generate(text("name"))
+    assert shop.migrate()["exit_code"] == 2
+    assert shop.migrate("--drop", "Item.note")["exit_code"] == 0
+    assert "note" not in str(shop.sql("SELECT sql FROM sqlite_master"))

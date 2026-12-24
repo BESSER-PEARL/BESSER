@@ -317,11 +317,12 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
        'total' with the name of a method it inherits from 'Order'.
    * - Mandatory creation cycle
      - warning
-     - Mandatory creation cycle: Brand -> BrandURL -> Brand. … Relax one of the association
+     - Mandatory creation cycle: Brand -> BrandURL -> Brand. … To avoid it, relax one of the association
        ends in the cycle to an optional multiplicity (0..1 or 0..*). Reported when no class of the
        cycle can be created first with every link it requires: two ``1..*`` ends of one many-to-many, a
-       class that requires another object of its own, or several associations that close a circle (where
-       one of them is a one-to-one, the generated API may store an object without that link). A
+       class that requires another object of its own, or several associations that close a circle. The
+       generated backend and web app save one object without a link of the circle, which is added later
+       (see :ref:`links that can wait <links-that-can-wait>`); other generated code may refuse them. A
        one-to-many or a one-to-one required on both ends is no cycle by itself: one object is created
        first, the other names it.
    * - Attribute and association end with one name

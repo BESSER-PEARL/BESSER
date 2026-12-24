@@ -423,7 +423,7 @@ class PageBuilderMixin:
         if comp_type == "form-field":
             return self._render_form_field(node, selector_style_map, context, indent)
         if comp_type == "form-label":
-            return self._render_field_label(node["field"], selector_style_map, indent_str)
+            return self._render_field_label(node["field"], selector_style_map, indent_str, context.form_is_edit)
         if comp_type == "form-submit":
             context.imports.add("FormSubmit")
             return f"{indent_str}<FormSubmit />"
@@ -1234,11 +1234,13 @@ class PageBuilderMixin:
             "multiple": field.get("many"),
             "target": lookup.get("targetField") if is_edit or field.get("many") else None,
             "nullable": field.get("nullable") if is_edit else None,
+            # A new record can be saved without this link; the form then says that it is still to add
+            "later": field.get("later") if not is_edit else None,
         }
         return {key: value for key, value in entry.items() if value is not None}
 
     def _render_field_label(self, field: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
-                            indent_str: str) -> str:
+                            indent_str: str, edit: bool = False) -> str:
         """The label of a form's input: as designed, else in the default look (src/index.css)."""
         label_id = field.get("label_id")
         default_look = ["bsr-label", "ds-label"] if field.get("is_block") else ["bsr-label"]
@@ -1248,8 +1250,20 @@ class PageBuilderMixin:
         if field.get("required"):
             required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
             text += f"<span {required_style}>*</span>"
+        elif field.get("later") and edit:
+            # A record that has the link keeps one
+            required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
+            text += f"{{{self._has_link(field)} && <span {required_style}>*</span>}}"
+        elif field.get("later"):
+            later_style = self._format_prop("style", {"fontWeight": "normal", "opacity": 0.75})
+            text += f"<span {later_style}> (can be added later)</span>"
         html_for = self._format_prop("htmlFor", self._control_id(field))
         return f"{indent_str}<label {html_for}{props}>{text}</label>"
+
+    @staticmethod
+    def _has_link(field: Dict[str, Any]) -> str:
+        """In an edit form: whether the open record has a record at the end the field sets."""
+        return f"initial[{json.dumps(field['id'])}].length > 0"
 
     @staticmethod
     def _control_id(field: Dict[str, Any]) -> str:
@@ -1291,6 +1305,8 @@ class PageBuilderMixin:
             )
             if initial:
                 props += f" defaultValue={{{initial}}}"
+            if initial and field.get("later"):
+                props += f" required={{{self._has_link(field)}}}"
             control = f"{indent_str}<{component}{props} />"
         else:
             attributes = {"name": field["id"]}
@@ -1306,7 +1322,7 @@ class PageBuilderMixin:
         if field.get("fixed"):
             # What a disabled control shows is sent back as it is stored
             control = f'{indent_str}<fieldset disabled className="bsr-fixed">\n{control}\n{indent_str}</fieldset>'
-        lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
+        lines = [self._render_field_label(field, selector_style_map, indent_str, context.form_is_edit)] if has_label else []
         lines.append(control)
         if has_label and is_block and field.get("type") in ("Checkbox", "Toggle"):
             # Its label stands beside it, as on the canvas

@@ -144,7 +144,7 @@ def test_a_refused_delete_is_shown_also_from_the_last_row(build_app, run_ts, ts_
 
     steps = run_ts("""
 const API_BASE_URL = "", getEndpoint = () => "/book/", getRowId = (row: any) => row.id, recordNames = () => ({});
-const nameRecords = (text: string) => text, notifyDataChanged = () => {}, errorText = (err: any) => err.response.data.detail;
+const nameRecords = (text: string) => text, notifyDataChanged = () => {}, closeSaved = () => {}, errorText = (err: any) => err.response.data.detail;
 const relation: any = undefined, rowTypeField = undefined, recordQuery = () => "";
 const axios = { delete: async (url: string) => {
   if (url !== "/book/9/") throw { response: { data: { detail: "Cannot delete it" } } }; } };

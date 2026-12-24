@@ -5,15 +5,19 @@ no column for what the class inherits.
 """
 
 import re
+import runpy
 
 import pytest
+from sqlalchemy.orm import Session
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, Generalization, IntegerType, Multiplicity, Property, StringType,
+    Association, AssociationClass, BinaryAssociation, Class, Constraint, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
+from besser.generators.json import JSONSchemaGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.python_names import UnusableModelError
+from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.sql import SQLGenerator
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.spec_driven_agent.validation.model_conformance import model_drift
@@ -50,6 +54,16 @@ def parent_with_an_association():
                                         Property("clerk", clerk, multiplicity=ONE)})
     return _model(student, course, link, record, clerk, associations=[signs],
                   generalizations=[Generalization(record, link)])
+
+
+def three_ends(teacher="Teacher"):
+    """An ``Attendance`` links a student, a course and a teacher, who can be a student too."""
+    people = {name: Class(name, {Property("name", StringType)}) for name in ("Student", teacher)}
+    course = Class("Course", {Property("title", StringType)})
+    attends = Association("Attends", {Property("student", people["Student"], multiplicity=MANY),
+                                      Property("teacher", people[teacher], multiplicity=MANY),
+                                      Property("course", course, multiplicity=MANY)})
+    return _model(*people.values(), course, AssociationClass("Attendance", {Property("hours", IntegerType)}, attends))
 
 
 @pytest.fixture
@@ -222,3 +236,27 @@ def test_the_names_of_other_association_classes_stay(tmp_path):
     SQLAlchemyGenerator(enrollment(), output_dir=str(tmp_path)).generate()
     code = (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")
     assert "Student.enrollments:" in code and "foreign_keys=[" not in code
+
+
+@pytest.mark.parametrize("generator", [*GENERATORS, PydanticGenerator, JSONSchemaGenerator, RESTAPIGenerator])
+@pytest.mark.parametrize("teacher", ["Teacher", "Student"])
+def test_an_association_class_can_link_three_objects(tmp_path, generator, teacher):
+    generator(three_ends(teacher), output_dir=str(tmp_path)).generate()
+
+
+@pytest.mark.parametrize("teacher", ["Teacher", "Student"])
+def test_a_link_of_three_objects_is_stored(tmp_path, monkeypatch, teacher):
+    SQLAlchemyGenerator(three_ends(teacher), output_dir=str(tmp_path)).generate()
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    module = runpy.run_path(str(tmp_path / "sql_alchemy.py"))
+    module["Base"].metadata.create_all(module["engine"])
+    with Session(module["engine"]) as database:
+        ana, ben, algebra = module["Student"](name="Ana"), module[teacher](name="Ben"), module["Course"](title="Algebra")
+        database.add(module["Attendance"](hours=2, student=ana, teacher=ben, course=algebra))
+        database.commit()
+        as_student, as_teacher = (
+            ("attendances_as_student", "attendances_as_teacher") if teacher == "Student" else ("attendances",) * 2)
+        assert [link.hours for link in getattr(ana, as_student)] == [2]
+        assert [link.student.name for link in getattr(ben, as_teacher)] == ["Ana"]
+        if teacher == "Student":
+            assert not ana.attendances_as_teacher and not ben.attendances_as_student

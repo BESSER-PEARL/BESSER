@@ -27,7 +27,7 @@ from collections.abc import Iterable
 from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, Method, Property,
+    Association, AssociationClass, Class, DomainModel, Enumeration, Method, Property,
 )
 from besser.generators.structural_utils import (
     get_deferred_fk_associations, get_foreign_keys, get_pk_py_types, get_table_keys,
@@ -392,10 +392,10 @@ def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
     return names
 
 
-def share_objects(association: BinaryAssociation) -> bool:
-    """Whether one object can be at both ends: the class of an end is, or is a parent of, a class at the other."""
-    first, second = ({end.type, *end.type.all_specializations()} for end in association.ends)
-    return bool(first & second)
+def share_objects(association: Association) -> bool:
+    """Whether one object can be at two of the ends: the class of an end is, or is a parent of, a class at another."""
+    holders = [{end.type, *end.type.all_specializations()} for end in association.ends]
+    return len(set().union(*holders)) < sum(map(len, holders))
 
 
 def link_rows_names(model: DomainModel) -> dict[tuple[str, str], str]:

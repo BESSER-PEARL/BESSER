@@ -625,8 +625,9 @@ How the model shapes these endpoints:
   refused with ``409`` and a message naming that record, including when the other
   record is of the same class (a category with subcategories that need their
   parent) and when the record is required by a part that would be deleted with its
-  whole. The known limits below name what it does not look at. ``DELETE /{entity}/bulk/`` deletes all the records or none, and records
-  deleted in the same request do not hold each other.
+  whole. The known limits below name what it does not look at.
+  ``DELETE /{entity}/bulk/`` deletes all the records or none, and records deleted
+  in the same request do not hold each other.
 
 Known limits:
 

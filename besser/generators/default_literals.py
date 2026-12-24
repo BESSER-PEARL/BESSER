@@ -21,6 +21,7 @@ from __future__ import annotations
 import keyword
 import logging
 import math
+import re
 from collections.abc import Iterable
 from datetime import date, datetime, time
 from typing import Any
@@ -157,7 +158,7 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
     database: Oracle takes no ISO string for a date, so it gets an ANSI typed literal.
 
     Returns ``None`` (after a warning) when the default has no portable spelling in SQL: a duration, ``any``,
-    an attribute that holds several values, or a custom type.
+    an attribute that holds several values, a custom type, or a text such as "now" for a date.
 
     Raises:
         InvalidDefaultValueError: when the value is not expressible as a literal of that type.
@@ -166,9 +167,9 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
 
     where = f" for {owner}" if owner else ""
     name = (type_name or "").lower()
-    # An enumeration may be called Any or TimeDelta. No database takes a NUL character in a script.
+    # An enumeration may be called Any or TimeDelta. A script cannot hold a NUL character or half of a surrogate pair.
     if multi_valued or members is None and (
-            name not in _SERVER_DEFAULT_TYPES or "\0" in str(raw)):
+            name not in _SERVER_DEFAULT_TYPES or re.search("[\0\ud800-\udfff]", str(raw))):
         logger.warning("The default %r%s is not written as a DEFAULT clause in the DDL: SQL has no portable "
                        "default for a %s.", raw, where,
                        "multi-valued attribute" if multi_valued else f"{type_name} attribute")
@@ -194,7 +195,13 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
             f"default value {raw!r}{where} is not a valid {type_name}: {exc}"
         ) from None
 
-    value = read_temporal(raw, name, owner=owner)
+    try:
+        value = read_temporal(raw, name, owner=owner)
+    except InvalidDefaultValueError as exc:  # such as "now": a record that gives its own date is saved without it
+        logger.warning("%s. It is not written as a DEFAULT clause in the DDL.", exc)
+        return None
+    if not isinstance(value, date) or isinstance(value, datetime):
+        value = value.replace(tzinfo=None)  # the column has no time zone; MariaDB and SQL Server refuse an offset
     if isinstance(value, datetime):
         text, oracle_type = value.isoformat(sep=" "), "TIMESTAMP"
     elif isinstance(value, date):
@@ -203,7 +210,6 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
         text, oracle_type = value.isoformat(), "TIMESTAMP"
     if dbms == "sqlite" and oracle_type == "TIMESTAMP":
         # SQLite compares text: a filter only finds what is written as SQLAlchemy stores it.
-        value = value.replace(tzinfo=None)
         text = (value.isoformat(" ", "microseconds") if isinstance(value, datetime) else
                 value.isoformat("microseconds"))
     if dbms != "oracle":

@@ -3,7 +3,7 @@ import os
 import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, DateType, StringType, IntegerType, BooleanType, Constraint,
+    Class, DomainModel, DateType, DateTimeType, TimeType, StringType, IntegerType, BooleanType, Constraint,
     Property, BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral
 )
 
@@ -805,11 +805,27 @@ def test_an_enumeration_named_like_a_type_without_a_default_keeps_its_own(tmpdir
     assert "DEFAULT 'OPEN'" in _column_line(_read_sql(tmpdir, "sqlite"))
 
 
-def test_a_default_with_a_nul_character_stays_out_of_the_script(tmpdir):
-    """SQLite refused the whole script: embedded null character."""
-    SQLGenerator(model=_model_with_default(StringType, "a\0b"), output_dir=str(tmpdir)).generate()
+@pytest.mark.parametrize("default", ["a\0b", "a\ud800b"])
+def test_a_default_that_a_script_cannot_hold_stays_out_of_it(tmpdir, default):
+    """SQLite refused the whole script (embedded null character); half a surrogate pair could not be written."""
+    SQLGenerator(model=_model_with_default(StringType, default), output_dir=str(tmpdir)).generate()
     ddl = _read_sql(tmpdir, "sqlite")
     assert "\0" not in ddl and "DEFAULT" not in ddl
+
+
+@pytest.mark.parametrize("type_, default", [(DateType, "now"), (DateTimeType, "31/01/2024"), (TimeType, "noon")])
+def test_a_date_default_that_is_no_iso_text_stays_out_of_the_script_with_a_warning(tmpdir, caplog, type_, default):
+    SQLGenerator(model=_model_with_default(type_, default), output_dir=str(tmpdir), sql_dialect="postgresql").generate()
+    assert "DEFAULT" not in _read_sql(tmpdir, "postgresql")
+    assert "Book.field" in caplog.text and default in caplog.text
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mariadb", "mssql", "oracle"])
+def test_the_offset_of_a_date_default_is_left_out(tmpdir, dialect):
+    """The column has no time zone, and MariaDB and SQL Server refuse the text."""
+    model = _model_with_default(DateTimeType, "2024-01-31T10:30:00+02:00")
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    assert "'2024-01-31 10:30:00'" in _read_sql(tmpdir, dialect)
 
 
 def test_a_text_default_does_not_take_the_oracle_check_of_an_enumeration(tmpdir):

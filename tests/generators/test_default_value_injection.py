@@ -188,11 +188,17 @@ def test_a_legitimate_association_class_default_still_renders(tmp_path):
 # --------------------------------------------------------------------------- #
 # server_default: the DEFAULT clause of the DDL is a literal as well
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("type_name", ["int", "float", "bool", "date", "datetime", "time"])
+@pytest.mark.parametrize("type_name", ["int", "float", "bool"])
 def test_server_default_rejects_an_expression_payload(type_name):
     from besser.generators.default_literals import server_default
     with pytest.raises(InvalidDefaultValueError):
         server_default(PAYLOAD, type_name, dbms="sqlite")
+
+
+@pytest.mark.parametrize("type_name", ["date", "datetime", "time"])
+def test_server_default_leaves_out_an_expression_payload_for_a_date(type_name):
+    from besser.generators.default_literals import server_default
+    assert server_default(PAYLOAD, type_name, dbms="sqlite") is None
 
 
 def test_server_default_rejects_an_unknown_enum_member():

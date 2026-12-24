@@ -124,7 +124,8 @@ other default for a ``TEXT`` column, and a quote in it is doubled. Oracle takes 
 typed literals (``DATE '2024-01-02'``, ``TIMESTAMP '2024-01-02 03:04:05'``); it has no type for a time, so a time
 is written on 1970-01-01. On SQLite a time has its microseconds (``'03:04:05.000000'``), as SQLAlchemy stores it. A ``timedelta`` attribute, an ``any`` attribute and an attribute that holds several
 values get no ``DEFAULT`` clause, since SQL has no portable spelling for them; the generator logs a warning
-for each. A value that is not valid for the type of the attribute stops the generation.
+for each. It does the same for a date or time that is not in ISO format, such as ``now``. Any other value that is not
+valid for the type of the attribute stops the generation.
 
 Output
 ------

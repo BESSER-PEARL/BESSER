@@ -52,7 +52,9 @@ const PAGE_JS = String.raw`(() => {
         && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
   };
   // The ones that are pressed; those in a table, a list or the navigation come once per row or on every screen.
-  const openers = () => creators().filter((el) => !el.disabled && !el.form && !el.closest("form, table, nav, li"));
+  // None on a page that already shows a create form, which could be taken for the one the button opens.
+  const openers = () => forms().length ? []
+    : creators().filter((el) => !el.disabled && !el.form && !el.closest("form, table, nav, li"));
   // Buttons of the form that do not submit it: one can add the part of the record that is missing.
   const extras = (f) => Array.from(f?.elements || [])
     .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled && creates(label(el)));
@@ -83,7 +85,11 @@ const PAGE_JS = String.raw`(() => {
     // "other": something may create a record and is not tried.
     counts: () => ({ forms: forms().length, openers: openers().length,
       other: creators().length > openers().length || visible().some((f) => kind(f) === "unclear") }),
-    open: (index) => openers()[index]?.click(),
+    open: (index) => {
+      const opener = openers()[index];
+      opener?.click();
+      return Boolean(opener);
+    },
     // The number of fields still without a value; a field kind it cannot fill counts as one.
     fill: (index, marker) => {
       const form = forms()[index];
@@ -244,7 +250,7 @@ async function submitForm(tab, index, marker) {
 // Try form ``index`` of the page, after pressing ``opener`` when it is given; null when it could not be judged.
 async function tryForm(tab, opener, index, marker) {
   if (opener !== null) {
-    await tab.run(`open(${opener})`);
+    if (!(await tab.run(`open(${opener})`))) return null;
     await tab.settle();
   }
   let result = await submitForm(tab, index, marker);
@@ -252,7 +258,9 @@ async function tryForm(tab, opener, index, marker) {
   const extras = result?.status >= 400 ? Math.min(await tab.run(`extras(${index})`), MAX_EXTRAS) : 0;
   for (let at = 0; at < extras && result.status >= 400; at += 1) {
     await tab.run(`extra(${index}, ${at})`);
-    result = (await submitForm(tab, index, marker)) || result;
+    const again = await submitForm(tab, index, marker);
+    // A save to another address is that of another form, which the button opened.
+    if (again?.path === result.path) result = again;
   }
   if (!result || result.status >= 400) return result;
   const shows = () => tab.run(`shows("${marker}")`);
@@ -292,7 +300,7 @@ export async function tryForms({ cdp, gate, screens, deadline, record }) {
     const { quiet, forms = 0, openers = 0, other = true } = (await onTab(url, look, idle ? FORM_MS : LOOK_MS)) || {};
     if (other || forms > MAX_FORMS || openers > MAX_OPENERS || (!quiet && forms + openers > 0)) left = true;
     const tries = !quiet ? [] : [...Array(Math.min(forms, MAX_FORMS)).keys()].map((index) => [null, index])
-      .concat([...Array(Math.min(openers, MAX_OPENERS)).keys()].map((opener) => [opener, forms]));
+      .concat([...Array(Math.min(openers, MAX_OPENERS)).keys()].map((opener) => [opener, 0]));
     for (const [opener, index] of tries) {
       if (Date.now() + FORM_MS > deadline) return true;
       number += 1;

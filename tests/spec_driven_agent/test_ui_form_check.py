@@ -404,17 +404,26 @@ def test_new_tabs_and_workers_send_nothing_to_another_local_app(tmp_path, monkey
     backend, other = _free_port(), _free_port()
     there = f"http://127.0.0.1:{other}"
     page = f'''<h1>Books</h1><form target="_blank" method="post" action="{there}/form">
-<input name="title" required><button>Create book</button></form>
-<button onclick="window.open('/?window')">New book</button><script>
+<input name="title" required><button>Create book</button></form><script>
 fetch("/book/");
-const send = (path) => fetch("{there}" + path, {{method: "POST", body: "a"}}).catch(() => {{}});
-if (location.search) send("/window");
 document.querySelector("form").addEventListener("submit", () => {{
   navigator.sendBeacon("{there}/beacon", "a");
   new WebSocket("ws://127.0.0.1:{other}/socket");
   new SharedWorker(URL.createObjectURL(new Blob(["fetch('{there}/worker', {{method: 'POST', body: 'a'}})"])));
 }});</script>'''
     report, audit = _safety_app(tmp_path, page, monkeypatch, [backend], neighbour=("127.0.0.1", other))
+    assert not [r for r in audit if r["server"] == "neighbour"]
+    assert report["forms"] == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_window_a_button_opens_sends_nothing_to_another_local_app(tmp_path, monkeypatch):
+    backend, other = _free_port(), _free_port()
+    page = f'''<h1>Books</h1><button onclick="window.open('/?window')">New book</button><script>fetch("/book/");
+if (location.search) for (const port of [{backend}, {other}])
+  fetch(`http://127.0.0.1:${{port}}/touched`, {{method: "POST", mode: "no-cors", body: "a"}}).catch(() => {{}});</script>'''
+    report, audit = _safety_app(tmp_path, page, monkeypatch, [backend], neighbour=("127.0.0.1", other))
+    assert [r["path"] for r in audit if r["server"] == "backend" and r["method"] == "POST"] == ["/touched"]
     assert not [r for r in audit if r["server"] == "neighbour"]
     assert report["forms"] == [] and _not_checked(report)
 
@@ -555,6 +564,56 @@ document.querySelector("button").onclick = () => fetch("/touched", {{method: "PO
     report, audit = _safety_app(tmp_path, page, monkeypatch)
     assert not [r for r in audit if r["path"] == "/touched"]
     assert _not_checked(report)
+
+
+# ``show(slot, label, url)`` puts a create form into a slot; ``url`` answers its save.
+_SLOTS = """<h1>Library</h1>%s<div id="above"></div><div id="below"></div><div id="rows"></div><script>
+const load = async () => { rows.textContent = await fetch("/book/").then(r => r.text()); }; load();
+const show = (slot, label, url, extra = "") => {
+  slot.innerHTML = `<form><input name="title" required>${extra}<button disabled>${label}</button></form>`;
+  const form = slot.firstChild;
+  form.oninput = () => { form.lastChild.disabled = !form.checkValidity(); };
+  form.onsubmit = async (event) => { event.preventDefault(); await fetch(url, {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({title: form.elements.title.value, pages: 1})}); load(); };
+};
+%s</script>"""
+
+
+@needs_browser
+def test_a_button_is_not_pressed_beside_a_create_form(tmp_path, monkeypatch):
+    # The form it opens stands above the one that was there.
+    page = _SLOTS % ('<button id="author">New author</button>', """show(below, "Create book", "/book/");
+author.onclick = () => show(above, "Create author", "/answers/500");""")
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert [(form["form_id"], form["path"], form["shown"]) for form in report["forms"]] == [("visible:0", "/book/", True)]
+    assert len([r for r in audit if r["method"] == "POST"]) == 1
+    assert _not_checked(report)
+
+
+@needs_browser
+def test_a_form_that_was_open_before_the_press_is_not_the_buttons(tmp_path, monkeypatch):
+    # The page keeps the first button's form open on the next visit; the second button's form cannot save.
+    page = _SLOTS % ('<button id="author">New author</button><button id="editor">New editor</button>', """
+author.onclick = () => { localStorage.kept = 1; show(above, "Create author", "/book/"); };
+if (localStorage.kept) author.onclick();
+editor.onclick = () => show(below, "Create editor", "/answers/500");""")
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert [(form["form_id"], form["path"]) for form in report["forms"]] == [("0:0", "/book/")]
+    assert len([r for r in audit if r["method"] == "POST"]) == 1
+    assert _not_checked(report)
+
+
+@needs_browser
+@pytest.mark.parametrize("hide", ["", "below.hidden = true;"], ids=["above it", "in its place"])
+def test_a_refused_form_whose_button_opens_another_form_is_still_a_warning(tmp_path, monkeypatch, hide):
+    page = _SLOTS % ("", """
+show(below, "Create book", "/answers/500", '<button type="button" id="author">New author</button>');
+author.onclick = () => { show(above, "Create author", "/book/"); %s };""" % hide)
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert ("/book/", 201) in [(r["path"], r["status"]) for r in audit if r["method"] == "POST"]
+    (issue,) = _about(report, "/")
+    assert "POST /answers/500 answered 500" in issue
 
 
 @needs_browser

@@ -11,7 +11,7 @@ from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import README_MARKER, find_readme
-from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
@@ -134,6 +134,7 @@ class BackendGenerator(GeneratorInterface):
             the API's routes as api_contract.json and API.md, and how to run it as README.md (option ``readme``)
         """
         require_valid_identifiers(self.model)
+        require_database_file_name(self.model)
         require_usable_model(self.model)
         model = with_required_ends_navigable(self.model)
         # Refused before any file is written: a folder with half an app looks generated.

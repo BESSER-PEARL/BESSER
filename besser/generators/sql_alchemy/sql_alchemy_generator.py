@@ -4,7 +4,7 @@ from functools import partial
 from besser.generators.default_literals import register_default_literals
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
-from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
@@ -400,6 +400,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 that both have a table, or both have none.
         """
         require_valid_identifiers(self.model)
+        if methods:  # else only its tables are read
+            require_database_file_name(self.model)
         dbms = self.dbms if dbms is None else dbms
         if ocl_check_constraints is None:
             ocl_check_constraints = self.ocl_check_constraints

@@ -20,7 +20,10 @@ from besser.BUML.metamodel.structural import (
 from besser.generators.backend import BackendGenerator
 from besser.generators.generator_interface import InvalidIdentifierError
 from besser.generators.java_classes import JavaGenerator
+from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.python_classes import PythonGenerator
+from besser.generators.sql import SQLGenerator
+from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
 #: ``self`` is no keyword, but the first parameter of every generated method.
 PYTHON_NAMES = [*keyword.kwlist, "__debug__", "self"]
@@ -230,19 +233,20 @@ def test_other_names_are_written_as_they_are(names, tmp_path):
     assert set(re.findall(r"private String (\w+);", source)) == set(names)
 
 
-@pytest.mark.parametrize("generator", [BackendGenerator, PythonGenerator, JavaGenerator])
+@pytest.mark.parametrize("generator", [BackendGenerator, SQLAlchemyGenerator])
 @pytest.mark.parametrize("name", ["../../evil", "A/B", "A\\B"])
-def test_model_name_with_a_path_separator_is_refused(generator, name, tmp_path):
+def test_a_path_in_the_name_of_the_database_file_is_refused(generator, name, tmp_path):
     model = DomainModel(name, types=_trip("name").types)
     with pytest.raises(InvalidIdentifierError, match="The model's name .* holds a .*slash"):
         generator(model, output_dir=str(tmp_path / "out")).generate()
     assert not list(tmp_path.rglob("*.*"))
 
 
-def test_slash_message_says_what_the_name_breaks(tmp_path):
-    """Every generator that checks names refuses the slash, also those that do not write the model's name."""
-    with pytest.raises(InvalidIdentifierError, match="database file .* a generated backend"):
-        PythonGenerator(DomainModel("A/B", types=_trip("name").types), output_dir=str(tmp_path)).generate()
+@pytest.mark.parametrize("generator", [PythonGenerator, JavaGenerator, PydanticGenerator, SQLGenerator])
+def test_generators_without_a_database_file_take_a_slash(generator, tmp_path):
+    """The title of a diagram in the editor, such as Orders/Invoices, becomes the name of the model."""
+    generator(DomainModel("Orders/Invoices", types=_trip("name").types), output_dir=str(tmp_path)).generate()
+    assert [path for path in tmp_path.rglob("*") if path.is_file()]
 
 
 def _generate_in_the_editor(title, generator, *names):

@@ -48,11 +48,20 @@ def require_valid_identifiers(model: DomainModel) -> None:
         InvalidIdentifierError: With every offending name, one per line.
     """
     errors = model.invalid_identifier_names()
-    if "/" in (model.name or ""):
-        errors.append(f"The model's name {model.name!r} holds a slash: it names the database file of "
-                      "a generated backend, which would then be in another folder. Remove that character.")
     if errors:
         raise InvalidIdentifierError("Cannot generate code from this model:\n" + "\n".join(errors))
+
+
+def require_database_file_name(model: DomainModel) -> None:
+    """Refuse a model whose name cannot name the SQLite file of the generated code.
+
+    Raises:
+        InvalidIdentifierError: If the name holds a slash.
+    """
+    if "/" in (model.name or ""):
+        raise InvalidIdentifierError(f"Cannot generate code from this model:\nThe model's name {model.name!r} holds a "
+                                     "slash: the database file is named after it, and would be in another folder. "
+                                     "Remove that character.")
 
 
 def _one_run(generate: Callable) -> Callable:

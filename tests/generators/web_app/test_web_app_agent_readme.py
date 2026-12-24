@@ -55,6 +55,12 @@ def test_each_readme_has_the_command_that_starts_the_agent_for_the_web_app(tmp_p
         assert "README.md" not in readme
 
 
+def test_an_agent_on_telegram_has_no_command_for_a_websocket(tmp_path):
+    for name, readme in zip(NAMES, _generate(tmp_path, [], config={"agentPlatform": "telegram"})):
+        assert f"To start the agent, run:\n    python {name}.py\n" in readme
+        assert "WEBSOCKET" not in readme and "web app" not in readme
+
+
 def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):
     config_yaml = "platforms:\n  websocket:\n    host: 192.0.2.7\n    port: 9001\n"
     first, _ = _generate(tmp_path, NAMES, agent_config_yamls={NAMES[0]: config_yaml})

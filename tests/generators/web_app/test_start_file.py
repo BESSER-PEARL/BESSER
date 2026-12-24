@@ -194,6 +194,7 @@ def test_the_readme_names_it_first(tmp_path):
     assert re.findall(r"^## (.+)$", readme, re.MULTILINE)[:3] == [
         "Start it", "Run it with Docker", "Run it without Docker"]
     section = readme.split("## Start it\n")[1].split("\n## ")[0]
+    assert "on Debian and Ubuntu with the package\n`python3-venv`" in section
     assert re.findall(r"```bash\n(.*?)```", section, re.DOTALL) == ["python3 start.py\n"]
     assert "`python start.py`" in section and "agent" not in section
 
@@ -458,13 +459,15 @@ def test_python_comes_without_ensurepip(app, half_made):
 
 
 @posix_only
-def test_a_file_is_where_the_logs_go(app):
+@pytest.mark.parametrize("make", [lambda logs: logs.write_text("mine", encoding="utf-8"),
+                                  lambda logs: logs.symlink_to("nowhere")], ids=["a file", "a link to nowhere"])
+def test_what_is_where_the_logs_go_is_no_folder(app, make):
     logs = app.folder / "logs"
-    logs.write_text("mine", encoding="utf-8")
+    make(logs)
 
-    _refused(app.start(), f"This app writes in a folder named logs, and {logs} is a file: rename that file, then start "
+    _refused(app.start(), f"This app writes in a folder named logs, and {logs} is not a folder: rename it, then start "
                           "the app again.")
-    assert logs.read_text(encoding="utf-8") == "mine"
+    assert os.readlink(logs) == "nowhere" if logs.is_symlink() else logs.read_text(encoding="utf-8") == "mine"
 
 
 @posix_only

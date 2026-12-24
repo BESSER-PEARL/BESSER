@@ -993,7 +993,9 @@ class BAFGenerator(GeneratorInterface):
                 config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
                 websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),
                 a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers(),
-                web_app_port=self.web_app_port, web_app_chat=self.web_app_chat),
+                # The port is the WebSocket's, which an agent on Telegram does not open.
+                web_app_port=None if "agent.use_telegram_platform()" in agent_code else self.web_app_port,
+                web_app_chat=self.web_app_chat),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 

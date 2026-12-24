@@ -388,7 +388,8 @@ Running Your App
 With one command
 ^^^^^^^^^^^^^^^^
 
-With Python 3.11 or later and Node.js 22 or later, in the folder of the app:
+With Python 3.11 or later (on Debian and Ubuntu with the package ``python3-venv``) and Node.js 22 or later, in the
+folder of the app:
 
 .. code-block:: bash
 

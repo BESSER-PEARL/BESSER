@@ -142,8 +142,8 @@ def make_logs_folder():
     try:
         LOGS.mkdir(exist_ok=True)
     except FileExistsError:
-        raise CannotRun("This app writes in a folder named logs, and %s is a file: rename that file, then start the "
-                        "app again." % LOGS)
+        raise CannotRun("This app writes in a folder named logs, and %s is not a folder: rename it, then start the app "
+                        "again." % LOGS)
 
 
 def only_start():

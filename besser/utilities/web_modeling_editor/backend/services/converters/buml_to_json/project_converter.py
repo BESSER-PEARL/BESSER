@@ -383,12 +383,12 @@ def _convert_section(
         section_code: The extracted Python code for this section
         title: Display title for the diagram
         domain_sections: All structural/domain sections (needed for object diagram context)
-        class_diagram_list: Already-converted class diagrams (needed for object diagram references)
+        class_diagram_list: Already-converted class diagrams (needed for the references of object and GUI diagrams)
         user_reference_json: The user reference domain model as class-diagram
             JSON (needed for ``user_object_model`` sections)
         diagram_id: The diagram's editor id, kept when the export recorded it
         class_ids: ``{class name: class node id}`` recorded for a class diagram
-        references: the editor ``references`` recorded for an object diagram
+        references: the editor ``references`` recorded for an object or GUI diagram
         warnings: Receives a message for every repair made to load the section
 
     Returns:
@@ -445,7 +445,8 @@ def _convert_section(
             # one (a Guest table showing Person.id wrote Guest_id).
             domain_code = "\n".join(code for _, code in domain_sections)
             try:
-                model = gui_buml_to_json(section_code, context_code=domain_code or None)
+                model = gui_buml_to_json(section_code, context_code=domain_code or None,
+                                         class_diagrams=[entry["model"] for entry in class_diagram_list])
             except ValueError as exc:
                 # As for a Component diagram below: the project's other diagrams are kept.
                 message = f"Skipped the GUI diagram {title!r}, which could not be loaded: {exc}"

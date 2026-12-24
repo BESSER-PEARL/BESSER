@@ -1,175 +1,99 @@
 import React, { CSSProperties } from "react";
 import {
   Cell,
-  Legend,
   Pie,
   PieChart,
-  ResponsiveContainer,
   Tooltip,
 } from "recharts";
-
-interface SeriesConfig {
-  name: string;
-  color?: string;
-}
+import { chartColors, inkOn } from "./chartColors";
+import { ChartFrame, useChartBox } from "./ChartFrame";
+import { Label, labelsOutside } from "./chartLabels";
+import { SURFACE_COLOR, TEXT_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { ChartRow, ChartSeries } from "../runtime/chartData";
 
 interface Props {
   id: string;
   title?: string;
-  color?: string;
-  data: any[];
-  labelField: string;
-  dataField: string;
-  series?: SeriesConfig[];
+  // One row per slice. A pie shows one series, the first
+  data: ChartRow[];
+  series: ChartSeries[];
   options?: Record<string, any>;
   styles?: CSSProperties;
   className?: string;
+  children?: React.ReactNode;
 }
 
-const defaultPalette = ["#5850EC", "#0EA5E9", "#10B981", "#F97316", "#F43F5E"];
+const HEIGHT = 280;
 
-// Helper to get nested values using dot notation (e.g., "measures.value")
-const getNestedValue = (obj: any, path: string): any => {
-  if (!obj || !path) return undefined;
-  const parts = path.split('.');
-  let current = obj;
-  for (const part of parts) {
-    if (current === null || current === undefined) return undefined;
-    if (Array.isArray(current)) {
-      current = current[0];
-      if (current === undefined) return undefined;
-    }
-    current = current[part];
-  }
-  return current;
-};
+const percent = (share?: number): string => `${((share ?? 0) * 100).toFixed(0)}%`;
 
 export const PieChartComponent: React.FC<Props> = ({
   id,
   title,
-  color,
   data,
-  labelField,
-  dataField,
   series,
   options,
   styles,
   className,
+  children,
 }) => {
-  const seriesForPie = series && series.length > 0 ? series[0] : undefined;
-  const effectiveLabelField = seriesForPie ? "name" : labelField;
-  const effectiveDataField = seriesForPie ? seriesForPie.name || dataField : dataField;
-
-  // Transform data if using nested fields (dot notation)
-  const isNestedField = (field: string) => field?.includes('.') || false;
-  const chartData = React.useMemo(() => {
-    if (seriesForPie) {
-      return data.map((item: any) => ({
-        name: item?.[effectiveLabelField] ?? item?.name ?? item?.label,
-        value: item?.[effectiveDataField] ?? item?.value,
-      }));
-    }
-
-    if (!isNestedField(labelField) && !isNestedField(dataField)) {
-      return data; // No transformation needed
-    }
-    return data.map((item: any) => ({
-      name: isNestedField(labelField) ? getNestedValue(item, labelField) : item[labelField],
-      value: isNestedField(dataField) ? getNestedValue(item, dataField) : item[dataField],
-    }));
-  }, [data, labelField, dataField, seriesForPie, effectiveDataField, effectiveLabelField]);
-
-  // Use transformed field names if we did transformation
-  const actualLabelField =
-    seriesForPie
-      ? "name"
-      : (isNestedField(labelField) || isNestedField(dataField)) ? 'name' : labelField;
-  const actualDataField =
-    seriesForPie
-      ? 'value'
-      : (isNestedField(labelField) || isNestedField(dataField)) ? 'value' : dataField;
-
-  // Extract color from styles if available
-  const styleColorPalette = styles && (styles as any)['--chart-color-palette'];
-  const styleBarColor = styles && (styles as any)['--chart-bar-color'];
-  
-  // Determine which color palette to use
-  let pieColors: string[];
-  if (seriesForPie?.color) {
-    pieColors = [seriesForPie.color, ...defaultPalette]; // One color would make the slices look alike
-  } else if (color && color !== 'default') {
-    pieColors = [color]; // Use specified color
-  } else if (styleColorPalette === 'default') {
-    pieColors = defaultPalette; // Use default palette
-  } else if (styleBarColor && styleBarColor !== '#CCCCCC') {
-    pieColors = [styleBarColor]; // Use style-defined color
-  } else {
-    pieColors = defaultPalette; // Fallback to default palette
-  }
-  
-  console.log('Color selection:', {
-    inputColor: color,
-    styleColorPalette,
-    styleBarColor,
-    usingColors: pieColors
-  });
-
-  console.log('Final colors to use:', pieColors);
-
+  const dataKey = series[0].name;
+  const { ref, width, theme } = useChartBox();
+  const colors = chartColors(data.length, series[0].palette ?? [series[0].color], theme);
   const showLegend = options?.showLegend ?? true;
-  const showTooltip = options?.showTooltip ?? true;
-  const showLabels = options?.showLabels ?? true;
+  const outsideLabels = (options?.showLabels ?? true) && options?.labelPosition === "outside";
+  const outside = labelsOutside(data.map((row) => row.name), width, HEIGHT, showLegend);
+  // 80%, the usual setting, fills the box: the legend is outside of it.
+  const outer = Math.max(1, options?.outerRadius ?? 80);
+  const radius = (outsideLabels ? outside.radius : Math.min(HEIGHT, width) / 2 - 8) * Math.min(1, outer / 80);
 
-  const containerStyle: CSSProperties = {
-    width: "100%",
-    height: "400px", // Set a fixed height
-    marginBottom: "20px",
-    ...styles,
-    minHeight: styles?.minHeight || "400px", // Ensure minHeight is respected if provided
-  };
-
-  // Early return if no data or empty data array
-  if (!chartData || chartData.length === 0) {
+  const renderInsideLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, percent: share, index }: any) => {
+    if (share < 0.04) return null;
+    const distance = innerRadius + (outerRadius - innerRadius) * (innerRadius ? 0.5 : 0.68);
+    const angle = (-midAngle * Math.PI) / 180;
     return (
-      <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-        {title && <h3 style={{ textAlign: "center" }}>{title}</h3>}
-        <div style={{ textAlign: "center", paddingTop: "160px" }}>No data available</div>
-      </div>
+      <Label x={cx + distance * Math.cos(angle)} y={cy + distance * Math.sin(angle)} color={inkOn(colors[index])} lines={[percent(share)]} />
     );
-  }
+  };
+  const renderOutsideLabel = ({ x, y, textAnchor, name, percent: share }: any) => (
+    <Label x={x} y={y} anchor={textAnchor} color={TEXT_COLOR} lines={outside.linesOf(name, percent(share))} />
+  );
 
   return (
-    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {title && <h3 style={{ textAlign: "center" }}>{title}</h3>}
-      <ResponsiveContainer width="100%" height={350}>
-        <PieChart margin={{ top: 20, right: 20, bottom: 20, left: 20 }}>
+    <ChartFrame
+      id={id}
+      title={title}
+      legend={showLegend ? data.map((row, index) => ({ key: row.name, text: row.name, color: colors[index] })) : []}
+      legendPosition={options?.legendPosition || "bottom"}
+      plotRef={ref}
+      height={HEIGHT}
+      styles={styles}
+      className={className}
+      plot={width > 0 && (
+        <PieChart width={width} height={HEIGHT}>
           <Pie
-            data={chartData}
-            dataKey={actualDataField}
-            nameKey={actualLabelField}
-            innerRadius={options?.innerRadius}
-            outerRadius={options?.outerRadius || "70%"}
-            paddingAngle={options?.paddingAngle || 2}
-            startAngle={options?.startAngle || 0}
-            endAngle={options?.endAngle || 360}
-            label={showLabels}
-            labelLine={showLabels}
+            data={data}
+            dataKey={dataKey}
+            nameKey="name"
+            innerRadius={radius * Math.min(1, (options?.innerRadius ?? 0) / outer)}
+            outerRadius={radius}
+            paddingAngle={options?.paddingAngle ?? 0}
+            startAngle={options?.startAngle ?? 0}
+            endAngle={options?.endAngle ?? 360}
+            stroke={SURFACE_COLOR}
+            strokeWidth={2}
+            label={outsideLabels ? renderOutsideLabel : (options?.showLabels ?? true) && renderInsideLabel}
+            labelLine={outsideLabels && { stroke: "var(--ds-muted, var(--bsr-muted, #666666))" }}
           >
-            {chartData.map((entry, index) => {
-              const fillColor = pieColors[index % pieColors.length];
-              console.log(`Slice ${index} color:`, fillColor);
-              return (
-                <Cell
-                  key={`${id}-slice-${index}`}
-                  fill={fillColor}
-                />
-              );
-            })}
+            {data.map((row, index) => (
+              <Cell key={row.name} fill={colors[index]} />
+            ))}
           </Pie>
-          {showTooltip && <Tooltip />}
-          {showLegend && <Legend />}
+          {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
         </PieChart>
-      </ResponsiveContainer>
-    </div>
+      )}
+    >
+      {children}
+    </ChartFrame>
   );
 };

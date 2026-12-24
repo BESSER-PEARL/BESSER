@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import axios from "axios";
 import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
-import { humanize } from "./runtime/humanize";
-import { coerceLookupTarget } from "./runtime/lookup";
-import { recordPath } from "./runtime/recordPath";
+import { errorText } from "./runtime/errorText";
+import { formatValue, humanize } from "./runtime/humanize";
+import { coerceLookupTarget, fetchLookupOptions } from "./runtime/lookup";
+import { useRecord } from "./runtime/recordContext";
+import { recordPath, recordQuery } from "./runtime/recordPath";
+import { SearchSelect } from "./runtime/SearchSelect";
+import "./MethodButton.css";
 
 export interface MethodParameter {
   name: string;
@@ -15,6 +20,9 @@ export interface MethodParameter {
   inputKind?: "primitive" | "enum" | "lookup";
   entity?: string;
   lookupField?: string;
+  lookupType?: string;
+  // Of an abstract class: the field that names the subclass of each record
+  typeField?: string;
   // Identifying attribute of the entity (not necessarily `id`) and its type
   targetField?: string;
   targetType?: string;
@@ -26,8 +34,18 @@ export interface MethodButtonProps {
   endpoint?: string;
   isInstanceMethod?: boolean;
   instanceSourceTableId?: string;
+  // Runs on the record of the record page it is on
+  onOpenRecord?: boolean;
   // Identifying attribute of the class when it is not `id`
   instanceKeyFields?: string[];
+  // The class of an instance method and the attribute that names one of its records
+  instanceEntity?: string;
+  instanceDisplayField?: string;
+  instanceDisplayType?: string;
+  // Of an abstract class: the field that names the subclass of each record, and the subclass when the records are all
+  // of one (a page of students runs a method of Person)
+  instanceTypeField?: string;
+  instanceType?: string;
   // Asked before the method runs (the button's "Confirmation required")
   confirmMessage?: string;
   
@@ -43,6 +61,8 @@ export interface MethodButtonProps {
   // every entity screen.
   id?: string;
   label?: string;
+  /** Shown instead of the label, such as an icon. */
+  children?: React.ReactNode;
   parameters?: MethodParameter[];
   isClassMethod?: boolean;
   onSuccess?: (result: any) => void;
@@ -87,13 +107,20 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   endpoint: endpointProp,
   isInstanceMethod = false,
   instanceSourceTableId,
+  onOpenRecord = false,
   instanceKeyFields,
+  instanceEntity = "",
+  instanceDisplayField,
+  instanceDisplayType,
+  instanceTypeField,
+  instanceType,
   confirmMessage,
   entityType,
   entityId,
   methodName,
   id,
   label,
+  children,
   parameters = [],
   isClassMethod = false,
   onSuccess,
@@ -102,6 +129,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   style = {},
   backendUrl = API_BASE_URL,
 }) => {
+  // The editor's own class only names the kind of button; without another one the default look applies.
+  const hasOwnClass = className.split(/\s+/).some((name) => name && name !== "action-button-component");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -128,6 +157,24 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
   // Access table context to get selected row
   const tableContext = useTableContext();
+  const openRecord = useRecord();
+
+  // The record an instance method runs on: the row selected in its table, the record the page shows, or one the
+  // user chooses in the dialog
+  const needsRecord = /\{[^}]+\}/.test(endpointProp ?? "");
+  const selectedRow = instanceSourceTableId ? tableContext.getSelectedRow(instanceSourceTableId) : undefined;
+  const tableOrOpenRecord = onOpenRecord ? openRecord.record : selectedRow;
+  const waitsForSelection = needsRecord && Boolean(instanceSourceTableId) && !selectedRow;
+  const choosesRecord = needsRecord && !instanceSourceTableId && !onOpenRecord;
+  const [records, setRecords] = useState<any[]>([]);
+  const [chosenPath, setChosenPath] = useState("");
+  const recordType = (record: any) => recordQuery(
+    instanceTypeField && instanceType ? { [instanceTypeField]: instanceType } : record, instanceTypeField);
+  const recordAddress = (record: any) => `${recordPath(record, instanceKeyFields)}${recordType(record)}`;
+  const chosenRecord = tableOrOpenRecord ?? records.find((record) => recordAddress(record) === chosenPath);
+  const recordName = instanceDisplayField ? formatValue(chosenRecord?.[instanceDisplayField], instanceDisplayType) : "";
+  const entityLabel = humanize(instanceEntity).toLowerCase() || "record";
+  const hasDialog = parameters.length > 0 || choosesRecord;
 
   const formatMethodResult = (data: any): string => {
     if (data === null || data === undefined) {
@@ -178,19 +225,27 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     return coerceLookupTarget({ targetType }, rawValue);
   };
 
-  const getOptionLabel = (option: any, lookupField?: string): string => {
+  const getOptionLabel = (option: any, lookupField?: string, lookupType?: string): string => {
     if (lookupField && option?.[lookupField] !== undefined && option?.[lookupField] !== null) {
-      return String(option[lookupField]);
+      return formatValue(option[lookupField], lookupType);
     }
     return String(option?.name ?? option?.title ?? option?.label ?? option?.id ?? "Unknown");
   };
+
+  useEffect(() => {
+    if (showModal && choosesRecord && instanceEntity) {
+      fetchLookupOptions(instanceEntity)
+        .then(setRecords)
+        .catch(() => setError(`The ${entityLabel} list could not be loaded.`));
+    }
+  }, [showModal, choosesRecord, instanceEntity, entityLabel]);
 
   useEffect(() => {
     if (!showModal) {
       return;
     }
 
-    const fetchLookupOptions = async () => {
+    const fetchParameterOptions = async () => {
       const optionsByParam: Record<string, any[]> = {};
 
       for (const param of parameters) {
@@ -225,7 +280,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       setLookupOptions(optionsByParam);
     };
 
-    fetchLookupOptions();
+    fetchParameterOptions();
   }, [showModal, parameters, backendUrl]);
 
   const handleExecute = async () => {
@@ -242,24 +297,16 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         // New JSON-based configuration
         finalEndpoint = endpointProp;
         
-        // If this is an instance method, we need to replace {book_id} or similar placeholders
-        if (isInstanceMethod && instanceSourceTableId) {
-          const selectedRow = tableContext.getSelectedRow(instanceSourceTableId);
-          
-          if (!selectedRow) {
-            throw new Error(`Please select a row in the table first`);
+        // An instance method runs on one record: its key replaces {book_id} or a similar placeholder
+        if (needsRecord) {
+          if (onOpenRecord && !tableOrOpenRecord) {
+            throw new Error("The record of this page is not loaded");
           }
-          
-          // Get the ID from the selected row
-          const rowId = recordPath(selectedRow, instanceKeyFields);
+          const rowId = recordPath(chosenRecord, instanceKeyFields);
           if (!rowId) {
-            throw new Error("Selected row does not have an ID");
+            throw new Error(selectedRow ? "Selected row does not have an ID" : `Select a ${entityLabel} first`);
           }
-          
-          // Replace placeholders like {book_id}, {entity_id}, etc.
-          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => rowId);
-          
-          console.log(`[MethodButton] Using selected row ID: ${rowId}`);
+          finalEndpoint = finalEndpoint.replace(/\{[^}]+\}/g, () => rowId) + recordType(chosenRecord);
         }
         
         // Ensure endpoint starts with /
@@ -320,77 +367,22 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       }
 
       // Close modal and show success toast
-      if (parameters.length > 0) {
-        setShowModal(false);
-      }
+      setShowModal(false);
       
-      // Show brief success confirmation, unless the method declined to act
-      if (!wasDeclined) {
+      // Show brief success confirmation, unless the result dialog already says how it went
+      if (!formattedResult) {
         setShowSuccessToast(true);
         setTimeout(() => setShowSuccessToast(false), 3000);
       }
     } catch (err: any) {
       console.error(`[MethodButton] Error executing method:`, err);
       
-      // Handle different error response formats
-      let errorMessage = "Error executing method";
-      const statusCode = err.response?.status;
-      // 501: the method is modeled without an implementation; the backend's detail addresses developers
-      const notImplemented = statusCode === 501;
-      
-      if (notImplemented) {
-        errorMessage = "This action is not available yet.";
-      } else if (err.response?.data) {
-        const data = err.response.data;
-        
-        // Try to extract error message from various formats
-        if (data.detail) {
-          const detail = data.detail;
-          
-          // If detail is an array (FastAPI validation errors - 422)
-          if (Array.isArray(detail)) {
-            errorMessage = detail.map((e: any) => {
-              const field = e.loc ? e.loc[e.loc.length - 1] : 'field';
-              return `${field}: ${e.msg}`;
-            }).join('; ');
-          } 
-          // If detail is an object
-          else if (typeof detail === 'object') {
-            errorMessage = detail.message || detail.error || JSON.stringify(detail);
-          }
-          // If detail is a string
-          else {
-            errorMessage = String(detail);
-          }
-        } else if (data.message) {
-          errorMessage = data.message;
-        } else if (data.error) {
-          errorMessage = data.error;
-        } else if (typeof data === 'string') {
-          errorMessage = data;
-        } else {
-          // For 500 errors, try to show something useful
-          errorMessage = `Server error (${statusCode || 'unknown'}): ${JSON.stringify(data).substring(0, 200)}`;
-        }
-      } else if (err.message) {
-        // Network errors or other axios errors
-        if (statusCode) {
-          errorMessage = `HTTP ${statusCode}: ${err.message}`;
-        } else {
-          errorMessage = err.message;
-        }
-      }
-      
-      // Add status code prefix for server errors if not already included
-      if (!notImplemented && statusCode && statusCode >= 500 && !errorMessage.includes(String(statusCode))) {
-        errorMessage = `Server Error (${statusCode}): ${errorMessage}`;
-      }
-      
-      setError(errorMessage);
+      // Without an answer of the server the message is this component's own ("Select a book first")
+      setError(err.isAxiosError ? errorText(err) : err.message);
       
       // Keep modal open on error so user can retry
       // Show error toast only if no modal (for methods without parameters)
-      if (parameters.length === 0) {
+      if (!hasDialog) {
         setShowErrorToast(true);
         setTimeout(() => setShowErrorToast(false), 5000);
       }
@@ -404,14 +396,15 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   };
 
   const handleClick = () => {
+    if (waitsForSelection) return;
     // Reset error and result state when opening modal or executing
     setError(null);
     setResult(null);
     setShowResultModal(false);
     setResultMessage("");
     
-    // If method has parameters, show modal for input
-    if (parameters.length > 0) {
+    // If there is something to enter or choose, show modal for input
+    if (hasDialog) {
       setShowModal(true);
     } else {
       // Execute directly if no parameters
@@ -431,39 +424,36 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
     if (isLookupParameter(param)) {
       const options = lookupOptions[param.name] || [];
-      const coerceLookupValue = (rawValue: string) => coerceLookupKey(param, rawValue);
+      // The record of an abstract class is sent with its subclass: several can have the same id
+      const valueOf = (option: any): any => {
+        const key = getLookupKey(param, option);
+        const sent = coerceLookupKey(param, String(key));
+        return param.typeField ? { [param.targetField ?? "id"]: sent, [param.typeField]: option[param.typeField] } : sent;
+      };
+      const optionKey = (sent: any): string => (sent && typeof sent === "object" ? JSON.stringify(sent) : String(sent ?? ""));
+      const chosenValue = (chosen: string): any => options.map(valueOf).find((sent) => optionKey(sent) === chosen) ?? "";
       return (
         <div>
-          <select
-            value={value === null || value === undefined ? "" : String(value)}
-            onChange={(e) => handleParamChange(param.name, e.target.value === "" ? "" : coerceLookupValue(e.target.value))}
+          <SearchSelect
+            value={optionKey(value)}
+            onChange={(chosen) => handleParamChange(param.name, chosenValue(chosen))}
             required={param.required}
+            options={options.filter((option: any) => getLookupKey(param, option) != null).map((option: any) => (
+              { value: optionKey(valueOf(option)), label: getOptionLabel(option, param.lookupField, param.lookupType) }
+            ))}
             style={{
               width: "100%",
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
-          >
-            <option value="">-- Select {humanize(param.name)} --</option>
-            {options.map((option: any) => {
-              const optionId = getLookupKey(param, option);
-              if (optionId === undefined || optionId === null) {
-                return null;
-              }
-              return (
-                <option key={String(optionId)} value={String(optionId)}>
-                  {getOptionLabel(option, param.lookupField)}
-                </option>
-              );
-            })}
-          </select>
+          />
           {options.length === 0 && (
-            <div style={{ marginTop: "6px", fontSize: "12px", color: "var(--bsr-muted, #64748b)" }}>
+            <div style={{ marginTop: "6px", fontSize: "12px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
               No options available
             </div>
           )}
@@ -481,17 +471,17 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             width: "100%",
             padding: "8px 12px",
             borderRadius: "6px",
-            border: "1px solid var(--bsr-border, #cbd5f5)",
+            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
             fontSize: "max(15px, var(--bsr-control-text, 0px))",
-            color: "var(--bsr-text, #1e293b)",
-            background: "var(--bsr-raised, #f8fafc)",
+            color: "var(--ds-text, var(--bsr-text, #1e293b))",
+            background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
             boxSizing: "border-box",
           }}
         >
-          <option value="">-- Select {humanize(param.name)} --</option>
+          <option value="">— Select —</option>
           {(param.options || []).map((option) => (
             <option key={option} value={option}>
-              {option}
+              {humanize(option)}
             </option>
           ))}
         </select>
@@ -513,10 +503,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
           />
@@ -535,10 +525,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
           />
@@ -553,7 +543,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               onChange={(e) => handleParamChange(param.name, e.target.checked)}
               style={{ width: "18px", height: "18px", cursor: "pointer" }}
             />
-            <span style={{ fontSize: "14px", color: "var(--bsr-muted, #64748b)" }}>
+            <span style={{ fontSize: "14px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
               {value ? "True" : "False"}
             </span>
           </div>
@@ -569,10 +559,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
           />
@@ -589,10 +579,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
           />
@@ -608,10 +598,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
           />
@@ -630,10 +620,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               width: "100%", 
               padding: "8px 12px",
               borderRadius: "6px",
-              border: "1px solid var(--bsr-border, #cbd5f5)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
               fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--bsr-text, #1e293b)",
-              background: "var(--bsr-raised, #f8fafc)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
+              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
               boxSizing: "border-box",
             }}
           />
@@ -645,24 +635,23 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     <>
       <button
         id={id}
+        type="button"
         onClick={handleClick}
         disabled={loading}
-        className={className}
-        style={{
-          padding: "8px 16px",
-          backgroundColor: loading ? "var(--bsr-raised, #ccc)" : "var(--bsr-primary, #007bff)",
-          color: "white",
-          border: "none",
-          borderRadius: "4px",
-          cursor: loading ? "not-allowed" : "pointer",
-          ...style,
-        }}
+        aria-disabled={waitsForSelection || undefined}
+        className={hasOwnClass ? className : `method-button ${className}`.trim()}
+        style={loading || waitsForSelection ? { ...style, opacity: 0.5, cursor: "not-allowed" } : style}
       >
-        {loading ? "Executing..." : label || methodName}
+        {loading ? "Executing..." : children || label || methodName}
       </button>
+      {waitsForSelection && (
+        <span role="status" className="method-button-hint">{`Select a row (${entityLabel}) in the table first`}</span>
+      )}
 
+      {/* What pops up is drawn outside the page: a browser does not run the submit handler of a form inside
+          a form, and a card that moves under the mouse would hold the dialog in its own area */}
       {/* Success toast */}
-      {showSuccessToast && (
+      {showSuccessToast && createPortal((
         <div style={{
           position: "fixed",
           bottom: "20px",
@@ -682,10 +671,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           <span style={{ fontSize: "18px" }}>✓</span>
           Operation completed successfully
         </div>
-      )}
+      ), document.body)}
 
       {/* Error toast */}
-      {showErrorToast && error && (
+      {showErrorToast && error && createPortal((
         <div style={{
           position: "fixed",
           bottom: "20px",
@@ -704,10 +693,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           <strong style={{ display: "block", marginBottom: "4px" }}>Error:</strong>
           {error}
         </div>
-      )}
+      ), document.body)}
 
       {/* Result popup */}
-      {showResultModal && (
+      {showResultModal && createPortal((
         <div className="bsr-runtime" style={{
           position: "fixed",
           top: 0,
@@ -721,7 +710,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           zIndex: 2200,
         }}>
           <div style={{
-            backgroundColor: "var(--bsr-surface, white)",
+            backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
             padding: "20px",
             borderRadius: "10px",
             minWidth: "min(320px, 92vw)",
@@ -732,10 +721,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             <h4 style={{
               margin: 0,
               marginBottom: "12px",
-              color: "var(--bsr-text, #1e293b)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
               fontSize: "18px",
             }}>
-              {declined ? "Not applied" : "Method Result"}
+              {declined ? "Not applied" : [label || methodName, recordName].filter(Boolean).join(": ")}
             </h4>
             {/* The backend states WHY it refused -- {"result": false, "message":
                 "Booking already has a Bill"} -- and this panel used to discard it
@@ -745,7 +734,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 path below already surfaces data.message, so a 500 explained itself
                 while a correct business refusal did not. */}
             {declined && (
-              <p style={{ margin: "0 0 12px", color: "var(--bsr-warn, #92400e)", fontSize: "14px" }}>
+              <p style={{ margin: "0 0 12px", color: "var(--ds-text, var(--bsr-warn, #92400e))", fontSize: "14px" }}>
                 {(result && (result.message || result.detail || result.error))
                   || `${label || methodName} did not apply: the conditions it checks were not met, so nothing changed.`}
               </p>
@@ -754,14 +743,16 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               margin: 0,
               padding: "12px",
               borderRadius: "8px",
-              backgroundColor: "var(--bsr-raised, #f8fafc)",
-              color: "var(--bsr-text, #0f172a)",
+              backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
+              color: "var(--ds-text, var(--bsr-text, #0f172a))",
               maxHeight: "320px",
               overflow: "auto",
               whiteSpace: "pre-wrap",
               wordBreak: "break-word",
-              border: "1px solid var(--bsr-border, #e2e8f0)",
+              border: "1px solid var(--ds-border, var(--bsr-border, #e2e8f0))",
               fontSize: "14px",
+              // Only a list or an object reads better in columns
+              fontFamily: /^[{[]/.test(resultMessage) ? "monospace" : "inherit",
             }}>
               {resultMessage}
             </pre>
@@ -772,9 +763,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 style={{
                   padding: "8px 16px",
                   borderRadius: "6px",
-                  border: "1px solid var(--bsr-border, #cbd5e1)",
-                  backgroundColor: "var(--bsr-raised, #f8fafc)",
-                  color: "var(--bsr-text, #334155)",
+                  border: "1px solid var(--ds-border, var(--bsr-border, #cbd5e1))",
+                  backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
+                  color: "var(--ds-text, var(--bsr-text, #334155))",
                   cursor: "pointer",
                   fontWeight: 600,
                 }}
@@ -784,10 +775,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
 
       {/* Parameter input modal */}
-      {showModal && (
+      {showModal && createPortal((
         <div className="bsr-runtime" style={{
           position: "fixed",
           top: 0,
@@ -801,13 +792,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           zIndex: 1000,
         }}>
           <div style={{
-            backgroundColor: "var(--bsr-surface, white)",
+            backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
             padding: "24px",
             borderRadius: "12px",
-            minWidth: "min(400px, 92vw)",
-            maxWidth: "min(500px, 92vw)",
+            width: "min(500px, calc(100vw - 32px))",
             maxHeight: "90%",
             overflowY: "auto",
+            boxSizing: "border-box",
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
             position: "relative",
           }}>
@@ -816,9 +807,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               marginBottom: "20px",
               fontSize: "18px",
               fontWeight: 700,
-              color: "var(--bsr-text, #1e293b)",
+              color: "var(--ds-text, var(--bsr-text, #1e293b))",
             }}>
-              {label} - Parameters
+              {label || methodName}
             </h3>
 
             {/* Error display inside modal */}
@@ -840,19 +831,44 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
               e.preventDefault();
               handleExecute();
             }}>
+              {choosesRecord && (
+                <label style={{ display: "block", marginBottom: "15px", fontWeight: 600, color: "var(--ds-text, var(--bsr-text, #334155))", fontSize: "14px" }}>
+                  {humanize(instanceEntity)}
+                  <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>
+                  <SearchSelect
+                    value={chosenPath}
+                    onChange={setChosenPath}
+                    required
+                    options={records.map((record) => ({ value: recordAddress(record), label: getOptionLabel(record, instanceDisplayField, instanceDisplayType) }))}
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      marginTop: "5px",
+                      padding: "8px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+                      fontSize: "max(15px, var(--bsr-control-text, 0px))",
+                      fontWeight: 400,
+                      color: "var(--ds-text, var(--bsr-text, #1e293b))",
+                      backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
+                      boxSizing: "border-box",
+                    }}
+                  />
+                </label>
+              )}
               {parameters.map(param => (
                 <div key={param.name} style={{ marginBottom: "15px" }}>
                   <label style={{ 
                     display: "block", 
                     marginBottom: "5px", 
                     fontWeight: 600,
-                    color: "var(--bsr-text, #334155)",
+                    color: "var(--ds-text, var(--bsr-text, #334155))",
                     fontSize: "14px"
                   }}>
                     {humanize(param.name)}
                     {param.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                     {param.default !== undefined && (
-                      <span style={{ fontSize: "11px", color: "var(--bsr-muted, #64748b)", marginLeft: "6px", fontWeight: 400 }}>
+                      <span style={{ fontSize: "11px", color: "var(--ds-muted, var(--bsr-muted, #64748b))", marginLeft: "6px", fontWeight: 400 }}>
                         {" "}default: {String(param.default)}
                       </span>
                     )}
@@ -867,9 +883,9 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                   onClick={() => setShowModal(false)}
                   style={{
                     padding: "8px 18px",
-                    backgroundColor: "var(--bsr-raised, #f8fafc)",
-                    color: "var(--bsr-muted, #475569)",
-                    border: "1px solid var(--bsr-border, #cbd5f5)",
+                    backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
+                    color: "var(--ds-muted, var(--bsr-muted, #475569))",
+                    border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
                     borderRadius: "6px",
                     cursor: "pointer",
                     fontWeight: 500,
@@ -883,8 +899,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                   disabled={loading}
                   style={{
                     padding: "8px 18px",
-                    background: loading ? "var(--bsr-raised, #cbd5e1)" : "linear-gradient(90deg, #2563eb 0%, #1e40af 100%)",
-                    color: "white",
+                    background: loading ? "var(--ds-border, var(--bsr-border, #cbd5e1))" : "var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))",
+                    color: "var(--ds-on-primary, white)",
                     border: "none",
                     borderRadius: "6px",
                     cursor: loading ? "not-allowed" : "pointer",
@@ -906,7 +922,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                 background: "none",
                 border: "none",
                 fontSize: "24px",
-                color: "var(--bsr-muted, #64748b)",
+                color: "var(--ds-muted, var(--bsr-muted, #64748b))",
                 cursor: "pointer",
                 lineHeight: 1,
                 padding: "4px",
@@ -915,7 +931,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             >×</button>
           </div>
         </div>
-      )}
+      ), document.body)}
     </>
   );
 };

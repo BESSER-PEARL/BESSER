@@ -2,6 +2,16 @@
    utility class in the generated pages is inert and the layout falls
    back to browser defaults. */
 @import "tailwindcss";
+{% for family in embedded_fonts %}
+
+@font-face {
+  font-family: '[[ family ]]';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./fonts/[[ family ]]-Variable.woff2') format('woff2');
+}
+{% endfor %}
 
 body {
   margin: 0;
@@ -17,20 +27,166 @@ code {
     monospace;
 }
 
-/* On a phone a navigation bar and its rows wrap instead of running off the side
-   (its fixed height is generated as a min-height). Layer base: any rule of the
-   design wins, so a design that handles narrow screens itself keeps its layout. */
+/* A page is designed in the editor on the browser's defaults, which the reset
+   in Tailwind's base layer removes: headings and lists lose their spacing,
+   links their look. Take the reset back inside the pages, except in the runtime
+   components (.bsr-runtime: tables, charts, maps, dialogs), which are written
+   for it. What follows is the editor canvas's own base (canvas-base.css there).
+   Any rule of the design and any utility class wins over this layer. */
 @layer base {
+  .app-main :not(.bsr-runtime, .bsr-runtime *) {
+    all: revert-layer;
+    box-sizing: border-box;
+  }
+  .app-main :is(button, input, select, textarea):not(.bsr-runtime *) {
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+  }
+  .app-main img:not(.bsr-runtime *) {
+    max-width: 100%;
+  }
+  .app-main :is(th, td):not(.bsr-runtime *) {
+    padding: 4px 8px;
+  }
+}
+
+/* The columns of the editor's column blocks stand below each other on a phone
+   (a rule of the design) and grow with their content there. Their width stays
+   the one the design gives them. */
+@media (max-width: 768px) {
+  .gjs-row > .gjs-cell {
+    height: auto;
+    min-height: 75px;
+  }
+}
+
+@layer components {
+  /* A page fills the window above the footer, so its background does too. */
+  .app-container, .app-main {
+    display: flex;
+    flex-direction: column;
+  }
+  .app-container {
+    min-height: 100vh;
+  }
+  .app-main {
+    flex: 1 0 auto;
+  }
+  .app-main > * {
+    width: 100%;
+  }
+  .app-main > :last-child {
+    flex: 1 0 auto;
+  }
+
+  /* On a phone a navigation bar and its rows wrap instead of running off the side
+     (its fixed height is generated as a min-height). Any rule of the design wins,
+     so a design that handles narrow screens itself keeps its layout. */
   @media (max-width: 640px) {
     nav, nav > * {
       flex-wrap: wrap;
     }
   }
+
+  /* What stands below each other on a default screen, or side by side as buttons and links, keeps apart. */
+  :is(.screen-content, .auto-page-main) > :not(.screen-back) + * {
+    margin-top: 16px;
+  }
+  :is(.screen-content, .auto-page-main, .ds-container, .ds-section, .ds-card, .ds-page, .assistant-main, .gjs-cell, form, .app-main > div)
+    > :is(.action-button-component, .method-button, .ds-btn, a):has(+ :is(.action-button-component, .method-button, .ds-btn, a)) {
+    margin-right: 8px;
+  }
+  :is(.ds-container, .ds-section, .ds-card, .ds-page, .assistant-main, .gjs-cell, .app-main > div)
+    > :is(.action-button-component, .method-button, .ds-btn) {
+    margin-top: 4px;
+    margin-bottom: 4px;
+  }
+
+  /* Look of a method button without one of its own (MethodButton.tsx). */
+  .method-button {
+    padding: 8px 16px;
+    background-color: var(--ds-primary, var(--bsr-primary, #007bff));
+    color: var(--ds-on-primary, white);
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  /* Checkboxes, radio buttons and sliders in the colour of the theme, as on the canvas. */
+  input {
+    accent-color: var(--ds-primary, auto);
+  }
+
+  /* The browser draws the icon of a date field black: this shows it white on a dark field. */
+  ::-webkit-calendar-picker-indicator {
+    filter: invert(1);
+    mix-blend-mode: difference;
+  }
+
+  /* The default look of inputs. Any rule of the design wins. */
+  .bsr-field {
+    margin-bottom: 16px;
+  }
+  .bsr-label {
+    display: block;
+    margin-bottom: 5px;
+    font-weight: 500;
+  }
+  .ds-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 16px;
+  }
+  .ds-field > .bsr-label {
+    margin-bottom: 0;
+  }
+  .bsr-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .bsr-check .bsr-label {
+    margin: 0;
+  }
+  .bsr-control {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 10px;
+    border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
+    border-radius: var(--ds-radius, 4px);
+    background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
+    color: var(--ds-text, var(--bsr-text, #0f172a));
+    font-family: inherit;
+  }
+  textarea.bsr-control {
+    resize: vertical;
+  }
+  .bsr-fixed {
+    display: contents;
+  }
+  .bsr-fixed > * {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .bsr-submit {
+    padding: 8px 16px;
+    border: none;
+    border-radius: var(--ds-radius, 4px);
+    background: var(--ds-primary, var(--bsr-primary, #2563eb));
+    color: var(--ds-on-primary, #fff);
+    font-weight: 500;
+  }
+  .bsr-submit:disabled {
+    opacity: 0.6;
+  }
 }
 
-/* Fingers: on a phone, and on a touch screen of any width, whatever is tapped is at least 44 x 44 px. Layer base
-   again: a design that sizes its own buttons keeps them. */
-@layer base {
+/* Fingers: on a phone, and on a touch screen of any width, whatever is tapped is at least 44 x 44 px. Not in
+   layer base, whose "all: revert-layer" would take it back inside the pages; a design that sizes its own buttons keeps
+   them. */
+@layer components {
   @media (max-width: 640px), (pointer: coarse) {
     button, input, select, textarea, summary {
       min-width: 44px;
@@ -76,8 +232,22 @@ code {
       outline-offset: 2px;
     }
     input:is([type="checkbox"], [type="radio"]):checked::before {
-      border-color: #2563eb;
-      background: #2563eb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5'%3E%3Cpath d='M3 8.5l3.2 3.2L13 5'/%3E%3C/svg%3E") center / 14px no-repeat;
+      border-color: var(--ds-primary, #2563eb);
+      background: var(--ds-primary, #2563eb);
+    }
+    input:is([type="checkbox"], [type="radio"]):checked::after {
+      content: "";
+      align-self: center;
+      width: 6px;
+      height: 11px;
+      margin: -2px 0 0 7px;
+      border: solid var(--ds-on-primary, #ffffff);
+      border-width: 0 2.5px 2.5px 0;
+      transform: rotate(45deg);
+    }
+    input:is([type="checkbox"], [type="radio"])::before,
+    input:is([type="checkbox"], [type="radio"])::after {
+      grid-area: 1 / 1;
     }
   }
   /* Below 16 px, a phone's browser zooms the page in when a field takes the focus. */
@@ -189,8 +359,8 @@ code {
   .recharts-tooltip-item, .recharts-legend-item-text {
     color: var(--bsr-text, #000) !important;
   }
-  /* Layer base: the colours of the design win. */
-  @layer base {
+  /* In a layer: the colours of the design win. */
+  @layer components {
     body {
       background-color: var(--bsr-page, #fff);
       color: var(--bsr-text, #000);

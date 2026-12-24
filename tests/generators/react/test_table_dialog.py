@@ -298,3 +298,12 @@ def test_the_dialog_and_its_errors_are_announced(build_app, run_ts, ts_function)
     states = run_ts('const invalidFields = ["a"];\n' + ts_function(table, "  const controlState = ")
                     + '\nconsole.log(JSON.stringify([controlState("a", true), controlState("b", false)]));\n')
     assert states == [{"aria-required": True, "aria-invalid": True}, {}]
+
+
+def test_a_required_checkbox_is_not_marked_as_one_to_tick(build_app):
+    """"Insured *" read as "you have to tick this", while the dialog takes an unticked one as "no"."""
+    flat = _flat(build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx"))
+    checkbox = flat[flat.index("// For boolean fields, use checkbox"):]
+    checkbox = checkbox[:checkbox.index("</label>")]
+
+    assert "{col.label}" in checkbox and "col.required" not in checkbox

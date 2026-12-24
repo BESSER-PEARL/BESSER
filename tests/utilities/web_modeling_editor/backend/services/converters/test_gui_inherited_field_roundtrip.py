@@ -138,8 +138,8 @@ def test_gui_section_resolves_inherited_attribute_aliases():
     domain_model.types = {person, guest}
     domain_model.generalizations = {Generalization(general=person, specific=guest)}
 
-    namespace = {"domain_model": domain_model}
-    _bind_domain_aliases(namespace)
+    namespace = {}
+    _bind_domain_aliases(domain_model, namespace)
 
     assert namespace["Person_id"] is person_id
     assert namespace["Guest_id"] is person_id

@@ -361,6 +361,11 @@ class NameDispenser:
         return name
 
 
+def assigned_names(source: str) -> set:
+    """Return the variables that generated Python ``source`` assigns at the top level."""
+    return set(re.findall(r"^(\w+)(?::[^=\n]+)? = ", source, re.MULTILINE))
+
+
 def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
     """Return ``<var>.layout = {...}``, or ``None`` when there is no layout.
 
@@ -374,7 +379,7 @@ def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
 
 def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
                       field_name: str) -> Optional["Property"]:
-    """Return the ``Property`` named *field_name* on *class_name*, or ``None``.
+    """Return the ``Property`` named *field_name* of *class_name*, own or inherited, or ``None``.
 
     Emitted GUI code calls this instead of inlining the lookup: the inline form
     used ``globals().get(...)``, an ``if``, a generator expression and
@@ -388,10 +393,24 @@ def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
     owner = _resolve_domain_class(domain_model, class_name)
     if owner is None:
         return None
-    for attribute in getattr(owner, "attributes", ()) or ():
-        if getattr(attribute, "name", None) == field_name:
-            return attribute
-    return None
+    return next((attribute for attribute in (*owner.attributes, *owner.inherited_attributes())
+                 if attribute.name == field_name), None)
+
+
+def bind_domain_class(domain_model: Optional["DomainModel"], class_name: str) -> Optional["Class"]:
+    """Return the class named *class_name*, or ``None`` when the model or the class is absent."""
+    return _resolve_domain_class(domain_model, class_name)
+
+
+def bind_class_members(domain_model: Optional["DomainModel"], class_name: str,
+                       names: Iterable[str]) -> list["Property"]:
+    """Return the attributes (own or inherited) and association ends of *class_name* that *names* lists,
+    in that order; a name the class does not have is left out."""
+    owner = _resolve_domain_class(domain_model, class_name)
+    if owner is None:
+        return []
+    members = {member.name: member for member in (*owner.all_association_ends(), *owner.all_attributes())}
+    return [members[name] for name in names if name in members]
 
 
 def _resolve_domain_class(domain_model: Optional["DomainModel"], class_name: str) -> Optional["Class"]:
@@ -443,14 +462,20 @@ def _association_end_of(owner: "Class", end_name: str) -> Optional["Property"]:
     )
 
 
-def bind_association_end(domain_model: Optional["DomainModel"], end_name: str) -> Optional["Property"]:
+def bind_association_end(domain_model: Optional["DomainModel"], end_name: str,
+                         class_name: Optional[str] = None) -> Optional["Property"]:
     """Return the association end named *end_name*, or ``None``.
+
+    *class_name* names the class the end starts from: end names are unique per class only.
 
     A table's lookup column refers to an end that only exists inside its
     ``BinaryAssociation``; the inline ``next(...)`` lookup emitted before was
     refused by the safe BUML loader, so a project with such a table could be
     exported but never re-imported.
     """
+    if class_name:
+        owner = _resolve_domain_class(domain_model, class_name)
+        return _association_end_of(owner, end_name) if owner is not None else None
     for association in getattr(domain_model, "associations", ()) or ():
         for end in association.ends:
             if end.name == end_name:

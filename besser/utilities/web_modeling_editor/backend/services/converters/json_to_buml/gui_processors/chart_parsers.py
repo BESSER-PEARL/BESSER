@@ -15,15 +15,30 @@ from besser.BUML.metamodel.gui import (
     Color, Position, Size, Styling, MetricCard
 )
 from besser.BUML.metamodel.gui.dashboard import (
-    DEFAULT_AGENT_TITLE, AgentComponent, Column, FieldColumn, LookupColumn, ExpressionColumn,
+    DEFAULT_AGENT_TITLE, AgentComponent, COLUMN_FORMATS, Column, FieldColumn, LookupColumn, ExpressionColumn,
     Map, MapLayer, MapLayerType,
 )
 from besser.BUML.metamodel.gui.dashboard import Series
-from besser.BUML.metamodel.gui.binding import DataAggregation, is_valid_endpoint
+from besser.BUML.metamodel.gui.binding import DATE_PERIODS, DataAggregation, is_valid_endpoint
+from besser.BUML.metamodel.gui.graphical_ui import SORT_DIRECTIONS
+from besser.BUML.metamodel.structural import Class, Property
 from besser.generators.structural_utils import display_attribute
 from besser.utilities import sort_by_timestamp
+from .constants import FORMER_CHART_COLORS
 from .styling import ensure_styling_parts
-from .utils import clean_attribute_name, css_class_names, get_element_by_id, html_attributes, parse_bool, sanitize_name
+from .utils import (
+    clean_attribute_name, css_class_names, find_attribute, get_element_by_id, html_attributes, parse_bool,
+    parse_choice, record_ends, sanitize_name,
+)
+
+
+def _chosen_color(attrs: Dict[str, Any], key: str) -> Optional[str]:
+    """The colour of a chart or series that somebody chose: a former default counts only with ``color-chosen``."""
+    color = attrs.get(key)
+    if not isinstance(color, str) or not color.strip():
+        return None
+    return color if color not in FORMER_CHART_COLORS or parse_bool(attrs.get('color-chosen'), False) else None
+
 
 def _parse_aggregation(*sources: Dict[str, Any]):
     """The ``aggregation`` (sum, avg, count, min, max, ...) of the first source
@@ -84,17 +99,36 @@ def _parse_endpoint(attrs: Dict[str, Any], owner: str = "component") -> Optional
 
 def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optional[Styling]:
     """A series' styling: its ``color`` (as ``primary_color``, ``background_color``
-    and the chart's own ``color_role``, e.g. ``line_color``), else its CSS ``styling``."""
-    series_color = s_attrs.get('color')
-    if isinstance(series_color, str) and series_color.strip():
+    and the chart's own ``color_role``, e.g. ``line_color``) and its palette, else its CSS ``styling``."""
+    series_color = _chosen_color(s_attrs, 'color')
+    roles = {}
+    if series_color:
         roles = {'primary_color': series_color, 'background_color': series_color}
         if color_role:
             roles[color_role] = series_color
+    palette = _series_palette(s_attrs)
+    if palette:
+        roles['color_palette'] = ','.join(palette)
+    if roles:
         return Styling(color=Color(**roles))
     if 'styling' in s_attrs:
         from .styling import styling_from_css
         return styling_from_css(s_attrs['styling'])
     return None
+
+
+def _series_palette(s_attrs: Dict[str, Any]) -> List[str]:
+    """The colours of the labels of a pie or radial chart. The editor used to keep the chosen palette
+    only in its sample rows (``data[].color`` or ``fill``)."""
+    palette = s_attrs.get('palette')
+    if not isinstance(palette, list):
+        rows = s_attrs.get('data')
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        palette = [row.get('color') or row.get('fill') for row in rows]
+        if all(color in FORMER_CHART_COLORS for color in palette):
+            return []
+    colors = [color for color in palette if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{3,8}', color)]
+    return colors if len(colors) == len(palette) else []
 
 
 def _parse_series(view_comp: Dict[str, Any], attrs: Dict[str, Any], class_model, domain_model,
@@ -116,8 +150,8 @@ def _parse_series(view_comp: Dict[str, Any], attrs: Dict[str, Any], class_model,
     series_objs = []
     for s in series_json:
         s_attrs = s if isinstance(s, dict) else {}
-        s_raw_name = s_attrs.get('name', 'Series')
-        s_name = s_raw_name.replace(' ', '_') if isinstance(s_raw_name, str) else 'Series'
+        s_raw_name = str(s_attrs.get('name') or '').strip() or 'Series'
+        s_name = s_raw_name.replace(' ', '_')
         binding_attrs = s_attrs
         if field_aliases:
             binding_attrs = {**s_attrs, **{key: s_attrs.get(alias) or s_attrs.get(key)
@@ -176,7 +210,51 @@ def _build_data_binding(binding_attrs: Dict[str, Any], class_model, domain_model
         filter_expression=data_filter,
         aggregation=_parse_aggregation(binding_attrs, *aggregation_fallbacks),
         endpoint=endpoint,
+        group_by=parse_choice(binding_attrs, 'group-by', DATE_PERIODS, '') or None,
     )
+
+
+def _find_end(reference: str, domain_class: Class, class_model) -> Optional[Property]:
+    """The association end of a class that a reference names: by its role or, for an end without
+    one, by the class it leads to (its name or id). None when several lead there."""
+    ends = domain_class.all_association_ends()
+    named = next((end for end in ends if end.name == reference), None)
+    if named is not None:
+        return named
+    element = get_element_by_id(class_model, reference)
+    class_name = (element or {}).get('name') or reference
+    matches = [end for end in ends if end.type.name == class_name]
+    if len(matches) > 1:
+        logger.warning("%s reaches %s through several associations: name the end to choose one",
+                       domain_class.name, class_name)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _resolve_field(reference: Any, domain_class: Optional[Class], class_model,
+                   relation_as_label: bool = True) -> tuple[Optional[Property], Optional[str]]:
+    """What the field of a chart or metric card names, as ``(attribute, None)`` or ``(None, path)``.
+
+    An attribute (its id or name, inherited ones included) or one of a related record:
+    ``<role>.<attribute>``. A relation alone stands for the attribute that labels its records;
+    where a value is needed (``relation_as_label=False``) it stands for nothing.
+    """
+    if not isinstance(reference, str) or not reference or domain_class is None:
+        return None, None
+    attribute = find_attribute(domain_class, class_model, reference)
+    if attribute is not None:
+        return attribute, None
+    role, _, field = reference.partition('.')
+    end = _find_end(role, domain_class, class_model)
+    if end is not None:
+        if not field and not relation_as_label:
+            return None, None
+        related = (find_attribute(end.type, class_model, field) if field
+                   else display_attribute(sort_by_timestamp(end.type.all_attributes())))
+        if related is not None:
+            return None, f"{end.name}.{related.name}"
+    element = get_element_by_id(class_model, field or reference)
+    name = clean_attribute_name(element['name']) if element and element.get('name') else field
+    return None, f"{role}.{name}" if field else name or None
 
 
 def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) -> tuple:
@@ -191,54 +269,6 @@ def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) 
         - label_field/data_field: Property objects for direct attributes, None for nested
         - label_field_path/data_field_path: String paths like "measure.value" for nested, None for direct
     """
-    # Helper to parse field value which may be UUID or dot notation
-    def parse_field_value(field_value: str, domain_class):
-        """
-        Parse a field value which may be:
-        - A simple UUID pointing to an attribute
-        - Dot notation like "relationship.attributeId" for related class attributes
-
-        Returns: (field_object_or_None, path_string_or_None)
-        """
-        if not field_value:
-            return None, None
-
-        # Check for dot notation (relationship.attributeId)
-        if '.' in field_value:
-            parts = field_value.split('.', 1)
-            relationship_role = parts[0]
-            attr_id = parts[1]
-
-            # Look up the attribute by ID in the class model
-            attr_el = get_element_by_id(class_model, attr_id)
-            if attr_el:
-                attr_name = clean_attribute_name(attr_el.get('name', attr_id))
-                # Return None for object, path string for nested access
-                return None, f"{relationship_role}.{attr_name}"
-            else:
-                # Fallback: assume attr_id is already a name
-                return None, f"{relationship_role}.{attr_id}"
-        else:
-            # Simple UUID - look up element by ID
-            field_el = get_element_by_id(class_model, field_value)
-            if field_el:
-                field_name = field_el.get('name')
-                if field_name:
-                    field_name = clean_attribute_name(field_name)
-                    if domain_class:
-                        # Try to find the attribute object in the domain class
-                        field_obj = next((a for a in domain_class.attributes if clean_attribute_name(a.name) == field_name), None)
-                        if field_obj:
-                            return field_obj, None
-                    # Return None for object if not found, but we can use the name as path
-                    return None, field_name
-            elif domain_class:
-                # Exported B-UML models (buml_to_json) name the attribute instead of its element id.
-                field_obj = next((a for a in domain_class.all_attributes() if a.name == field_value), None)
-                if field_obj:
-                    return field_obj, None
-            return None, None
-
     # Resolve data source
     data_source_el = get_element_by_id(class_model, attrs.get('data-source'))
     data_source_name = data_source_el.get('name') if data_source_el else None
@@ -247,14 +277,14 @@ def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) 
         data_source_name = attrs.get('data-source')
     domain_class = domain_model.get_class_by_name(data_source_name) if (data_source_name and domain_model) else None
 
-    # Parse label and data fields
-    label_field_raw = attrs.get('label-field')
-    data_field_raw = attrs.get('data-field')
-
-    label_field, label_field_path = parse_field_value(label_field_raw, domain_class)
-    data_field, data_field_path = parse_field_value(data_field_raw, domain_class)
-    label_field_path = label_field_path or attrs.get('label-field-path') or None
-    data_field_path = data_field_path or attrs.get('data-field-path') or None
+    label_field, label_field_path = _resolve_field(attrs.get('label-field'), domain_class, class_model)
+    data_field, data_field_path = _resolve_field(attrs.get('data-field'), domain_class, class_model,
+                                                 relation_as_label=False)
+    # The path a B-UML export stored counts until another field is picked.
+    if not attrs.get('label-field'):
+        label_field_path = attrs.get('label-field-path') or None
+    if not attrs.get('data-field'):
+        data_field_path = attrs.get('data-field-path') or None
 
     return domain_class, label_field, data_field, label_field_path, data_field_path
 
@@ -299,9 +329,7 @@ def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Li
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='line_color')
 
@@ -348,9 +376,7 @@ def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Bar
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='bar_color')
 
@@ -398,9 +424,7 @@ def parse_pie_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Pie
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model)
 
@@ -467,9 +491,7 @@ def parse_radar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> R
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='line_color')
 
@@ -515,9 +537,7 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     # Radial bar series name their fields ``features`` / ``values``.
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='bar_color',
@@ -541,7 +561,7 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     return radial_bar_chart
 
 
-def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column]:
+def _parse_table_columns(columns_json, domain_class, class_model, owner: str = "table") -> List[Column]:
     """
     Parse the columns data from table traits into Column objects.
     Handles both array (new format) and JSON string (legacy format).
@@ -550,6 +570,7 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
         columns_json: Array or JSON string containing column definitions
         domain_class: Domain class for resolving field references
         class_model: Class model for object resolution
+        owner: What a warning calls the table
 
     Returns:
         List of Column objects (FieldColumn, LookupColumn, or ExpressionColumn)
@@ -577,36 +598,31 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
         if not isinstance(col_data, dict):
             continue
 
-        column_type = col_data.get('columnType', 'field').lower()
+        column_type = str(col_data.get('columnType') or 'field').lower()
         label = col_data.get('label', '')
+        value_format = parse_choice(col_data, 'format', COLUMN_FORMATS, 'auto')
 
         if column_type == 'field':
             # Parse FieldColumn
-            field_name = col_data.get('field', '')
             # Remove leading '+ ' if present
-            field_name = field_name.lstrip('+ ').strip()
+            field_name = str(col_data.get('field') or '').lstrip('+ ').strip()
 
-            if domain_class and field_name:
-                # Find the attribute in the domain class (including inherited attributes)
-                field_attr = None
-                for attr in domain_class.all_attributes():
-                    if attr.name == field_name:
-                        field_attr = attr
-                        break
-
-                if field_attr:
-                    column = FieldColumn(label=label, field=field_attr)
-                    columns_list.append(column)
+            field_attr = find_attribute(domain_class, class_model, col_data.get('fieldId'), field_name)
+            if field_attr:
+                columns_list.append(FieldColumn(label=label, field=field_attr, format=value_format))
+            else:
+                _warn_left_out(label or field_name, owner, domain_class, f"no attribute {field_name!r}")
 
         elif column_type == 'lookup':
             # Parse LookupColumn
             # GrapesJS stores the relationship path in 'field' for lookup columns
-            lookup_path = col_data.get('path') or col_data.get('field', '')
+            lookup_path = col_data.get('path') or col_data.get('field') or col_data.get('lookupEntity')
             lookup_field_name = col_data.get('lookupField', '')
 
+            column = None
             if domain_class and lookup_path:
                 # Find the relationship end (path) - including inherited associations
-                ends = domain_class.all_association_ends()
+                ends = record_ends(domain_class)
                 path_end = next((end for end in ends if end.name == lookup_path), None)
                 if path_end is None:
                     # For an end without a role the editor writes the target class
@@ -633,13 +649,8 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
 
                 if path_end and path_end.type:
                     target_class = path_end.type
-                    # Find the lookup field in the target class (including inherited attributes)
-                    lookup_field_attr = None
-                    if lookup_field_name:
-                        for attr in target_class.all_attributes():
-                            if attr.name == lookup_field_name:
-                                lookup_field_attr = attr
-                                break
+                    lookup_field_attr = find_attribute(
+                        target_class, class_model, col_data.get('lookupFieldId'), lookup_field_name)
 
                     # If no lookup field specified, the attribute that labels a record
                     if not lookup_field_attr:
@@ -649,18 +660,37 @@ def _parse_table_columns(columns_json, domain_class, class_model) -> List[Column
                         column = LookupColumn(
                             label=label,
                             path=path_end,
-                            field=lookup_field_attr
+                            field=lookup_field_attr,
+                            format=value_format,
                         )
                         columns_list.append(column)
+            if column is None:
+                _warn_left_out(label or lookup_path, owner, domain_class, f"no association to {lookup_path!r}")
 
         elif column_type == 'expression':
             # Parse ExpressionColumn
-            expression = col_data.get('expression', '')
-            if expression:
-                column = ExpressionColumn(label=label, expression=expression)
+            expression = str(col_data.get('expression') or '')
+            if not expression:
+                _warn_left_out(label, owner, domain_class, "it has no formula")
+            else:
+                attributes = {attr.name for attr in domain_class.all_attributes()} if domain_class else set()
+                unknown = sorted(set(re.findall(r"[^\W\d]\w*", expression)) - attributes)
+                if unknown:
+                    logger.warning("The formula of the column %r uses %s, which %s does not have: the column stays "
+                                   "empty.", label, ", ".join(map(repr, unknown)), getattr(domain_class, "name", None))
+                column = ExpressionColumn(label=label, expression=expression, format=value_format)
                 columns_list.append(column)
 
+        else:
+            _warn_left_out(label or column_type, owner, domain_class, f"no kind of column is called {column_type!r}")
+
     return columns_list
+
+
+def _warn_left_out(label: str, owner: str, domain_class, reason: str) -> None:
+    """Log a column of the table ``owner`` that names nothing; a table without a class is reported itself."""
+    if domain_class is not None:
+        logger.warning("The column %r of %s is left out: %s (class %s)", label, owner, reason, domain_class.name)
 
 
 def _names_end(label: str, end_name: str) -> bool:
@@ -671,14 +701,22 @@ def _names_end(label: str, end_name: str) -> bool:
     return bool(end_key) and (end_key == "".join(words) or end_key in words)
 
 
+def parse_sort(attrs: Dict[str, Any], domain_class, class_model) -> Dict[str, Any]:
+    """The ``sort_field`` and ``sort_direction`` of a component listing the records of ``domain_class``."""
+    return {
+        "sort_field": find_attribute(domain_class, class_model, attrs.get('sort-field')),
+        "sort_direction": parse_choice(attrs, 'sort-direction', SORT_DIRECTIONS, 'asc'),
+    }
+
+
 def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     """
     Parses a table component, resolving data binding, columns, and presentation options.
     """
     attrs = view_comp.get('attributes', {})
 
-    data_binding = _build_data_binding(attrs, class_model, domain_model,
-                                       owner=f"table {attrs.get('chart-title')!r}", reads_endpoint=False)
+    owner = f"table {attrs.get('chart-title') or attrs.get('id')!r}"
+    data_binding = _build_data_binding(attrs, class_model, domain_model, owner=owner, reads_endpoint=False)
     domain_class = data_binding.domain_concept if data_binding else None
 
     raw_title = attrs.get('chart-title')
@@ -688,7 +726,8 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     if not chart_title:
         chart_title = 'Table'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        # An emptied title is no title; without the setting the table is called by its name
+        title_value = '' if raw_title is not None else chart_title.replace('_', ' ').title()
 
     primary_color = attrs.get('chart-color')
     if not isinstance(primary_color, str) or not primary_color.strip():
@@ -699,7 +738,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
 
     # Parse columns from the JSON trait
     columns_json = attrs.get('columns', '')
-    columns_list = _parse_table_columns(columns_json, domain_class, class_model)
+    columns_list = _parse_table_columns(columns_json, domain_class, class_model, owner)
 
     table = Table(
         name=chart_title,
@@ -710,7 +749,9 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
         title=title_value,
         primary_color=primary_color,
         columns=columns_list,
-        action_buttons=_bool_attr('action-buttons', False)
+        action_buttons=_bool_attr('action-buttons', False),
+        searchable=_bool_attr('searchable', True),
+        **parse_sort(attrs, domain_class, class_model),
     )
 
     table.data_binding = data_binding
@@ -729,6 +770,8 @@ def apply_chart_colors(element, attributes: Dict[str, Any]) -> None:
     color_value = None
     if isinstance(attributes, dict):
         color_value = attributes.get("chart-color") or attributes.get("color")
+        if not isinstance(element, Table):
+            color_value = _chosen_color(attributes, "chart-color") or _chosen_color(attributes, "color")
     if not color_value:
         return
 
@@ -779,7 +822,7 @@ def parse_metric_card(view_comp: Dict[str, Any], class_model, domain_model) -> M
 
     # Create metric card
     metric_card = MetricCard(
-        name=sanitize_name(metric_title),
+        name=sanitize_name(metric_title) or "MetricCard",
         metric_title=metric_title,
         format=format_value,
         value_color=value_color,
@@ -831,31 +874,18 @@ def _parse_map_layer(layer_entry: Dict[str, Any], class_model, domain_model) -> 
         binding_name = sanitize_name(f"{layer_name}_binding")
         data_binding = DataBinding(name=binding_name, domain_concept=domain_class)
 
-    # --- helper: resolve a field (UUID from editor, or name from BUML→JSON) → Property ---
-    def _resolve_field(key: str):
-        raw = layer_entry.get(key, "")
-        if not raw or domain_class is None:
-            return None
-        el = get_element_by_id(class_model, raw)
-        if el:
-            attr_name = clean_attribute_name(el.get("name", raw))
-        else:
-            # Fallback: treat the value as a field name directly
-            attr_name = clean_attribute_name(raw)
-        return next(
-            (a for a in domain_class.attributes if clean_attribute_name(a.name) == attr_name),
-            None,
-        )
+    def _layer_field(key: str):
+        return find_attribute(domain_class, class_model, layer_entry.get(key))
 
     return MapLayer(
         name=layer_name,
         layer_type=layer_type,
-        latitude_field=_resolve_field("latitudeField"),
-        longitude_field=_resolve_field("longitudeField"),
-        label_field=_resolve_field("labelField"),
-        weight_field=_resolve_field("weightField"),
-        geojson_field=_resolve_field("geojsonField"),
-        value_field=_resolve_field("valueField"),
+        latitude_field=_layer_field("latitudeField"),
+        longitude_field=_layer_field("longitudeField"),
+        label_field=_layer_field("labelField"),
+        weight_field=_layer_field("weightField"),
+        geojson_field=_layer_field("geojsonField"),
+        value_field=_layer_field("valueField"),
         data_binding=data_binding,
     )
 
@@ -886,6 +916,7 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
     center_latitude = _float_attr(attrs, "map-latitude", 0.0)
     center_longitude = _float_attr(attrs, "map-longitude", 0.0)
     zoom = _int_attr(attrs, "map-zoom", 10)
+    fit_to_data = attrs.get("fit-to-data")
 
     # --- layers (emitted as a JSON string by the layer-manager trait) ---
     layers: List[MapLayer] = []
@@ -909,6 +940,7 @@ def parse_map(view_comp: Dict[str, Any], class_model, domain_model) -> Map:
         center_latitude=center_latitude,
         center_longitude=center_longitude,
         zoom=zoom,
+        fit_to_data=None if fit_to_data in (None, "") else parse_bool(fit_to_data, True),
         layers=layers,
     )
 

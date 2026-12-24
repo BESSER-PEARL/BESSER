@@ -102,14 +102,21 @@ export const extensionRoutes = (): React.ReactElement[] => {
 
 const isUrl = (to: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(to);
 
-/** The menu entries of src/extensions.tsx, as items of the generated menu's list. */
-export const MenuExtras: React.FC<{ itemStyle?: React.CSSProperties }> = ({ itemStyle }) => (
+/** The menu entries of src/extensions.tsx, as items of the generated menu's list
+    (as plain links in a menu that is no list), with the look of its own links. */
+export const MenuExtras: React.FC<{
+  itemStyle?: React.CSSProperties;
+  linkClassName?: string;
+  inList?: boolean;
+}> = ({ itemStyle, linkClassName, inList = true }) => (
   <>
-    {(extensions.menuLinks ?? []).map((link, index) => (
-      <li key={`${index}:${link.to}`} style={itemStyle}>
-        {isUrl(link.to) ? <a href={link.to}>{link.label}</a> : <Link to={link.to}>{link.label}</Link>}
-      </li>
-    ))}
+    {(extensions.menuLinks ?? []).map((link, index) => {
+      const key = `${index}:${link.to}`;
+      const entry = isUrl(link.to)
+        ? <a key={key} className={linkClassName} href={link.to}>{link.label}</a>
+        : <Link key={key} className={linkClassName} to={link.to}>{link.label}</Link>;
+      return inList ? <li key={key} style={itemStyle}>{entry}</li> : entry;
+    })}
   </>
 );
 

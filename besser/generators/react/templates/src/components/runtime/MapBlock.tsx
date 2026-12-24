@@ -23,10 +23,11 @@
 //    heatmap    : latitude (float), longitude (float), [weight (0-1)]
 // ============================================================
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { apiRequest } from "../../api/generated/client";
+import { DataMessage, FAILED_TEXT } from "./DataMessage";
 import { useDataVersion } from "./dataVersion";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -35,6 +36,7 @@ interface DataBindingConfig {
   endpoint?: string;
   label_field?: string;
   data_field?: string;
+  row_key_fields?: string[];
 }
 
 interface LayerConfig {
@@ -54,6 +56,8 @@ interface MapConfig {
   centerLatitude?: number;
   centerLongitude?: number;
   zoom?: number;
+  /** Open on the data of the layers instead of the centre and zoom. */
+  fitToData?: boolean;
 }
 
 interface MapBlockProps {
@@ -68,6 +72,8 @@ interface MapBlockProps {
 /** A rendered layer plus everything needed to take it off the map again. */
 interface LayerHandle {
   remove: () => void;
+  /** What the layer covers; not valid for a layer without data. */
+  bounds?: L.LatLngBounds;
 }
 
 // ── Fetch helper (shared normaliser — matches TableBlock.tsx) ─────────────────
@@ -151,7 +157,7 @@ async function renderPointsLayer(
   if (!endpoint || !latF || !lngF) return null;
 
   const rows = await fetchRows(endpoint);
-  const group = L.layerGroup();
+  const group = L.featureGroup();
   for (const row of rows) {
     const lat = parseFloat(String(row[latF]));
     const lng = parseFloat(String(row[lngF]));
@@ -162,7 +168,7 @@ async function renderPointsLayer(
     marker.addTo(group);
   }
   group.addTo(map);
-  return { remove: () => map.removeLayer(group) };
+  return { remove: () => map.removeLayer(group), bounds: group.getBounds() };
 }
 
 // ===== GEOJSON LAYER =========================================================
@@ -184,7 +190,7 @@ async function renderGeoJsonLayer(
   if (!endpoint || !geojsonF) return null;
 
   const rows = await fetchRows(endpoint);
-  const group = L.layerGroup();
+  const group = L.featureGroup();
   for (const row of rows) {
     try {
       const raw = row[geojsonF];
@@ -192,7 +198,7 @@ async function renderGeoJsonLayer(
       L.geoJSON(feature as GeoJSON.GeoJsonObject, {
         onEachFeature: lblF
           ? (feat, leafletLayer) => {
-              const label = feat?.properties?.[lblF];
+              const label = row[lblF] ?? feat?.properties?.[lblF];
               if (label != null) leafletLayer.bindPopup(escapeHtml(label));
             }
           : undefined,
@@ -202,7 +208,7 @@ async function renderGeoJsonLayer(
     }
   }
   group.addTo(map);
-  return { remove: () => map.removeLayer(group) };
+  return { remove: () => map.removeLayer(group), bounds: group.getBounds() };
 }
 
 // ===== CHOROPLETH LAYER ======================================================
@@ -233,7 +239,7 @@ async function renderChoroplethLayer(
   }
 
   const rawRows = await fetchRows(endpoint);
-  const parsed: { feature: unknown; value: number }[] = [];
+  const parsed: { feature: unknown; value: number; label: unknown }[] = [];
   let mn = Infinity;
   let mx = -Infinity;
   for (const row of rawRows) {
@@ -245,7 +251,7 @@ async function renderChoroplethLayer(
         mn = Math.min(mn, val);
         mx = Math.max(mx, val);
       }
-      parsed.push({ feature, value: isNaN(val) ? 0 : val });
+      parsed.push({ feature, value: isNaN(val) ? 0 : val, label: lblF ? row[lblF] : undefined });
     } catch {
       console.warn(`[MapBlock] ${layer.name}: could not parse geometry row`);
     }
@@ -253,8 +259,8 @@ async function renderChoroplethLayer(
   const minVal = mn === Infinity ? 0 : mn;
   const maxVal = mx === -Infinity ? 1 : mx;
 
-  const group = L.layerGroup();
-  for (const { feature, value } of parsed) {
+  const group = L.featureGroup();
+  for (const { feature, value, label } of parsed) {
     L.geoJSON(feature as GeoJSON.GeoJsonObject, {
       style: () => ({
         fillColor: valueF ? choroplethColor(value, minVal, maxVal) : "#3388ff",
@@ -265,8 +271,8 @@ async function renderChoroplethLayer(
       }),
       onEachFeature: (feat, leafletLayer) => {
         const parts: string[] = [];
-        if (lblF && feat?.properties?.[lblF] != null)
-          parts.push(escapeHtml(feat.properties[lblF]));
+        const text = label ?? (lblF ? feat?.properties?.[lblF] : undefined);
+        if (text != null) parts.push(escapeHtml(text));
         if (valueF) parts.push(`Value: ${escapeHtml(value)}`);
         if (parts.length) leafletLayer.bindPopup(parts.join("<br/>"));
       },
@@ -281,7 +287,7 @@ async function renderChoroplethLayer(
     legend.onAdd = () => {
       const div = L.DomUtil.create("div", "leaflet-control-choropleth-legend");
       div.style.cssText =
-        "background:var(--bsr-surface,white);padding:8px 12px;border-radius:4px;" +
+        "background:var(--bsr-surface,white);color:var(--bsr-text,#333);padding:8px 12px;border-radius:4px;" +
         "box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:12px;line-height:1.6;";
       const stops = ["#FFEDA0", "#FED976", "#FEB24C", "#FC4E2A", "#800026"];
       const step = (maxVal - minVal) / (stops.length - 1);
@@ -307,6 +313,7 @@ async function renderChoroplethLayer(
       map.removeLayer(group);
       legend?.remove();
     },
+    bounds: group.getBounds(),
   };
 }
 
@@ -360,7 +367,10 @@ async function renderHeatLayer(
     blur: 15,
     maxZoom: 17,
   }).addTo(map);
-  return { remove: () => map.removeLayer(heat) };
+  return {
+    remove: () => map.removeLayer(heat),
+    bounds: L.latLngBounds(points.map(([lat, lng]) => [lat, lng])),
+  };
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -394,6 +404,10 @@ async function renderLayer(
 export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlockProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
+  // Only the first data moves the map: a later one must not undo where the user went.
+  const fitted = useRef(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   const lat = mapConfig?.centerLatitude ?? 0;
   const lng = mapConfig?.centerLongitude ?? 0;
@@ -449,6 +463,7 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
     }
 
     (async () => {
+      let allLoaded = true;
       // Render in order (bottom → top)
       for (const layer of layers) {
         try {
@@ -458,7 +473,16 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
           else handles.push(handle);
         } catch (err) {
           console.warn(`[MapBlock] ${layer.name} fetch error:`, err);
+          allLoaded = false;
         }
+      }
+      if (cancelled) return;
+      setFailed(!allLoaded);
+      const bounds = L.latLngBounds([]);
+      handles.forEach((handle) => handle.bounds?.isValid() && bounds.extend(handle.bounds));
+      if (mapConfig?.fitToData && !fitted.current && bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [50, 50], maxZoom: 14 }); // a pin is 41 px high
+        fitted.current = true;
       }
     })();
 
@@ -467,7 +491,7 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
       handles.forEach((h) => h.remove());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layersKey, dataVersion]);
+  }, [layersKey, dataVersion, attempt]);
 
   return (
     <div id={id} className="bsr-runtime">
@@ -475,6 +499,7 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
         <h3 style={{ marginBottom: "8px", fontWeight: 600 }}>{title}</h3>
       )}
       <div ref={containerRef} style={containerStyle} />
+      {failed && <DataMessage text={FAILED_TEXT} onRetry={() => setAttempt((last) => last + 1)} />}
     </div>
   );
 }

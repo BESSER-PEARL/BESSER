@@ -17,6 +17,7 @@ from besser.BUML.metamodel.gui import (
     Styling,
     UnitSize,
 )
+from besser.generators.react.element_styles import id_selector
 
 
 def infer_unit(value: str) -> UnitSize:
@@ -221,13 +222,10 @@ def merge_styling_with_overrides(styling: Styling, overrides: Dict[str, Any]) ->
 
         # ── Position: placement ──
         elif lower_key == "text-align":
-            alignment_map = {
-                'left': Alignment.LEFT,
-                'right': Alignment.RIGHT,
-                'center': Alignment.CENTER,
-                'justify': Alignment.LEFT,
-            }
-            position.alignment = alignment_map.get(css_value.lower(), Alignment.LEFT)
+            if css_value.lower() in ("left", "right", "center", "justify", "start", "end"):
+                position.alignment = Alignment(css_value.lower())
+            else:
+                styling.other_css["text-align"] = css_value
         elif lower_key == "top":
             position.top = css_value
         elif lower_key == "left":
@@ -316,6 +314,10 @@ def merge_styling_with_overrides(styling: Styling, overrides: Dict[str, Any]) ->
         elif lower_key == "align-self":
             layout_props['align_self'] = css_value
 
+        # ── Any other property, but not GrapesJS's own keys (``__p``) ──
+        elif not lower_key.startswith("__") and css_value:
+            styling.other_css[key] = css_value
+
     # Separate container properties from item properties
     container_keys = {'flex_direction', 'justify_content', 'align_items', 'flex_wrap',
                       'grid_template_columns', 'grid_template_rows', 'grid_gap',
@@ -324,14 +326,18 @@ def merge_styling_with_overrides(styling: Styling, overrides: Dict[str, Any]) ->
 
     has_container = any(layout_props.get(k) for k in container_keys)
     has_item = any(layout_props.get(k) for k in item_keys)
-    display_val = layout_props['display']
+    # Without an ``!important``, which ``position.display`` keeps
+    display_val = str(layout_props['display']).split()[0] if layout_props['display'] else None
     is_flex_or_grid = display_val in ('flex', 'grid')
+    # Container properties without a display stand for a flex container; a declared one
+    # (``inline-flex``, ``none``) is kept in ``position.display``.
+    is_flex_by_default = has_container and display_val is None
 
     # Create Layout if there are container properties OR explicit display:flex/grid
     if has_container or is_flex_or_grid or has_item:
         # Only set layout_type (which emits display:flex/grid) for containers
         layout_type = None
-        if is_flex_or_grid or has_container:
+        if is_flex_or_grid or is_flex_by_default:
             layout_type = LayoutType.GRID if display_val == 'grid' else LayoutType.FLEX
 
         styling.layout = Layout(
@@ -436,20 +442,40 @@ def build_style_map(styles_list) -> Dict[str, Styling]:
     return style_map
 
 
-def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]]) -> str:
+def _media_order(at_rule: Optional[str]) -> tuple:
+    """Where a block goes, as in the CSS GrapesJS builds for the canvas: the media rules after
+    all others, ``max-width`` from wide to narrow and ``min-width`` from narrow to wide."""
+    if not at_rule or not at_rule.startswith("@media"):
+        return (0, 0)
+    width = re.search(r"\((max|min)-width:\s*([\d.]+)", at_rule)
+    if not width:
+        return (1, 0)
+    return (2, -float(width[2])) if width[1] == "max" else (3, float(width[2]))
+
+
+def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]],
+                     page_ids: Optional[Dict[str, str]] = None) -> str:
     """
     Render every GrapesJS rule not tied to a single element id as CSS text.
 
-    Rules keep their order; consecutive rules under the same at-rule share one
-    block. One top-level block per line.
+    The media rules come last (GrapesJS may store one before the rule it changes); otherwise
+    rules keep their order. Consecutive rules under the same at-rule share one block. One
+    top-level block per line.
 
     Args:
         styles_list: List of style entries from GrapesJS
+        page_ids: The page id of each page body, by the body's own id: the app's page has the
+            page id, so rules on the body are written for it
 
     Returns:
         The stylesheet, or an empty string when there is none
     """
-    blocks = []  # (at_rule or None, [rule text])
+    def for_page(selector: str) -> str:
+        return re.sub(
+            r"#([\w-]+)", lambda m: id_selector(page_ids[m[1]]) if m[1] in (page_ids or {}) else m[0], selector
+        )
+
+    rules = []  # (at-rule or None, rule text)
     for style_entry in styles_list or []:
         if not isinstance(style_entry, dict) or _is_element_rule(style_entry):
             continue
@@ -460,7 +486,7 @@ def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]]) -> str:
         )
         at_type = style_entry.get("atRuleType") or ("media" if style_entry.get("mediaText") else "")
         if style_entry.get("singleAtRule") and at_type:
-            blocks.append((None, [f"@{at_type}{{{declarations}}}"]))
+            rules.append((None, f"@{at_type}{{{declarations}}}"))
             continue
         compound = "".join(_selector_name(sel) for sel in style_entry.get("selectors") or [])
         parts = []
@@ -471,16 +497,20 @@ def build_stylesheet(styles_list: Optional[List[Dict[str, Any]]]) -> str:
             parts.append(style_entry["selectorsAdd"])
         if not parts or not declarations:
             continue
-        rule = f"{', '.join(parts)}{{{declarations}}}"
+        rule = f"{for_page(', '.join(parts))}{{{declarations}}}"
         at_rule = f"@{at_type} {style_entry.get('mediaText') or ''}".strip() if at_type else None
+        rules.append((at_rule, rule))
+
+    blocks = []  # (at-rule or None, [rule text])
+    for at_rule, rule in sorted(rules, key=lambda entry: _media_order(entry[0])):
         if at_rule and blocks and blocks[-1][0] == at_rule:
             blocks[-1][1].append(rule)
         else:
             blocks.append((at_rule, [rule]))
 
     lines = [
-        f"{at_rule}{{{''.join(rules)}}}" if at_rule else rules[0]
-        for at_rule, rules in blocks
+        f"{at_rule}{{{''.join(texts)}}}" if at_rule else texts[0]
+        for at_rule, texts in blocks
     ]
     return "\n".join(lines) + "\n" if lines else ""
 

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import ast
+import builtins
 import keyword
 import logging
 import re
 import unicodedata
-from typing import Collection, Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Set, Tuple
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.utilities import sort_by_timestamp
@@ -199,11 +201,15 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
 
     Preference order: an attribute marked ``is_external_id`` (not the key the
     server generates), then one named ``email``, then one named ``name``, then
-    the first string attribute that is not the id, then the first non-id
-    attribute, then the first attribute.
+    the first string attribute that is not the id (one a record must have before
+    an optional one), then the first non-id attribute, then the first attribute.
+    What a class inherits comes before what it adds (an engineer is known by the
+    worker's name, not by the office). The web editor's ``getDisplayAttribute``
+    follows the same order; both are tested on ``display_attribute_cases.json``.
     """
     if not attributes:
         return None
+    attributes = sorted(attributes, key=lambda attr: len(attr.owner.all_parents()) if attr.owner else 0)
 
     def is_key(attr: Property) -> bool:
         return attr.is_id or attr.name == "id"
@@ -219,29 +225,106 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
         named = next((attr for attr in attributes if attr.name == preferred), None)
         if named is not None:
             return named
+    texts = [attr for attr in attributes if not is_key(attr) and attr.type.name == "str"]
     return (
-        next((attr for attr in attributes if not is_key(attr) and attr.type.name == "str"), None)
+        next((attr for attr in texts if not attr.is_optional), None)
+        or next(iter(texts), None)
         or next((attr for attr in attributes if not is_key(attr)), None)
         or attributes[0]
     )
 
 
+#: What names a record, best first, without "_" and capitals. A person's title ("Dr") comes after their name.
+_RECORD_NAMES = ("name", "fullname", "displayname", "firstname", "givenname", "middlename", "lastname", "familyname",
+                 "surname", "title")
+_MEDIA_WORDS = {"url", "uri", "link", "image", "picture", "photo", "avatar", "logo", "icon", "thumbnail"}
+
+
+def shown_attributes(attributes: List[Property]) -> List[Property]:
+    """The attributes of a record in the order someone reads them, without its passwords (the API never sends one).
+
+    What names the record comes first (a name, the ``display_attribute``, a declared key, the email), then the
+    others in the given order (inherited ones first), then pictures and links, creation and update time and ``id``.
+    The web editor's ``getShownAttributes`` follows the same order; both are tested on ``record_layout_cases.json``.
+    """
+    shown = [attr for attr in attributes if not is_password_field(attr.name, attr.type.name)]
+    display = display_attribute(shown)
+
+    def rank(attr: Property) -> int:
+        key = attr.name.replace("_", "").lower()
+        if key in _RECORD_NAMES:
+            return _RECORD_NAMES.index(key)
+        if key in ("id", "createdat", "updatedat"):
+            return 101 if key == "id" else 100
+        if attr is display and key != "email":
+            return 20
+        if attr.is_id or key == "email":
+            return 21 if attr.is_id else 22
+        words = _NAME_WORDS.findall(attr.name)
+        return 99 if words and words[-1].lower() in _MEDIA_WORDS else 50
+
+    return sorted(shown, key=lambda attr: (rank(attr), len(attr.owner.all_parents()) if attr.owner else 0))
+
+
+def heading_attribute(attributes: List[Property]) -> Optional[Property]:
+    """The attribute in the heading of a record's page: its name or title, else its ``display_attribute``."""
+    shown = shown_attributes(attributes)
+    if shown and shown[0].name.replace("_", "").lower() in ("name", "fullname", "displayname", "title"):
+        return shown[0]
+    return display_attribute(shown)
+
+
+def required_hidden_ends(model: DomainModel) -> Set[Property]:
+    """The ends that are not navigable, but that a new record has to name: a class that holds the foreign key of a
+    mandatory end cannot be created without it, whatever the direction the model gives the association. The key left
+    nullable to break a cycle is not demanded: neither class could then be stored first."""
+    fkeys, deferred = get_foreign_keys(model), get_deferred_fk_associations(model)
+    return {end for association in model.associations for end in association.ends
+            if not end.is_navigable and end.multiplicity.min > 0 and association.name not in deferred
+            and fkeys.get(association.name, ["", ""])[1] == end.name}
+
+
 def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     """The ends through which a new record of ``domain_class`` references exactly
-    one record (an order line's order), oldest first: both ends of the
-    association an association class materializes, else each navigable to-one
-    end the ``<Class>Create`` schema has a field for."""
-    if isinstance(domain_class, AssociationClass):
-        return sort_by_timestamp(set(domain_class.association.ends))
+    one record (an order line's order), oldest first: each navigable to-one
+    end the ``<Class>Create`` schema has a field for, those it has to name
+    although they are not navigable, and both ends of the association an
+    association class materializes."""
+    linked = set(domain_class.association.ends) if isinstance(domain_class, AssociationClass) else set()
     fkeys = get_foreign_keys(model)
     link_associations = frozenset(
         type_.association.name for type_ in model.types if isinstance(type_, AssociationClass)
     )
+    required = required_hidden_ends(model)
+    return sort_by_timestamp(linked | {
+        end for end in domain_class.all_association_ends()
+        if end in required or (end.is_navigable and end.multiplicity.max == 1
+                               and create_schema_accepts_end(end, fkeys, link_associations))
+    })
+
+
+def form_ends(domain_class: Class, model: DomainModel) -> List[Property]:
+    """The ends a form of ``domain_class`` can set with a choice of records, oldest first: those of
+    :func:`form_parent_ends` and each to-many end the ``<Class>Create`` schema has a field for,
+    unless its links have attributes of their own (an association class)."""
+    parents = form_parent_ends(domain_class, model)
+    if isinstance(domain_class, AssociationClass):
+        return parents
+    fkeys = get_foreign_keys(model)
+    linked = {type_.association for type_ in model.types if isinstance(type_, AssociationClass)}
     return [
         end for end in sort_by_timestamp(domain_class.all_association_ends())
-        if end.is_navigable and end.multiplicity.max == 1
-        and create_schema_accepts_end(end, fkeys, link_associations)
+        if end in parents or (
+            end.is_navigable and end.multiplicity.max > 1 and end.owner not in linked
+            and create_schema_accepts_end(end, fkeys)
+        )
     ]
+
+
+def needs_a_value(attribute: Property) -> bool:
+    """Whether a new record is refused without a value for ``attribute``."""
+    return not (is_server_owned_attribute(attribute) or attribute.is_optional
+                or attribute.default_value is not None)
 
 
 def _sorted_association_ends(association) -> list:
@@ -508,6 +591,27 @@ def path_parameters(*names: str) -> List[str]:
     return parameters
 
 
+def _quote_types(code: str) -> str:
+    """Method code with the types in its signature as text, unless they are builtins: Python reads them while it
+    defines the class, when that class and the later ones do not exist yet (``def greet(self, other: Person)``)."""
+    source = code.encode()
+    line_starts = [0]
+    for line in source.split(b"\n"):
+        line_starts.append(line_starts[-1] + len(line) + 1)
+    types = []
+    for function in ast.parse(code).body:
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = function.args
+            parameters = [*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg]
+            types += [function.returns, *(parameter.annotation for parameter in parameters if parameter)]
+    for type_ in sorted(filter(None, types), key=lambda node: (node.lineno, node.col_offset), reverse=True):
+        if any(isinstance(node, ast.Name) and not hasattr(builtins, node.id) for node in ast.walk(type_)):
+            start = line_starts[type_.lineno - 1] + type_.col_offset
+            end = line_starts[type_.end_lineno - 1] + type_.end_col_offset
+            source = source[:start] + repr(ast.unparse(type_)).encode() + source[end:]
+    return source.decode()
+
+
 def normalize_method_code(code, method_name="method"):
     """Normalize user-written method code so it can be embedded in generated files.
 
@@ -517,7 +621,7 @@ def normalize_method_code(code, method_name="method"):
     and whitespace-only lines are blanked; if the result still does not
     compile, a stub carrying the original code as comments is emitted instead,
     so one broken method body can never prevent the generated app from
-    starting.
+    starting. The types in a signature are quoted for the same reason.
     """
     if not code or not code.strip():
         return code or ""
@@ -530,7 +634,7 @@ def normalize_method_code(code, method_name="method"):
 
     try:
         compile(normalized, f"<{method_name}>", "exec")
-        return normalized
+        return _quote_types(normalized)
     except SyntaxError:
         pass
 

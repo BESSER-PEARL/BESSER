@@ -27,7 +27,7 @@ from besser.BUML.metamodel.state_machine.state_machine import StateMachine
 from besser.BUML.metamodel.traceability import TraceModel
 from besser.BUML.metamodel.uml_component import ComponentModel
 from besser.BUML.metamodel.uml_deployment import DeploymentModel
-from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, buml_header
+from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, assigned_names, buml_header
 from besser.utilities.buml_code_builder.domain_model_builder import (
     domain_model_to_code,
     object_model_to_code,
@@ -104,7 +104,7 @@ def _editor_id_lines(project: Project) -> list:
     ``# class-ids`` comment lines for the web editor.
 
     ``json_to_buml_project`` records the diagram each model came from; the
-    importer restores those ids, titles and object diagram references (in
+    importer restores those ids, titles and object and GUI diagram references (in
     section order per diagram type) and the class node ids, which
     cross-diagram references (object ``classId``, component ``realizes`` /
     ``processModelRefs``, ...) point at.
@@ -122,7 +122,7 @@ def _editor_id_lines(project: Project) -> list:
         # One per id, empty when untitled, so the titles line up with the ids.
         title = title if isinstance(title, str) else ""
         lines.append(f"# diagram-title {diagram_type}: {json.dumps(title)}")
-        if diagram_type == "ObjectDiagram":
+        if diagram_type in ("ObjectDiagram", "GUINoCodeDiagram"):
             references = diagram_references.get(id(model)) or {}
             lines.append(f"# diagram-references {diagram_type}: {json.dumps(references, sort_keys=True)}")
         index = getattr(model, "_wme_class_index", None)
@@ -464,6 +464,14 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
             if gui_models:
                 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
 
+                # The GUI section reads the variables above, and so does the trace section after it.
+                f.flush()
+                with open(file_path, encoding="utf-8") as written:
+                    reserved_names = assigned_names(written.read())
+                gui_references = getattr(project, "_diagram_references", None) or {}
+                diagram_ids = getattr(project, "_diagram_ids", None) or {}
+                domain_vars = {diagram_ids[id(dm)][1]: _suffixed_name("domain_model", idx, n_domain)
+                               for idx, (dm, _) in enumerate(domain_pairs, start=1) if id(dm) in diagram_ids}
                 for idx, gm in enumerate(gui_models, start=1):
                     var_name = _suffixed_name("gui_model", idx, n_gui)
 
@@ -479,6 +487,10 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
                         file_path=tmp_path,
                         domain_model=None,
                         model_var_name=var_name,
+                        reserved_names=reserved_names,
+                        domain_model_var=domain_vars.get(
+                            (gui_references.get(id(gm)) or {}).get("ClassDiagram"),
+                            _suffixed_name("domain_model", 1, n_domain)),
                     )
                     _write_temp_to_output(tmp_path, f, section_header=section)
                     model_vars.append(var_name)

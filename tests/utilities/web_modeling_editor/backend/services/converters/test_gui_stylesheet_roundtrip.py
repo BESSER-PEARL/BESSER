@@ -75,15 +75,47 @@ def test_rules_with_empty_selectors_reach_the_stylesheet():
     assert ".ds-btn:hover{transform:translateY(-1px)}" in stylesheet
 
 
-def test_class_and_media_rules_on_selectors_keep_order():
+def test_media_rules_follow_the_rules_they_change():
+    """GrapesJS stores a media rule where it was made, even before its base rule, but draws it last."""
     stylesheet = process_gui_diagram(_gui_json(), {}, None).stylesheet
 
     # A media rule used to overwrite the base rule of the same class.
     assert ".ds-btn{padding:8px 16px}" in stylesheet
     assert "@media (max-width: 768px){.ds-grid-2{grid-template-columns:1fr}}" in stylesheet
-    order = [".app-btn{", ":root{", "@media (max-width:850px)", ".ds-btn{", ".ds-btn:hover{", "@media (max-width: 768px)"]
+    order = [".app-btn{", ":root{", ".ds-btn{", ".ds-btn:hover{", "@media (max-width:850px)", "@media (max-width: 768px)"]
     positions = [stylesheet.index(marker) for marker in order]
     assert positions == sorted(positions)
+
+
+def test_media_rules_are_sorted_by_width_as_in_the_canvas():
+    def rule(media, color):
+        return {"selectors": ["card"], "style": {"color": color}, "mediaText": media, "atRuleType": "media"}
+
+    stylesheet = process_gui_diagram(_gui_json([
+        rule("(max-width: 480px)", "red"), rule("(min-width: 1200px)", "gold"), rule("print", "black"),
+        rule("(max-width: 992px)", "blue"), rule("(min-width: 600px)", "pink"),
+        {"selectors": ["card"], "style": {"color": "green"}},
+        {"selectors": ["card"], "style": {"opacity": "1"}, "atRuleType": "supports", "mediaText": "(display: grid)"},
+    ]), {}, None).stylesheet
+
+    order = ["green", "@supports", "black", "blue", "red", "pink", "gold"]
+    assert [stylesheet.index(marker) for marker in order] == sorted(stylesheet.index(marker) for marker in order)
+
+
+def test_rules_on_the_page_body_are_written_for_the_page_id():
+    """The app's page element carries the page's id, not the id the body has in the editor."""
+    gui_json = _gui_json([
+        {"selectors": ["#ibody"], "style": {"background-color": "#0f172a"}},
+        {"selectors": ["#ibody"], "style": {"padding": "0"}, "mediaText": "(max-width: 480px)", "atRuleType": "media"},
+        {"selectors": [], "selectorsAdd": "#ibody > .card, #ibody2", "style": {"margin": "0"}},
+    ])
+    gui_json["pages"][0]["frames"][0]["component"]["attributes"] = {"id": "ibody"}
+    gui_model = process_gui_diagram(gui_json, {}, None)
+
+    assert "@media (max-width: 480px){#home{padding:0}}" in gui_model.stylesheet
+    assert "#home > .card, #ibody2{margin:0}" in gui_model.stylesheet
+    screen = next(iter(next(iter(gui_model.modules)).screens))
+    assert screen.styling.color.background_color == "#0f172a"
 
 
 def test_element_id_rules_stay_per_element():
@@ -176,7 +208,7 @@ def test_stylesheet_survives_buml_to_json():
 def test_stylesheet_survives_the_buml_code_builder(tmp_path):
     gui_model = process_gui_diagram(_gui_json(), {}, None)
     # Characters that need escaping in the exported Python source.
-    gui_model.stylesheet += '.md\\:flex::after{content:"*"}\n'
+    gui_model.stylesheet = '.md\\:flex::after{content:"*"}\n' + gui_model.stylesheet
 
     code_path = os.path.join(str(tmp_path), "gui.py")
     gui_model_to_code(gui_model, code_path)

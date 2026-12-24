@@ -73,12 +73,35 @@ Dynamic data tables with:
   table says so and offers to clear them
 - Enumeration literals offered in the model's order (columns, Add/Edit dialog,
   association class fields, method parameters)
+- A text wraps, and one longer than three lines ends with "Show more". A table that is still too
+  wide scrolls sideways under a line that says so, with the row buttons in view. On a phone
+  (up to 640 px) each row is a card with every value beside the name of its column
 - Values shown by their attribute's type (``formatValue`` in
   ``runtime/humanize.ts``): a date, datetime or time in the browser's locale,
   a boolean as Yes/No (empty when not set), an enumeration literal as words
   (``inProgress`` reads "In progress"). The cells, column filters and dialog
   selects show the same label; sorting, filtering and the API keep the raw value
+- ``Column.format`` shows a column as a number, an amount in the currency of the GUI
+  model, a percentage (25 is 25 %), a coloured badge, a link (``http``, ``https`` and
+  ``mailto`` addresses only) or a picture
+- The result of a formula column (``ExpressionColumn``, such as ``price * quantity``),
+  empty when a value is missing. The formula is read, never run as code
+- A search box when there is more than one page of rows (``Table.searchable``). It finds a
+  number as shown and as typed: ``1393`` finds "$1,393.00"
+- A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
+  record page (``row_screen``)
+- On a record page, ``DataBinding.context_end`` keeps only the records related to the
+  open one. A record added there is related to it, also when only the open record knows the
+  relation (a one-way association: the app links the two after saving the new one). When it could
+  not be linked, the table has no Add button and the generator logs a warning. A row of a many-to-many
+  relation is taken off the list, not deleted. A table of an association class shows the
+  links of the open record with their own fields (the grade of an enrollment). A relation to
+  one record (the library of a book) has an Add button only while it is empty, and the tables
+  of a record that does not exist are left out
+- When the records cannot be loaded, the title stays and a button tries again
 - Pagination
+- Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
+  dialogs and the column filters
 - A "Download CSV" button: the rows the filters keep, on all pages and in the order
   shown, with the model's columns. Dates, times and numbers are written as the API
   sends them, other values as the cells show them, and a text a spreadsheet would run
@@ -98,19 +121,30 @@ Dynamic data tables with:
   focus and gives it back, Tab stays inside it, and a refused save marks the
   fields to correct and moves to the first one. Closing it by Escape or × asks
   before discarding what was entered, and a click beside it then does nothing.
-  A row is selected with Enter or Space as well as with a click
+  A row is selected with Enter or Space as well as with a click. Where a click
+  opens the record's page and a button (update, delete or an instance method) needs a
+  selected row of the table, the rows start with a radio button to select them
 - Support for all relationship types (1:1, 1:N, N:M)
 - Lookup fields for related entities; the Add/Edit dialog offers only the
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
   as the Pydantic generator), so the non-owning side of a 1:1 association
-  has no field whose value the backend would drop
+  has no field whose value the backend would drop. A related record is named by
+  the attribute of the table's first column of that relation, a date as a person reads it.
+  One record is chosen in a dropdown, which with more than ten choices is searched by typing
+  (``runtime/SearchSelect.tsx``); several are ticked in a list. A mandatory end that is
+  not navigable is asked for when the class stores it, since the backend refuses a record without it
 - Display-only form fields: a ``formColumns`` entry with ``"readOnly": true``
   is shown in the Add/Edit dialog but cannot be edited, is not validated as
-  required, and is left out of the POST/PUT body (the server owns the value)
+  required, and is left out of the POST/PUT body (the server owns the value). An
+  entry with ``"fixed": true`` is asked for in the Add dialog and only shown in the
+  Edit dialog: the key of a record, a password and the two records an association
+  class joins, which the backend's update never changes. An edit form shows these too
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
   filter joins conditions with ``and``, and a condition may stand in parentheses;
-  there is no ``or``
+  there is no ``or``. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
+  related record matches, and ``!=`` when none does. Times are compared with or
+  without their seconds
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)
@@ -118,21 +152,65 @@ Dynamic data tables with:
   (``false`` hides the Add button; generated for a table of an abstract class, whose
   objects the backend creates as one of its subclasses). A
   table that sets none renders as before.
+- A click on a row opens the page of its record when the table has a
+  ``row_screen`` whose ``record_class`` is set
+- What the backend cannot store is not offered. The table of an abstract class
+  has no Add button (its records are made as one of its subclasses). When the ids of its
+  subclasses can repeat, every request and address names the subclass too
+  (``PUT /person/1/?type=staff``, ``recordQuery`` in ``runtime/recordPath.ts``). A related record that
+  already belongs to exactly one other record (the lines of an order) is not in
+  the form of the other side, where choosing it would take it away from its owner
+- An optional field left empty, also one of an association class, is sent as
+  ``null``
+
+Record pages
+^^^^^^^^^^^^
+
+A ``Screen`` with a ``record_class`` shows one record. Its route takes the key of
+the record (``/order/:id``, one part per key of an association class), and
+``RecordProvider`` (``runtime/recordContext.tsx``) loads that record for every
+component of the page, again after each write. ``useRecord()`` returns
+``{cls, id, record, status}`` in ``src/extensions.tsx`` too; ``status`` is
+``loading``, ``ready``, ``missing``, ``several`` or ``error``, and ``none`` on any other page. The app never starts on such a page.
+
+A button, a link or an entry of a menu to a record page opens it with the open record when both pages
+show the same class (an "Edit" page of an order). Anywhere else no record is known: it does nothing,
+and the generator logs a warning.
+
+``RecordDetails`` shows the fields of the open record under a heading that names
+it (its name or title, else what labels it in a choice; a link of an association class is
+headed by the class and starts with the two records it joins). Without ``fields`` it shows
+all of them but passwords: names and the email first; pictures, links, creation and
+update time and ``id`` last. A related record is a link when a record page shows its class.
+Each record page loads the detailed list of its class to find its record, because the
+answer for one id has no related records: with thousands of records that takes longer.
+When several subclasses have the id in the address and it names none (``/person/1`` without
+``?type=staff``), the page says so and ``status`` is ``several``.
+
+Card list
+^^^^^^^^^
+
+A ``DataList`` with a ``data_binding`` becomes a ``CardListBlock``: each record as a card
+or as a row, with its title, the text below it, a badge and a picture. Filter, start
+order, related records and the click that opens a record work as in a table.
 
 MethodButton
 ^^^^^^^^^^^^
 
-Executes class and instance methods with:
+Executes class and instance methods. The button shows the label set on it, or the
+method's name made readable: ``decrease_stock`` shows as "Decrease stock". It has:
 
 - Parameter input modal for methods with parameters, each labelled by its
   name made readable (``min_pages`` shows as "Min pages"), as in the table dialog
 - Automatic type handling (int, float, bool, string, date, time)
 - An instance method runs on the row selected in its table, addressed by the
-  class's key (its ``is_id`` attribute, else ``id``); a parameter typed by a
+  class's key (its ``is_id`` attribute, else ``id``). Until a row is selected the
+  button is dimmed and says so. Without a table it runs on the record its page
+  shows, or asks for the record in the dialog; a parameter typed by a
   class is chosen from that class's records and sent as their key. A method
   without ``self`` needs no row
-- Detailed error display for 500 errors; a method modeled without an
-  implementation (the backend answers 501) shows "This action is not
+- A refused request in a plain sentence (``runtime/errorText.ts``, as in tables and forms); a
+  method modeled without an implementation (the backend answers 501) shows "This action is not
   available yet."
 - Modal stays open on error for retry
 - A reload of the data shown on the page after execution (see `Data refresh`_)
@@ -152,7 +230,7 @@ endpoint and selected row:
 The table is the button's ``instance_source`` or, failing that, the table
 bound to the button's ``entity_class`` on the same screen. A create button
 with no such table on its screen navigates to the first screen that has one
-and opens its dialog there. Update and delete report "Select a row in the
+(a record page is left out: it opens only for a record) and opens its dialog there. Update and delete report "Select a row in the
 table first" when nothing is selected; the confirmation prompt comes only once
 the action can run. A CRUD button with no bound table is
 rendered as a plain button.
@@ -160,24 +238,46 @@ rendered as a plain button.
 FormBlock
 ^^^^^^^^^
 
-A ``Form`` bound to a class (``Form.data_binding``) is rendered as a
-``FormBlock`` around its fields. Submitting it POSTs ``/<class>/`` with the
-value of every input bound to an attribute (typed from the attribute: int,
-float, bool, text; an empty field is left out so the backend applies its
-default), shows a success or error message (the backend's validation detail),
-and clears the form on success. Fields keep their labels and their ``required``
-flag; the submit button shows the form's ``submit_label`` and carries the classes
-of the design's own submit button (kept on the form as ``data-submit-class``). An
-unbound form is rendered as a plain ``<form>`` that does not submit.
+A ``Form`` is rendered as a ``FormBlock`` around its content: headings, columns and
+buttons stay where they were drawn, each input with its label, and ``<FormSubmit />``
+is the submit button (below the content when the form has none). A form without a class
+says, when it is submitted, that it is not connected to data.
 
-A class with a mandatory to-one association (an order line that must reference
-its order) cannot be created from its attributes alone. For each such
-association end that no input of the form supplies, the form gets a
-``LookupSelect``: a select of the related class's records that posts the chosen
-record's key. An input or select named after a to-one association end (its
-``name`` or ``data-field-name``) is bound to that end and rendered as the same
-select. It reads its options the way the table's Add/Edit dialog does
-(``runtime/lookup.ts``).
+Submitting a form bound to a class (``Form.data_binding``) POSTs ``/<class>/`` with the
+value of every input bound to an attribute (typed from the attribute; an empty field is
+left out so the backend applies its default; a group of checkboxes or a multi-select
+sends every choice; a file input sends the name of the file, because the app stores no files).
+Only the submit button and Enter in an input save the form, not a method button, a table or a chat
+inside it. An error names the fields by their labels. After a success the
+form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
+and starts again from its defaults. When that screen is the record page of the form's class,
+it opens the record just saved.
+
+An input is required when it says so or when its attribute is mandatory without a
+default (a yes/no field never is), and it shows the attribute's default. Its rows,
+length, range, step and accepted file types come from the model; without a step a
+decimal attribute takes any decimal. A colour stays empty until one is chosen.
+
+A form of mode ``edit`` changes the record its page shows (``useRecord`` of
+``runtime/recordContext.tsx``): it opens with the values of the record and PUTs
+``/<class>/{id}/``. PUT replaces the record, so the form sends the attributes and to-one
+relations it does not show back unchanged, and says so when there is no record to change.
+The same holds for an input the user did not touch: the form compares what each control submits
+with what it submitted at the start, and sends the stored value for an equal one. A control cannot
+always show what is stored (a file, a slider without a value, a choice that is no longer in the list).
+
+A new record often needs related records (an order line must reference its order, a book
+needs an author). For each such association end that no input of the form supplies, a new
+record's form gets a ``LookupSelect``: the dropdown of the related class's records that sends
+the chosen record's key (the one of the dialog, with its search), or a ``LookupMultiSelect`` for an end to many records. An input
+or select named after an association end (its ``name`` or ``data-field-name``) is rendered
+the same way. They read their options the way the table's Add/Edit dialog does
+(``runtime/lookup.ts``). The links of an association class are left to that dialog.
+
+The default look of labels, controls and the submit button is in the ``components`` layer of
+``src/index.css`` (``.bsr-field``, ``.bsr-label``, ``.bsr-control``, ``.bsr-submit``) and
+follows the colours of the design; any class or style of the design takes precedence.
+An input block of the web editor that stands outside a form looks the same, with its label.
 
 Navigation
 ^^^^^^^^^^
@@ -186,7 +286,15 @@ A ``Link`` or ``MenuItem`` whose URL is the route of one of the GUI's own screen
 is opened through the router, so the app is not reloaded; any other URL, and a
 link with ``target="_blank"``, stays a plain anchor. When the GUI comes from the
 web editor, a link names its page by a ``data-navigate-to`` attribute or by a
-site-relative ``href`` matching the page's route, name or id.
+site-relative ``href`` matching the page's route, name or id. A link with neither
+opens the page its label names. Without such a page, or with an address that is not
+``http``, ``https``, ``mailto``, ``tel`` or relative, it is generated without ``href``
+and the generator logs a warning.
+
+A ``Button`` that navigates to a ``target_url`` opens that address, and one with a
+confirmation message asks for confirmation first. Its ``content``, such as an icon
+and words, is shown instead of its ``label``; the submit button of a ``Form``
+shows its ``label``.
 
 A ``<nav>`` bar's fixed ``height`` is generated as its ``min-height``, except for a
 bar that scrolls inside its height (an ``overflow`` other than ``visible``), one
@@ -195,6 +303,12 @@ positioned ``fixed`` or ``absolute``, and one of height 0. On a screen
 more lines (``src/index.css``), so its links stay on the screen and the bar grows
 to fit them. The rule is in the ``base`` layer: any rule of the design, such as
 a tab strip that scrolls sideways on a phone, takes precedence.
+
+On such a screen a menu of three or more links is folded behind a button with the name
+"Menu" (``runtime/MenuButton.tsx``). It opens with a click, Enter or Space and closes with
+Escape or when a page is chosen. ``menu_button.py`` says which elements are menus.
+
+Embedded content without an address is left out of the page, with a warning in the log.
 
 A page's route is the route set on the page in the web editor when it is URL-safe
 (letters of any script, digits, ``_``, ``-`` and ``/``). Otherwise it is ``/`` and the page name
@@ -272,13 +386,38 @@ Visualization components including:
 - Pie charts
 - Data binding to backend entities
 - A series appears in the legend and tooltip under its ``label``; its ``name``
-  is the key of its values in the chart data
-- Aggregation: a series with an ``aggregation`` groups the records by its
-  label field and shows one value per group (``count``, ``sum``, ``avg``,
-  ``min``, ``max``, ``median``, ``first``, ``last``); a bound series without a
-  value field counts the records per label. A chart without series whose own
-  binding has an ``aggregation`` is grouped the same way. Groups labelled by
-  dates are in the order of time, others in the order of the records
+  is the key of its values in the chart data. A line, bar or radar chart whose only
+  series still has the name of a new one ("Series 1") has no legend, and its
+  tooltip names the field the numbers come from, or "Number of records"
+- Aggregation: a series groups the records by its label field and shows one
+  value per group (``count``, ``sum``, ``avg``, ``min``, ``max``, ``median``,
+  ``first``, ``last``). Without an ``aggregation`` it sums its value field, or
+  counts the records when it has none. A path through a to-many relation
+  (``products.price``) reads every related record
+- Dates and numbers are drawn in order. ``group_by`` puts date labels together
+  per ``day``, ``week``, ``month`` or ``year`` (a label that is no date is left as it
+  is, with a warning); dates whose records are counted
+  are grouped by day without it, and a line chart shows the periods in between
+  (0 for a count or a sum; the line of an average, minimum... passes over them)
+- Labels are written as in a table: an enumeration literal ``in_progress`` as
+  "In progress", a date in the format of the browser and a week in its language
+- Colours: a series keeps the colour of the model. One without a colour takes the main
+  colour of the theme (``--ds-primary``), also in a project of the editor that holds one
+  the editor used to store on every new chart (such as ``#3498db``); the next ones
+  take colours that suit the theme's cards and differ as much as possible from each
+  other, also for colour-blind people (``charts/chartColors.ts``)
+- Pie and radial bar charts give each label its own colour: those of the palette of
+  the first series (``Styling.color.color_palette``), else its colour, and for the
+  labels beyond them further colours as above. No colour is used twice for up to 24
+  labels
+- Labels wrap, lean or, where a chart has no room left, end in "…", by the width of
+  the chart, so that they stay readable on a phone. The legend stands outside of the
+  drawing
+- The texts, axes, grid and tooltip take the colours of the theme (the ``--ds-*``
+  variables of the design), except a ``grid_color`` other than the default
+- A chart without records shows "No data yet", one that could not load them
+  "Could not load data" with a *Retry* button, and one without a data source
+  "No data source connected"
 - Endpoint: a series (or the chart's own binding) whose binding has an
   ``endpoint`` fetches it instead of the class's CRUD list (``/<class>/``), as
   written: a relative path is resolved against ``VITE_API_URL``, and a filter
@@ -286,7 +425,11 @@ Visualization components including:
 
 Metric cards (``MetricCardBlock``) show their binding's ``aggregation`` over all
 records; without one, the sum of the bound field, or the number of records when
-no field is bound. No trend is computed: ``show_trend``, ``positive_color`` and
+no field is bound. A card without a value, such as the average of no records or
+one whose data could not be loaded, shows a dash. A number too long for a narrow card
+gets smaller instead of breaking. Numbers keep up to two decimals,
+and amounts are written in ``GUIModel.currency``. The card takes the colours, corners and
+font of the theme, except a ``value_color`` other than the default. No trend is computed: ``show_trend``, ``positive_color`` and
 ``negative_color`` are carried in the page's metric data but draw nothing, and
 ``MetricCardComponent`` takes no trend properties. A card whose binding has an ``endpoint`` fetches it instead
 of the CRUD list, and applies the binding's filter to the rows it returns. The response contract (an array of rows, or an object holding
@@ -385,14 +528,20 @@ Generated Structure
    │   │   ├── runtime/
    │   │   │   ├── TableBlock.tsx
    │   │   │   ├── ChartBlock.tsx
+   │   │   │   ├── CardListBlock.tsx
    │   │   │   ├── DataListBlock.tsx
+   │   │   │   ├── FieldValue.tsx
    │   │   │   ├── MetricCardBlock.tsx
    │   │   │   ├── CrudButton.tsx
    │   │   │   ├── FormBlock.tsx
+   │   │   │   ├── formData.ts
+   │   │   │   ├── recordContext.tsx
    │   │   │   ├── LookupSelect.tsx
    │   │   │   ├── lookup.ts
    │   │   │   ├── dataVersion.ts
    │   │   │   ├── humanize.ts
+   │   │   │   ├── formula.ts
+   │   │   │   ├── useRecords.ts
    │   │   │   └── MapBlock.tsx
    │   │   ├── InputComponents.tsx
    │   │   └── MethodButton.tsx
@@ -401,7 +550,9 @@ Generated Structure
    │   ├── pages/
    │   │   └── <PageName>.tsx
    │   ├── App.tsx
+   │   ├── fonts/
    │   ├── design.css
+   │   ├── index.css
    │   └── index.tsx
    ├── index.html
    ├── vite.config.ts
@@ -413,7 +564,8 @@ One ``.tsx`` file is written per page in the GUI model, named after that page
 (PascalCase), and ``App.tsx`` wires them into the router. A page whose name is one
 the app's code already uses gets the suffix ``Page`` (a page "Routes" is
 ``RoutesPage.tsx``); its route and title stay as modelled. ``MapBlock.tsx`` is
-only emitted when the model contains a ``Map`` component, ``TableBlock.tsx`` and
+only emitted when the model contains a ``Map`` component, ``fonts/`` only when a style
+names the typeface Inter or Fraunces (the two the web editor ships), ``TableBlock.tsx`` and
 ``components/table/`` only when it contains a table, and
 ``components/AgentComponent.tsx`` with its ``public/img`` background only when
 it contains an agent component.
@@ -442,22 +594,28 @@ it is written again, so new fixes reach generated apps only then.
 Design stylesheet
 -----------------
 
-When the GUI model has a non-empty ``stylesheet`` (see :doc:`../buml_language/model_types/gui`),
-it is written verbatim to ``src/design.css`` and imported from ``src/index.tsx``
-after ``App``, so the design's class, ``:root``, ``@media`` and ``:hover`` rules
+The styles of the pages are written to ``src/design.css``, which ``src/index.tsx``
+imports after ``App``. It holds one ``#id`` rule per styled element (its ``Styling``),
+then the GUI model's ``stylesheet`` as it is (see
+:doc:`../buml_language/model_types/gui`). Element styles are rules, not inline
+styles, so that the ``:hover`` and ``@media`` rules of the same element can change
+them. Data components (tables, charts, metric cards) still take theirs as a
+``styles`` prop, without the chart palette when it is ``"default"`` and no bar
+colour would take its place. The design's class, ``:root``, ``@media`` and ``:hover`` rules
 apply to the generated pages and win ties with the components' own CSS. Components
 render their ``css_classes`` as ``className``; tables, charts and metric cards
 forward it through their runtime blocks to the rendered root element.
-Per-element ``Styling`` is still emitted as inline styles, without the chart
-palette when it is ``"default"`` (what a pie chart falls back to) and no bar
-colour would take its place. Without a stylesheet neither the file nor the
-import is generated.
+Without styles neither the file nor the import is generated.
+
+Inputs, labels and the chat with an agent read the ``--ds-*`` variables of the design's ``:root`` rule (its theme),
+each with a default for a design without them.
 
 A design is written against the browser's defaults, and the Tailwind reset the
-app imports (``index.css``) removes them. ``design.css`` therefore starts with a
-block in Tailwind's ``base`` layer that restores, inside the pages, the size and
-weight of headings and the look of a plain button. The design's own rules and
-utility classes take precedence over it.
+app imports removes them. ``src/index.css`` therefore restores them inside the
+pages, in Tailwind's ``base`` layer: headings, paragraphs, lists and plain buttons
+look as on the editor's canvas, which loads the same base. The design's own rules
+and utility classes take precedence over it. The data components (tables, charts,
+forms; class ``bsr-runtime``) keep the reset.
 
 Read-Aloud Audio
 ----------------
@@ -535,7 +693,7 @@ with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check it
 ``besser apply`` runs with ``vite build`` before the tests (see :doc:`../cli`).
 
 A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
-the GUI model, after its own items (``to`` is a route of the app or a full URL); the key of
+the GUI model, or in a navigation bar or list that holds only links, after its own items (``to`` is a route of the app or a full URL); the key of
 ``pageSections`` is the name of the page's file in ``src/pages``. A page of yours is shown without the
 generated menu. Hand-written code that fails does not take the generated pages down: a page or a section
 that throws shows a message in its place, a column whose ``render`` throws shows ``!`` in that cell, and

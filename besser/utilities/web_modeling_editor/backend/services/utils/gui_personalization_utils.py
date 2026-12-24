@@ -297,7 +297,8 @@ def personalize_gui_text(gui_page, *, language="original", simplify=True, senten
             return
         current_component = {"path": path, "type": component.get("type"), "tagName": component.get("tagName"), "texts": []}
         component_context.append(current_component)
-        add_plain(component, "content", html_text=True)
+        # The content of an element is HTML, that of a text node is text
+        add_plain(component, "content", html_text=component.get("type") != "textnode")
         for field in _TEXT_FIELDS:
             add_plain(component, field)
         attributes = component.get("attributes")

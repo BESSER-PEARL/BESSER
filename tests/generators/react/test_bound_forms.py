@@ -14,7 +14,7 @@ import pytest
 from besser.BUML.metamodel.gui import Form, InputField
 
 CLASSES = {
-    "Guest": [("full_name", "str"), ("email", "str"), ("age", "int"), ("vip", "bool")],
+    "Guest": [("full_name", "str"), ("email", "str"), ("age", "int"), ("vip", "bool"), ("nickname", "str", {"isOptional": True})],
     "Room": [("number", "int"), ("floor", "int")],
 }
 
@@ -80,12 +80,14 @@ def test_a_bound_form_posts_to_the_class_endpoint(build_app, jsx):
     assert 'endpoint="/guest/"' in form
     assert 'submitLabel="Register guest"' in form
     # Each control is read by its name (the input's id) and sets one attribute.
-    assert '{"name": "gf_name", "field": "full_name", "type": "str"}' in form
-    assert '{"name": "age", "field": "age", "type": "int"}' in form
+    fields = json.JSONDecoder().raw_decode(form[form.index("fields={") + len("fields={"):])[0]
+    assert {"name": "gf_name", "field": "full_name", "type": "str", "label": "Your name"} in fields
+    assert {"name": "age", "field": "age", "type": "int"} in fields
     assert '{...{"name": "gf_name"}}' in page and '{...{"name": "age"}}' in page
     assert "e.preventDefault(); }}" not in page
-    # Real labels: <label for>, the preceding label, else the placeholder.
-    assert '{"Your name"}</label>' in page and '{"Age"}</label>' in page and '{"Email"}</label>' in page
+    # Real labels: <label for> or the preceding label; an input drawn with only a placeholder shows only that.
+    assert '{"Your name"}<span' in page and '{"Age"}<span' in page
+    assert '"aria-label": "Email"' in page and '{"Email"}' not in page
 
     block = app.file("components", "runtime", "FormBlock.tsx")
     assert 'await apiRequest("POST", endpoint, { body: payload });' in block
@@ -103,15 +105,16 @@ def test_a_form_whose_inputs_name_one_class_is_bound_without_data_source(build_a
     assert 'endpoint="/room/"' in block and 'submitLabel="Add room"' in block
 
 
-def test_an_unbound_form_keeps_its_own_submit_text(build_app):
+def test_an_unbound_form_keeps_its_own_submit_text(build_app, jsx):
     form = {"tagName": "form", "components": [
         _input("message"), {"tagName": "button", "components": [{"type": "textnode", "content": "Send"}]},
     ]}
     app = build_app(CLASSES, {"Contact": [form]})
     page = app.page("Contact")
 
-    assert "FormBlock" not in page
-    assert '<button type="submit">{"Send"}</button>' in page
+    # Without a class nothing is saved, and the form says so when it is submitted
+    form = jsx(page, "FormBlock")
+    assert "endpoint" not in form and 'submitLabel="Send"' in form
 
 
 def test_the_binding_survives_export_and_reimport(build_app):
@@ -144,9 +147,10 @@ def test_the_binding_survives_export_and_reimport(build_app):
         code = handle.read()
     assert ".data_binding = " in code and 'submit_label="Register guest"' in code
 
-    entry = project_to_json(code)["diagrams"]["GUINoCodeDiagram"]
-    reimported = (entry[0] if isinstance(entry, list) else entry)["model"]
-    again = process_gui_diagram(reimported, class_json, domain)
+    diagrams = project_to_json(code)["diagrams"]
+    class_json = diagrams["ClassDiagram"][0]["model"]
+    domain = process_class_diagram({"title": "Domain", "model": class_json})
+    again = process_gui_diagram(diagrams["GUINoCodeDiagram"][0]["model"], class_json, domain)
 
     forms = {}
     for module in again.modules:
@@ -166,7 +170,7 @@ def test_the_binding_survives_export_and_reimport(build_app):
     assert {i.data_binding.data_field.name for i in rooms.inputFields} == {"number", "floor"}
 
 
-def test_a_lookup_form_is_not_inferred_as_a_create_form(build_app):
+def test_a_lookup_form_is_not_inferred_as_a_create_form(build_app, jsx):
     """Measured on an AI hotel design: a "Find a booking" form (booking id +
     email) named two Person attributes and would have POSTed a Person."""
     form = {"tagName": "form", "components": [
@@ -176,7 +180,7 @@ def test_a_lookup_form_is_not_inferred_as_a_create_form(build_app):
     app = build_app(CLASSES, {"Lookup": [form]})
 
     assert _form(app.gui_model).data_binding is None
-    assert "FormBlock" not in app.page("Lookup")
+    assert "endpoint" not in jsx(app.page("Lookup"), "FormBlock")
 
 
 def test_a_boolean_checkbox_in_a_bound_form_is_named_once(build_app, jsx):
@@ -201,17 +205,19 @@ def test_a_bare_required_attribute_makes_the_input_required(build_app, jsx):
     form["components"] = [
         _input("full_name", id="gf-name", required=""),
         _input("email", "email", id="gf-email", required="false"),
-        _input("age", "number", id="gf-age"),
+        _input("age", "number", id="gf-age"), _input("nickname", required="false"),
         {"tagName": "button", "attributes": {"type": "submit"},
          "components": [{"type": "textnode", "content": "Register guest"}]},
     ]
     app = build_app(CLASSES, {"Register": [form]})
 
     required = {i.custom_attributes["name"]: i.required for i in _form(app.gui_model).inputFields}
-    assert required == {"full_name": True, "email": False, "age": False}
+    assert required == {"full_name": True, "email": False, "age": False, "nickname": False}
     page = app.page("Register")
-    assert "required={true}" in jsx(page, "input", 'id="gf_name"')
-    assert "required" not in jsx(page, "input", 'id="gf_email"')
+    assert "required={true}" in jsx(page, "input", 'id="gf-name"')
+    # A new guest is refused without an email, whatever the field says; its nickname may be left out
+    assert "required={true}" in jsx(page, "input", 'id="gf-email"')
+    assert "required" not in jsx(page, "input", 'id="nickname"')
 
 
 def test_only_a_required_value_meaning_yes_makes_the_input_required(build_app):
@@ -231,10 +237,10 @@ def test_the_submit_button_keeps_its_design_classes(build_app, jsx):
 
     assert 'submitClassName="btn btn-primary"' in jsx(app.page("Register"), "FormBlock")
     block = app.file("components", "runtime", "FormBlock.tsx")
-    assert '<button type="submit" className={submitClassName} disabled={saving}>' in block
+    assert '<button type="submit" id={submitId} className={submitClassName || "bsr-submit"}' in block
 
 
-def test_an_unbound_form_keeps_the_classes_of_its_submit_button(build_app):
+def test_an_unbound_form_keeps_the_classes_of_its_submit_button(build_app, jsx):
     form = {"tagName": "form", "components": [
         _input("message"),
         {"tagName": "button", "classes": ["btn", {"name": "btn-primary"}],
@@ -242,7 +248,8 @@ def test_an_unbound_form_keeps_the_classes_of_its_submit_button(build_app):
     ]}
     app = build_app(CLASSES, {"Contact": [form]})
 
-    assert '<button type="submit" className="btn btn-primary">{"Send"}</button>' in app.page("Contact")
+    form = jsx(app.page("Contact"), "FormBlock")
+    assert 'submitLabel="Send" submitClassName="btn btn-primary"' in form
 
 
 @pytest.mark.parametrize("input_type, component", [

@@ -1,0 +1,131 @@
+/* Colours come from the design's --ds-* variables; the fallback is the look of a design without them. */
+
+.card-list {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  color: var(--ds-text, var(--bsr-text, #1f2937));
+}
+
+.card-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card-list-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: var(--ds-space-md, 16px);
+}
+
+.card-list-cards > li {
+  display: flex;
+  min-width: 0;
+}
+
+.card-list-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  padding: 14px 16px;
+  box-sizing: border-box;
+  border: none;
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.card-list-item {
+  cursor: pointer;
+}
+
+button.card-list-item:hover {
+  background: color-mix(in srgb, var(--ds-text, var(--bsr-text, #1f2937)) 5%, var(--ds-surface, var(--bsr-surface, #ffffff)));
+}
+
+button.card-list-item:focus-visible {
+  outline: 2px solid var(--ds-primary, var(--bsr-primary, #2563eb));
+  outline-offset: -2px;
+}
+
+.card-list-cards .card-list-item {
+  flex-direction: column;
+  align-items: flex-start;
+  overflow: hidden;
+  border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
+  border-radius: var(--ds-radius, 8px);
+}
+
+.card-list .card-list-rows {
+  overflow: hidden;
+  border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
+  border-radius: var(--ds-radius, 8px);
+}
+
+.card-list-rows > li + li {
+  border-top: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
+}
+
+.card-list-image {
+  flex: none;
+  overflow: hidden;
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  background: var(--ds-background, var(--bsr-raised, #f1f5f9));
+}
+
+.card-list-cards .card-list-image {
+  width: calc(100% + 32px);
+  height: 140px;
+  margin: -14px -16px 0;
+  border-radius: 0;
+}
+
+.card-list-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.card-list-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.card-list-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.card-list-subtitle,
+.card-list-note {
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
+  overflow-wrap: anywhere;
+}
+
+.card-list-subtitle {
+  font-size: 0.9em;
+}
+
+.card-list-more {
+  display: block;
+  min-height: 40px;
+  margin: 16px auto 0;
+  padding: 8px 16px;
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
+  border-radius: 6px;
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

@@ -438,7 +438,9 @@ the generated code nor this documentation. The guide follows ``besser.toml``:
 ``besser init`` turns both options on, so a new project reads the short guide.
 ``besser build`` (and so ``apply``) keeps the guide in ``AGENTS.md`` in step with
 ``besser.toml``, as it keeps ``.ignore``; an ``AGENTS.md`` without the guide's block
-is left alone. ``--json`` puts it in ``guide``.
+is left alone. A build that does not run one of the
+:ref:`project's own generators <cli-own-generator>` leaves the guide as it is and warns.
+``--json`` puts it in ``guide``.
 
 ``besser schema``
 -----------------
@@ -1810,14 +1812,11 @@ themselves:
   where hand-written code goes, what the generated API looks like. ``{dir}``
   is replaced by the output's folder. A project whose outputs all bring their
   guide gets those texts alone; one that mixes them with BESSER's generators
-  gets BESSER's guide, then theirs. The build of an output writes the text of
-  its generator, as it imports the class: before the first one ``AGENTS.md``
-  and ``besser guide`` have BESSER's guide. ``besser build NAME`` runs no other
-  generator of the project: the text of those stays as their last build wrote
-  it, and the rest of the guide follows ``besser.toml``. A comment line before
-  each text (``<!-- besser-guide:own ... -->``) says which output it is of.
-  Where that line is missing, or the output's ``dir`` changed, such a build
-  leaves the guide as it is and warns; ``besser build`` writes it anew.
+  gets BESSER's guide, then theirs. A build writes it, as it imports the class:
+  before the first one ``AGENTS.md`` and ``besser guide`` have BESSER's guide.
+  ``besser build NAME`` runs no other generator of the project: when there is
+  one, the guide in ``AGENTS.md`` stays as it is, with a warning that it can be
+  out of date. ``besser build`` without a name brings it up to date.
 
 Two optional class methods let the generator answer the commands that run
 before a build. Both have a default on ``GeneratorInterface`` (no check,

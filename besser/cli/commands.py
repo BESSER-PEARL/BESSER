@@ -646,10 +646,10 @@ def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str])
     return written
 
 
-def _generated_dirs(config_path: Path, built: Collection[str] = ()) -> list[GeneratedDir]:
+def _generated_dirs(config_path: Path, ran: Collection[str] = ()) -> list[GeneratedDir]:
     """The output folders the configuration file at ``config_path`` lists, relative to its folder; none
     when there is no such file or it does not load (``build`` reports that). The class of a project's own
-    generator is imported only for an output ``built`` names, after the build that ran it: else its folder is
+    generator is imported only when it is among ``ran``, the generators a build just ran: else its folder is
     ``unknown``."""
     dirs = []
     for output in _outputs(str(config_path)):
@@ -657,24 +657,23 @@ def _generated_dirs(config_path: Path, built: Collection[str] = ()) -> list[Gene
             path = Path(output.output_dir).relative_to(config_path.parent).as_posix()
         except ValueError:  # outside the project: nothing of the project to keep out of searches
             continue
-        own = _is_own(output)
+        left_out = _is_own(output) and output.generator not in ran
         try:
             spec = get_generator(output.generator)
-            cls = spec.load_class() if output.name in built or not own else None
+            cls = None if left_out else spec.load_class()
             kinds = () if cls is None or cls.extension_file or spec.category in ("web_framework", "frontend") \
                 or getattr(cls, "agent_guide", None) else spec.models
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
             cls = None
         if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
-            dirs.append(GeneratedDir(path, unknown=True, own=own))
+            dirs.append(GeneratedDir(path, unknown=True, left_out=left_out))
             continue
         guide = getattr(cls, "agent_guide", None)
         on = {name: output.options.get(name) is True if name in spec.options else None
               for name in ("tests", "uniform_responses")}
         dirs.append(GeneratedDir(path, cls.extension_file, "gui" in spec.models, on["tests"], on["uniform_responses"],
                                  guide if isinstance(guide, str) and guide.strip() else None,
-                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None), kinds=kinds,
-                                 own=own))
+                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None), kinds=kinds))
     return dirs
 
 
@@ -2553,7 +2552,7 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     lines.append(verdict)
     if not dry_run:
         config_file = Path(config_path)
-        generated = _generated_dirs(config_file, built=[output.name for output in selected])
+        generated = _generated_dirs(config_file, ran=[output.generator for output in selected])
         updated = sync_ignore(config_file.parent, generated, result.warnings)
         result.files.extend(updated)
         result.notes.extend(f"updated {path}: the generated folders of {config_path}" for path in updated)

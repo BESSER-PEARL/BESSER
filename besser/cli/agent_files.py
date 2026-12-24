@@ -9,7 +9,6 @@ block in step with the outputs of ``besser.toml``; ``besser guide`` prints the g
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,8 +28,6 @@ CLAUDE_IMPORT = "@AGENTS.md"
 # Not the "besser:begin" markers of a Spec-Driven push, which owns that block of AGENTS.md.
 _GUIDE_BEGIN, _GUIDE_END = "<!-- besser-guide:begin -->", "<!-- besser-guide:end -->"
 _IGNORE_BEGIN, _IGNORE_END = "# besser:begin", "# besser:end"
-# Stands before the text of a generator of the project (GeneratedDir.mark).
-_OWN_MARK = re.compile(r"^<!-- besser-guide:own (\{.*\}) -->\n", re.MULTILINE)
 
 GUIDE = """\
 ## BESSER: model-driven code
@@ -210,11 +207,7 @@ def guide_for(generated: "Sequence[GeneratedDir]", kinds: Sequence[str] = ()) ->
     has it leaves it off. An output whose generator brings its own guide is described by that text, with
     ``{dir}`` as the output's folder; one that is no web application by the guide of its kind of model.
     Without outputs, the guide of ``kinds``. The guide to BESSER's backend and web app stays for the others."""
-    own: dict[str, str] = {}  # what a generator says of its output -> the marks of the outputs it says it of
-    for output in generated:
-        if output.guide:
-            said = output.guide.replace("{dir}", output.path).rstrip("\n") + "\n"
-            own[said] = own.get(said, "") + output.mark
+    own = [output.guide.replace("{dir}", output.path).rstrip("\n") + "\n" for output in generated if output.guide]
     web = [output for output in generated if not output.guide and not output.kinds]
     # The guide to the backend covers the other outputs of its class diagram.
     plain = [output for output in generated if output.kinds and not (web and output.kinds == ("domain",))]
@@ -223,9 +216,7 @@ def guide_for(generated: "Sequence[GeneratedDir]", kinds: Sequence[str] = ()) ->
     texts = [of_kinds] if of_kinds else []
     if web or not (own or texts):
         texts.insert(0, _builtin_guide(web))
-    # The marked ones last: all that follows a mark, up to the next one, is the text of that generator.
-    texts += [marks + said for said, marks in sorted(own.items(), key=lambda item: bool(item[1]))]
-    return "\n".join(texts) + "".join(output.mark for output in generated if not output.guide)
+    return "\n".join(dict.fromkeys([*texts, *own]))
 
 
 def _builtin_guide(generated: "Sequence[GeneratedDir]") -> str:
@@ -271,37 +262,12 @@ class GeneratedDir:
     # The output's generator was not read (unknown, not importable, or the project's own before a build): what
     # the guide should say of it is not known.
     unknown: bool = False
+    # ... as it is the project's own and this command does not run it.
+    left_out: bool = False
     # The file of the output's frontend that is the user's (``GeneratorInterface.frontend_extension_file``).
     frontend_extension_file: str | None = None
     # The kinds of model of an output that is no web application (a script, a file, a deployment).
     kinds: tuple[str, ...] = ()
-    # Its generator is the project's own, which only a build of this output runs.
-    own: bool = False
-
-    @property
-    def mark(self) -> str:
-        """The line of the guide that keeps, for a build that does not run the project's own generator of this
-        folder, what its class told the last time; its ``guide`` follows the line. Empty for the other outputs."""
-        if not self.own or self.unknown:
-            return ""
-        told = {name: value for name, value in vars(self).items()
-                if name not in ("own", "guide") and value != getattr(GeneratedDir, name, None)}
-        return f"<!-- besser-guide:own {json.dumps(told)} -->\n"
-
-
-def _marked(guide: str) -> dict[str, GeneratedDir]:
-    """The outputs that ``guide`` has a mark of, by folder, as their generators told when they ran."""
-    kept: dict[str, GeneratedDir] = {}
-    said, pieces = None, _OWN_MARK.split(guide)
-    for mark, text in zip(pieces[-2::-2], pieces[:0:-2]):  # from the last to the first
-        said = text.rstrip("\n") or said  # marks in a row are of outputs with the same text
-        try:
-            told = {"kinds": (), **json.loads(mark)}
-            output = GeneratedDir(**{**told, "kinds": tuple(told["kinds"])}, guide=said, own=True)
-        except (TypeError, ValueError):  # edited by hand: the text of an output that is not known
-            output = GeneratedDir(mark)
-        kept[output.path] = output
-    return kept
 
 
 def _block_pattern(begin: str, end: str) -> re.Pattern[str]:
@@ -386,14 +352,13 @@ def ignored_dirs(folder: Path) -> list[str]:
     return [line[1:-2] for line in block[0].splitlines() if line.startswith("/") and line.endswith("/*")] if block else []
 
 
-def written_guide(folder: Path, marks: bool = False) -> str | None:
-    """The guide in the ``AGENTS.md`` of ``folder``, with its ``marks`` or without; None when it has none."""
+def written_guide(folder: Path) -> str | None:
+    """The guide in the ``AGENTS.md`` of ``folder``; None when it has none."""
     try:
         block = _block_pattern(_GUIDE_BEGIN, _GUIDE_END).search(read_lf(folder / AGENTS_FILENAME))
     except (OSError, UnicodeDecodeError):
         return None
-    guide = block[0][len(_GUIDE_BEGIN):-len(_GUIDE_END)].lstrip("\n") if block else None
-    return guide if marks or guide is None else _OWN_MARK.sub("", guide)
+    return block[0][len(_GUIDE_BEGIN):-len(_GUIDE_END)].lstrip("\n") if block else None
 
 
 def _guide_block(generated: Sequence[GeneratedDir]) -> str:
@@ -426,27 +391,21 @@ def write_agent_files(folder: Path, generated: Sequence[GeneratedDir], warnings:
 
 def sync_guide(folder: Path, generated: Sequence[GeneratedDir], warnings: list[str]) -> list[str]:
     """Bring the guide in ``AGENTS.md`` up to the outputs of ``besser.toml`` and their options, when it has
-    the guide's block; ``AGENTS.md`` without one is left alone. An output whose generator, the project's own, was
-    not run keeps its text; one that never ran has none. Returns the files that changed."""
+    the guide's block; ``AGENTS.md`` without one is left alone. One with an output whose generator is ``unknown``
+    stays as it is, with a warning, as that generator may bring its own guide. Returns the files that changed."""
     agents = folder / AGENTS_FILENAME
-    # A generator that could not be read may bring its own guide: the one there is stays until it loads.
-    if not _has_block(agents, _GUIDE_BEGIN) or any(output.unknown and not output.own for output in generated):
+    if not _has_block(agents, _GUIDE_BEGIN):
         return []
-    written = written_guide(folder, marks=True) or ""
-    kept = _marked(written)
-    outputs = [kept.get(output.path, output) if output.unknown else output for output in generated]
-    known = [output for output in outputs if not output.unknown]
-    not_run = [output.path for output in outputs if output.unknown]
-    unmarked, new = (_OWN_MARK.split(guide)[0].rstrip() for guide in (written, guide_for(known)))
-    # A mark of a folder that is no output any more, or text without a mark after BESSER's, which ends in these words.
-    if not_run and (kept.keys() - {output.path for output in generated} or not (
-            unmarked in ("", new) or unmarked.endswith(GUIDE.rstrip().rsplit(",", 1)[1]))):
-        warnings.append(f"the guide in {agents.as_posix()} was left as it is and can be out of date: which of its text "
-                        f"is of the generator of {', '.join(not_run)}, which was not run, is not known. 'besser build' "
-                        "without a name brings it up to date")
+    unknown = [output for output in generated if output.unknown]
+    if unknown:
+        # One that this build tried to run and could not load is among the errors: the same build does not help.
+        helps = all(output.left_out for output in unknown)
+        warnings.append(f"the guide in {agents.as_posix()} was left as it is and can be out of date: the generator of "
+                        f"{', '.join(output.path for output in unknown)} was not run"
+                        + (". 'besser build' without a name brings it up to date" if helps else ""))
         return []
     changed: list[str] = []
-    _update_block(agents, _GUIDE_BEGIN, _GUIDE_END, _guide_block(known), changed, warnings)
+    _update_block(agents, _GUIDE_BEGIN, _GUIDE_END, _guide_block(generated), changed, warnings)
     return changed
 
 

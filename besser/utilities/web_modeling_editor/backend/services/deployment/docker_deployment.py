@@ -1,5 +1,6 @@
 import logging
 import os
+import secrets
 import subprocess
 import yaml
 
@@ -32,14 +33,14 @@ def remove_volumes(directory: str):
 
     logger.info("Volumes section removed from docker-compose.yml")
 
-def _docker(args: list, cwd: str = None, timeout: int = DOCKER_QUERY_TIMEOUT_SECONDS) -> str:
+def _docker(args: list, cwd: str = None, timeout: int = DOCKER_QUERY_TIMEOUT_SECONDS, env: dict = None) -> str:
     """Run a docker command and return its stdout; raise ``UpstreamError`` on any failure.
 
     The client only gets a fixed message; the command's output stays in the server log.
     """
     try:
         result = subprocess.run(
-            args, cwd=cwd, check=True, timeout=timeout,
+            args, cwd=cwd, check=True, timeout=timeout, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
     except FileNotFoundError as exc:
@@ -66,8 +67,11 @@ def is_port_used(port: int, expected_container: str) -> bool:
     logger.debug("Container ID on port %d: %s", port, container_name)
     return container_name is not None and container_name != expected_container
 
-def run_docker_compose(directory: str, project_name: str):
-    """Build and start the Compose project in ``directory``.
+def run_docker_compose(directory: str, project_name: str) -> str:
+    """Build and start the Compose project in ``directory``, with new secrets and an empty database.
+
+    Returns:
+        The password of the account ``admin`` of the application.
 
     Raises:
         ValueError: port 8000 is held by another container.
@@ -83,8 +87,14 @@ def run_docker_compose(directory: str, project_name: str):
     if is_port_used(8000, expected_container):
         raise ValueError("A different container is already running on port 8000.")
 
-    _docker(["docker-compose", "down"], cwd=directory, timeout=DOCKER_COMPOSE_TIMEOUT_SECONDS)
-    _docker(["docker-compose", "build"], cwd=directory, timeout=DOCKER_COMPOSE_TIMEOUT_SECONDS)
-    output = _docker(["docker-compose", "up", "-d"], cwd=directory, timeout=DOCKER_COMPOSE_TIMEOUT_SECONDS)
+    # Every compose command reads the file, which stops without its secrets.
+    admin_password = secrets.token_urlsafe(12)
+    env = {**os.environ, "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
+           "DJANGO_SECRET_KEY": secrets.token_urlsafe(50), "DJANGO_SUPERUSER_PASSWORD": admin_password}
+    options = {"cwd": directory, "timeout": DOCKER_COMPOSE_TIMEOUT_SECONDS, "env": env}
+    _docker(["docker-compose", "down"], **options)
+    _docker(["docker-compose", "build"], **options)
+    output = _docker(["docker-compose", "up", "-d"], **options)
     logger.info("Docker Compose executed successfully")
     logger.debug(output)
+    return admin_password

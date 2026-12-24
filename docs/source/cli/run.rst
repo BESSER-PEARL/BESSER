@@ -85,8 +85,10 @@ Options
    With Docker the application runs in a Compose project of its own, whose containers, volumes and built images
    are removed; downloaded base images, what the containers write in other folders mounted from the output, and
    ``external`` volumes stay. A containerized ``django`` runs from a temporary copy, without your database and
-   migrations. A volume the Compose file gives a ``name`` is the same one in every project: when it exists
-   already, the check is refused, because it would remove your data.
+   migrations, and with random values for ``POSTGRES_PASSWORD`` and ``DJANGO_SECRET_KEY``. When its Compose file asks
+   for them, a start without ``--check`` needs yours, in the environment or in a ``.env`` file beside that file.
+   A volume the Compose file gives a ``name`` is the same one in every project: when it exists already, the check is
+   refused, because it would remove your data.
 
    When the usual port is in use, the check takes another one, unless ``--port`` names it.
 

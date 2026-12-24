@@ -478,6 +478,8 @@ def test_a_check_of_a_containerized_django_project_uses_a_copy(generated, monkey
                         lambda argv, **_: subprocess.CompletedProcess(argv, 0, json.dumps(model), ""))
     app = run_command._plan(run_command._Request(out, None, True, scratch), "django")
     assert app.cwd == scratch / "shop"
+    # The compose file has no secrets of its own: Docker Compose stops without them.
+    assert all(app.env[name] for name in ("POSTGRES_PASSWORD", "DJANGO_SECRET_KEY"))
     assert set(files_of(out / "shop")) - set(files_of(app.cwd)) == {"data/db", "data/db/PG_VERSION",
                                                                     "myapp/migrations/0001_initial.py"}
     services = yaml.safe_load((app.cwd / "docker-compose.yml").read_text(encoding="utf-8"))["services"]

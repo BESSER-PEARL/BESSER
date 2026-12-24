@@ -668,7 +668,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           bottom: "20px",
           right: "20px",
           padding: "12px 20px",
-          backgroundColor: "var(--bsr-ok-surface, #10b981)",
+          backgroundColor: "var(--bsr-ok-surface, #047857)",
           color: "var(--bsr-ok, white)",
           borderRadius: "8px",
           boxShadow: "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)",
@@ -850,7 +850,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                     fontSize: "14px"
                   }}>
                     {humanize(param.name)}
-                    {param.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                    {param.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                     {param.default !== undefined && (
                       <span style={{ fontSize: "11px", color: "var(--bsr-muted, #64748b)", marginLeft: "6px", fontWeight: 400 }}>
                         {" "}default: {String(param.default)}

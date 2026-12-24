@@ -193,8 +193,9 @@ def _safety_app(root, page, monkeypatch, ports=None, neighbour=None):
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-import json
+import asyncio, json
 app = FastAPI()
+touched_and_recorded = asyncio.Event()
 rows = [{"title": "Existing book", "pages": 1}]
 taken = {1}
 class Book(BaseModel):
@@ -206,6 +207,7 @@ async def record(request: Request, call_next):
     with open("audit.jsonl", "a") as out:
         out.write(json.dumps({"server": "backend", "method": request.method, "path": request.url.path, "query": request.url.query,
                               "rows": rows, "status": response.status_code}) + "\\n")
+    if request.url.path == "/touched": touched_and_recorded.set()
     return response
 @app.get("/book/")
 def books(): return rows
@@ -229,6 +231,8 @@ def delete(id: int):
     return {}
 @app.api_route("/touched", methods=["GET", "POST"])
 def touched(): return {}
+@app.get("/after-touched")
+async def after_touched(): await touched_and_recorded.wait()
 @app.api_route("/answers/{status}", methods=["GET", "POST"])
 def answers(status: int): return JSONResponse({"detail": "no"}, status)
 @app.post("/code/", status_code=201)
@@ -418,10 +422,17 @@ document.querySelector("form").addEventListener("submit", () => {{
 
 @needs_browser
 def test_a_window_a_button_opens_sends_nothing_to_another_local_app(tmp_path, monkeypatch):
+    # A full browser, unlike the headless shell, blocks a window that no user's click opened.
+    run_driver = ui_probe._run_driver
+    monkeypatch.setattr(ui_probe, "_run_driver", lambda config, **kwargs: run_driver(
+        {**config, "browser_args": [*config["browser_args"], "--disable-popup-blocking"]}, **kwargs))
     backend, other = _free_port(), _free_port()
-    page = f'''<h1>Books</h1><button onclick="window.open('/?window')">New book</button><script>fetch("/book/");
-if (location.search) for (const port of [{backend}, {other}])
-  fetch(`http://127.0.0.1:${{port}}/touched`, {{method: "POST", mode: "no-cors", body: "a"}}).catch(() => {{}});</script>'''
+    # The check closes the window once the page is quiet: a request of the page stays open until the window's
+    # write to the backend is recorded, and the window sends that one after its write to the neighbour ended.
+    page = f'''<h1>Books</h1><button onclick="window.open('/?window'); fetch('/after-touched')">New book</button>
+<script>fetch("/book/");
+const touch = (port) => fetch(`http://127.0.0.1:${{port}}/touched`, {{method: "POST", mode: "no-cors", body: "a"}});
+if (location.search) touch({other}).catch(() => {{}}).then(() => touch({backend}));</script>'''
     report, audit = _safety_app(tmp_path, page, monkeypatch, [backend], neighbour=("127.0.0.1", other))
     assert [r["path"] for r in audit if r["server"] == "backend" and r["method"] == "POST"] == ["/touched"]
     assert not [r for r in audit if r["server"] == "neighbour"]

@@ -49,7 +49,7 @@ Invoke-RestMethod -Uri {{ url }}{{ record.path }}
 Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it out**, paste this and click **Execute**:
 
 ```json
-{{ record.body }}
+{{ record.json }}
 ```
 {% endif %}
 

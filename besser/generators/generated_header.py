@@ -18,6 +18,8 @@ _ADVICE = "edit the model, not this file"
 README_FILE = "README.md"
 #: The last line of the one BESSER wrote.
 README_MARKER = "<!-- Written by BESSER with the backend. Delete this line to keep your own edits. -->"
+# The endings a README has. With another one, as in README.bak, it is a copy nobody reads as the README.
+_README_FORMATS = ("", ".md", ".markdown", ".rst", ".txt", ".adoc", ".asciidoc", ".org", ".textile", ".rdoc")
 # A template that writes its own header names BESSER near the top: it is not given a second one.
 _OWN_HEADER_LINES = 5
 
@@ -78,22 +80,28 @@ def mark_generated(files: dict[str, bytes], extension_file: str | None = None,
     return marked
 
 
-def users_readme(folder: str) -> str | None:
-    """The path of the user's own README in ``folder``, which no generation touches or adds a second one to, or None.
+def find_readme(folder: str) -> tuple[str, bool]:
+    """The name of the README in ``folder``, and whether it is the user's: no generation touches that one or adds a
+    second one to it. Without a README, the name BESSER gives its own.
 
     A ``README.md`` is the user's unless its last line is ``README_MARKER``: one with a merge conflict, or with text
-    added below the marker, is the user's too. Without a ``README.md``, a README in another case or format is.
+    added below the marker, is the user's too. So is a ``readme.md`` where there is no ``README.md``: BESSER's own,
+    renamed, keeps its new name. A README in another format is always the user's.
     """
-    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-    path = os.path.join(folder, README_FILE)
-    if README_FILE not in names:
-        others = (os.path.join(folder, name) for name in names if os.path.splitext(name)[0].lower() == "readme")
-        return next((other for other in others if not os.path.isdir(other)), None)
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8", errors="replace") as file:
-            if file.read().rstrip().endswith(README_MARKER):
-                return None
-    return path
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    for name in sorted(names, key=lambda name: (name != README_FILE, name.lower() != README_FILE.lower(), name)):
+        path = os.path.join(folder, name)
+        stem, extension = os.path.splitext(name.lower())
+        if stem != "readme" or extension not in _README_FORMATS:
+            continue
+        if name.lower() != README_FILE.lower():
+            if os.path.isdir(path):
+                continue
+        elif os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as file:
+                return name, not file.read().rstrip().endswith(README_MARKER)
+        return name, True
+    return README_FILE, False
 
 
 def without_header(content: bytes) -> bytes:

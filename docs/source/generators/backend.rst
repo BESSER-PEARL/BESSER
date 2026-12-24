@@ -38,8 +38,10 @@ entities using their identifiers. The default setting is False, which restricts 
 ``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
 
 The ``api_title``, ``api_description`` and ``api_version`` parameters set the metadata of the generated FastAPI
-application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` endpoint. They default to
-``"<model name> API"``, a generic description and ``"1.0.0"``.
+application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` endpoint. The title is also the heading
+of ``README.md`` and ``API.md``. They default to ``"<model name> API"``, with the underscores of the name as spaces
+(``"My Shop API"`` for a model called ``My_Shop``; ``"Generated app API"`` for one that still has the editor's default
+name, such as ``Class_Diagram``), a generic description and ``"1.0.0"``.
 
 .. code-block:: python
 
@@ -67,10 +69,11 @@ This method will generate a modular project (rather than one large file) so each
      two error shapes. The :doc:`react` generator renders its typed API client from the same data.
    + ``API.md``: The same contract as a compact reference for people and coding agents.
    + ``README.md``: How to run the backend and create a first record, as commands to copy. BESSER updates it as long
-     as its last line is the BESSER comment; any other ``README.md`` is yours, and neither ``generate()`` nor
-     ``regenerate()`` changes it. Where there is only a README of yours in another case or format (``readme.md``,
-     ``README.rst``), none is added. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do:
-     their README is at the root of the app.
+     as its last line is the BESSER comment, also when you renamed it to ``readme.md``; any other ``README.md`` or
+     ``readme.md`` is yours, and neither ``generate()`` nor ``regenerate()`` changes it. Where there is only a README
+     of yours, in this or another format (``README.rst``, ``README.txt``), none is added; a backup such as
+     ``README.bak`` does not count as one. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven
+     Agent do: their README is at the root of the app.
 
 Install the dependencies in the application's own environment, then start it from the output folder:
 

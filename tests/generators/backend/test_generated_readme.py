@@ -13,6 +13,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.backend.api_tests import _Planner
+from besser.generators.regeneration import preview_output
 from tests.generators.backend.generated_app import booted
 
 pytest.importorskip("fastapi")
@@ -135,10 +136,19 @@ def test_every_shell_passes_the_record_on_as_it_is(tmp_path):
     assert not set(create) & set("'$`%!&|<>^")
     # PowerShell reads \" differently, and in Windows its curl is another program.
     post, get = _command_blocks(readme, "powershell")[0]
-    [[pasted]] = _command_blocks(readme, "json")
-    assert json.loads(pasted) == {"title": title}
-    assert post == f"Invoke-RestMethod -Method Post -Uri {URL}/book/ -ContentType \"application/json\" -Body '{pasted}'"
+    start, body = post.split(" -Body ")
+    assert start == f'Invoke-RestMethod -Method Post -Uri {URL}/book/ -ContentType "application/json"'
+    assert not set(body[1:-1]) & set("'$`%!&|<>^") and json.loads(body.strip("'")) == {"title": title}
     assert get == f"Invoke-RestMethod -Uri {URL}/book/"
+
+
+def test_the_record_to_paste_in_the_browser_reads_as_it_is(tmp_path, monkeypatch):
+    """No shell reads that one."""
+    values = {"title": "Zoë's `c@d.com` & \"co\" \\ \n"}
+    monkeypatch.setattr(_Planner, "values", lambda *_: values)
+    [[pasted]] = _command_blocks(_generate(tmp_path, _library()), "json")
+    assert pasted == r'''{"title": "Zoë's `c@d.com` & \"co\" \\ \n"}'''
+    assert json.loads(pasted) == values
 
 
 def test_a_quote_and_a_backslash_in_the_record_are_json_escapes(tmp_path, monkeypatch):
@@ -198,11 +208,14 @@ def test_its_heading_is_the_title_of_the_docs(tmp_path, name, title):
     with booted(tmp_path) as (client, _):
         assert client.get("/openapi.json").json()["info"]["title"] == title
     assert readme.startswith(f"# {title}\n")
+    assert (tmp_path / "API.md").read_text(encoding="utf-8").startswith(f"# {title}\n")
 
 
 def test_a_name_with_markup_characters_reads_as_it_is(tmp_path):
     readme = _generate(tmp_path / "title", _library(), api_title="# My `draft` *API* for _a_ [x](y) <b>")
-    assert readme.startswith("# \\# My \\`draft\\` \\*API\\* for \\_a\\_ \\[x\\](y) \\<b\\>\n")
+    heading = "# \\# My \\`draft\\` \\*API\\* for \\_a\\_ \\[x\\](y) \\<b\\>\n"
+    assert readme.startswith(heading)
+    assert (tmp_path / "title" / "API.md").read_text(encoding="utf-8").startswith(heading)
 
     # The model's name, which the data file is called after, breaks nothing else.
     plain, named = _library(), _library()
@@ -248,10 +261,37 @@ def test_your_own_readme_in_another_case_or_format_stays_the_only_one(tmp_path, 
     assert caplog.text.count(f"{name} was not written by BESSER and is kept as it is") == 3
 
 
-def test_a_readme_folder_or_translation_is_no_readme(tmp_path):
+def test_a_readme_folder_translation_or_backup_is_no_readme(tmp_path):
     (tmp_path / "readme").mkdir()
-    (tmp_path / "README.fr.md").write_text(OURS, encoding="utf-8")
+    for name in ("README.fr.md", "README.bak", "README.md.orig", "README.old"):
+        (tmp_path / name).write_text(OURS, encoding="utf-8")
     assert "# Library API" in _generate(tmp_path, _library())
+
+
+def test_bessers_readme_is_updated_under_the_case_you_gave_its_name(tmp_path, caplog):
+    """Also on a disk that tells README.md from readme.md: there is no second one, and it is not taken for yours."""
+    pytest.importorskip("pygit2")
+
+    def readmes():
+        return {path.name: path.read_text(encoding="utf-8") for path in tmp_path.iterdir()
+                if path.name.lower() == "readme.md"}
+
+    _regenerate(tmp_path, _shelf("Book"))
+    (tmp_path / "README.md").rename(tmp_path / "readme.md")
+    with caplog.at_level(logging.WARNING):
+        for name in ("Atlas", "Chart"):  # the record has the old name first, then the new one
+            report = _regenerate(tmp_path, _shelf(name))
+            assert "readme.md" in report.written
+            assert (report.kept_as_yours, report.not_restored, report.kept_removed_from_model) == ([], [], [])
+            assert list(readmes()) == ["readme.md"] and f"{URL}/{name.lower()}/" in readmes()["readme.md"]
+        assert preview_output(BackendGenerator(_shelf("Chart"), output_dir=str(tmp_path)))["readme.md"] == "unchanged"
+        BackendGenerator(_shelf("Diary"), output_dir=str(tmp_path)).generate()
+    assert list(readmes()) == ["readme.md"] and f"{URL}/diary/" in readmes()["readme.md"]
+    assert "not written by BESSER" not in caplog.text
+
+    (tmp_path / "readme.md").write_text(OURS, encoding="utf-8")
+    assert _regenerate(tmp_path, _shelf("Atlas")).kept_as_yours == ["readme.md"]
+    assert readmes() == {"readme.md": OURS}
 
 
 def test_besser_updates_its_readme_beside_one_of_yours(tmp_path):

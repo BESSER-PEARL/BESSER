@@ -23,10 +23,10 @@ from besser.BUML.metamodel.traceability import LLM
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import InvalidIdentifierError, path_inside
 
+from besser.generators.agents.agent_dependencies import baf_requirements
 from besser.generators.agents.agent_personalization import (
     DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
 )
-from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
 from besser.generators.agents.module_names import (
@@ -559,8 +559,8 @@ class BAFGenerator(GeneratorInterface):
                 return [str(exc)]
         return []
 
-    def _write_agent_module(self, agent_file: str, rendered: str) -> None:
-        """Write the rendered agent module.
+    def _write_agent_module(self, agent_file: str, rendered: str) -> str:
+        """Write the rendered agent module and return its code.
 
         Raises:
             ValueError: It would not run (see ``require_parsing`` and ``module_problems``).
@@ -571,6 +571,7 @@ class BAFGenerator(GeneratorInterface):
         if problems:
             raise ValueError("; ".join(problems))
         self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+        return code
 
     def _regeneration_refusal(self) -> Optional[str]:
         if _config_has_personalization_content(self.config):
@@ -877,7 +878,7 @@ class BAFGenerator(GeneratorInterface):
                 classical_ic_fallback=classical_ic_fallback,
                 intents_known_by_name=intents_known_by_name,
             )
-            self._write_agent_module(agent_file, rendered)
+            agent_code = self._write_agent_module(agent_file, rendered)
         else:
             # TODO: how to handle llm variable names that are used in bodies?
             rendered = agent_template.render(
@@ -891,7 +892,7 @@ class BAFGenerator(GeneratorInterface):
                 classical_ic_fallback=classical_ic_fallback,
                 intents_known_by_name=intents_known_by_name,
             )
-            self._write_agent_module(agent_file, rendered)
+            agent_code = self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
@@ -912,7 +913,7 @@ class BAFGenerator(GeneratorInterface):
             readme_path = self.build_generation_path(file_name="readme.txt")
             self._write_traced("readme.txt", readme_template.render(
                 agent=self.model, classical_ic_fallback=classical_ic_fallback,
-                intents_known_by_name=intents_known_by_name, baf_version=BAF_VERSION),
+                intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code)),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 

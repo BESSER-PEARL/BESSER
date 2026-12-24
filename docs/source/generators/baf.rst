@@ -57,7 +57,8 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
 - ``config.yaml``: the agent's configuration file.
-- ``readme.txt``: how to run the generated agent.
+- ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
+  agent needs, and the PyArrow release that its chat page works with.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
 - ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
   A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by

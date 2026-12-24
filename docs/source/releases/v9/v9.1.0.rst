@@ -1,8 +1,228 @@
 Version 9.1.0
 =============
 
-Minor release: **an optional maximum length on ``str`` attributes, and association classes in every class generator**,
-and fixes for the backends of models with inheritance.
+Minor release: **the** ``besser`` **command, an optional maximum length on ``str`` attributes, and association classes in
+every class generator**, generated web apps that work on a phone, and fixes for the backends of models with inheritance.
+
+Read `Upgrading`_ first if you have a Supabase project, run your own BESSER server, or generate an existing app again.
+
+Upgrading
+---------
+
+An app you generated keeps its code until you generate it again. Only the first Supabase step cannot wait.
+
+**A Supabase database**
+
+#. Close the tables that have no row level security **now**, with step 1 of :ref:`supabase-upgrade-inheritance`, when the
+   model has inheritance. The database stays open until you do, also when you install this version.
+#. Before you run a new file, add a policy for each shared table the app writes to: these tables become read-only. See
+   :ref:`supabase-upgrade-shared`.
+
+**Your own BESSER server**
+
+#. **Deploy the backend before the editor.** The new editor signs in to GitHub through a route that earlier backends do
+   not have. See :ref:`v910-github`.
+#. **Serve the editor over https** (or on ``localhost``) if people sign in to GitHub. The sign-in no longer works on
+   another plain http address.
+#. **Without GitHub sign-in, decide who may use the server's OpenAI key.** The AI features on that key are refused until
+   you set ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true`` and start the backend again. See :ref:`v910-server-key`.
+#. Ask your users to reload the editor tabs they had open. An old tab does not send the GitHub sign-in to the AI features
+   on the server's key, so they are refused there.
+
+**A cluster made with the Terraform generator**
+
+#. Rename the deployment in the state and check the CPU limits **before** the next ``terraform apply``. See
+   :ref:`v910-terraform`.
+
+**An application you generate again**
+
+#. Generated web apps need **Node.js 22**, and ``npm run dev`` listens on the network. See :ref:`v910-web-apps`.
+#. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. New foreign key
+   indexes are not added to a database that exists. See :ref:`v910-backend`.
+#. Django needs a migration, and Spring names its foreign key columns differently. The standalone REST API and JSON
+   Schema refuse more. See :ref:`v910-other-generators`.
+#. Models with association classes: move the links first. See :ref:`v910-association-classes`.
+#. Agents: the databases in ``config.yaml`` are off until you turn them on. See :ref:`v910-agents`.
+
+**Your models**
+
+#. Some models that generated before are refused with a message, and some methods in the BESSER Action Language give
+   another result. See :ref:`the models that are refused <v910-refused>` and :ref:`v910-bal`.
+
+.. _v910-refused:
+
+.. admonition:: Models that are refused now
+   :collapsible:
+
+   Each message says what to change.
+
+   * **Backend and web app:** a class or enumeration named like a Python keyword (``class``; ``Class`` works) or like a
+     name of the generated code (``app``, ``router``); classes, or attributes of one class, that differ only in
+     case; ``BookCreate`` beside ``Book``; an attribute ``id`` in a class whose parent has a table; a class with two
+     parents that have a table. The full list is in :doc:`../../generators/backend`.
+   * **A model name with a slash** (``Orders/Invoices``), by the backend, the web app and SQLAlchemy for SQLite: the
+     database file is named after the model.
+   * **A default value that does not fit its type**, such as ``now`` for a ``datetime`` or ``5.5`` for an ``int``, by the
+     Django, Spring and JSON Schema generators.
+   * **Java:** an attribute or association end named ``class`` whose getter would be ``getClass()``, which every Java
+     object already has.
+   * **State machines:** two transitions without an event or a guard from one state are a validation error.
+   * **Object models:** an object of an abstract class is a validation error.
+   * **Agents:** a state, intent or entity whose name is no Python name, an action that names an unknown LLM, and custom
+     code that is not valid Python. Before, the generation succeeded and the agent failed when it started.
+
+.. admonition:: Rules and checks that apply now
+   :collapsible:
+
+   * An OCL constraint with a ``--`` comment was skipped by the generated backend. It is enforced now, so a request that
+     breaks it is refused.
+   * An attribute with several values (``0..*``) gives a validation warning: most generators store one value. Use a class
+     and an association instead.
+
+The ``besser`` command
+----------------------
+
+``pip install besser`` now installs a command that works with models and generated code without a Python script:
+
+.. code-block:: console
+
+   $ besser init shop && cd shop
+   $ besser model add-attribute Book "isbn:str(13)" --unique
+   $ besser apply
+   $ besser run --install
+
+This makes a starter model, changes it, generates the backend and starts it. The command also validates and draws
+models, converts them to and from the editor's format, updates generated code and keeps your edits, talks to a generated
+agent, and puts a project on GitHub. It is made for coding agents and CI jobs too.
+
+* ``besser migrate`` changes the SQLite database of a generated backend after a model change, and asks
+  before it drops a value. For another database, ``--dry-run`` prints the SQL to run yourself.
+* Only ``besser spec-driven run`` and ``besser convert --from image`` call a language model, with your own key.
+* ``besser generate`` and ``besser regenerate`` record what they wrote in ``.besser_generated.json``. Commit it with the code:
+  a later ``regenerate`` needs it to keep your edits.
+* A ``.py`` model is Python code, and the command executes it: use it only on projects you trust.
+
+:doc:`../../cli` describes every command, and :doc:`../../cli/install` the extra packages some of them need.
+
+Your own server
+---------------
+
+.. _v910-server-key:
+
+AI features on the server's OpenAI key
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Personalizing a page or an agent and read-aloud audio can use the server's ``OPENAI_API_KEY``. A request that uses it now
+needs a GitHub sign-in. A request that brings its own key works without one. Generation that calls no model does not
+change. The recommendation of an agent configuration by a model needs a GitHub sign-in in every case, as before.
+
+* **A server with GitHub sign-in** needs no new setting. An API client sends its session in ``X-GitHub-Session``, or its
+  own key.
+* **A server without GitHub sign-in** answers 403 for these features. Set ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true`` to
+  allow them. Everyone who can reach the server then uses your key, so do this only where you trust them all. The
+  all-in-one image sets it.
+
+.. admonition:: Limits
+   :collapsible:
+
+   * One GitHub account can make 60 requests an hour on the server's key
+     (``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS``, ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``), and one request can
+     send 300,000 characters (``BESSER_SERVER_AI_MAX_INPUT_CHARS``). Only the default model is available.
+   * With ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` the requests are counted per client address. Behind a reverse proxy, set
+     ``FORWARDED_ALLOW_IPS``, or all users share one count.
+
+   See :doc:`../../web_editor_backend`.
+
+.. _v910-github:
+
+GitHub connection
+~~~~~~~~~~~~~~~~~
+
+* **Deploying a web app again keeps the newer commits of the repository.** They are merged with the new version. When both
+  sides changed the same lines, or BESSER cannot tell whether a change is yours, the deploy waits on a branch of its own
+  and the default branch stays as it is.
+* If the repository's model has elements your project does not have, and the editor cannot know whether you removed them,
+  the deploy waits on such a branch too, and the editor names them.
+* The last deploy is also found from another browser, for apps deployed with BESSER 8.11.0 or later.
+* **GitHub sign-in finishes in the browser tab that started it.** Editor tabs opened before the update can still sign in
+  with this version of the backend.
+* An existing repository is used under its exact name, for example one with a dot, and keeps the ``.gitignore`` and
+  ``.dockerignore`` files it has. A renamed repository still works under its old name.
+
+.. admonition:: For API clients
+   :collapsible:
+
+   * ``GET /github/auth/login`` takes a ``challenge``. The callback then returns a one-time code, which
+     ``POST /github/auth/session`` exchanges for the session. A login without a ``challenge`` still works in this version.
+   * ``POST /github/deploy-webapp`` answers ``status`` (``pushed``, ``merged`` or ``conflict``). On a conflict ``success``
+     is false, ``conflict_branch`` names the branch, and ``missing_elements`` the elements it would remove.
+
+   See :doc:`../../web_editor_github`.
+
+.. _v910-terraform:
+
+Terraform
+---------
+
+.. warning::
+
+   **A cluster that exists:** the deployment has a new name in the generated files. Without a rename in the state,
+   Terraform deletes the running deployment and creates another one. Run this in the folder of the cluster, after
+   generating and before ``terraform apply``, then read ``terraform plan``:
+
+   .. code-block:: console
+
+      $ terraform state mv 'kubernetes_deployment_v1.default-' 'kubernetes_deployment_v1.default-1'
+
+   The first service keeps its name, ``kubernetes_service_v1.default-1``.
+
+* **CPU limits are in millicores**, like the CPU requests: a limit of 500 in the model is written ``500m``, half a CPU. It
+  was ``500``, which is 500 CPUs. Check the limits in your model: 1000 is one CPU.
+* Several deployments or services of a cluster have a name each (``default-1``, ``default-2``). They all had the same one.
+  Their numbers can differ between two generations, so read ``terraform plan`` before you apply it.
+* A Google Cloud cluster with networks and subnets of its own can be generated. It stopped with an error.
+
+.. _v910-web-apps:
+
+Generated web apps
+------------------
+
+* **They work on a phone.** A table shows each record as a card, forms have one column, and buttons and fields are large
+  enough to touch.
+* **They follow the dark setting of the device.** Colours you set in the editor stay, and a text that would not be
+  readable on the dark page is adjusted.
+* **They can be opened from another device.** The app calls its backend and its agents on the host it was opened on, so
+  nothing has to be edited. ``VITE_API_URL`` still names another backend.
+* Tables have a **Download CSV** button. "Item 9" comes before "Item 10", and a double-click on Save creates one record.
+* The packages are up to date (Vite 6, React Router 7), and a ``package-lock.json`` gives every install the same versions.
+* An app comes with a ``.gitignore``, and with a ``.dockerignore`` for each image, which leave out local databases and
+  ``.env`` files (the frontend image keeps its own, which the build reads).
+* The agents of an app can also run side by side without Docker: each has a port of its own for its test page, and the
+  app's ``README.md`` gives the commands. A chat without a title shows its agent's name when the app has several.
+
+.. admonition:: Generating an existing web app again
+   :collapsible:
+
+   * Install **Node.js 22 or newer** to run the frontend without Docker.
+   * ``npm run dev``, and the commands that the app's ``README.md`` gives for its agents, listen on the whole network,
+     without a login. Use them on a network you trust.
+   * If ``regenerate()`` leaves conflict markers in ``package-lock.json``, resolve ``package.json`` first and run
+     ``npm install``.
+   * ``api_contract.json`` has ``contract_version`` 2. ``base_url`` holds a ``port``, and its ``default`` is no longer an
+     address you can call.
+
+See :doc:`../../generators/full_web_app` and :doc:`../../generators/react`.
+
+Spec-Driven Agent
+-----------------
+
+* **Pushing a run writes its history to the** ``.besser/`` **folder** of the repository: ``README.md`` is the index, and
+  ``runs/`` has one file for each of the last 50 runs, with your request and the files that changed. Keep it in the
+  repository. Everyone who can read the repository can read it.
+* ``AGENTS.md`` no longer grows with every push: it gets one line that points to the folder. A recap that an earlier
+  version left there moves to ``.besser/previous-recap.md``, and your own text stays. See
+  :ref:`web-editor-github-coming-back`.
+* When the provider starts to refuse your API key in the middle of a run, you get the files written so far.
 
 Maximum length on str attributes
 --------------------------------
@@ -89,6 +309,8 @@ Backends of models with inheritance
   when it was imported or first used. The SQL generator still writes the table of
   a class with two abstract parents.
 
+.. _v910-upgrade-inheritance:
+
 .. admonition:: Upgrading a generated app
    :collapsible:
 
@@ -116,6 +338,8 @@ Backends of models with inheritance
 
 See :doc:`../../generators/backend`, :doc:`../../generators/alchemy` and
 :doc:`../../generators/supabase`.
+
+.. _v910-association-classes:
 
 Association classes
 -------------------
@@ -166,6 +390,8 @@ diagram does not have (the first five).
 The JSON generator writes the links of an object model in the same order every time, so generating the same model again
 gives the same file.
 
+.. _v910-agents:
+
 Agents
 ------
 
@@ -173,6 +399,40 @@ Agents
   dots, and accented letters were split in two characters.
 * A transition on ``vip == true`` also fires when the session holds the text ``"true"``, as a form or a JSON message
   gives it. Only ``"True"`` counted before.
+* **The databases of a new agent are off.** ``db.monitoring`` and ``db.streamlit`` in ``config.yaml`` were on, with a
+  placeholder for the host. To keep conversations, fill in your database and set ``enabled: True``, also when you generate
+  an agent again.
+* Streamlit no longer asks for an email address in the terminal at the first start, and ``readme.txt`` has an install
+  command with only the packages the agent needs.
+* **A missing or refused API key is said in the chat**, with the place to set it. The error of the provider, which can
+  repeat a part of the key, is left out. An Anthropic agent without a key uses another login that Anthropic's client finds,
+  such as ``ANTHROPIC_AUTH_TOKEN``; everyone who can open the chat then uses that login.
+* An agent whose intents have no training phrase starts, and recognizes each by its name. ``readme.txt`` lists them.
+* A condition on a session variable that is not set yet counts as not met. It stopped the conversation.
+
+See :doc:`../../generators/baf`.
+
+.. _v910-bal:
+
+BESSER Action Language
+----------------------
+
+Check your methods that combine these operators without parentheses, because their result can change:
+
+* ``-``, ``!`` and type casts apply only to the operand that follows them. ``-a + b`` was read as ``-(a + b)``, and
+  ``!a || b`` as ``!(a || b)``.
+* ``%`` has the same precedence as ``*`` and ``/``. ``a * b % c`` was read as ``a * (b % c)``.
+
+These methods are refused with a message now:
+
+* ``!x == y`` when ``x`` is not a boolean: write ``!(x == y)``.
+* A method declared ``int`` that returns ``this.price % 100`` of a ``float`` price: declare ``float``.
+* Code with a syntax error. The message has the method, the line and the column. Some errors were repaired silently before,
+  or left the method empty. A missing semicolon after the last statement is still accepted.
+
+Comments (``//`` and ``/* */``) work. A comment emptied the method, also the one the editor writes in a new method. The
+quality check of a class diagram warns about each method that the backend generator would refuse.
+See :doc:`../../besser_action_language/overview`.
 
 Quantum circuits
 ----------------
@@ -185,11 +445,16 @@ warning.
 The Qiskit generator refuses a function gate whose own gates use a qubit the function does not have. It wrote a script
 that Qiskit refused.
 
+The script of a circuit without a measurement runs: it says so, measures all qubits at the end and prints the counts. It
+stopped with an error.
+
 PlantUML
 --------
 
 A class or an enumeration can have a member on the line of its ``{`` or of its ``}``: ``class Order { status : str`` with
 the other attributes on the next lines. The class was lost, and an attribute became a class.
+
+.. _v910-backend:
 
 FastAPI backend
 ---------------
@@ -197,3 +462,71 @@ FastAPI backend
 ``POST /{entity}/bulk/`` answers 422 for a record that gives the end of a one-to-one association from a class to itself
 that has no column (``mentee`` of ``mentor``). It answered 200 and stored no link. ``POST /{entity}/`` stores it.
 A required link to an object with the key 0 is accepted; it was refused as missing.
+
+**Any valid model gives a backend that starts, or a message that says what to change.** A class ``Return``, an attribute
+``from`` and a class that is an item and contains items gave one that did not start. The routes, the JSON and the database keep the
+names of the model.
+
+* A generated backend has a ``README.md`` that says how to install and start it and create a first record. A README of your
+  own is kept.
+* A generation request to the BESSER server can set ``tests`` to ``true`` in its ``config``: the backend or web app then
+  comes with tests of its API.
+* A method that raises ``ValueError`` answers 400 with its message instead of 500.
+* A class below an abstract class with an identifier can be created. It answered 409.
+* The default title of the API writes the underscores of the model's name as spaces: "My Shop API" for ``My_Shop``.
+
+.. admonition:: Generating an existing backend again
+   :collapsible:
+
+   * Foreign key columns have an index in a new database. ``create_all`` adds none to a table that exists. Without them the
+     app works as before; to add one, on PostgreSQL or SQLite:
+     ``CREATE INDEX ix_book_author_id ON book (author_id);``
+   * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
+     a text now, as the API expects. It was a number, so recreate or migrate these tables.
+
+.. _v910-other-generators:
+
+Other generators
+----------------
+
+**Python and Java classes.** An attribute or association end named like a keyword (``from``, ``new``) gives code that
+compiles. The Python name gets an underscore (``from_``), and so does the Java field, while its accessors stay
+``getNew()`` and ``setNew()``. In Python, linking the two sides of a one-to-one association no longer ends in a
+``RecursionError``.
+
+**TensorFlow and PyTorch.** Generated classifiers train, evaluate and save on CSV data. A TensorFlow script says in one
+sentence which packages to install when one is missing. The script of the CIFAR-10 example no longer needs ``besser``.
+
+.. admonition:: Generating an existing Django, Spring, REST API or JSON Schema project again
+   :collapsible:
+
+   * **Django:** optional attributes accept an empty value, default values are written, and ``time``, ``timedelta`` and
+     ``any`` attributes have a field. This needs a new migration. A required new column without a default needs a value for
+     the rows that exist, and the container stops until it has one: see :ref:`django_required_columns`.
+   * **Spring:** a foreign key column is named after the role, not after the class: ``origin_id``, not ``airport_id``. The
+     join table of a many-to-many association changes in the same way. In a database you keep, rename the columns before
+     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``.
+   * **Standalone REST API:** ``POST`` and ``PUT`` refuse related records that do not exist, unless the generator runs with
+     ``nested_creations=True``. The function that lists a class is named ``get_all_<class>``, so a client generated from
+     the OpenAPI file has to be generated again. The paths do not change.
+   * **JSON Schema:** mandatory attributes, value ranges, formats and defaults are in the schema, so it refuses data that
+     passed before.
+
+Import and export
+-----------------
+
+* A B-UML file is opened as the diagram its model makes: a state machine no longer opens as an agent.
+* Object, user, deployment and knowledge graph diagrams exported as B-UML can be imported again.
+* CSV files with semicolons, decimal commas or a byte order mark are read. In an Excel file, a value in a column without a
+  header is refused, and the message names the cell.
+* PlantUML: a label such as ``"0..* orders"`` gives the end its name, and text that cannot be read is reported with its
+  line.
+* ``/get-svg`` returns a valid file when a label reaches outside the canvas and the SVG starts with an XML declaration. No
+  viewer opened it before.
+
+Python package
+--------------
+
+* ``besser`` can be installed beside packages that need ``httpx`` 0.28 or newer.
+* ``mockup_to_buml`` and ``mockup_to_structural`` find their prompt files after ``pip install besser``. The package left them
+  out.

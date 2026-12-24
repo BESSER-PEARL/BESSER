@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from besser.generators.gui.gui_audio import generate_gui_audio
+from besser.generators.gui.gui_audio import generate_gui_audio, reading_text
 from besser.generators.gui.tts.base import SpeechAudio, Text2Speech
 from besser.generators.gui.tts import create_text2speech
 from besser.generators.gui.tts.openai import OpenAIText2Speech
@@ -154,3 +154,9 @@ def test_audio_endpoint_returns_audio_directly_and_disables_http_caching():
     assert base64.b64decode(response['clips'][0]['audio']) == wav_bytes()
     assert result.headers['cache-control'] == 'no-store'
     assert 'guiPage' not in response
+
+
+def test_a_text_node_is_read_as_it_is():
+    node = {"type": "textnode", "content": "Use the <title> tag, AT&amp;T"}
+    assert reading_text({"tagName": "p", "components": [node]}) == "Use the <title> tag, AT&amp;T"
+    assert reading_text({"tagName": "p", "content": "Fish &amp; <b>chips</b>"}) == "Fish & chips"

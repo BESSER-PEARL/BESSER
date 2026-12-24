@@ -97,6 +97,8 @@ def reading_text(component, *, allowed_tags=None, skip_summaries=False):
     content = component.get("content", "")
     if not isinstance(content, str) or PROTECTED_TEXT.search(content):
         return None
+    if component.get("type") == "textnode":
+        return " ".join(content.split())  # text as it is, not HTML
     parsed = _ReadingText(content)
     if not parsed.valid:
         return None

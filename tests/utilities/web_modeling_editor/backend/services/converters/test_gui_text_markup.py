@@ -12,10 +12,14 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 
 
 def _element(content):
+    return _component({"type": "text", "tagName": "p", "attributes": {"id": "t"}, "content": content})
+
+
+def _component(component):
     gui_json = {
         "title": "Shop", "styles": [],
         "pages": [{"id": "home", "name": "Home", "frames": [{"component": {"type": "wrapper", "components": [
-            {"type": "text", "tagName": "p", "attributes": {"id": "t"}, "content": content},
+            component,
         ]}}]}],
     }
     gui_model = process_gui_diagram(gui_json, {}, None)
@@ -41,3 +45,20 @@ def test_a_text_with_bold_words_is_a_container_of_its_parts():
     parts = sorted(element.view_elements, key=lambda part: part.display_order)
     assert [(part.tag_name, part.content) for part in parts] == [
         ("strong", "Summary"), ("#text", "\n"), ("#text", "Fish & chips")]
+
+
+@pytest.mark.parametrize("written", ["Use the <title> tag", "AT&amp;T is typed AT&T", "a <b>5</b>  c"])
+@pytest.mark.parametrize("tag", ["p", "h2", "td", "li", "a", "button"])
+def test_a_text_node_shows_what_it_holds(tag, written):
+    """The editor draws a text node as it is: only the ``content`` of an element is HTML."""
+    element = _component({"tagName": tag, "attributes": {"id": "t"},
+                          "components": [{"type": "textnode", "content": written}]})
+
+    assert (element.label if tag in ("a", "button") else element.content) == " ".join(written.split())
+
+
+def test_escaped_markup_beside_a_bold_word_is_text():
+    element = _element("&lt;iframe src=x&gt;&lt;/iframe&gt; <b>real</b>")
+
+    parts = sorted(element.view_elements, key=lambda part: part.display_order)
+    assert [(part.tag_name, part.content.strip()) for part in parts] == [("#text", "<iframe src=x></iframe>"), ("b", "real")]

@@ -273,9 +273,14 @@ _WHITE_SPACE = re.compile(r"[ \t\r\n\f]+")
 _VOID_TAGS = {"br", "hr", "img", "input", "wbr"}
 
 
+def _shown_content(component: Dict[str, Any], content: str) -> str:
+    """What the editor draws for *content*: the ``content`` of an element is HTML, that of a text node is text."""
+    return content if component.get("type") == "textnode" else html_to_plain_text(content)
+
+
 def loose_text(component: Dict[str, Any]) -> str:
     """The text of a GrapesJS text node, its white space collapsed as the browser draws it."""
-    return html_to_plain_text(_WHITE_SPACE.sub(" ", str(component.get("content") or "")))
+    return _shown_content(component, _WHITE_SPACE.sub(" ", str(component.get("content") or "")))
 
 
 def visible_text(component: Dict[str, Any]) -> str:
@@ -291,7 +296,7 @@ def visible_text(component: Dict[str, Any]) -> str:
         # GrapesJS renders a component's own content only when it has no children (#821)
         if children and node.get("type") != "textnode":
             return "".join(text_of(child) for child in children)
-        return html_to_plain_text(str(node.get("content") or "")) if keep_lines else loose_text(node)
+        return _shown_content(node, str(node.get("content") or "")) if keep_lines else loose_text(node)
 
     text = text_of(component)
     return text.strip("\n") if keep_lines else re.sub(r" *\n *", "\n", re.sub(r" +", " ", text)).strip(" \n")
@@ -301,25 +306,12 @@ class _MarkupParser(HTMLParser):
     """HTML as GrapesJS components."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
+        super().__init__(convert_charrefs=True)
         self.root: Dict[str, Any] = {"components": []}
         self.open = [self.root]
 
-    def _text(self, text: str) -> None:
-        siblings = self.open[-1]["components"]
-        if siblings and siblings[-1].get("type") == "textnode":
-            siblings[-1]["content"] += text
-        else:
-            siblings.append({"type": "textnode", "content": text})
-
     def handle_data(self, data: str) -> None:
-        self._text(data)
-
-    def handle_entityref(self, name: str) -> None:
-        self._text(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        self._text(f"&#{name};")
+        self.open[-1]["components"].append({"type": "textnode", "content": data})
 
     def handle_starttag(self, tag: str, attrs) -> None:
         attributes = {name: value or "" for name, value in attrs}

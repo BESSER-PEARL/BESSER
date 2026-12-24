@@ -381,6 +381,20 @@ def test_without_a_name_a_mistake_in_an_output_fails_as_in_build(besser, model, 
     assert said in errors[0] and errors == build.json["errors"]
 
 
+@pytest.mark.parametrize("table, said", [
+    ('generator = "pyton"\n', "unknown generator 'pyton'"),
+    ('generator = "sqlalchemy"\noptions = { foo = 1 }\n', "unknown option(s) for the 'sqlalchemy' generator: foo"),
+    ('generator = "sqlalchemy"\noptions = { dbms = 5 }\n', "dbms must be one of"),
+], ids=["misspelled generator", "unknown option", "wrong option"])
+def test_without_a_name_a_mistake_only_build_finds_is_not_reported(besser, model, write, table, said):
+    """As docs/source/cli.rst says: the models are checked, not what the generators take."""
+    write("besser.toml", f'model = "{model}"\n[output.a]\ndir = "a"\n{table}')
+    run, build = besser("validate", "--json"), besser("build", "--json")
+
+    assert run.returncode == 0 and run.json["model_files"] == [model]
+    assert build.returncode == 2 and said in build.json["errors"][0]
+
+
 @pytest.mark.parametrize("output", ["output = 3\n", '[output]\nmodel = "other.py"\n'])
 def test_without_a_name_an_output_that_is_no_table_fails(besser, model, write, output):
     write("besser.toml", f'model = "{model}"\n{output}')

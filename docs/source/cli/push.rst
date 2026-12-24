@@ -52,7 +52,7 @@ What is never sent
 - what ``.gitignore`` excludes, in the folder or in the git repository around it. A repository that
   excludes the whole folder, as is common for generated code, is not asked about its files;
 - ``.env`` files (``.env.example`` is sent), virtual environments, ``node_modules``, build output, ``*.zip``
-  archives, databases, logs, caches, ``.idea``, links, and files over 100 MB;
+  archives, databases, logs, caches, ``.git``, ``.idea``, ``.DS_Store``, links, and files over 100 MB;
 - files and folders that tools keep credentials in: ``.netrc``, ``_netrc``, ``.npmrc``, ``.pypirc``, ``.pgpass``,
   ``.my.cnf``, ``.mylogin.cnf``, ``.htpasswd``, ``.git-credentials``, ``.aws``, ``.kube``, ``kubeconfig``,
   ``secrets.toml``, ``*.tfvars``, ``*.tfvars.json``, ``*.tfstate``, ``*.tfstate.*``, ``.dockercfg``,

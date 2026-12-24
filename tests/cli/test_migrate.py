@@ -574,8 +574,14 @@ def test_an_index_of_yours_can_stay_or_go_without_a_warning(shop):
     generate()
     result = shop.migrate()
     assert result["warnings"] == [] and indexes() == ["ix_book_author_id"]
+
+    shop.sql("CREATE UNIQUE INDEX one_each ON book (author_id)", "CREATE INDEX later ON book (author_id) WHERE author_id > 1")
+    result = shop.migrate()
+    assert [warning.partition(" of ")[0] for warning in result["warnings"]] == ["the index later", "the index one_each"]
+    assert indexes() == ["ix_book_author_id"]
     page = " ".join((REPO_ROOT / "docs/source/cli/migrate.rst").read_text(encoding="utf-8").split())
-    assert "but not one on a removed column alone or on the same columns as an index of BESSER's own" in page
+    assert ("but not one on a removed column alone, nor a plain one (not unique, without a ``WHERE``) on the same "
+            "columns as an index of BESSER's own") in page
 
 
 def _tags(shop, *attributes, parent=None):

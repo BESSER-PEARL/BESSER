@@ -57,8 +57,9 @@ PROG = "besser"
 
 _EXECUTES_PYTHON = (
     "A B-UML .py model is Python code and is EXECUTED, with your permissions, to load it: "
-    "only pass files you trust. Nothing but the files you name is executed (and those besser.toml "
-    "names for 'build', the model.py 'init' finds, and, with 'validate --exec-py', the .py files found in a directory you name), and a file's "
+    "only pass files you trust. Nothing but the files you name is executed (and, for a command given no model, those "
+    "besser.toml names, or the model.py that 'init' and 'besser model' take, and, with 'validate --exec-py', the .py "
+    "files found in a directory you name), and a file's "
     "'if __name__ == \"__main__\":' block does not run. A .json model is parsed as data."
 )
 _MODEL_HELP = "a B-UML .py file or an editor .json export; - reads either from standard input"

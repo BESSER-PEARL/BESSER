@@ -69,8 +69,8 @@ it.
 
 Do not count on an index you added to a table of the model: a table that differs from ``sql_alchemy.py`` is made
 anew without it, also when the model did not change, as the index can be the difference. Warnings name such indexes,
-in a ``--dry-run`` too, but not one on a removed column alone or on the same columns as an index of BESSER's own. The
-copy of the database still has them: create those you need again.
+in a ``--dry-run`` too, but not one on a removed column alone, nor a plain one (not unique, without a ``WHERE``) on
+the same columns as an index of BESSER's own. The copy of the database still has them: create those you need again.
 
 The database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
 the old one first.

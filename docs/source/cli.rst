@@ -182,9 +182,10 @@ A ``<model>`` is one of:
    ``python model.py``. The same holds for a script given on standard input:
    do not pipe a download you have not read into ``besser validate -``.
 
-   Nothing but the files you name is executed (and those ``besser.toml`` names
-   for ``build`` and for a ``validate`` without a name, the ``model.py`` that ``init`` finds, and, with
-   ``validate --exec-py``, the ``.py`` files found in a directory you name). A
+   Nothing but the files you name is executed (and, for a command given no
+   model, those ``besser.toml`` names, or the ``model.py`` that ``init`` and
+   ``besser model`` take, and, with ``validate --exec-py``, the ``.py`` files
+   found in a directory you name). A
    :ref:`generator of the project <cli-own-generator>` is imported when it runs;
    ``besser model`` and ``info --class`` also ask the one that ``besser.toml``
    gives the ``.py`` model they are executing. A file's
@@ -513,9 +514,10 @@ Errors and warnings are listed under the model they belong to:
        error: Attribute 'title' of class 'Book' has type 'Text', which is not in the domain model 'Broken'. ...
    FAILED: 1 error, 0 warnings
 
-Without a name, the model files ``besser.toml`` names are checked, and the last line says which. A mistake in
-that file, also in one ``[output.NAME]`` table, is exit status 2, as in ``besser build``: a model could be missing
-from the check.
+Without a name, the model files ``besser.toml`` names are checked, and the last line says which. Exit status 2
+reports a model file that is missing or cannot be loaded, and a ``besser.toml`` that cannot be read or has an
+unknown or missing key, a value of the wrong type or one ``dir`` for two outputs. A misspelled generator and an
+unknown or wrong option are not reported here: ``besser build`` finds them.
 
 .. code-block:: console
 
@@ -747,8 +749,8 @@ adding and removing a link), the routes of each method, and a ``backend
 passwords:`` line when the model has a password attribute: ``POST`` sets it, no
 answer carries it and ``PUT`` leaves it as it is (see :doc:`generators/backend`).
 An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
-``bool`` one; not a derived one, one whose name marks a secret (``password``,
-``apiToken``) or one with the name of an association end of the class.
+``bool`` one; not a derived one, a ``str`` one whose name marks a secret (``password``,
+``apiToken``) or one with the name of an association end the class navigates.
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
 file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in

@@ -46,18 +46,24 @@ def test_version_as_json(besser):
     assert result["ok"] is True and result["version"] == get_besser_version()
 
 
-def test_help_says_that_a_python_model_is_executed(besser):
+def _says_what_is_executed(help_text):
+    text = " ".join(help_text.split())
+    return "is Python code and is EXECUTED" in text and "the project's own generators" in text
+
+
+def test_help_says_that_python_models_and_own_generators_are_executed(besser):
     run = besser("--help")
 
     assert run.returncode == 0
-    assert "is Python code and is EXECUTED" in " ".join(run.stdout.split())
+    assert _says_what_is_executed(run.stdout)
     for command in ("new", "validate", "info", "generators", "generate", "regenerate", "convert"):
         assert f"\n    {command} " in run.stdout
 
 
-@pytest.mark.parametrize("command", ["validate", "info", "generate", "regenerate", "convert"])
+@pytest.mark.parametrize("command", ["validate", "info", "model", "generate", "regenerate", "build", "apply",
+                                     "convert"])
 def test_the_help_of_a_command_that_loads_a_model_says_it_too(besser, command):
-    assert "is Python code and is EXECUTED" in " ".join(besser(command, "--help").stdout.split())
+    assert _says_what_is_executed(besser(command, "--help").stdout)
 
 
 def test_no_command_is_a_usage_error(besser):
@@ -75,7 +81,7 @@ def test_an_unknown_command_is_a_usage_error(besser):
 
 
 def test_a_usage_error_is_json_with_the_json_option(besser):
-    run = besser("--json", "validate")
+    run = besser("--json", "info")
 
     assert run.returncode == 2
     assert run.json["ok"] is False and run.json["files"] == [] and run.json["warnings"] == []

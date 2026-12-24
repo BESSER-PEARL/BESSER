@@ -302,6 +302,20 @@ def test_regenerating_merges_into_the_readme_besser_wrote(tmp_path):
     assert text.startswith(f"{title} of the reading room\n") and f"{URL}/atlas/" in text
 
 
+def test_a_readme_that_became_yours_is_reported_as_yours_once(tmp_path):
+    """The model still has a README: it is kept for what you did to it, not for a change of the model."""
+    _regenerate(tmp_path, _shelf("Book"))
+    with (tmp_path / "README.md").open("a", encoding="utf-8") as readme:
+        readme.write(OURS)
+    yours = (tmp_path / "README.md").read_bytes()
+
+    for model in (_shelf("Book"), _shelf("Atlas", "Book")):
+        report = _regenerate(tmp_path, model)
+        assert report.kept_removed_from_model == []
+        assert report.kept_as_yours == (["README.md"] if len(model.get_classes()) == 1 else [])
+        assert (tmp_path / "README.md").read_bytes() == yours
+
+
 @pytest.mark.parametrize("below", ["\nPrint labels with F8.\n", "\n>>>>>>> generated\n"])
 def test_text_below_the_last_line_makes_the_readme_yours(tmp_path, below):
     """A README in which BESSER's line is not the last one holds text of yours, a merge conflict's included."""

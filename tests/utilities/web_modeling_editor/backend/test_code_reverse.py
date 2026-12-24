@@ -895,6 +895,43 @@ def test_the_defaults_of_django_and_pydantic_are_kept(tmp_path):
     assert analysis.left_out == ["defaults that are computed, not a value, were left out: Ticket.words"]
 
 
+def test_a_default_without_a_finite_value_is_named_and_does_not_stop_the_import(tmp_path):
+    analysis, model = _imported(tmp_path, '''
+        class Ticket(BaseModel):
+            limit: float = 1e999
+            floor: float = -1e999
+            price: float = Decimal("Infinity")
+            share: float = Decimal("NaN")
+            rate: float = 1.5
+    ''')
+    assert {a.name: a.default_value for a in model.get_class_by_name("Ticket").attributes} == {
+        "limit": None, "floor": None, "price": None, "share": None, "rate": 1.5}
+    assert analysis.left_out == ["defaults that are computed, not a value, were left out: "
+                                 "Ticket.limit, Ticket.floor, Ticket.price, Ticket.share"]
+
+
+@pytest.mark.parametrize("annotation, many", [
+    ('"list[Leaf]"', True), ('"List[Leaf]"', True), ('"Optional[list[Leaf]]"', True), ('Optional["list[Leaf]"]', True),
+    ('"list[Leaf] | None"', True), ('list["Leaf"] | None', True), ('list["Leaf"]', True), ('"typing.List[Leaf]"', True),
+    ('Sequence[Leaf] | None', True), ('"Leaf | None"', False), ('Optional["Leaf"]', False), ('"Leaf"', False),
+])
+def test_a_list_type_is_read_as_many_wherever_its_quotes_are(tmp_path, annotation, many):
+    """Before: a list in quotes was one required object, and one followed by ``| None`` a text."""
+    _, model = _imported(tmp_path, f'''
+        @dataclass
+        class Tree:
+            name: str
+            leaves: {annotation}
+
+        @dataclass
+        class Leaf:
+            size: int
+    ''')
+    ends = [end for association in model.associations for end in association.ends if end.name == "leaves"]
+    assert [(end.type.name, end.multiplicity.max > 1) for end in ends] == [("Leaf", many)]
+    assert [a.name for a in model.get_class_by_name("Tree").attributes] == ["name"]
+
+
 def test_relationships_name_both_ends_and_a_whole_owns_its_parts(tmp_path):
     """Before: ``reports`` was read as ``agents``, as neither relationship names its key or, in 2.0 style, its class."""
     analysis, model = _imported(tmp_path, '''

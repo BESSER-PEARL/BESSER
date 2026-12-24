@@ -58,6 +58,10 @@ class ConfigError(Exception):
     """The configuration file is missing or not what ``besser build`` reads."""
 
 
+class NoOutputError(ConfigError):
+    """The configuration file has no ``[output.NAME]`` table, and no mistake in one."""
+
+
 @dataclass(frozen=True)
 class TestConfig:
     """What ``besser apply`` runs after the build: the ``test`` command line and its time limit."""
@@ -235,6 +239,7 @@ def load_config(path: str) -> list[OutputConfig]:
     """The outputs of the configuration file at ``path``, in the file's order.
 
     Raises:
+        NoOutputError: The file lists none.
         ConfigError: The file is missing, is not TOML, or holds a key or a value ``build`` does not read.
     """
     file = Path(path)
@@ -242,7 +247,8 @@ def load_config(path: str) -> list[OutputConfig]:
     default_model = data.get("model")
     tables = data.get("output", {})
     if not isinstance(tables, dict) or not tables or not all(isinstance(table, dict) for table in tables.values()):
-        raise ConfigError(f"{path}: no output to build: add an [output.NAME] table with 'generator' and 'dir'")
+        error = NoOutputError if tables == {} else ConfigError
+        raise error(f"{path}: no output to build: add an [output.NAME] table with 'generator' and 'dir'")
 
     outputs = []
     # A directory holds one generator's output and its record: a second would overwrite or refuse it.

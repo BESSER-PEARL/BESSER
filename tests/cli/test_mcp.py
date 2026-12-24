@@ -406,7 +406,8 @@ def test_for_client_makes_paths_relative_and_names_the_tool_arguments():
         "errors": ["/work/project/m.json holds two: name it with --use NAME; --option takes name=value"],
         "warnings": ["/work/projects/x stays: 'besser regenerate sql /work/project/m.json -o out --adopt'"],
         "notes": ["2 .py files skipped; pass --exec-py to load them", "'besser completion' is not a tool",
-                  "\"besser regenerate rest_api m.json -o out --option 'http_methods=GET, POST'\" keeps edits"],
+                  "\"besser regenerate rest_api m.json -o out --option 'http_methods=GET, POST'\" keeps edits",
+                  "name its folder: 'besser convert /work/project/src -o m.json --from code'"],
         "results": [{"errors": ["pass --force to overwrite, --dry-run and --strict"]}],
         "generators": [{"description": "keeps --force as it is"}],
     }
@@ -419,7 +420,8 @@ def test_for_client_makes_paths_relative_and_names_the_tool_arguments():
                      '"output_dir": "out", "adopt": true}'],
         "notes": ["2 .py files skipped; restart the server with --exec-py to load them", "'besser completion' is not a tool",
                   'the `regenerate` tool with {"generator": "rest_api", "model": "m.json", "output_dir": "out", '
-                  '"options": ["http_methods=GET, POST"]} keeps edits'],
+                  '"options": ["http_methods=GET, POST"]} keeps edits',
+                  'name its folder: the `convert` tool with {"input": "src", "output": "m.json", "from": "code"}'],
         "results": [{"errors": ["pass `force: true` to overwrite, `dry_run: true` and `strict: true`"]}],
         "generators": [{"description": "keeps --force as it is"}],
     }

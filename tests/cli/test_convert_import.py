@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from besser.cli.processes import shell_quoted
+
 _TESTS = Path(__file__).resolve().parents[1]
 _DRAWIO = _TESTS / "BUML" / "notations" / "structuralDrawIO" / "test.drawio"
 _TURTLE = _TESTS / "BUML" / "notations" / "kg_to_buml" / "kg_example.ttl"
@@ -340,3 +342,38 @@ class Comment(Base):
     assert "hours: int = 1" in create and "    id: int" not in create
     tables = (tmp_path / "api" / "sql_alchemy.py").read_text(encoding="utf-8")
     assert "String_(20), unique=True" in tables and 'cascade="all, delete-orphan"' in tables
+
+
+@pytest.mark.parametrize("code", [
+    "from nowhere_installed import db\nclass Book(db.Model):\n    title = db.Column(db.String(80))\n",
+    "from dataclasses import dataclass\n@dataclass\nclass Book:\n    title: str\n",
+], ids=["does not run", "holds no model"])
+@pytest.mark.parametrize("output, options", [("x.json", ()), ("x.py", ()), ("x.json", ("--from", "code"))])
+def test_converting_a_file_of_other_python_code_names_the_code_import(besser, write, code, output, options):
+    """The code import reads a folder, so the error gives the command with the file's folder."""
+    write("src/my code/shop.py", code)
+    run = besser("convert", "src/my code/shop.py", "-o", output, *options)
+
+    assert run.returncode == 2
+    # The folder has the quotes of the platform's shells, and the command stands in the other kind.
+    folder = shell_quoted("src/my code")
+    quote = '"' if "'" in folder else "'"
+    assert run.stderr.rstrip().endswith(f"{quote}besser convert {folder} -o {output} --from code{quote}"), run.stderr
+
+
+@pytest.mark.parametrize("output", ["x.json", "x.py"])
+def test_the_code_import_is_not_named_for_plain_classes(besser, write, output):
+    """Before: the command the error named ended with 'no data classes found'."""
+    write("src/shop.py", "class Book:\n    title: str\n\nclass Novel(Book):\n    pass\n")
+    run = besser("convert", "src/shop.py", "-o", output)
+
+    assert run.returncode == 2 and "--from code" not in run.stderr
+    assert "no data classes found" in besser("convert", "src", "-o", output, "--from", "code").stderr
+
+
+def test_the_code_import_is_not_named_for_a_b_uml_script(besser, write):
+    run = besser("convert", write("broken.py", "from besser.BUML.metamodel.structural import Class\n1/0\n"), "-o", "x.json")
+
+    assert run.returncode == 2 and "ZeroDivisionError" in run.stderr and "--from" not in run.stderr
+    # Nor for code without a class, in which the import finds nothing.
+    assert "--from" not in besser("convert", write("crash.py", "1/0\n"), "-o", "x.json").stderr

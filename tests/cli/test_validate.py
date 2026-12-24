@@ -334,3 +334,118 @@ def test_a_model_on_standard_input_may_pass_functions(besser, tmp_path):
     run = besser("validate", "-", stdin=(tmp_path / "machine.py").read_text())
 
     assert run.returncode == 0, run.stderr
+
+
+def test_without_a_name_the_model_files_of_besser_toml_are_checked(besser, model, write):
+    """Before: exit status 2, although besser.toml names the model."""
+    write("other.py", INVALID_MODEL)
+    write("besser.toml", f'model = "{model}"\n[output.a]\ngenerator = "python"\ndir = "a"\n')
+    alone = besser("validate", "--json").json
+    write("besser.toml", f'model = "{model}"\n[output.a]\ngenerator = "python"\ndir = "a"\n'
+                         '[output.b]\ngenerator = "python"\ndir = "b"\nmodel = "other.py"\n')
+    both = besser("validate", "--json").json
+
+    assert alone["exit_code"] == 0 and alone["model_files"] == [model]
+    assert both["exit_code"] == 1 and both["model_files"] == [model, "other.py"]
+
+
+@pytest.mark.parametrize("config, said", [
+    (None, "name a model file, or a directory of them: there is no besser.toml here to take it from"),
+    ('test = "true"\n', "name a model file, or a directory of them: besser.toml names none"),
+    ("model = 3\n", "besser.toml: model must be a string"),
+])
+def test_without_a_name_and_a_model_to_take_the_error_says_what_to_name(besser, model, write, config, said):
+    if config:
+        write("besser.toml", config)
+    run = besser("validate", "--json")
+
+    assert run.returncode == 2 and said in run.json["errors"][0]
+    assert run.json["model_files"] == []
+
+
+@pytest.mark.parametrize("options", [(), ("--strict",), ("--json",)])
+@pytest.mark.parametrize("table, said", [
+    ('[output.b]\ngenerator = "python"\nmodel = "other.py"\n', "[output.b]: missing dir"),
+    ('[output.b]\ngenerator = "python"\ndir = "a"\nmodel = "other.py"\n', "[output.b]: dir 'a' is also the dir of [output.a]"),
+    ('[output.b]\ngenerator = "python"\ndir = "b"\nmodle = "other.py"\n', "[output.b]: unknown key modle"),
+], ids=["missing dir", "dir used twice", "unknown key"])
+def test_without_a_name_a_mistake_in_an_output_fails_as_in_build(besser, model, write, table, said, options):
+    """Before: 'OK: 0 errors, 0 warnings', without a word on the models of the outputs, which were not checked."""
+    write("other.py", INVALID_MODEL)
+    write("besser.toml", f'model = "{model}"\n[output.a]\ngenerator = "python"\ndir = "a"\n{table}')
+
+    run, build = besser("validate", *options), besser("build", "--json")
+
+    errors = run.json["errors"] if options == ("--json",) else [run.stderr.strip().removeprefix("error: ")]
+    assert run.returncode == build.returncode == 2 and "OK" not in run.stdout
+    assert said in errors[0] and errors == build.json["errors"]
+
+
+@pytest.mark.parametrize("table, said", [
+    ('generator = "pyton"\n', "unknown generator 'pyton'"),
+    ('generator = "sqlalchemy"\noptions = { foo = 1 }\n', "unknown option(s) for the 'sqlalchemy' generator: foo"),
+    ('generator = "sqlalchemy"\noptions = { dbms = 5 }\n', "dbms must be one of"),
+], ids=["misspelled generator", "unknown option", "wrong option"])
+def test_without_a_name_a_mistake_only_build_finds_is_not_reported(besser, model, write, table, said):
+    """As docs/source/cli.rst says: the models are checked, not what the generators take."""
+    write("besser.toml", f'model = "{model}"\n[output.a]\ndir = "a"\n{table}')
+    run, build = besser("validate", "--json"), besser("build", "--json")
+
+    assert run.returncode == 0 and run.json["model_files"] == [model]
+    assert build.returncode == 2 and said in build.json["errors"][0]
+
+
+@pytest.mark.parametrize("output", ["output = 3\n", '[output]\nmodel = "other.py"\n'])
+def test_without_a_name_an_output_that_is_no_table_fails(besser, model, write, output):
+    write("besser.toml", f'model = "{model}"\n{output}')
+    run = besser("validate", "--json")
+
+    assert run.returncode == 2 and "add an [output.NAME] table" in run.json["errors"][0]
+
+
+def test_a_mistake_in_the_only_table_that_names_a_model_is_not_called_no_model(besser, model, write):
+    """Before: 'besser.toml names none', although it does."""
+    write("besser.toml", f'[output.a]\ngenerator = "python"\ndri = "a"\nmodel = "{model}"\n')
+    run = besser("validate")
+
+    assert run.returncode == 2 and "[output.a]: unknown key dri" in run.stderr and "names none" not in run.stderr
+
+
+@pytest.mark.parametrize("named", ['model = "models"\n', '[output.a]\ngenerator = "python"\ndir = "a"\nmodel = "models"\n'])
+def test_without_a_name_a_directory_is_no_model_file(besser, write, named):
+    """A search would pass over its .py files, and 'besser build' refuses it."""
+    write("models/library.json", json.dumps(PROJECT_EXPORT))
+    write("models/other.py", INVALID_MODEL)
+    write("besser.toml", named)
+    run = besser("validate")
+
+    assert run.returncode == 2 and "besser.toml: the model models is a directory: name a model file" in run.stderr
+
+
+@pytest.mark.parametrize("output", ["terse", "full"])
+def test_without_a_name_the_report_says_which_files_besser_toml_names(besser, model, write, output):
+    table = '[output.b]\ngenerator = "python"\ndir = "b"\nmodel = "{}"\n'
+    write("besser.toml", f'model = "{model}"\n')
+    alone = besser("validate", output=output)
+    write("other.py", INVALID_MODEL)
+    write("besser.toml", f'model = "{model}"\n' + table.format("other.py"))
+    both = besser("validate", output=output)
+    write("besser.toml", table.format("gone.py"))
+    missing = besser("validate", output=output)
+
+    assert alone.stdout.rstrip().endswith(f"OK: 0 errors, 0 warnings; from besser.toml: {model}")
+    assert both.stdout.rstrip().endswith(f"FAILED: 1 error, 0 warnings; from besser.toml: {model}, other.py")
+    assert missing.stdout == "FAILED: 1 error, 0 warnings; from besser.toml: gone.py\n" and "gone.py" in missing.stderr
+    assert "besser.toml" not in besser("validate", model, output=output).stdout
+
+
+@pytest.mark.parametrize("encoding, line", [("utf-8", 2), ("utf-16-le", 1), ("utf-16", 1)])
+def test_a_python_file_with_nul_bytes_says_what_to_do(besser, tmp_path, encoding, line):
+    """Before: 'line None: SyntaxError: source code string cannot contain null bytes'."""
+    (tmp_path / "broken.py").write_bytes("x = 1\ny = 2\0\n".encode(encoding))
+    run = besser("validate", "broken.py", "--json")
+
+    assert run.returncode == 2
+    assert run.json["errors"] == [f"broken.py: line {line}: there is a NUL byte, so this is not a Python file as "
+                                  "Python reads it: save it as UTF-8 text"]
+    assert run.json["diagnostics"][0]["line"] == line

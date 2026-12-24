@@ -57,9 +57,10 @@ PROG = "besser"
 
 _EXECUTES_PYTHON = (
     "A B-UML .py model is Python code and is EXECUTED, with your permissions, to load it: "
-    "only pass files you trust. Nothing but the files you name is executed (and those besser.toml "
-    "names for 'build', the model.py 'init' finds, and, with 'validate --exec-py', the .py files found in a directory you name), and a file's "
-    "'if __name__ == \"__main__\":' block does not run. A .json model is parsed as data."
+    "only pass files you trust. besser.toml can name more files that are executed, the project's own generators "
+    "included, so only run besser in a project you trust. 'besser validate' loads the .py files it finds in a "
+    "directory only with --exec-py. A model file's 'if __name__ == \"__main__\":' block does not run. "
+    "A .json model is parsed as data."
 )
 _MODEL_HELP = "a B-UML .py file or an editor .json export; - reads either from standard input"
 
@@ -681,8 +682,9 @@ def build_parser() -> argparse.ArgumentParser:
         + _EXECUTES_PYTHON,
     )
     validate.add_argument(
-        "model", nargs="+", metavar="model",
-        help=_MODEL_HELP + ", or a directory of them; several are checked in one run",
+        "model", nargs="*", metavar="model",
+        help=_MODEL_HELP + ", or a directory of them; several are checked in one run (default: the model files "
+             f"{CONFIG_FILENAME} names)",
     )
     validate.add_argument("--strict", action="store_true", help="fail (exit 1) on warnings too")
     validate.add_argument(

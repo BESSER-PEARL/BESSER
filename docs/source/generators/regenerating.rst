@@ -71,6 +71,8 @@ Every edit is kept or flagged, never overwritten:
      - It stays (``kept_removed_from_model``).
    * - Nobody edited it, and the model no longer produces it
      - It is removed (``deleted``).
+   * - It is the ``README.md`` of a backend, and you deleted its last line or wrote below it
+     - It is yours from then on: it stays, and is not generated any more (``kept_as_yours``, once).
    * - You deleted it, and the model changed it
      - It stays deleted (``not_restored``).
    * - It holds text that is not UTF-8, or binary data, and clashes with the model

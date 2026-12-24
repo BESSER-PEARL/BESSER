@@ -40,7 +40,7 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser schema [topic]``
      - Describes the formats: the B-UML classes of a model kind, the editor
        project JSON Schema, the ``--json`` output, ``besser.toml``.
-   * - ``besser validate <model|dir>...``
+   * - ``besser validate [model|dir]...``
      - Runs ``validate()`` on every model in each file or directory;
        ``--ocl`` checks the OCL constraints too.
    * - ``besser info <model> [--class X]``
@@ -176,18 +176,18 @@ A ``<model>`` is one of:
 
 .. warning::
 
-   A ``.py`` model is Python code. ``validate``, ``info``, ``generate``,
-   ``regenerate`` and ``convert`` **execute** it, with your permissions, to load
+   A ``.py`` model is Python code. A command that loads it, such as
+   ``validate`` or ``info``, **executes** it, with your permissions, to read
    the models it defines. Only pass files you trust, as you would with
    ``python model.py``. The same holds for a script given on standard input:
    do not pipe a download you have not read into ``besser validate -``.
 
-   Nothing but the files you name is executed (and those ``besser.toml`` names
-   for ``build``, the ``model.py`` that ``init`` finds, and, with
-   ``validate --exec-py``, the ``.py`` files found in a directory you name). A
-   :ref:`generator of the project <cli-own-generator>` is imported when it runs;
-   ``besser model`` and ``info --class`` also ask the one that ``besser.toml``
-   gives the ``.py`` model they are executing. A file's
+   ``besser.toml`` can name more files that are executed, the
+   :ref:`project's own generators <cli-own-generator>` included, so only run
+   ``besser`` in a project you trust. For example, ``besser model`` and
+   ``info --class`` also import the one that ``besser.toml`` gives the ``.py``
+   model they load. ``besser validate`` loads the ``.py`` files it finds in a
+   directory only with ``--exec-py``. A model file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
    ``PYTHONPATH`` yourself to import your own modules). Everything else at the
@@ -513,6 +513,16 @@ Errors and warnings are listed under the model they belong to:
        error: Attribute 'title' of class 'Book' has type 'Text', which is not in the domain model 'Broken'. ...
    FAILED: 1 error, 0 warnings
 
+Without a name, the model files ``besser.toml`` names are checked, and the last line says which. Exit status 2
+reports a model file that is missing or cannot be loaded, and a ``besser.toml`` that cannot be read or has an
+unknown or missing key, a value of the wrong type or one ``dir`` for two outputs. Not every mistake is reported
+here: ``besser build`` finds others, for example a misspelled generator or an unknown or wrong option.
+
+.. code-block:: console
+
+   $ besser validate | cat
+   OK: 0 errors, 0 warnings; from besser.toml: model.py, shop.py
+
 Warnings do not fail the command. Pass ``--strict`` to exit with status 1 on
 warnings too.
 
@@ -728,14 +738,18 @@ enumerations, its associations (each end as ``role:Class[multiplicity]``) and
 its constraints (the OCL after ``context X inv name:``), in the order they were
 defined, then the routes the ``backend`` generator writes for a plain class,
 a ``X routes:`` line for each class whose routes differ (an association class
-is addressed by the ids of its two ends and has no bulk routes, a read-only
-class has no update or delete routes, a class without an own or inherited
-attribute of a primitive type has no ``/search/``, a class with a to-many
-end, unless it is read-only, has the relationship routes under
+is addressed by the ids of its two ends and has no bulk routes, an abstract
+class has no routes that create, a read-only class has none that change or
+delete one record, a class without an attribute to search by has no
+``/search/``, a class with a to-many end, unless it is read-only, has the
+relationship routes under
 ``/x/{x_id}/<end>/``: the records at that end and, for a many-to-many end,
 adding and removing a link), the routes of each method, and a ``backend
 passwords:`` line when the model has a password attribute: ``POST`` sets it, no
 answer carries it and ``PUT`` leaves it as it is (see :doc:`generators/backend`).
+An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
+``bool`` one; not a derived one, a ``str`` one whose name marks a secret (``password``,
+``apiToken``) or one with the name of an association end the class navigates.
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
 file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in
@@ -2179,8 +2193,8 @@ Each command adds its own:
      - ``generator``, ``model``, ``output_dir``, ``dry_run``, ``used``,
        ``adopted``, and one list of paths per outcome:
        ``written``, ``merged``, ``conflicted``, ``deleted``,
-       ``kept_removed_from_model``, ``not_restored``, ``not_merged`` and
-       ``differs_from_model`` (the fields of ``RegenerationReport``); with
+       ``kept_removed_from_model``, ``kept_as_yours``, ``not_restored``,
+       ``not_merged`` and ``differs_from_model`` (the fields of ``RegenerationReport``); with
        ``--dry-run``, ``would_write``: path -> ``written``, ``merged``,
        ``conflicted`` or ``deleted``.
    * - ``new``

@@ -51,12 +51,15 @@ What is never sent
 
 - what ``.gitignore`` excludes, in the folder or in the git repository around it. A repository that
   excludes the whole folder, as is common for generated code, is not asked about its files;
-- ``.env`` files (``.env.example`` is sent), virtual environments, ``node_modules``, build output,
-  databases, logs, caches, links, and files over 100 MB;
-- files and folders that tools keep credentials in: ``.netrc``, ``.npmrc``, ``.pypirc``, ``.pgpass``,
-  ``.htpasswd``, ``.git-credentials``, ``.aws``, ``.kube``, ``kubeconfig``, ``secrets.toml``, ``*.tfvars`` and
-  ``*.tfstate``, ``.docker/config.json``;
-- the ``MODEL.editor.json`` that ``besser open`` writes beside a model.
+- ``.env`` files (``.env.example`` is sent), virtual environments, ``node_modules``, build output, ``*.zip``
+  archives, databases, logs, caches, ``.git``, ``.idea``, ``.DS_Store``, links, and files over 100 MB;
+- files and folders that tools keep credentials in: ``.netrc``, ``_netrc``, ``.npmrc``, ``.pypirc``, ``.pgpass``,
+  ``.my.cnf``, ``.mylogin.cnf``, ``.htpasswd``, ``.git-credentials``, ``.aws``, ``.kube``, ``kubeconfig``,
+  ``secrets.toml``, ``*.tfvars``, ``*.tfvars.json``, ``*.tfstate``, ``*.tfstate.*``, ``.dockercfg``,
+  ``.docker/config.json``;
+- key stores: ``*.p12``, ``*.pfx``, ``*.jks``, ``*.keystore``, ``*.kdbx``, ``*.ppk``;
+- the ``MODEL.editor.json`` that ``besser open`` writes beside a model, and BESSER's own records (``.besser_*``)
+  except ``.besser_generated.json``.
 
 A secret in a file that would be sent stops the push. The message names the file and the key, not the
 value:
@@ -68,7 +71,9 @@ value:
 
 What counts as a secret:
 
-- a token or a private key with a known form, in every text file;
+- a token or a private key with a known form, in every text file, and the password in the address of a database
+  (``postgresql://user:password@host/shop``). Not when only your own computer or network knows the host, such as
+  ``localhost``, a private address, or a name of one word such as ``db`` in a Compose file: the address is sent;
 - in a configuration file (``.yaml``, ``.json``, ``.toml``, ``.ini``, ``.cfg``, ``.conf``, ``.properties``,
   ``.tf``) and in the settings of an agent in the model, any value under a key such as ``api_key``, ``token``,
   ``secret_key`` or ``password``. A placeholder is not one, nor is a reference (``${DB_PASSWORD}``) or the

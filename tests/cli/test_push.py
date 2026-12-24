@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -282,6 +283,20 @@ def test_a_repository_the_token_cannot_write_to(github, project, push):
 # ── what is sent ────────────────────────────────────────────────────────────
 
 
+def test_a_new_repository_gets_no_second_readme(project, push):
+    """Before: a README.md beside the user's README.rst, which GitHub then no longer shows."""
+    (project / "README.rst").write_text("Mine\n====\n", encoding="utf-8")
+    sent = push("ana/shop", "--create", "--dry-run").json["would_send"]
+    assert "README.rst" in sent and "README.md" not in sent
+    # A folder of that name is no README, nor is a picture or a module.
+    (project / "README.rst").unlink()
+    (project / "readme.png").write_bytes(b"\x89PNG")
+    (project / "readme.py").write_text("x = 1\n", encoding="utf-8")
+    (project / "readme").mkdir()
+    (project / "readme" / "notes.txt").write_text("x\n", encoding="utf-8")
+    assert "README.md" in push("ana/shop", "--create", "--dry-run").json["would_send"]
+
+
 def test_dry_run_lists_the_files_and_asks_github_nothing(github, project, push, monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_TOKEN")
 
@@ -395,7 +410,8 @@ def test_a_configuration_without_a_secret_is_sent(github, project, push, name, c
 def test_the_files_tools_keep_credentials_in_are_left_out(github, project, push):
     left_out = [".aws/credentials", ".kube/config", ".netrc", ".npmrc", ".pypirc", ".streamlit/secrets.toml",
                 "infra/terraform.tfstate", "infra/terraform.tfstate.backup", "infra/prod.tfvars", "kubeconfig",
-                "app/.docker/config.json"]
+                "app/.docker/config.json", ".my.cnf", ".mylogin.cnf", "app/server.p12", "app/server.pfx",
+                "android/release.jks", "android/upload.keystore", "Shop.KDBX", "deploy.ppk"]
     for path in [*left_out, "infra/prod.tfvars.example"]:
         (project / path).parent.mkdir(exist_ok=True)
         (project / path).write_text("legacy-peer-deps=true\n", encoding="utf-8")
@@ -406,6 +422,23 @@ def test_the_files_tools_keep_credentials_in_are_left_out(github, project, push)
     assert {".npmrc", "infra/prod.tfvars.example"} == {*left_out, "infra/prod.tfvars.example"} & set(result.json["would_send"])
     reasons = {entry["path"]: entry["reason"] for entry in result.json["skipped"]}
     assert reasons[".netrc"] == reasons[".aws"] == "a file tools keep credentials in"
+
+
+def test_the_docs_name_every_credential_file_left_out():
+    from besser.utilities.secret_redaction import _CREDENTIAL_FILES
+
+    page = (Path(__file__).resolve().parents[2] / "docs/source/cli/push.rst").read_text(encoding="utf-8")
+    never_sent = page.partition("What is never sent")[2].partition("A secret in a file")[0]
+    assert [name for name in _CREDENTIAL_FILES if f"``{name}``" not in never_sent] == []
+
+
+def test_the_password_in_a_database_address_counts_unless_only_your_network_knows_the_host(github, project, push):
+    compose = project / "app" / "compose.yml"
+    for host in ("db", "localhost", "192.168.1.7"):
+        compose.write_text(f"url: postgresql://shop:hunter2@{host}/shop\n", encoding="utf-8")
+        assert push("ana/shop", "--dry-run").status == 0, host
+    compose.write_text("url: postgresql://shop:hunter2@db.shop.eu/shop\n", encoding="utf-8")
+    assert "app/compose.yml, line 1: database password" in push("ana/shop", "--dry-run").error
 
 
 @pytest.mark.parametrize("path, message", [

@@ -563,6 +563,23 @@ def test_apply_builds_and_runs_the_tests_in_one_line(besser, model, write):
 
 
 @needs_pygit2
+def test_apply_says_why_it_keeps_a_readme_you_edited(besser, model, write, tmp_path):
+    _config(write, PASSING_TEST)
+    besser("apply")
+    with (tmp_path / "api" / "README.md").open("a", encoding="utf-8") as readme:
+        readme.write("Ask Ana for the key.\n")
+
+    dry = besser("build", "--dry-run", "--json").json
+    applied = besser("apply", "--json").json
+
+    assert dry["warnings"] == ["api: dry run: this README is yours since you edited it; it would be kept, and not "
+                               "generated any more: api/README.md"]
+    assert applied["warnings"] == ["api: this README is yours since you edited it; it was kept, and is not generated "
+                                   "any more: api/README.md"]
+    assert besser("apply", "--json").json["warnings"] == []
+
+
+@needs_pygit2
 def test_apply_prints_the_end_of_the_output_of_tests_that_fail(besser, model, write):
     _config(write, FAILING_TEST)
     run = besser("apply", output=None)

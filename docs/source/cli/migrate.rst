@@ -34,7 +34,7 @@ What it asks
 
 A database does not tell a rename from a removal, and BESSER does not record renames. When values would be lost
 or are missing, nothing is changed, and the error ends with the command to run. It proposes the likely renames:
-check them.
+check them. An answer of yours that matches nothing is left out of it, and named.
 
 ``--rename OLD=NEW``
    What has a new name in the model: a class (``Book=Volume``), an attribute or an association end
@@ -42,8 +42,8 @@ check them.
    association (``book_authors=book_writers``). A class is named as the model names it now.
 
 ``--drop PATH``
-   Deletes the values of an attribute (``Volume.note``) or the rows of a class (``Loan``) the model does not have
-   any more. A column without a value is removed without asking. The objects of a removed subclass become objects
+   Deletes the values of an attribute or an association end (``Volume.note``) or the rows of a class (``Loan``) the
+   model does not have any more. A column without a value is removed without asking. The objects of a removed subclass become objects
    of its parent.
 
 ``--set PATH=VALUE``
@@ -65,8 +65,14 @@ What it refuses
 - a file another program is writing to.
 
 A table the model does not have, such as one of your own, is left as it is with a warning, unless ``--drop`` names
-it. A table that changes is copied into a new one, without the indexes you added to it: a warning names each. The
-database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
+it.
+
+Do not count on an index you added to a table of the model: a table that differs from ``sql_alchemy.py`` is made
+anew without it, also when the model did not change, as the index can be the difference. Warnings name such indexes,
+in a ``--dry-run`` too, but not one on a removed column alone, nor a plain one (not unique, without a ``WHERE``) on
+the same columns as an index of BESSER's own. The copy of the database still has them: create those you need again.
+
+The database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
 the old one first.
 
 Another database than SQLite

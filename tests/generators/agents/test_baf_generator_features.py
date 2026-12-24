@@ -670,7 +670,25 @@ _BODIES_WITH_AN_ERROR = [
     ("def inner(error):\n    error.shout()\ninner(Loud())\nerror.shout()", False),
     ("error = Loud()\ndef inner():\n    global error\n    error.shout()\ninner()", False),
     ("class Inner:\n    error = Loud()\n    def go(self):\n        error.shout()\nInner().go()", False),
+    # An attribute the code gives the state itself, or one that every object has.
+    ("error.visits = 1\nerror.visits += 1\nerror.visits", True),
+    ("error.visits, error.last = 1, [2]\nerror.last.append(error.visits)", True),
+    ("try:\n    error.visits += 1\nexcept AttributeError:\n    error.visits = 1", True),
+    ("def count():\n    return error.visits\nerror.visits = 1\ncount()", True),
+    ("error.__class__.__name__", True),
+    ("error.visits += 1", False),
+    ("error.visits: int\nerror.visits", False),
+    ("error.visits = 1\nerror.shout()", False),
+    ("def inner(error):\n    error.visits = 1\ninner(Loud())\nerror.visits", False),
+    ("error._visits", False),
 ]
+if sys.version_info >= (3, 12):
+    _BODIES_WITH_AN_ERROR += [
+        ("def first[error](item: error) -> error:\n    return item\nfirst(1)", True),
+        ("class Box[error]:\n    def get(self, item: error) -> error:\n        return item\nBox().get(1)", True),
+        ("class Inner:\n    error = int\n    def go[T](self, item: error) -> T:\n        return item\nInner().go(1)", True),
+        ("def first[error](item: error) -> error:\n    return item\nerror.shout()", False),
+    ]
 
 
 @pytest.mark.parametrize("body, runs", _BODIES_WITH_AN_ERROR)
@@ -734,6 +752,24 @@ def test_code_beside_the_functions_binds_names_too(statement):
     code = "error = agent.new_state('error', initial=True)\n" + statement + "\n"
     exec(code, {"agent": Agent("run")})
     assert module_problems(code, agent) == []
+
+
+@pytest.mark.parametrize("name, before, used", [
+    ("logging", "import logging", "logging.raiseExceptions = False"),
+    ("Session", "from x import Session", "Session.limit = 5"),
+    ("helper", "def helper():\n    pass", "helper.calls = 1"),
+    ("print", "", "print.calls = 1"),
+    ("print", "", "print.__class__"),
+    ("Session", "from x import Session", "Session.__doc__"),
+])
+def test_an_attribute_of_something_else_with_the_name_of_a_state_is_refused(name, before, used):
+    """The code means the module, the class or the function, and would reach the state without an error."""
+    from besser.generators.agents.module_names import module_problems
+
+    agent = Agent("named")
+    agent.new_state(name, initial=True)
+    code = f"{before}\n{name} = agent.new_state('{name}', initial=True)\ndef check(session):\n    {used}\n"
+    assert f"the state '{name}' has the name of something else" in module_problems(code, agent)[0]
 
 
 def test_a_global_the_code_assigns_is_not_the_state():

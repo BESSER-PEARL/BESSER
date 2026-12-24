@@ -140,7 +140,7 @@ def test_contract_does_not_list_the_password_as_returned(marketplace_user_model)
     assert {field["name"]: field["required"] for field in user["write"]}["passwordHash"] is True
     assert ("- `UserCreate` (POST body; PUT takes `UserUpdate`, the same keys but `passwordHash`, which it may "
             "leave out and never changes; PUT replaces every other attribute and each to-one relation whose key "
-            "the record holds, and keeps any other relation it leaves out)") in render_api_markdown(contract)
+            "the record holds, and keeps any other relation it leaves out)") in render_api_markdown(contract, "Shop API")
 
 
 def test_the_contract_names_the_put_body_the_route_takes(marketplace_user_model):
@@ -148,7 +148,7 @@ def test_the_contract_names_the_put_body_the_route_takes(marketplace_user_model)
     the route takes `UserUpdate` (`passwordHash` may be left out). A class without a password keeps `Create`."""
     contract = build_api_contract(marketplace_user_model)
     bodies = {route["entity"]: route["body"] for route in contract["routes"] if route["op"] == "update"}
-    markdown = render_api_markdown(contract)
+    markdown = render_api_markdown(contract, "Shop API")
 
     assert bodies["User"] == {"kind": "update", "entity": "User", "unchanged": ["passwordHash"]}
     assert bodies["Admin"] == {"kind": "update", "entity": "Admin", "unchanged": ["passwordHash"]}  # inherited
@@ -285,6 +285,6 @@ def test_the_contract_lists_a_flag_named_for_a_password_as_returned(office_model
 
     assert {"mustChangePassword", "passcode"} <= set(reads["Member"])
     assert "wifiPassword" not in reads["WifiNetwork"]
-    markdown = render_api_markdown(contract)
+    markdown = render_api_markdown(contract, "Shop API")
     assert "`MemberCreate` (POST and PUT body; PUT replaces every attribute" in markdown
     assert "PUT takes `WifiNetworkUpdate`, the same keys but `wifiPassword`, which it may leave out" in markdown

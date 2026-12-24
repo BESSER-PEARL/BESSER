@@ -155,8 +155,8 @@ _WOULD_WRITE = {"type": "object", "additionalProperties": {"type": "string"},
                 "description": "with --dry-run: path -> what the run would do to it"}
 _MODELS_READ = {"type": "object", "additionalProperties": {"type": "string"},
                 "description": "model kind -> the name of the model read"}
-_REPORT_LISTS = ("written", "merged", "conflicted", "deleted", "kept_removed_from_model", "not_restored",
-                 "not_merged", "differs_from_model")
+_REPORT_LISTS = ("written", "merged", "conflicted", "deleted", "kept_removed_from_model", "kept_as_yours",
+                 "not_restored", "not_merged", "differs_from_model")
 
 # Command -> the keys it adds to the object every command prints.
 COMMAND_KEYS: dict[str, dict[str, Any]] = {

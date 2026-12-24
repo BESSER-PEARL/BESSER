@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -93,6 +94,49 @@ def test_enumerations_inheritance_methods_and_other_model_kinds(besser, write):
     assert "    enumeration Genre: novel\n" in run.stdout
     assert "  gui (GUIModel 'Shelf'): 1 module, 1 screen\n" in run.stdout
     assert "react" in run.stdout.splitlines()[-1]
+
+
+def test_an_abstract_class_has_its_own_routes_line_without_the_ones_that_create(besser, write):
+    run = besser("info", write("app.py", GUI_AND_ENUM_MODEL))
+
+    line = next(line for line in run.stdout.splitlines() if line.startswith("    Novel routes: "))
+    assert line.startswith("    Novel routes: GET /novel/, GET|PUT|DELETE /novel/{novel_id}/, DELETE /novel/bulk/, ")
+    assert "POST" not in line
+
+
+def test_the_docs_say_which_classes_have_other_routes(besser, write):
+    """As ``info`` lists them: the routes of a read-only class, and what ``/search/`` needs."""
+    write("app.py", """\
+        from besser.BUML.metamodel.structural import (
+            BinaryAssociation, Class, DateType, DomainModel, IntegerType, Multiplicity, Property, StringType,
+        )
+        log = Class("Log", is_read_only=True, attributes={Property("line", StringType)})
+        day = Class("Day", attributes={Property("at", DateType)})
+        vault = Class("Vault", attributes={Property("apiToken", StringType)})
+        total = Class("Total", attributes={Property("amount", IntegerType, is_derived=True)})
+        safe = Class("Safe", attributes={Property("passcode", IntegerType)})  # no text: not taken for a secret
+
+        def titled_by_end(name, navigable):
+            owner = Class(name, attributes={Property("day", StringType)})
+            return owner, BinaryAssociation(f"of_{name}", {
+                Property("day", day, multiplicity=Multiplicity(0, 1), is_navigable=navigable),
+                Property(f"{name.lower()}s", owner, multiplicity=Multiplicity(0, "*"))})
+
+        (plan, of_plan), (note, of_note) = titled_by_end("Plan", True), titled_by_end("Note", False)
+        shop = DomainModel("Shop", types={log, day, vault, total, safe, plan, note}, associations={of_plan, of_note})
+        """)
+    lines = {line.split()[0]: line for line in besser("info", "app.py").stdout.splitlines() if " routes: " in line}
+
+    assert "PUT" not in lines["Log"] and "GET /log/{log_id}/, POST|DELETE /log/bulk/" in lines["Log"]
+    assert [name for name in ("Day", "Vault", "Total", "Plan") if "/search/" in lines[name]] == []
+    # A class whose routes are those of a plain one has no line of its own.
+    assert [name for name in ("Safe", "Note") if "/search/" not in lines.get(name, "/search/")] == []
+    page = " ".join((Path(__file__).resolve().parents[2] / "docs/source/cli.rst").read_text(encoding="utf-8").split())
+    assert "an abstract class has no routes that create" in page
+    assert "a read-only class has none that change or delete one record" in page
+    assert "An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or ``bool`` one; not a " \
+           "derived one, a ``str`` one whose name marks a secret (``password``, ``apiToken``) or one with the name of an " \
+           "association end the class navigates" in page
 
 
 def test_each_screen_says_the_class_and_the_columns_of_its_tables(besser):
@@ -362,3 +406,45 @@ net.add_configuration(Configuration(batch_size=4, epochs=1, learning_rate=0.01, 
                                     loss_function="mse", metrics=["mae"]))
 """, encoding="utf-8")
     assert "forecaster" in besser("info", "series.py", "--json").json["generators"]
+
+
+def test_the_routes_http_methods_leaves_out_are_not_listed(besser, write):
+    """Before: POST, PUT and DELETE routes of a backend that has none of them."""
+    write("m.py", SHAPES_MODEL)
+    output = '[output.{0}]\ngenerator = "{1}"\nmodel = "{2}"\ndir = "{0}"\noptions = {{ {3} }}\n'
+    read_only = output.format("api", "backend", "m.py", 'http_methods = ["GET"]')
+    write("besser.toml", read_only)
+
+    summary = besser("info", "m.py").stdout
+    assert ("    backend routes per class X: GET /x/, GET /x/{x_id}/, GET /x/count/, GET /x/paginated/, "
+            "GET /x/search/\n") in summary
+    assert "    Solo routes:" not in summary  # still those of a plain class
+    prod = ["GET /prod/", "GET /prod/{prod_id}/", "GET /prod/count/", "GET /prod/paginated/", "GET /prod/search/"]
+    assert besser("info", "m.py", "--json").json["models"][0]["backend_endpoints"]["Prod"] == prod
+    assert besser("info", "m.py", "--class", "Prod", "--json").json["classes"][0]["backend_endpoints"] == prod
+
+    # With two backends of the model, what either has; a model of another output has every route.
+    write("besser.toml", read_only + output.format("writes", "backend", "m.py", 'http_methods = ["PUT"]'))
+    assert "X: GET /x/, GET|PUT /x/{x_id}/, GET /x/count/" in besser("info", "m.py").stdout
+    write("besser.toml", read_only + output.format("full", "backend", "m.py", ""))
+    assert "X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in besser("info", "m.py").stdout
+    write("besser.toml", output.format("api", "backend", "other.py", 'http_methods = ["GET"]'))
+    assert "X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in besser("info", "m.py").stdout
+
+
+def test_each_model_of_a_file_has_the_routes_of_its_own_backend(besser, write):
+    """Before: both had the routes of the two backends together, and a class without any an empty line."""
+    write("two.py", TWO_DOMAIN_MODELS + """
+from besser.BUML.metamodel.structural import Class
+book.attributes |= {Property(name="password", type=StringType)}
+draft.types |= {Class(name="Note", is_read_only=True, attributes={Property(name="text", type=StringType)})}
+""")
+    write("besser.toml", "".join(
+        f'[output.{name}]\ngenerator = "backend"\nmodel = "two.py"\nuse = ["{name}"]\ndir = "{name}"\n'
+        f'options = {{ http_methods = ["{method}"] }}\n' for name, method in (("LibraryModel", "GET"), ("Draft", "PUT"))))
+
+    library, draft = besser("info", "two.py").stdout.split("(DomainModel 'Draft')")
+    assert "X: GET /x/, GET /x/{x_id}/," in library and "PUT" not in library
+    assert "backend passwords: Book.password: in no answer\n" in library
+    assert "X: PUT /x/{x_id}/\n    Note routes: none\n" in draft
+    assert "backend routes: PUT /idea/{idea_id}/\n" in besser("info", "two.py", "--class", "Idea").stdout

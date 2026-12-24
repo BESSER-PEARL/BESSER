@@ -306,7 +306,13 @@ def _execute(path: Path, source: str | None = None, tree: ast.Module | None = No
     except SystemExit as exc:
         raise ModelLoadError(f"{path}: the file exited (status {exc.code}) while loading") from exc
     except SyntaxError as exc:
-        raise ModelLoadError(f"{path}: line {exc.lineno}: SyntaxError: {exc.msg}") from exc
+        if "null bytes" in str(exc.msg):  # said without a line, and in words of Python's own
+            text = path.read_bytes() if source is None else source.encode("utf-8")
+            line = text.partition(b"\0")[0].count(b"\n") + 1
+            raise ModelLoadError(f"{path}: line {line}: there is a NUL byte, so this is not a Python file as Python "
+                                 "reads it: save it as UTF-8 text") from exc
+        where = f"line {exc.lineno}: " if exc.lineno else ""  # none for one about the whole file
+        raise ModelLoadError(f"{path}: {where}SyntaxError: {exc.msg}") from exc
     except Exception as exc:
         # The deepest frame in the model file itself: where the user can fix it.
         lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(path)]

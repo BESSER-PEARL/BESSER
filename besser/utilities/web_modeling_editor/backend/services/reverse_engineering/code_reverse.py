@@ -28,6 +28,7 @@ import ast
 import json
 import logging
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
@@ -51,7 +52,7 @@ from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
 )
 
-from besser.generators.default_literals import InvalidDefaultValueError, python_default
+from besser.generators.default_literals import python_default
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,7 @@ _KEYS = "keys the server assigns were left out, the generated code has its own '
 _METHODS = "properties and methods were left out"
 _ROUTES = "routes were left out"
 _VALUES = "the values of enumeration literals were left out"
+_UNREAD = "files that cannot be read were left out"
 
 _ENUM_BASES = {"Enum", "IntEnum", "StrEnum", "enum.Enum", "enum.IntEnum", "enum.StrEnum",
                "TextChoices", "IntegerChoices", "models.TextChoices", "models.IntegerChoices"}
@@ -206,15 +208,22 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
     module = _Module()
     # Two passes: base classes and column helpers are often declared in another file.
     trees = []
-    for path in _python_files(root):
+    unread: dict[str, list[str]] = {}  # why -> the files, with the line
+    for path in _python_files(root, unread):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 tree = ast.parse(fh.read(), filename=path)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError) as exc:
+            line = f":{exc.lineno}" if getattr(exc, "lineno", None) else ""
+            unread.setdefault(str(getattr(exc, "msg", exc)), []).append(f"{_shown(path, root)}{line}")
             continue
         tree = _Unalias(_import_aliases(tree)).visit(tree)
         _read_module(tree, module)
-        trees.append((os.path.relpath(path, root).replace(os.sep, "/"), tree))
+        trees.append((_shown(path, root), tree))
+    if unread:  # all of them, not _listed: each can hold classes that the model misses
+        named = "; ".join(f"{', '.join(files)} ({why})" for why, files in unread.items())
+        analysis.left_out.append(f"{_UNREAD}: {named}")
+        logger.warning("%s", analysis.left_out[0])
     for rel, tree in trees:
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
@@ -236,7 +245,7 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
             for what, where in ((_VALUES, module.values), (_ROUTES, module.routes)):
                 if where:
                     left_out[what] = where
-            analysis.left_out = [f"{what}: {_listed(where)}" for what, where in left_out.items()]
+            analysis.left_out += [f"{what}: {_listed(where)}" for what, where in left_out.items()]
             if any(e.table and e.table != e.name.lower() for e in read):
                 analysis.left_out.append("table names were left out: the generated code makes a new database")
             analysis.entities = sorted(c.name for c in model.get_classes())
@@ -249,14 +258,22 @@ def _listed(names: list[str]) -> str:
     return ", ".join(names[:_LISTED]) + more
 
 
-def _python_files(root: str):
+def _shown(path: str, root: str) -> str:
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def _python_files(root: str, unread: dict[str, list[str]]):
+    """The Python files of ``root`` to read; one that is too large is named in ``unread``."""
     count = 0
     for current, dirs, files in os.walk(root):
         # Sorted: os.walk follows the filesystem's order, and the cap must keep the same files everywhere.
         dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS and not d.startswith("."))
         for name in sorted(files):
             path = os.path.join(current, name)
-            if name.endswith(".py") and os.path.getsize(path) <= _MAX_FILE_BYTES:
+            if name.endswith(".py"):
+                if os.path.getsize(path) > _MAX_FILE_BYTES:
+                    unread.setdefault(f"larger than {_MAX_FILE_BYTES // 1024} KB", []).append(_shown(path, root))
+                    continue
                 count += 1
                 if count > _MAX_PY_FILES:
                     logger.warning("Read only the first %d Python files of %s", _MAX_PY_FILES, root)
@@ -675,43 +692,44 @@ def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
                   checked=kind in {"EmailField", "URLField", "DecimalField"} or _kw(call, "validators") is not None)
 
 
+def _layers(annotation) -> Iterator[Optional[ast.expr]]:
+    """``annotation`` and the types inside it, from the outside in: ``Optional[list[Room]]``, ``list[Room]``, ``Room``;
+    of ``Room | None``, ``Room``. One written in quotes, wherever it is, counts as what it states."""
+    node = annotation
+    while True:
+        while _const_str(node) is not None:
+            try:
+                node = ast.parse(node.value.strip(), mode="eval").body
+            except (SyntaxError, ValueError):
+                break
+        yield node
+        if isinstance(node, ast.Subscript):
+            node = node.slice.elts[0] if isinstance(node.slice, ast.Tuple) and node.slice.elts else node.slice
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):  # int | None
+            node = node.left
+        else:
+            return
+
+
+def _outer_name(node) -> str:
+    """``List`` of ``List[Room]`` and ``typing.List[Room]``; empty for a type that holds no other."""
+    return (_type_name(node.value) or "") if isinstance(node, ast.Subscript) else ""
+
+
 def _unwrap_annotation(annotation) -> tuple[Optional[str], bool]:
     """``Mapped[Optional[int]]`` -> ("int", True); ``List[Room]`` -> ("Room", False)."""
-    optional = False
-    node = annotation
-    while isinstance(node, ast.Subscript):
-        outer = node.value.id if isinstance(node.value, ast.Name) else getattr(node.value, "attr", "")
-        if outer == "Optional":
-            optional = True
-        node = node.slice
-        if isinstance(node, ast.Tuple) and node.elts:
-            node = node.elts[0]
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):  # int | None
-        optional = True
-        node = node.left
-    if isinstance(node, ast.Name):
-        return node.id, optional
-    if isinstance(node, ast.Attribute):
-        return node.attr, optional
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):  # "Room", "Room | None"
-        try:
-            inner = ast.parse(node.value, mode="eval").body
-        except SyntaxError:
-            return node.value, optional
-        name, inner_optional = _unwrap_annotation(inner)
-        return name, optional or inner_optional
-    return None, optional
+    *around, node = _layers(annotation)
+    optional = any(isinstance(layer, ast.BinOp) or _outer_name(layer) == "Optional" for layer in around)
+    return _type_name(node) or _const_str(node), optional
 
 
 def _annotated_field(name: str, annotation, value=None) -> _Field:
-    node, many = annotation, False
-    while isinstance(node, ast.Subscript) and not many:  # List[X] inside Optional[...]
-        many = getattr(node.value, "id", "") in {"List", "list", "Set", "set"}
-        node = node.slice.elts[0] if isinstance(node.slice, ast.Tuple) and node.slice.elts else node.slice
+    layers = list(_layers(annotation))
+    many = any(_outer_name(layer) in {"List", "list", "Sequence", "Set", "set"} for layer in layers)
     type_name, optional = _unwrap_annotation(annotation)
     # ``= Field(max_length=80)``, ``Annotated[str, Field(max_length=80)]``, ``constr(max_length=80)``: of a
     # list, it is how many items it holds.
-    lengths = [_length(_kw(call, "max_length")) for part in (value, annotation) if part is not None and not many
+    lengths = [_length(_kw(call, "max_length")) for part in (value, layers[0]) if part is not None and not many
                for call in ast.walk(part) if _call_name(call) in _SCHEMA_LENGTH_CALLS]
     return _Field(name=name, type_name=type_name or "str", optional=optional, many=many,
                   max_length=next(filter(None, lengths), None), default=_schema_default(value))
@@ -745,7 +763,7 @@ def _default_value(node: ast.expr, kind):
         return None
     try:
         return ast.literal_eval(python_default(value, kind.name))
-    except InvalidDefaultValueError:
+    except ValueError:  # no value of the type, or a number without a literal, such as infinity
         return None
 
 

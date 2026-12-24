@@ -13,7 +13,15 @@ pip install -r requirements.txt
 python main_api.py
 ```
 
-On Windows, the first two lines are `py -m venv .venv` and `.venv\Scripts\activate`.
+On Windows, in a command prompt or PowerShell:
+
+```bat
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python main_api.py
+```
+
+There, also write `.venv\Scripts\python` for `python` in the commands below.
 
 The API runs on {{ url }}. Open {{ url }}/docs to see and try every route.
 {% if record %}
@@ -23,20 +31,33 @@ The API runs on {{ url }}. Open {{ url }}/docs to see and try every route.
 Leave the API running and open a second terminal:
 
 ```bash
-curl -X POST {{ url }}{{ record.path }} -H "Content-Type: application/json" -d '{{ record.body }}'
+curl -X POST {{ url }}{{ record.path }} -H "Content-Type: application/json" -d "{{ record.body | replace('"', '\\"') }}"
 {% if record.can_be_read %}
 curl {{ url }}{{ record.path }}
 {% endif %}
 ```
 
-Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it out**, paste the JSON and click **Execute**.
+These lines also work in a Windows command prompt. In PowerShell:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri {{ url }}{{ record.path }} -ContentType "application/json" -Body '{{ record.body }}'
+{% if record.can_be_read %}
+Invoke-RestMethod -Uri {{ url }}{{ record.path }}
+{% endif %}
+```
+
+Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it out**, paste this and click **Execute**:
+
+```json
+{{ record.json }}
+```
 {% endif %}
 
 ## Good to know
 
 - **Routes**: [API.md](API.md) lists each one, what it takes and what it answers.
 - **Data**: a SQLite file in the folder `data`. For another database, install its Python driver and set `DATABASE_URL`.
-- **Port**: set `PORT`, for example `PORT=8080 python main_api.py`.
+- **Port**: for another one, start with `python -m uvicorn main_api:app --host 0.0.0.0 --port 8080`, or set `PORT`.
 - **Your own code**: put it in `extensions.py` beside `main_api.py`
   ([guide](https://besser.readthedocs.io/en/latest/generators/backend.html#extending-the-generated-backend)).
   BESSER never changes that file.
@@ -46,7 +67,7 @@ Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it ou
   A data file made by the old model may no longer fit; deleting it deletes its records.
 - **This README**: delete the comment on its last line to make it yours. The `besser` package then never changes it.
 {% if tests %}
-- **Tests**: `pip install pytest httpx`, then `python -m pytest`.
+- **Tests**: `python -m pip install pytest httpx`, then `python -m pytest`.
 {% endif %}
 
 {{ marker }}

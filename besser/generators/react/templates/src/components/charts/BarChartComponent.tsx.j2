@@ -10,7 +10,7 @@ import {
 import { chartColors } from "./chartColors";
 import { ChartFrame, useChartBox } from "./ChartFrame";
 import { LABEL_SIZE, labelsBelow, labelsBeside } from "./chartLabels";
-import { AXIS_COLOR, compactNumber, GRID_COLOR, SURFACE_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { AXIS_COLOR, compactNumber, GRID_COLOR, hasFractions, SURFACE_COLOR, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -93,6 +93,7 @@ export const BarChartComponent: React.FC<Props> = ({
   const horizontal = options?.orientation === "horizontal";
   const drawn: SeriesConfig[] = series && series.length > 0 ? series : [{ name: actualDataField, color }];
   const colors = chartColors(drawn.length, drawn.map((s) => s.color), theme);
+  const decimals = hasFractions(chartData ?? [], drawn.map((s) => s.name));
 
   const rows = chartData?.length ?? 0;
   const labels = (chartData ?? []).map((row: any) => String(row[actualLabelField] ?? ""));
@@ -151,14 +152,14 @@ export const BarChartComponent: React.FC<Props> = ({
             />
           )}
           {horizontal ? (
-            <XAxis type="number" stroke={AXIS_COLOR} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} />
+            <XAxis type="number" stroke={AXIS_COLOR} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} allowDecimals={decimals} />
           ) : (
             <XAxis type="category" dataKey={actualLabelField} stroke={AXIS_COLOR} {...below} />
           )}
           {horizontal ? (
             <YAxis type="category" dataKey={actualLabelField} stroke={AXIS_COLOR} {...beside} />
           ) : (
-            <YAxis type="number" stroke={AXIS_COLOR} width={48} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} />
+            <YAxis type="number" stroke={AXIS_COLOR} width={48} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} allowDecimals={decimals} />
           )}
           {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
           {drawn.map((s, index) => (

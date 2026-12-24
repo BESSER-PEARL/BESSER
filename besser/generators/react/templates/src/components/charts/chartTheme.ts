@@ -24,3 +24,7 @@ export const compactNumber = (value: unknown): string =>
   typeof value === "number" && Math.abs(value) >= 10000
     ? new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value)
     : String(value ?? "");
+
+/** Whether the value axis needs steps between whole numbers: not where every value is one, as when records are counted. */
+export const hasFractions = (rows: any[], names: string[]): boolean =>
+  rows.some((row) => names.some((name) => Number(row[name] ?? 0) % 1 !== 0));

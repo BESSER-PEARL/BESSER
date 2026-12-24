@@ -10,7 +10,7 @@ import {
 import { chartColors } from "./chartColors";
 import { ChartFrame, useChartBox } from "./ChartFrame";
 import { LABEL_SIZE, labelsBelow } from "./chartLabels";
-import { AXIS_COLOR, compactNumber, GRID_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { AXIS_COLOR, compactNumber, GRID_COLOR, hasFractions, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -167,6 +167,7 @@ export const LineChartComponent: React.FC<Props> = ({
 
   const { ref, width, theme } = useChartBox();
   const colors = chartColors(series.length, series.map((s) => s.color), theme);
+  const decimals = hasFractions(mergedData, series.map((s) => s.name));
   const labels = mergedData.map((row: any) => String(row.name ?? ""));
   const below = labelsBelow(labels, (width - 84) / Math.max(1, labels.length - 1), false);
 
@@ -201,7 +202,7 @@ export const LineChartComponent: React.FC<Props> = ({
             <CartesianGrid strokeDasharray="3 3" stroke={options?.gridColor ?? GRID_COLOR} vertical={false} />
           )}
           <XAxis dataKey="name" stroke={AXIS_COLOR} {...below} />
-          <YAxis stroke={AXIS_COLOR} width={48} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} />
+          <YAxis stroke={AXIS_COLOR} width={48} tick={{ fontSize: LABEL_SIZE }} tickFormatter={compactNumber} allowDecimals={decimals} />
           {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
           {series.map((s, index) => (
             <Line

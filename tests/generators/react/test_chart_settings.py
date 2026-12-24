@@ -258,3 +258,17 @@ def test_a_chart_without_data_takes_only_the_room_of_its_message(app):
     (style,) = re.findall(r"style=\{\{\n(.*?)\}\}", block, re.S)
     assert style.index('minHeight: "400px"') < style.index("...styles") < style.index(
         '...(!bound.length && { height: "auto", minHeight: 0 })')
+
+
+def test_the_value_axis_of_a_chart_of_whole_numbers_has_no_half_steps(app, run_ts, ts_modules):
+    """A chart of 2 bikes showed 0, 0.5, 1, 1.5 and 2 bikes."""
+    built = app(*(chart(kind, {"aggregation": "count"}, id=kind) for kind in ("bar-chart", "line-chart", "radar-chart")))
+    rows = [{"name": "City 1.5", "count": 2, "price": 10}, {"name": "Cargo", "count": 1, "price": 12.5}, {"name": "New"}]
+    assert run_ts(ts_modules(built, "components/charts/chartTheme.ts")
+                  + f"\nconst rows = {json.dumps(rows)};\nconsole.log(JSON.stringify("
+                  '[["count"], ["price"], ["count", "price"]].map((names) => hasFractions(rows, names))));') == [False, True, True]
+
+    for kind, axes in (("Bar", 2), ("Line", 1), ("Radar", 1)):  # lying bars have their values on the other axis
+        source = built.file("components", "charts", f"{kind}ChartComponent.tsx")
+        values = [axis for axis in re.findall(r"<(?:X|Y|PolarRadius)Axis [^\n]*/>", source) if "compactNumber" in axis]
+        assert len(values) == axes and all("allowDecimals={decimals}" in axis for axis in values), kind

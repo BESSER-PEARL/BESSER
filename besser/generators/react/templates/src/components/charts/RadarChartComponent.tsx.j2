@@ -10,7 +10,7 @@ import {
 import { chartColors } from "./chartColors";
 import { ChartFrame, useChartBox } from "./ChartFrame";
 import { labelsAround } from "./chartLabels";
-import { AXIS_COLOR, compactNumber, GRID_COLOR, TOOLTIP_THEME } from "./chartTheme";
+import { AXIS_COLOR, compactNumber, GRID_COLOR, hasFractions, TOOLTIP_THEME } from "./chartTheme";
 
 interface SeriesConfig {
   name: string;
@@ -92,6 +92,7 @@ export const RadarChartComponent: React.FC<Props> = ({
   const { ref, width, theme } = useChartBox();
   const drawn: SeriesConfig[] = series && series.length > 0 ? series : [{ name: actualDataField, color }];
   const colors = chartColors(drawn.length, drawn.map((s) => s.color), theme);
+  const decimals = hasFractions(chartData, drawn.map((s) => s.name));
   const { radius, tick } = labelsAround(chartData.map((row: any) => String(row[actualLabelField] ?? "")), width, 320);
 
   const handleLegendClick = useCallback((dataKey: string) => {
@@ -120,7 +121,7 @@ export const RadarChartComponent: React.FC<Props> = ({
           {(options?.showGrid ?? true) && <PolarGrid stroke={GRID_COLOR} gridType={options?.gridType || "polygon"} />}
           {PolarAngleAxis({ dataKey: actualLabelField, stroke: GRID_COLOR, tick })}
           {(options?.showRadiusAxis ?? true) && (
-            <PolarRadiusAxis angle={90} axisLine={false} stroke={AXIS_COLOR} tick={{ fontSize: 11 }} tickFormatter={compactNumber} />
+            <PolarRadiusAxis angle={90} axisLine={false} stroke={AXIS_COLOR} tick={{ fontSize: 11 }} tickFormatter={compactNumber} allowDecimals={decimals} />
           )}
           {(options?.showTooltip ?? true) && <Tooltip {...TOOLTIP_THEME} />}
           {drawn.map((s, index) => (

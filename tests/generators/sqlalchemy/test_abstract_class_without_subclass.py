@@ -46,18 +46,27 @@ def test_an_abstract_class_with_a_subclass_is_written_as_before(tmp_path):
     assert "class Party(AbstractConcreteBase, Base):" in code and "__abstract__" not in code
 
 
-def test_an_abstract_class_can_be_queried_first(tmp_path):
-    """Its mapping is only made when the mappers are configured: ``select(Party)`` raised ArgumentError."""
+def test_a_subclass_written_by_hand_has_the_columns_of_the_abstract_class(tmp_path):
+    """Only when the module leaves ``configure_mappers`` to its user, who can define the class after the import."""
     SQLAlchemyGenerator(model=_model(with_subclass=True), output_dir=str(tmp_path)).generate()
-    query = ("import os\nos.environ['DATABASE_URL'] = 'sqlite://'\nfrom sql_alchemy import Base, Party, engine\n"
-             "from sqlalchemy import select\nfrom sqlalchemy.orm import Session\nBase.metadata.create_all(engine)\n"
-             "print(Session(engine).scalars(select(Party)).all())")
-    run = subprocess.run([sys.executable, "-c", query], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    use = """
+import os
+os.environ["DATABASE_URL"] = "sqlite://"
+from sql_alchemy import Base, Party, engine
+from sqlalchemy import select
+from sqlalchemy.orm import Session, configure_mappers
 
-    assert (run.returncode, run.stdout.strip()) == (0, "[]"), run.stderr
+class Club(Party):
+    __tablename__ = "club"
+    __mapper_args__ = {"polymorphic_identity": "club", "concrete": True}
 
+configure_mappers()
+Base.metadata.create_all(engine)
+with Session(engine) as session:
+    session.add(Club(code="c1"))
+    session.commit()
+    print([party.code for party in session.scalars(select(Party))])
+"""
+    run = subprocess.run([sys.executable, "-c", use], cwd=tmp_path, capture_output=True, text=True, timeout=120)
 
-def test_only_a_module_with_such_a_class_configures_its_mappers(tmp_path):
-    code, _ = _configure(tmp_path, with_subclass=False)
-
-    assert "registry.configure" not in code
+    assert run.stdout.strip() == "['c1']", run.stderr

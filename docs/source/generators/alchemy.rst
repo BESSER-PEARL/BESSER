@@ -36,6 +36,10 @@ share one primary key. That is the identifier of the abstract class when it has 
 routes of the :doc:`backend` and the foreign keys to the subclass use it, unless the abstract class has an
 identifier too.
 
+SQLAlchemy makes that union from the subclasses it knows when it configures its mappers. Call ``configure_mappers()`` of
+``sqlalchemy.orm`` after the import of ``sql_alchemy.py`` and of your own subclasses: before that, a query for the
+abstract class fails. The :doc:`backend` does it when it starts.
+
 The table of a class below one with a table is keyed by ``id``, the foreign key to the parent's table. An
 ``is_id`` attribute of that class is a ``unique=True`` column beside it, which the routes and the foreign keys
 to the class use. A class can extend one class with a table only: the generator refuses a second one, two

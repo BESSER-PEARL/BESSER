@@ -652,7 +652,7 @@ The option changes nothing else: an association class is addressed by the ids of
 its two ends and answers the bare link on ``GET``, ``POST`` and ``PUT`` alike;
 ``GET /x/`` and ``GET /x/paginated/`` without ``detailed`` answer bare objects;
 ``POST /x/bulk/`` answers ``{"created_count", "created_ids", "message"}``, and 422 for a
-record with links that are not columns of its own table; a method route answers ``{"method", "status", "result", "output"}`` with the class name or the
+record that names a list of links, or a one-to-one link within its class, which are not columns of its table; a method route answers ``{"method", "status", "result", "output"}`` with the class name or the
 instance id; the relationship routes under ``/x/{x_id}/<end>/`` answer a message or the
 related objects.
 

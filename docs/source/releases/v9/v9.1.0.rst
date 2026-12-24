@@ -63,10 +63,6 @@ Backends of models with inheritance
   changed or deleted the first of card 1 and cash 1. It now answers 409 until
   ``?type=card`` names one, and its records carry their ``type``. An identifier
   the abstract class declares cannot be used in two subclasses.
-* **An abstract class** was listed, counted and searched with HTTP 500 until a
-  request for another class had come. The backend now configures its mappers
-  when it starts, after ``extensions.py`` is loaded, and a ``sql_alchemy.py``
-  generated on its own when it is imported.
 * **An abstract class with a subclass that is itself specialized** was listed
   with HTTP 500 or with a record twice, and so was one with a subclass that also
   extends a class with a table.
@@ -145,8 +141,6 @@ each linked class lists its links
 * An association class that specializes a class with a table is refused with a message. The backend lost the
   inherited attributes, and its search and ``PUT`` failed.
 
-Their code for other models is the same as before.
-
 Object models
 -------------
 
@@ -195,3 +189,4 @@ FastAPI backend
 
 ``POST /{entity}/bulk/`` answers 422 for a record that gives the end of a one-to-one association from a class to itself
 that has no column (``mentee`` of ``mentor``). It answered 200 and stored no link. ``POST /{entity}/`` stores it.
+A required link to an object with the key 0 is accepted; it was refused as missing.

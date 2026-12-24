@@ -176,19 +176,18 @@ A ``<model>`` is one of:
 
 .. warning::
 
-   A ``.py`` model is Python code. ``validate``, ``info``, ``generate``,
-   ``regenerate`` and ``convert`` **execute** it, with your permissions, to load
+   A ``.py`` model is Python code. A command that loads it, such as
+   ``validate`` or ``info``, **executes** it, with your permissions, to read
    the models it defines. Only pass files you trust, as you would with
    ``python model.py``. The same holds for a script given on standard input:
    do not pipe a download you have not read into ``besser validate -``.
 
-   Nothing but the files you name is executed (and, for a command given no
-   model, those ``besser.toml`` names, or the ``model.py`` that ``init`` and
-   ``besser model`` take, and, with ``validate --exec-py``, the ``.py`` files
-   found in a directory you name). A
-   :ref:`generator of the project <cli-own-generator>` is imported when it runs;
-   ``besser model`` and ``info --class`` also ask the one that ``besser.toml``
-   gives the ``.py`` model they are executing. A file's
+   ``besser.toml`` can name more files that are executed, the
+   :ref:`project's own generators <cli-own-generator>` included, so only run
+   ``besser`` in a project you trust. For example, ``besser model`` and
+   ``info --class`` also import the one that ``besser.toml`` gives the ``.py``
+   model they load. ``besser validate`` loads the ``.py`` files it finds in a
+   directory only with ``--exec-py``. A model file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
    ``PYTHONPATH`` yourself to import your own modules). Everything else at the
@@ -516,8 +515,8 @@ Errors and warnings are listed under the model they belong to:
 
 Without a name, the model files ``besser.toml`` names are checked, and the last line says which. Exit status 2
 reports a model file that is missing or cannot be loaded, and a ``besser.toml`` that cannot be read or has an
-unknown or missing key, a value of the wrong type or one ``dir`` for two outputs. A misspelled generator and an
-unknown or wrong option are not reported here: ``besser build`` finds them.
+unknown or missing key, a value of the wrong type or one ``dir`` for two outputs. Not every mistake is reported
+here: ``besser build`` finds others, for example a misspelled generator or an unknown or wrong option.
 
 .. code-block:: console
 

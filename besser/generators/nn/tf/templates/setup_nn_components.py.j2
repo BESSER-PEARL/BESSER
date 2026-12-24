@@ -152,7 +152,7 @@
 {%- set si = namespace(sequential_imported=False) -%}
 {% if generation_type == "sequential"%}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}
 import tensorflow as tf
-from keras import layers{{ "  # adaptive pooling needs Keras 3.13 or later" if "layers.Adaptive" in modules_details | string }}
+from keras import layers
 {% for module_name, module_details in modules_details.items() -%}
 {% if module_name.endswith("nn") and si.sequential_imported == False %}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}{% endfor %}
 {% if model.train_data is not none %}
@@ -162,6 +162,17 @@ from datetime import datetime
 {% if model.train_data.input_format == "csv" %}import pandas as pd{%- endif %}
 {%- endif %}
 {%- if model.train_data.input_format == "images" %}from besser.generators.nn.utils_nn import compute_mean_std{%- endif %}
+{%- if "adaptive_layers." in modules_details | string %}
+
+# Adaptive pooling is part of Keras since 3.13. With TensorFlow 2.15 or older it comes from tensorflow_addons.
+if hasattr(layers, "AdaptiveAveragePooling2D"):
+    adaptive_layers = layers
+else:
+    try:
+        from tensorflow_addons import layers as adaptive_layers
+    except ImportError:
+        raise SystemExit("Adaptive pooling needs Keras 3.13 or later: pip install --upgrade tensorflow keras")
+{%- endif %}
 {% endmacro -%}
 
 

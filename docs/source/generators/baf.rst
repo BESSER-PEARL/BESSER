@@ -95,9 +95,10 @@ message, next to its own replies and fallbacks:
 
     The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
 
-An empty key in ``config.yaml`` is taken from ``OPENAI_API_KEY`` or ``ANTHROPIC_API_KEY`` when that variable is set, and
-``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters of the LLM is refused,
-the sentence says so.
+When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
+OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
+Qwen, Together and xAI. ``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters
+of the LLM is refused, the sentence says so.
 
 The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
 intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face

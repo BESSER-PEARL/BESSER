@@ -1,10 +1,11 @@
 ##############################
 # API KEYS
 ##############################
-# Where config.yaml has each key, and the environment variable that is used when it is empty there.
+# Where config.yaml has each key, and the environment variable that is used when it has no value there.
 for _place, _variable in {{ api_key_places | python_repr }}.items():
-    _key = str(agent.config.get(_place) or '').strip()  # with a space, the provider's client shows the key in an error
-    if os.environ.get(_variable) and (not _key or _variable == 'REPLICATE_API_TOKEN'):  # BAF takes this one first
+    _value = agent.config.get(_place)
+    _key = str(_value or '').strip()  # with a space, the provider's client shows the key in an error
+    if os.environ.get(_variable) and (_value is None or _variable == 'REPLICATE_API_TOKEN'):  # BAF takes this one first
         agent.config[_place] = None
     else:
         agent.config[_place] = _key or 'YOUR-API-KEY'  # without any, the agent would stop before it can say so
@@ -38,6 +39,8 @@ def _tell_key_problems(service, provider, section, field):
                 text = f'{error} {error.__cause__}'.lower()
                 # A key that cannot be sent, for a space at its end, is told as a bad 'header value', with the key.
                 refused = status == 401 or status in (400, 403) and 'api key' in text or 'header value' in text
+                # The Replicate client that BAF installs raises an error without a status.
+                refused = refused or 'valid authentication token' in text
                 # With a server of its own, only the answer tells that something is wrong with the key.
                 if not refused and (own.get('base_url') or not missing):
                     raise

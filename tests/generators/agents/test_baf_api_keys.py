@@ -28,6 +28,7 @@ MISSING = "The OpenAI API key is missing: set api_key under openai in config.yam
 REFUSED = "OpenAI refused the API key: correct api_key under openai in config.yaml and restart the agent."
 REFUSED_ELSEWHERE = "OpenAI refused the API key: correct {} and restart the agent."
 KEY = "sk-invented-0123456789-tail"
+OPENAI_CLIENT = ("deepseek", "google", "groq", "meta", "mistral", "openai", "openrouter", "qwen", "together", "xai")
 BUILTINS = [name for name in dir(builtins) if not name.startswith("_") and not keyword.iskeyword(name)]
 
 
@@ -115,6 +116,7 @@ def test_a_missing_key_is_named_in_the_chat(helper, key, error):
 
 @pytest.mark.parametrize("error", [
     ProviderError(401), ProviderError(400, "API key not valid. Please pass a valid API key."),  # Google answers 400
+    Exception("You did not pass a valid authentication token"),  # Replicate 0.23.1, which BAF installs: no status
 ])
 def test_a_refused_key_is_named_without_a_part_of_it(helper, error):
     """The provider's text went to the log, and a reasoning state put it in the chat."""
@@ -225,6 +227,24 @@ def test_a_key_in_the_environment_is_still_used(helper, monkeypatch):
     assert run.agent.config["nlp.openai.api_key"] is None
     with pytest.raises(ConnectionError):
         run.model.predict("Hello")
+
+
+@pytest.mark.parametrize("provider, variable, value, used", [
+    *((provider, "OPENAI_API_KEY", None, None) for provider in OPENAI_CLIENT),
+    ("deepseek", "OPENAI_API_KEY", "", "YOUR-API-KEY"),  # OpenAI's client takes "" for a key, and not the variable
+    ("deepseek", "OPENAI_API_KEY", KEY, KEY),
+    ("deepseek", "ANTHROPIC_API_KEY", None, "YOUR-API-KEY"),
+    ("anthropic", "OPENAI_API_KEY", None, "YOUR-API-KEY"),
+    ("huggingface_api", "OPENAI_API_KEY", None, "YOUR-API-KEY"),
+])
+def test_a_variable_serves_the_providers_whose_client_reads_it(tmp_path, monkeypatch, provider, variable, value, used):
+    """Without a value BAF passes no key, and the client of the provider looks for one itself."""
+    monkeypatch.setenv(variable, KEY)
+    loop = next(node for node in ast.parse(_generate(_agent(provider), tmp_path)).body if isinstance(node, ast.For))
+    place = next(iter(ast.literal_eval(loop.iter.func.value)))
+    agent = SimpleNamespace(config={place: value})
+    exec(compile(ast.Module([loop], []), "generated", "exec"), {"agent": agent, "os": os})
+    assert agent.config == {place: used}
 
 
 LOCAL = {"ollama", "huggingface"}

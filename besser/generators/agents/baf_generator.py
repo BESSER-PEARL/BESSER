@@ -618,12 +618,13 @@ class BAFGenerator(GeneratorInterface):
 
     def _api_key_places(self) -> dict[str, str]:
         """Where ``config.yaml`` holds the API keys the generated agent needs, as BAF names them -> the environment
-        variable the provider's client reads as well, "" when it has none."""
+        variable the provider's client reads as well, "" when it has none. BAF reaches most providers with OpenAI's
+        client, which reads the variable of OpenAI for each of them."""
         keys = [api_key_of(llm) for llm in self.model.llms]
         if any(embeds_with_openai(rag) for rag in self.model.rags) or (self.a2a_descriptor and not keys):
             keys.append(("OpenAI", "openai", "api_key"))  # A2A: the LLM an agent without one gets
-        variables = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "replicate": "REPLICATE_API_TOKEN"}
-        return {f"nlp.{key[1]}.{key[2]}": variables.get(key[1], "") for key in sorted(filter(None, keys))}
+        variables = {"anthropic": "ANTHROPIC_API_KEY", "replicate": "REPLICATE_API_TOKEN", "huggingface": ""}
+        return {f"nlp.{key[1]}.{key[2]}": variables.get(key[1], "OPENAI_API_KEY") for key in sorted(filter(None, keys))}
 
     def _agent_and_variants(self) -> list[Agent]:
         """The agent and its personalized variants, which are generated into the same module."""

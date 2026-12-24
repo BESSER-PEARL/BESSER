@@ -139,6 +139,7 @@ def test_adaptive_pooling_is_a_layer_of_keras(pooling_type, layer, generation_ty
     compile(code, "tf_nn.py", "exec")
     assert f"layers.{layer}(output_size=(6, 6))" in code
     assert "tfa" not in code and "tensorflow_addons" not in code
+    assert "\nfrom keras import layers  # adaptive pooling needs Keras 3.13 or later\n" in code
 
 
 if __name__ == "__main__":

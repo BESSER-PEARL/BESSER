@@ -152,7 +152,7 @@
 {%- set si = namespace(sequential_imported=False) -%}
 {% if generation_type == "sequential"%}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}
 import tensorflow as tf
-from keras import layers
+from keras import layers{{ "  # adaptive pooling needs Keras 3.13 or later" if "layers.Adaptive" in modules_details | string }}
 {% for module_name, module_details in modules_details.items() -%}
 {% if module_name.endswith("nn") and si.sequential_imported == False %}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}{% endfor %}
 {% if model.train_data is not none %}

@@ -11,6 +11,7 @@ import json
 import re
 import wave
 from copy import deepcopy
+from html import unescape
 from html.parser import HTMLParser
 
 from .tts import Text2Speech
@@ -98,7 +99,7 @@ def reading_text(component, *, allowed_tags=None, skip_summaries=False):
     if not isinstance(content, str) or PROTECTED_TEXT.search(content):
         return None
     if component.get("type") == "textnode":
-        return " ".join(content.split())  # text as it is, not HTML
+        return " ".join(unescape(content).split())  # text, in which "<title>" is no tag
     parsed = _ReadingText(content)
     if not parsed.valid:
         return None

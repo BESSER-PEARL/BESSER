@@ -4,6 +4,7 @@ Utility functions for GUI diagram processing.
 
 import logging
 from html.parser import HTMLParser
+import html
 import re
 from typing import Any, Dict, List, Optional
 
@@ -274,8 +275,8 @@ _VOID_TAGS = {"br", "hr", "img", "input", "wbr"}
 
 
 def _shown_content(component: Dict[str, Any], content: str) -> str:
-    """What the editor draws for *content*: the ``content`` of an element is HTML, that of a text node is text."""
-    return content if component.get("type") == "textnode" else html_to_plain_text(content)
+    """The text that *content* shows. An element holds HTML; a text node holds text, in which ``<title>`` is no tag."""
+    return html.unescape(content) if component.get("type") == "textnode" else html_to_plain_text(content)
 
 
 def loose_text(component: Dict[str, Any]) -> str:
@@ -306,12 +307,25 @@ class _MarkupParser(HTMLParser):
     """HTML as GrapesJS components."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__(convert_charrefs=False)
         self.root: Dict[str, Any] = {"components": []}
         self.open = [self.root]
 
+    def _text(self, text: str) -> None:
+        siblings = self.open[-1]["components"]
+        if siblings and siblings[-1].get("type") == "textnode":
+            siblings[-1]["content"] += text
+        else:
+            siblings.append({"type": "textnode", "content": text})
+
     def handle_data(self, data: str) -> None:
-        self.open[-1]["components"].append({"type": "textnode", "content": data})
+        self._text(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self._text(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        self._text(f"&#{name};")
 
     def handle_starttag(self, tag: str, attrs) -> None:
         attributes = {name: value or "" for name, value in attrs}

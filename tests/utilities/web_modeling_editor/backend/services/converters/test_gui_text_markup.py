@@ -47,10 +47,10 @@ def test_a_text_with_bold_words_is_a_container_of_its_parts():
         ("strong", "Summary"), ("#text", "\n"), ("#text", "Fish & chips")]
 
 
-@pytest.mark.parametrize("written", ["Use the <title> tag", "AT&amp;T is typed AT&T", "a <b>5</b>  c"])
+@pytest.mark.parametrize("written", ["Use the <title> tag", "a <b>5</b>  c", "1 < 2 & 3"])
 @pytest.mark.parametrize("tag", ["p", "h2", "td", "li", "a", "button"])
 def test_a_text_node_shows_what_it_holds(tag, written):
-    """The editor draws a text node as it is: only the ``content`` of an element is HTML."""
+    """A text node holds text: only the ``content`` of an element is HTML."""
     element = _component({"tagName": tag, "attributes": {"id": "t"},
                           "components": [{"type": "textnode", "content": written}]})
 
@@ -58,7 +58,7 @@ def test_a_text_node_shows_what_it_holds(tag, written):
 
 
 def test_escaped_markup_beside_a_bold_word_is_text():
-    element = _element("&lt;iframe src=x&gt;&lt;/iframe&gt; <b>real</b>")
+    element = _element("1 < 2 &lt;iframe src=x&gt;&lt;/iframe&gt; <b>real</b>")
 
     parts = sorted(element.view_elements, key=lambda part: part.display_order)
-    assert [(part.tag_name, part.content.strip()) for part in parts] == [("#text", "<iframe src=x></iframe>"), ("b", "real")]
+    assert [(part.tag_name, part.content.strip()) for part in parts] == [("#text", "1 < 2 <iframe src=x></iframe>"), ("b", "real")]

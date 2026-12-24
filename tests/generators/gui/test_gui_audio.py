@@ -156,7 +156,7 @@ def test_audio_endpoint_returns_audio_directly_and_disables_http_caching():
     assert 'guiPage' not in response
 
 
-def test_a_text_node_is_read_as_it_is():
-    node = {"type": "textnode", "content": "Use the <title> tag, AT&amp;T"}
-    assert reading_text({"tagName": "p", "components": [node]}) == "Use the <title> tag, AT&amp;T"
+def test_a_text_node_is_read_as_text():
+    node = {"type": "textnode", "content": "Use the <title> tag, Fish &amp; chips"}
+    assert reading_text({"tagName": "p", "components": [node]}) == "Use the <title> tag, Fish & chips"
     assert reading_text({"tagName": "p", "content": "Fish &amp; <b>chips</b>"}) == "Fish & chips"

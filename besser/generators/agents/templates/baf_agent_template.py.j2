@@ -321,8 +321,8 @@ if os.path.exists('./{{ rag_slug | py_str }}') and any(name.endswith('.pdf') for
 {% if embeds_with_openai(rag) %}
     try:
         {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
-    except _KeyProblem as problem:  # the chat says it too, at the first question
-        logging.getLogger(__name__).error('The documents of {{ rag_slug | py_str }} are not indexed. %s', problem)
+    except _KeyProblem as _problem:  # the chat says it too, at the first question
+        logging.getLogger(__name__).error('The documents of {{ rag_slug | py_str }} are not indexed. %s', _problem)
 {% else %}
     {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
 {% endif %}

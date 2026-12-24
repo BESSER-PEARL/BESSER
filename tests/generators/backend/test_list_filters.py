@@ -198,7 +198,9 @@ def test_names_the_route_uses_itself(tmp_path):
     *((kind, name) for kind in ("class", "enumeration", "association")
       for name in ("Sort", "sort", "order", "columns", "field", "query", "HTTPException", "Annotated")),
     # The router and sql_alchemy.py each have a variable of that name.
-    ("enumeration", "router"), ("enumeration", "engine")])
+    ("enumeration", "router"), ("enumeration", "engine"),
+    # Functions of the router before the search route.
+    ("enumeration", "get_all_trip"), ("enumeration", "get_count_trip"), ("enumeration", "get_paginated_trip")])
 def test_a_name_of_the_model_that_the_lists_use(tmp_path, kind, name):
     trip, stop = Class("Trip", attributes={Property("title", StringType)}), Class("Stop", attributes={Property("place", StringType)})
     types, associations = {trip, stop}, set()

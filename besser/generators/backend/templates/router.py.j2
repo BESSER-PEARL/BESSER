@@ -71,8 +71,9 @@ from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
 {% if underscore_types %}
 from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
-{# This module and sql_alchemy.py have a variable of that name #}
-{% for name in class.all_attributes() | map(attribute='type.name') | unique | sort if name in ['engine', 'router'] %}
+{# This module or sql_alchemy.py has a variable or function of that name #}
+{% set hidden_types = ['engine', 'router', 'get_all_' ~ class.name | lower, 'get_count_' ~ class.name | lower, 'get_paginated_' ~ class.name | lower] %}
+{% for name in class.all_attributes() | map(attribute='type.name') | unique | sort if name in hidden_types %}
 from pydantic_classes import {{ name }} as {{ name }}_values
 {% endfor %}
 from database import get_db, integrity_error_detail
@@ -400,7 +401,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
         {% set lists.has_search = true %}
         {% do found.append((attribute.name, shown, filter_types[type], column, 'contains' if type in ['str', 'string'] else '==')) %}
     {% elif (is_enumeration or type in ['date', 'datetime']) and not hidden %}
-        {% do found.append((attribute.name, shown, type ~ ('_values' if type in ['engine', 'router'] else ''), column, 'name' if is_enumeration else '==')) %}
+        {% do found.append((attribute.name, shown, type ~ ('_values' if type in hidden_types else ''), column, 'name' if is_enumeration else '==')) %}
         {% for bound, operator in [('_from', '>='), ('_to', '<=')] if not is_enumeration and shown ~ bound not in attribute_names %}
             {% do found.append((attribute.name ~ bound, shown ~ bound, type, column, operator)) %}
         {% endfor %}

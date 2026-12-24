@@ -187,6 +187,7 @@ class WebAppGenerator(GeneratorInterface):
         if self.agent_models:
             self._generate_agent(self.env)
         self._generate_docker_files(self.env)
+        self._generate_start_file(self.env)
         self._generate_readme(self.env)
 
     def generate_model_output(self):
@@ -302,6 +303,12 @@ class WebAppGenerator(GeneratorInterface):
         if not self.link_agent_database:
             return None
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
+
+    def _generate_start_file(self, env):
+        """Write ``start.py``, which installs, starts and opens the app without Docker. It is the same for every app."""
+        source, _, _ = env.loader.get_source(env, "start.py")
+        with open(os.path.join(self.output_dir, "start.py"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(source)
 
     def _generate_readme(self, env):
         """Write the README that tells how to run the generated application."""

@@ -198,10 +198,11 @@ def _safety_app(root, page, monkeypatch, ports=None, neighbour=None):
     (root / "backend").mkdir(parents=True)
     (root / "backend" / "sql_alchemy.py").write_text("")
     (root / "backend" / "main_api.py").write_text((f"ADDRESS = {neighbour!r}{_NEIGHBOUR}" if neighbour else "") + '''
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from datetime import date, datetime
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-import asyncio, json, os
+import asyncio, enum, json, os
 app = FastAPI()
 touched_and_recorded = asyncio.Event()
 rows = [{"title": "Existing book", "pages": 1}]
@@ -243,11 +244,35 @@ def touched(): return {}
 async def after_touched(): await touched_and_recorded.wait()
 @app.api_route("/answers/{status}", methods=["GET", "POST"])
 def answers(status: int, detail: str = "no"):
+    if status == 500: print("AttributeError: 'Book' object has no attribute 'isbn'", flush=True)
     return JSONResponse({"detail": detail}, status, {"Location": "/answers/500"} if status == 303 else {})
 @app.get("/slow")
 async def slow(): await asyncio.sleep(3)
 @app.post("/raises")
 def raises(message: str): raise RuntimeError(message)
+# What a backend does by hand with a text it was sent.
+PARSERS = {"date": lambda text: datetime.strptime(text, "%d/%m/%Y"), "choice": enum.Enum("Status", "OPEN DONE").__getitem__,
+           "parts": lambda text: text.split("/")[2], "record": lambda text: {}.get(text).price,
+           "number": int}
+@app.post("/parse/{how}", status_code=201)
+def parse(how: str, body: dict):
+    PARSERS[how](body["text"])
+    rows.append({"title": body["title"], "pages": 1})
+@app.post("/caught")
+def caught(body: dict):
+    try: int(body["title"] + "x")
+    except ValueError: return JSONResponse({"detail": "Could not save the book"}, 500)
+class IntegrityError(Exception): pass
+@app.post("/bug/{kind}")
+def bug(kind: str, body: dict):
+    if kind == "attribute": return body.titel
+    if kind == "key": return body["titel"]
+    if kind == "argument": return Book.model_validate(body, tittel=1)
+    raise IntegrityError("(sqlite3.IntegrityError) NOT NULL constraint failed: book.color\\n"
+                         f"[SQL: INSERT INTO book (title) VALUES (?)]\\n[parameters: ('{body['title']}',)]")
+@app.post("/room/", status_code=201)
+def room(body: dict):
+    if body["pages"] not in (101, 102): raise HTTPException(404)
 @app.post("/stops")
 def stops(): os._exit(1)
 @app.websocket("/closes")
@@ -269,6 +294,11 @@ class Visit(BaseModel):
     color: str
 @app.post("/visit/", status_code=201)
 def visit(body: Visit): rows.append({"title": body.title, "pages": 1})
+class Loan(BaseModel):
+    title: str
+    due: date
+@app.post("/loan/", status_code=201)
+def loan(body: Loan): rows.append({"title": body.title, "pages": 1})
 class Task(BaseModel):
     title: str
     project_id: int
@@ -385,7 +415,8 @@ def test_a_separate_port_owned_by_the_check_can_save(tmp_path, monkeypatch):
 
 @needs_browser
 @pytest.mark.parametrize("endpoint, body, status", [
-    ("/answers/500", _BOOK, 500), ("/novel/", _BOOK, 400), ("/no/such/route", _BOOK, 404),
+    ("/answers/500", _BOOK, 500), ("/no/such/route", _BOOK, 404),
+    ("/bug/attribute", _BOOK, 500), ("/bug/key", _BOOK, 500), ("/bug/argument", _BOOK, 500), ("/bug/column", _BOOK, 500),
     ("/book/", '{title: f.elements.title.value, pages: "many"}', 422),
     ("/book/", "{title: null, pages: 1}", 422)])
 def test_a_refused_create_form_is_a_warning_with_the_status(tmp_path, monkeypatch, endpoint, body, status):
@@ -885,7 +916,9 @@ def test_a_pair_of_records_that_exists_already_is_no_warning(tmp_path, monkeypat
 @pytest.mark.parametrize("endpoint", [
     "/answers/400?detail=Relationship already exists", "/answers/400?detail=At least 10 characters required",
     "/answers/400?detail=At least 2 pages required", "/answers/401", "/answers/403", "/answers/404?detail=Coupon not found",
-    "/answers/503", "/raises?message=UNIQUE constraint failed: book.title", "/raises?message=OPENAI_API_KEY is not set"])
+    "/answers/400?detail=At least one item is required", "/novel/", "/room/", "/caught",
+    "/answers/503", "/raises?message=UNIQUE constraint failed: book.title", "/raises?message=OPENAI_API_KEY is not set",
+    "/raises?message=FOREIGN KEY constraint failed"])
 def test_a_refusal_that_the_values_or_the_setup_can_cause_is_told_as_not_checked(tmp_path, monkeypatch, endpoint):
     report, _ = _safety_app(tmp_path, _create_page(endpoint), monkeypatch)
     assert _about(report, "/") == [] and report["forms"] == []
@@ -904,11 +937,47 @@ document.forms[0].elements.search.placeholder = "Search a color";"""),
     ("/task/", _fields(_TITLE, label="Add task"), "{title: f.elements.title.value, project_id: window.project}",
      """rows.insertAdjacentHTML("beforebegin", '<h2>Projects</h2><p onclick="project = 1">Website</p>');"""),
     ("/note/", _fields(_TITLE), "{title: f.elements.title.value, owner_id: localStorage.user}", ""),
-], ids=["picker", "suggestions", "later step", "choice beside the form", "card beside the form", "signed-in user"])
+    ("/visit/", _fields(_TITLE, "<p>Color</p><div>Red</div>"), _ALL, ""),
+    ("/visit/", _fields(_TITLE, "<canvas></canvas>"), _ALL, ""),
+    ("/visit/", _fields(_TITLE, "<color-picker>Red</color-picker>"), _ALL, ""),
+], ids=["picker", "suggestions", "later step", "choice beside the form", "card beside the form", "signed-in user",
+        "plain element", "canvas", "custom element"])
 def test_a_field_the_check_cannot_give_is_told_as_not_checked(tmp_path, monkeypatch, endpoint, form, body, extra):
     report, audit = _safety_app(tmp_path, _create_page(endpoint, body, form=form, extra=extra), monkeypatch)
     assert {r["status"] for r in audit if r["path"] == endpoint} == {422}
     assert not [r for r in audit if r["path"] == "/touched"]
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+# The backend reads the text by hand, and what the check typed is not what it can read: a 500.
+@needs_browser
+@pytest.mark.parametrize("how", ["date", "choice", "parts", "record"])
+def test_a_500_that_the_typed_text_can_cause_is_told_as_not_checked(tmp_path, monkeypatch, how):
+    form = _fields(_TITLE, '<label>Text<input name="text" required></label>')
+    report, audit = _safety_app(tmp_path, _create_page(f"/parse/{how}", _ALL, form=form), monkeypatch)
+    assert len([r for r in audit if r["path"] == f"/parse/{how}"]) in (0, 2)  # the audit has no line for one that raised
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_form_that_saved_on_the_second_try_is_no_warning(tmp_path, monkeypatch):
+    # Letters get a 500; digits are saved, on a page that shows them with its next refresh.
+    form = _fields(_TITLE, '<input name="text" required>')
+    page = _create_page("/parse/number", _ALL, form=form, after="null", extra="setInterval(load, 5000);")
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert [r["status"] for r in audit if r["path"] == "/parse/number"][-1] == 201
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+# The page says nothing when it cannot read the date a user typed, and sends none.
+@needs_browser
+@pytest.mark.parametrize("field, date", [
+    ('placeholder="DD/MM/YYYY"', "undefined"), ("", "null")], ids=["not sent", "sent as null"])
+def test_a_date_typed_as_text_is_told_as_not_checked(tmp_path, monkeypatch, field, date):
+    form = _fields(_TITLE, f'<label>Due<input name="due" required {field}></label>')
+    body = f"{{title: f.elements.title.value, due: {date}}}"
+    report, audit = _safety_app(tmp_path, _create_page("/loan/", body, form=form), monkeypatch)
+    assert {r["status"] for r in audit if r["path"] == "/loan/"} == {422}
     assert _about(report, "/") == [] and _not_checked(report)
 
 
@@ -941,6 +1010,33 @@ def test_a_list_the_page_can_show_later_is_told_as_not_checked(tmp_path, monkeyp
     page = _create_page(after=after, extra=extra.replace("PORT", str(port))).replace(
         '<div id="rows">', '<h2>All books</h2><div id="rows">')
     report, audit = _safety_app(tmp_path, page, monkeypatch, [port])
+    assert [r["status"] for r in audit if r["method"] == "POST"] == [201]
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_list_that_a_timer_of_the_save_refreshes_has_no_finding(tmp_path, monkeypatch):
+    report, _ = _safety_app(tmp_path, _create_page(after="setTimeout(load, 4000)"), monkeypatch)
+    assert [form["shown"] for form in report["forms"]] == [True]
+    assert _about(report, "/") == [] and not _not_checked(report)
+
+
+_MESSAGE = """(() => { const box = document.body.appendChild(document.createElement("div"));
+  box.innerHTML = "Saved <button>Done</button>"; %s })()"""
+
+
+@needs_browser
+def test_a_stale_list_with_a_message_that_closes_itself_is_still_a_warning(tmp_path, monkeypatch):
+    page = _create_page(after=_MESSAGE % "setTimeout(() => box.remove(), 3000);")
+    report, _ = _safety_app(tmp_path, page, monkeypatch)
+    (issue,) = _about(report, "/")
+    assert "did not show it until it was loaded again" in issue
+
+
+@needs_browser
+def test_a_list_that_waits_for_the_message_to_be_closed_is_told_as_not_checked(tmp_path, monkeypatch):
+    page = _create_page(after=_MESSAGE % "box.lastChild.onclick = () => { box.remove(); load(); };")
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
     assert [r["status"] for r in audit if r["method"] == "POST"] == [201]
     assert _about(report, "/") == [] and _not_checked(report)
 

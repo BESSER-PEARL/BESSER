@@ -668,7 +668,8 @@ async function main() {
     report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
       cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
       screens: report.screens.filter((screen) => screen.rendered),
-      record: (form) => { report.forms.push(form); emit(); }, log: () => backendLog,
+      record: (form) => { report.forms.push(form); emit(); },
+      backend: { log: () => backendLog, routes: report.backend.routes },
     })).catch(() => true);
   }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});

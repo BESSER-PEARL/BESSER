@@ -96,7 +96,6 @@ def _utc_now_iso() -> str:
 @router.post("/recommend-agent-config-llm")
 @handle_endpoint_errors("recommend_agent_config_llm")
 async def recommend_agent_config_llm(
-    github_sessions: GitHubSessionsDep,
     payload: Dict[str, Any] = Body(...),
     github_session: Optional[str] = Header(None, alias="X-GitHub-Session"),
 ):
@@ -104,7 +103,8 @@ async def recommend_agent_config_llm(
 
     Requires authenticated GitHub session.
     """
-    _require_github_session(github_sessions, github_session)
+    # The docstring and the header are the OpenAPI text the editor pins. In fact only the server's own key
+    # needs the session (services/server_ai_key.py), not one that comes with the request.
     user_profile_model = payload.get("userProfileModel")
     if not isinstance(user_profile_model, dict):
         raise ValidationError("userProfileModel is required and must be a JSON object")

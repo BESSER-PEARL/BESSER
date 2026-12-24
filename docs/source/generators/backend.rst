@@ -618,11 +618,14 @@ How the model shapes these endpoints:
   many end of a one-to-many if the circle has one, else an end of a many-to-many, else a foreign key (whose
   column is nullable), and the last by name of several alike. Of circles that share links, as few links as
   possible wait: one that is in all of them is enough. A required link outside a circle never waits.
+  An app generated again over the database of an earlier version of BESSER can have a waiting link whose column
+  there is still required: the first record without it is refused with ``409`` until
+  :doc:`besser migrate <../cli/migrate>` has changed the table.
 * A ``DELETE`` that would leave another record without a link it requires is
   refused with ``409`` and a message naming that record, including when the other
   record is of the same class (a category with subcategories that need their
   parent) and when the record is required by a part that would be deleted with its
-  whole. ``DELETE /{entity}/bulk/`` deletes all the records or none, and records
+  whole. The known limits below name what it does not look at. ``DELETE /{entity}/bulk/`` deletes all the records or none, and records
   deleted in the same request do not hold each other.
 
 Known limits:
@@ -630,9 +633,16 @@ Known limits:
 * An association class that specializes a class with a table is refused, see :doc:`alchemy`.
 * A record that is, directly or through others, one of its own parts cannot be
   deleted (``409``) until the cycle is broken.
-* Moving one end of a **one-to-one required on both ends** to another record leaves
-  the record it was linked to without one, and the answer does not say so. Refusing
-  it would tie the two records together for good, since neither can be deleted.
+* A ``PUT`` or ``POST`` that gives one end of a **one-to-one required on both ends**
+  another partner leaves the former one without, and the answer does not say so.
+  Refusing it would tie the two records together for good, since neither can be
+  deleted alone.
+* The links that others require **to an association class** are not looked at. With a
+  class ``Enrollment`` between students and courses, and a teacher that needs at least
+  one enrollment, deleting the last enrollment of the teacher, directly or with its
+  student or course, leaves the teacher without one, and the answer does not say so.
+  The same goes for a required to-one link of the teacher to an enrollment, where that
+  link can wait; where it cannot, the database refuses the request (``409``).
 * With ``nested_creations=True``, only ``POST /x/`` creates the new objects of a
   many-to-many end, with their attributes and not their own relations. ``PUT`` takes
   ids there and answers ``500`` for an object: create the related record first

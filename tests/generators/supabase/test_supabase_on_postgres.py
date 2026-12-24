@@ -265,7 +265,7 @@ def test_every_statement_leaves_its_tables_closed(empty, tmp_path):
     assert done.stdout.split() == ["0"] * 4  # the check, and three tables
 
 
-FOUR_GONE = "".join(f"DROP POLICY note_{command}_own ON note;" for command in ("select", "insert", "update", "delete"))
+FOUR_GONE = "".join(f"DROP POLICY note_{name}_own ON note;" for name in ("select", "insert", "update", "delete"))
 SHARED_GONE = "DROP POLICY category_select_shared ON category;"
 
 
@@ -343,7 +343,8 @@ def test_a_table_of_users_is_not_shared(user_root, notes, tmp_path):
             f"CREATE POLICY {table}_select_none ON public.{name} FOR SELECT TO authenticated USING (false);"]
 
 
-@pytest.mark.parametrize("condition", ["auth.uid() IS NOT NULL", f"auth.uid() = '{ANN}'"], ids=["signed-in", "one-user"])
+@pytest.mark.parametrize("condition", ["auth.uid() IS NOT NULL", f"auth.uid() = '{ANN}'"],
+                         ids=["signed-in", "one-user"])
 def test_a_shared_table_with_a_policy_that_asks_who_is_signed_in(condition, notes, tmp_path):
     """The message said that its rows belong to users, and had nothing to go on with."""
     assert not notes.run(SHARED_GONE + f"CREATE POLICY mine ON category TO authenticated USING ({condition})")
@@ -362,8 +363,9 @@ OWNER = ('ALTER TABLE category ADD user_id uuid REFERENCES "user"; '
          f"UPDATE category SET user_id = CASE title WHEN 'one' THEN '{ANN}' ELSE '{BOB}' END::uuid;")
 
 
-@pytest.mark.parametrize("by_hand", ["", AS_9_0, "CREATE POLICY category_all ON category TO authenticated USING (true)"],
-                         ids=["shared", "version-9-0", "own-policy"])
+@pytest.mark.parametrize("by_hand", [
+    "", AS_9_0, "CREATE POLICY category_all ON category TO authenticated USING (true)",
+], ids=["shared", "version-9-0", "own-policy"])
 def test_a_shared_table_that_gets_an_owner(by_hand, notes, tmp_path):
     """The statement of the message, or the file itself, failed: column "user_id" does not exist."""
     assert not notes.run(by_hand)

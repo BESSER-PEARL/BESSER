@@ -152,9 +152,9 @@ without one it stays ``TEXT``.
 - ``GRANT SELECT, INSERT, UPDATE, DELETE`` ``TO authenticated`` on each table the
   file creates. A table that exists keeps the grants it has, see
   :ref:`supabase-existing-tables`.
-- ``GRANT USAGE ON SCHEMA public`` when the schema is empty. PostgreSQL and
-  Supabase give it by default; a schema that was dropped and created again does
-  not have it.
+- ``GRANT USAGE ON SCHEMA public`` when the schema is empty or has no privileges
+  at all, like one that was dropped and created again. PostgreSQL and Supabase
+  give it by default. See :ref:`supabase-existing-tables`.
 
 **Idempotency:**
 
@@ -245,8 +245,7 @@ A single ``<timestamp>_<slug>.sql`` file with sections in this order:
 
 1. Header comment + ``pgcrypto`` note
 2. Check of the tables that exist: it stops before the first change when one
-   with row level security does not fit the model
-   (:ref:`supabase-existing-tables`)
+   does not fit the model (:ref:`supabase-existing-tables`)
 3. Enumerations (skipped if none)
 4. Tables (user-root first so inline FKs to it resolve), each with its row
    level security, grants and policies, followed by its ``user_id`` index when
@@ -283,13 +282,13 @@ To let the app write to it, add a policy in a migration of your own, so that a n
 PostgreSQL allows what any policy of the table allows. That matters when a table changes between the two kinds:
 
 - **From shared to per-user** (the class is now linked to the user class): a table that exists has no ``user_id`` yet,
-  and the new file cannot tell who owns its rows. It stops with an error, and the table can stay as open as it was.
-  Follow the steps in :ref:`supabase-shared-to-users` first.
+  and the new file cannot tell who owns its rows. It stops before its first change, and the table stays as open as it
+  was. Follow the steps in :ref:`supabase-shared-to-users`.
 - **From per-user to shared** (the link is gone, or the user class was renamed and ``user_root`` was not): sharing the
-  table would let every signed-in user read the rows of all the others. The new file stops before its first change when
-  a policy of the table uses ``auth.uid()`` and there is no ``<table>_select_shared``. If the table should stay
-  private, correct the model or ``user_root`` and generate again. To share it, replace its policies, then run the file
-  again. (With ``USING (false)`` in the last one, and without the others, the table stays private.)
+  table would let every signed-in user read the rows of all the others. The new file does not do that: it keeps the
+  policies, and stops before its first change unless there is a ``<table>_select_shared`` or a ``<table>_select_none``.
+  If the rows belong to users, correct the model or ``user_root`` and generate again. To go on with the table as it is,
+  run the statement of the message. To share it, replace its policies, then run the file again:
 
 .. code-block:: sql
 
@@ -323,7 +322,10 @@ Conventions
   Names containing ``NUL`` / ``CR`` / ``LF`` are rejected with ``ValueError``.
 - Class names become table names via simple lowercasing (``IntakeSchedule`` ->
   ``intakeschedule``). No automatic pluralization or snake_case conversion --
-  pick the names you want in the model.
+  pick the names you want in the model. When a class and a many-to-many
+  association have the same name (``Enrollment`` and ``enrollment``), only the
+  class gets a table. The generator logs a warning, which is in the file too:
+  rename one of them.
 - PostgreSQL keeps 63 bytes of a name. The policies of a table with a name of
   more than 49 bytes start with the first 49, so that their endings
   (``_select_own``, ``_select_shared``) stay whole.
@@ -401,7 +403,8 @@ Known limitations
 Tables that exist
 -----------------
 
-A new file gives nobody more access to a table that exists. What you revoked, dropped or narrowed stays that way:
+A new file gives nobody more access to a table that exists, except in a schema that was made again (see below). What you
+revoked, dropped or narrowed stays that way:
 
 - **Grants** stay as they are, column privileges included. When the app gets ``permission denied for table note``,
   grant what it needs yourself:
@@ -411,34 +414,54 @@ A new file gives nobody more access to a table that exists. What you revoked, dr
       GRANT SELECT, INSERT, UPDATE, DELETE ON public."note" TO authenticated;
 
 - **Policies** of a table with row level security stay as they are. One exception: a table that belongs to users loses
-  ``<table>_select_shared``, which lets every signed-in user read it.
+  ``<table>_select_shared``, the policy with which every signed-in user reads a shared table.
 - **A table without row level security** gets it, with the policies of the file. They only take access away: before,
   everyone with a grant reached every row.
+- **The schema** ``public``: signed-in users get ``USAGE`` on it when it is empty, or when it has no privileges at all,
+  as after ``DROP SCHEMA`` and ``CREATE SCHEMA``. They then also reach your own tables there that they have a grant on.
+  In any other case the file cannot tell whether somebody revoked it: it changes nothing, and warns when signed-in users
+  cannot use the schema. When the app gets ``permission denied for schema public``, run:
 
-**When the file stops.** A table that keeps its policies needs one for reading that fits the model:
-``<table>_select_shared`` on a shared table; on a table of users any policy for ``SELECT`` or ``ALL`` with another
-condition than ``true``. If one is missing, the file stops before its first change. It does not matter who turned row
-level security on: you, the dashboard, or a trigger that does it for every new table. The message names each table, with
-the statement that gives the access of the file. Run it, or the same with ``USING (false)``, then the file again:
+  .. code-block:: sql
+
+      GRANT USAGE ON SCHEMA public TO authenticated;
+
+**When the file stops.** The file looks at the tables that exist before its first change. It stops when one of them does
+not fit the model, and the message names each one with what to do. Then run the file again.
+
+- **The column for the user is missing.** The rows belong to users in the model, and the table has no ``user_id``.
+  Follow :ref:`supabase-shared-to-users`. On the user table it is the key that has another name in the database: rename
+  it (step 3 of :ref:`supabase-upgrade-inheritance`).
+- **No policy for reading fits.** This is about tables with row level security, whoever turned it on: you, the
+  dashboard, or a trigger that does it for every new table. A shared table needs ``<table>_select_shared``. A table of
+  users needs any other policy for ``SELECT``, or one for ``ALL`` with another condition than ``true``. On both,
+  ``<table>_select_none`` is enough.
+
+For the second case the message has a statement that gives the access of the model, and one that adds no access:
 
 .. code-block:: sql
 
     -- a shared table: every signed-in user reads all rows
     CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
-    -- or add no access
-    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (false);
 
-    -- a table of users: each user reads, adds, changes and deletes their own rows
+    -- a table of users: each user reads, adds, changes and deletes their own rows and no others
+    DROP POLICY "everyone" ON public."note";
     CREATE POLICY "note_own" ON public."note" TO authenticated USING ((SELECT auth.uid()) = "user_id");
-    -- or add no access
-    CREATE POLICY "note_own" ON public."note" TO authenticated USING (false);
 
-``USING (false)`` allows nothing, and your own policies and grants keep working. Later files keep it. For a table whose
-rows belong to users in the database and not in the file, the message has no such statement: see
-:ref:`supabase-shared-tables`.
+    -- or, on either: add no access
+    CREATE POLICY "note_select_none" ON public."note" FOR SELECT TO authenticated USING (false);
+
+- PostgreSQL allows what any policy of the table allows. So the statement for a table of users drops every policy that
+  allows something, by name, before it creates ``<table>_own``. Look at the names before you run it. Policies made
+  ``AS RESTRICTIVE`` stay.
+- ``<table>_select_none`` allows nothing and closes nothing: your own policies and grants keep working, also a policy
+  that leaves every row open. Later files keep it.
+- When a policy of a shared table uses a function of the schema ``auth``, such as ``auth.uid()``, the rows may belong to
+  users. The message then has no statement that shares them. See :ref:`supabase-shared-tables`.
 
 ``psql`` without ``ON_ERROR_STOP`` goes on after the message. The rest of the file follows the same rules: it creates
-the new tables and does not open those the message names.
+the new tables and does not open those the message names. A table without the column for the user gives more errors, and
+is closed: it gets row level security and loses ``<table>_select_shared``.
 
 Re-running on an existing schema
 --------------------------------
@@ -501,12 +524,14 @@ first ``DO`` block under *Tables*, after the enumerations it uses. Then add ever
 
     INSERT INTO public."user" ("id") SELECT id FROM auth.users ON CONFLICT DO NOTHING;
 
-Close the table, and remove the policies you added yourself as well:
+Close the table. The second statement changes nothing: it prints one line for each policy of the table. Run these lines
+as well. A policy that stays, such as a ``category_all`` of your own, would leave every row open:
 
 .. code-block:: sql
 
     ALTER TABLE public."category" ENABLE ROW LEVEL SECURITY;
-    DROP POLICY IF EXISTS "category_select_shared" ON public."category";
+    SELECT format('DROP POLICY %I ON public.%I;', policyname, tablename)
+    FROM pg_policies WHERE schemaname = 'public' AND tablename = 'category';
 
 Then add the owner and the policy for it, and run the new file. If the table already has a column for the link to the
 user class, such as ``owner_id``, rename that one to ``user_id`` instead of adding it:

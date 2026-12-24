@@ -68,8 +68,9 @@ Backends of models with inheritance
 * **Supabase: a new file keeps the access of tables that exist.** It gives
   grants and policies to the tables it creates. A table that exists keeps its
   grants and, when it has row level security, its policies, also where you
-  revoked or changed something. The file stops before its first change when these
-  policies do not fit the model, and says what to do. Running the file no longer
+  revoked or changed something. One policy goes: a table that belongs to users
+  loses ``<table>_select_shared``. The file stops before its first change when a
+  table does not fit the model, and says what to do. Running the file no longer
   restores a grant or a policy that is gone. See :ref:`supabase-existing-tables`.
 * **An abstract class whose subclasses have the same id.** ``/payment/1/`` read,
   changed or deleted the first of card 1 and cash 1. It now answers 409 until

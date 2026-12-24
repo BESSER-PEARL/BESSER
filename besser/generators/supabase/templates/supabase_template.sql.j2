@@ -39,7 +39,8 @@
 -- after `supabase link --project-ref <your-project-ref>`.
 --
 -- A table that exists already keeps its grants. With row level security it keeps
--- its policies as well; without, it gets row level security and these policies.
+-- its policies as well, but for <table>_select_shared on a table of users;
+-- without, it gets row level security and these policies.
 -- =============================================================================
 -- Note: pgcrypto (for gen_random_uuid()) is pre-enabled on every Supabase
 -- project. If targeting a non-Supabase Postgres, uncomment the line below:

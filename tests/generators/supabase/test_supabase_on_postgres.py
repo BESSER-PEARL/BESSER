@@ -262,7 +262,7 @@ def test_every_statement_leaves_its_tables_closed(empty, tmp_path):
     checked = _file(_notes(), tmp_path).replace("END $BESSER$;", f"END $BESSER$;\n{open_table}")
 
     done = subprocess.run([*empty.command, "-f", "-"], input=checked, capture_output=True, text=True, timeout=60)
-    assert done.stdout.split() == ["0"] * 4  # the check, and three tables
+    assert done.stdout.split() == ["0"] * 6  # the check, three tables, and the shared policy of two
 
 
 FOUR_GONE = "".join(f"DROP POLICY note_{name}_own ON note;" for name in ("select", "insert", "update", "delete"))
@@ -327,6 +327,22 @@ def test_the_message_names_every_table(notes, tmp_path):
     message = notes.run(_file(_notes(), tmp_path))
 
     assert "note: to let each user" in message and "category: to let every signed-in user" in message
+
+
+def test_a_restrictive_policy_with_the_name_of_the_shared_one_stays(notes, tmp_path):
+    assert not notes.run("CREATE POLICY note_select_shared ON note AS RESTRICTIVE FOR SELECT USING (title <> 'ann')")
+
+    assert not notes.run(_file(_notes(), tmp_path))
+
+    assert notes.ann("SELECT count(*) FROM note") == "0"
+
+
+def test_a_restrictive_policy_is_no_policy_for_reading(notes, tmp_path):
+    """It limits what others allow: here every signed-in user still reads every row."""
+    assert not notes.run("DROP POLICY note_select_own ON note; CREATE POLICY everyone ON note USING (true); "
+                         "CREATE POLICY titled ON note AS RESTRICTIVE USING (title <> '')")
+
+    assert STOPPED in notes.run(_file(_notes(), tmp_path), "-v", "ON_ERROR_STOP=1")
 
 
 @pytest.mark.parametrize("user_root", [None, "Member"])

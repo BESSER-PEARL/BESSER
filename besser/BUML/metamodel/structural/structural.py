@@ -3269,10 +3269,13 @@ class DomainModel(Model):
         generator can define a class or enumeration of that name. The FastAPI
         backend, SQLAlchemy and Pydantic generators work around any other name
         (``python_names.py``), and the Python class generator around that of an
-        attribute or association end. A many-to-many association stops none.
+        attribute or association end. A many-to-many association stops none, nor
+        does an end of an association class, ``linked_from`` in Django.
         """
+        linked = {cls.association for cls in self.get_classes() if isinstance(cls, AssociationClass)}
         for label, name, elements in self._code_names():
-            if keyword.iskeyword(name) and not label.startswith("Many-to-many association"):
+            if keyword.iskeyword(name) and not label.startswith("Many-to-many association") \
+                    and elements[0] not in linked:
                 if isinstance(elements[0], (Class, Enumeration)):
                     generators = "The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
                 elif isinstance(elements[0], (Property, Association)):

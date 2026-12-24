@@ -104,7 +104,7 @@ def test_import_response_round_trips_analysis_and_diagram():
     body = {
         "run_id": "r", "has_model": False, "owner": "o", "repo": "x", "branch": "main",
         "analysis": {"stack": ["FastAPI"], "model_source": None, "source_files": [], "entities": [],
-                     "ai": False, "skipped_relationships": []},
+                     "ai": False, "skipped_relationships": [], "left_out": ["routes were left out: /rooms"]},
         "proposed_diagram": {"title": "x model", "model": {"type": "ClassDiagram", "elements": {}},
                              "diagramType": "ClassDiagram"},
     }

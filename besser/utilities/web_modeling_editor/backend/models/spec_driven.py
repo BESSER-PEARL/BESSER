@@ -607,6 +607,8 @@ class CodeAnalysisResponse(ResponseModel):
     ai: bool
     # Relationships the model could not take, as "Source -> Target".
     skipped_relationships: list[str]
+    # What the model has no place for, a sentence per kind ("routes were left out: ...").
+    left_out: list[str]
 
 
 class ProposedDiagramResponse(ResponseModel):

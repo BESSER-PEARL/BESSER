@@ -102,6 +102,7 @@
     "unresolved related ids:": {"not_a_finding": "detail text user_wording.py matches inside a finding"},
     "the agent recorded it as blocked:": {"not_a_finding": "detail text the orchestrator appends to a task finding"},
     "not run:": {"not_a_finding": "plain-language wording user_wording.py shows the user, not a finding"},
+    "a form of the app may be unable to save:": {"not_a_finding": "plain-language wording user_wording.py shows the user, not a finding"},
     "the access check saw:": {"not_a_finding": "plain-language wording user_wording.py shows the user, not a finding"}
   },
   "markers": {

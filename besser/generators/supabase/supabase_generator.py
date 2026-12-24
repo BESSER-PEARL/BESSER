@@ -7,6 +7,7 @@ from datetime import datetime
 from besser.BUML.metamodel.structural import (
     DomainModel, Class, Enumeration, AssociationClass,
 )
+from besser.BUML.metamodel.traceability.traceability import model_elements
 from besser.generators import GeneratorInterface
 from besser.generators.structural_utils import get_foreign_keys
 from besser.utilities.generation_trace import traced_environment
@@ -43,6 +44,10 @@ class SupabaseGenerator(GeneratorInterface):
         pointing AT the user-root are suppressed to avoid duplicate columns.
       - Every other table is shared: RLS with one policy, read for signed-in
         users. Without a user-root that is every table, with a warning.
+      - A new table gets its RLS, grants and policies in the statement that
+        creates it. A table that exists keeps its grants and, when it has RLS,
+        its policies: the file stops when they do not fit the model, or when
+        the column with the owner of each row is missing.
       - All identifiers are double-quoted in DDL and escaped (``"`` doubled to
         ``""``) before reaching the template, so a malicious model name cannot
         break out of the quoted identifier and inject DDL.
@@ -108,6 +113,11 @@ class SupabaseGenerator(GeneratorInterface):
     def _safe_string(cls, value: str) -> str:
         """Escape ``value`` for inclusion inside a single-quoted Postgres string literal."""
         return cls._reject_control_chars(value, "string literal").replace("'", "''")
+
+    def _dollar_quote(self):
+        """The mark around the blocks of the file: none of the names in the model contains it, so none can end one."""
+        names = " ".join(getattr(element, "name", None) or "" for element in model_elements(self.model))
+        return next(quote for quote in map("$BESSER{}$".format, ["", *range(len(names))]) if quote not in names)
 
     # ---------------- Model introspection ----------------
 
@@ -184,6 +194,19 @@ class SupabaseGenerator(GeneratorInterface):
         """Pre-escaped name of the primary key column of the table of ``cls``."""
         key = self._key_attribute(cls)
         return self._safe_ident(key.name) if key else "id"
+
+    def _access(self, table, owner):
+        """The names the template needs for the grants and policies of ``table``, for an identifier and for a string.
+        ``owner`` is the column with the user a row belongs to, None for a shared table.
+
+        PostgreSQL cuts a name after 63 bytes, which would give the policies of a table one name: the table name in
+        them (``prefix``) leaves room for the longest ending, ``_select_shared``."""
+        prefix = table.encode()[:63 - len("_select_shared")].decode(errors="ignore")
+        return {
+            "name": self._safe_ident(table), "literal": self._safe_string(table),
+            "prefix": self._safe_ident(prefix), "prefix_literal": self._safe_string(prefix),
+            "owner": owner and self._safe_ident(owner), "owner_literal": owner and self._safe_string(owner),
+        }
 
     def _references(self, cls):
         """The ``REFERENCES`` clause of a foreign key to the table of ``cls``."""
@@ -311,16 +334,26 @@ class SupabaseGenerator(GeneratorInterface):
             elements.append((None, "column"))
 
             yield {
+                **self._access(assoc.name.lower(), "user_id" if is_per_user else None),
                 "cls": None,
                 "element": assoc,
                 "column_elements": elements,
-                "name": self._safe_ident(assoc.name.lower()),
-                "literal": self._safe_string(assoc.name.lower()),
                 "columns": cols,
-                "is_user_root": False,
                 "is_per_user": is_per_user,
                 "fk_col_names": fk_col_names,
             }
+
+    @staticmethod
+    def _one_for_each_name(tables):
+        """``tables`` without those whose name an earlier one has, and a warning for each that is left out. PostgreSQL
+        cuts a name after 63 bytes, and ``CREATE TABLE IF NOT EXISTS`` would silently skip the second table."""
+        by_name, warnings = {}, []
+        for table in tables:
+            first = by_name.setdefault(table["element"].name.lower().encode()[:63], table)
+            if first is not table:
+                warnings.append(f"'{table['element'].name}' has no table of its own: the table of "
+                                f"'{first['element'].name}' has the same name. Rename one of them.")
+        return list(by_name.values()), warnings
 
     def _association_fks(self, user_root, per_user, fkeys):
         """
@@ -390,8 +423,6 @@ class SupabaseGenerator(GeneratorInterface):
         self._reject_control_chars(self.model.name, "model name")
 
         user_root = self._find_user_root()
-        if user_root is None:
-            logger.warning(NO_USER_CLASS)
         per_user = self._per_user_classes(user_root)
         fkeys = get_foreign_keys(self.model)
 
@@ -399,17 +430,24 @@ class SupabaseGenerator(GeneratorInterface):
         tables = []
         for cls in classes:
             columns, column_elements = self._build_table_columns(cls, user_root, per_user)
+            owner = "user_id" if cls in per_user else None
+            if user_root is not None and cls is user_root:
+                key = self._key_attribute(cls)
+                owner = key.name if key else "id"
             tables.append({
+                **self._access(cls.name.lower(), owner),
                 "cls": cls,
                 "element": cls,
-                "name": self._table_name(cls),
-                "literal": self._safe_string(cls.name.lower()),
                 "columns": columns,
                 "column_elements": column_elements,
-                "is_user_root": user_root is not None and cls is user_root,
                 "is_per_user": cls in per_user,
             })
         tables.extend(self._junction_tables(user_root, per_user))
+        tables, warnings = self._one_for_each_name(tables)
+        if user_root is None:
+            warnings.insert(0, NO_USER_CLASS)
+        for warning in warnings:
+            logger.warning(warning)
 
         fk_alters = list(self._association_fks(user_root, per_user, fkeys))
         safe_enums = self._build_safe_enums()
@@ -425,13 +463,13 @@ class SupabaseGenerator(GeneratorInterface):
         rendered = template.render(
             model=self.model,
             tables=tables,
-            shared_tables=[t for t in tables if not t["is_per_user"] and not t["is_user_root"]],
             user_root=user_root,
-            no_user_class=NO_USER_CLASS if user_root is None else None,
+            warnings=warnings,
             user_root_tbl=self._table_name(user_root) if user_root else None,
             user_root_key=self._key_column(user_root) if user_root else None,
             fk_alters=fk_alters,
             enums=safe_enums,
+            quote=self._dollar_quote(),
             filename=filename,
         )
 

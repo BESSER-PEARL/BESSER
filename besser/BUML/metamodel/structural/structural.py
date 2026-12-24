@@ -3266,18 +3266,22 @@ class DomainModel(Model):
         """Warn about a name that is a Python keyword (``from``, ``class``, ``None``).
 
         Legal for the Java or TypeScript generators, so a warning. No Python
-        generator can define a class or enumeration of that name. Any other name
-        only stops the Django and Python class generators: the FastAPI backend,
-        SQLAlchemy and Pydantic generators work around it (``python_names.py``).
+        generator can define a class or enumeration of that name. The FastAPI
+        backend, SQLAlchemy and Pydantic generators work around any other name
+        (``python_names.py``), and the Python class generator around that of an
+        attribute or association end. A many-to-many association stops none.
         """
         for label, name, elements in self._code_names():
-            if keyword.iskeyword(name):
-                generators = ("The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
-                              if isinstance(elements[0], (Class, Enumeration))
-                              else "The Django and Python class generators")
+            if keyword.iskeyword(name) and not label.startswith("Many-to-many association"):
+                if isinstance(elements[0], (Class, Enumeration)):
+                    generators = "The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
+                elif isinstance(elements[0], (Property, Association)):
+                    generators = "The Django generator"
+                else:
+                    generators = "The Django and Python class generators"
                 warnings.append(ValidationIssue(
                     f"Python keyword name: {label} is the Python keyword '{name}'. {generators} "
-                    f"cannot use it: the generated code would not parse. Rename it, e.g. '{name}_' or a more "
+                    f"cannot use it: the generated code would not run. Rename it, e.g. '{name}_' or a more "
                     f"specific name.",
                     *elements,
                 ))

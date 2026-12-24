@@ -36,7 +36,7 @@ def test_a_save_names_the_record_and_what_is_still_to_add(app, table, run_ts, ts
 const dataBinding = {{ entity: "Customer" }}, entityLabel = "Customer", rowKeyFields = ["id"], editRowData = null;
 const formColumns: any[] = [{{ field: "name" }}, {{ field: "orders", entity: "PurchaseOrder", type: "list", deferred: true }}];
 const shownValues = (row: any) => [{{ value: row.name, label: "Name", type: "str" }}];
-let formValues: any, saved: any;
+let formValues: any, saved: any, unknownRelationshipFields: string[] = [];
 const turnToRef: any = {{ current: undefined }};
 const setRowActionError = () => {{}}, setSaved = (message: any) => {{ saved = message; }};
 {ts_function(table, "  const showSaved = (")}
@@ -49,6 +49,7 @@ save({{ customer: {{ id: 7, name: "Ada" }}, order_ids: [3] }}, {{ name: "Ada", o
 save({{ id: 8, name: "Grace" }}, {{ name: "Grace", orders: ["4"] }});
 save("", {{ name: "Joan", orders: ["4"] }});
 save({{ id: 9, name: "" }}, {{ name: "", orders: ["4"] }});
+unknownRelationshipFields = ["orders"]; save({{ id: 8, name: "Grace" }}, {{ name: "Grace", orders: [] }});
 console.log(JSON.stringify(shown));
 """)
 
@@ -58,6 +59,7 @@ console.log(JSON.stringify(shown));
         ['Customer "Grace" saved.', "[8]", "[8]"],  # an API that answers with the record alone
         ['Customer "Joan" saved.', None, None],  # an API that answers nothing: what was typed
         ["Customer saved.", "[9]", "[9]"],
+        ['Customer "Grace" saved.', "[8]", "[8]"],  # its orders were not loaded: nothing is known to miss
     ]
 
 

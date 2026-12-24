@@ -874,7 +874,7 @@ export const TableComponent: React.FC<Props> = ({
     const record = [body?.[(dataBinding?.entity || "").toLowerCase()], body, { ...editRowData, ...values }]
       .find((candidate) => candidate && typeof candidate === "object");
     const name = recordName(shownValues(record));
-    const missing = formColumns.filter((col) => col.deferred && col.entity)
+    const missing = formColumns.filter((col) => col.deferred && col.entity && !unknownRelationshipFields.includes(col.field))
       .filter((col) => [formValues[col.field] ?? ""].flat().every((value) => value === ""))
       .map((col) => humanize(col.entity!).toLowerCase());
     const text = `${entityLabel || "Record"}${name ? ` "${name}"` : ""} saved.`;

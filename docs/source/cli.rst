@@ -186,8 +186,9 @@ A ``<model>`` is one of:
    :ref:`project's own generators <cli-own-generator>` included, so only run
    ``besser`` in a project you trust. For example, ``besser model`` and
    ``info --class`` also import the one that ``besser.toml`` gives the ``.py``
-   model they load. Without a ``besser.toml``, ``besser init`` and
-   ``besser model`` load the ``model.py`` they find in the folder.
+   model they load. Without ``-f``, ``besser model`` loads the ``model.py`` of
+   the folder unless ``besser.toml`` has a top-level ``model``, and
+   ``besser init`` does when there is no ``besser.toml``.
    ``besser validate`` loads the ``.py`` files it finds in a
    directory only with ``--exec-py``. A model file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not

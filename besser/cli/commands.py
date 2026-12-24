@@ -503,10 +503,8 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     # BESSER's backend is described unless the project's own generators write every output.
     outputs = _outputs()
     backend = not outputs or not all(map(_is_own, outputs))
-    http_methods = _backend_methods(outputs, loaded.path)
     if class_name is not None:
-        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend,
-                           http_methods)
+        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend, outputs)
 
     warnings = [*loaded.errors, *loaded.warnings]
     notes = [
@@ -521,6 +519,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                                       for model in loaded.of_kind("domain"))
     for model in loaded.models:
         is_current = id(model) in current
+        http_methods = _backend_methods(outputs, loaded, model)
         try:
             entry = describe_model(model, current=is_current, everything=everything, http_methods=http_methods)
             if not backend and "backend_endpoints" in entry:
@@ -562,10 +561,10 @@ def _can_generate(spec: GeneratorSpec, loaded: LoadedModels) -> bool:
 
 
 def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own: Sequence[_OwnGenerator] = (),
-                backend: bool = True, http_methods: Collection[str] | None = None) -> Result:
+                backend: bool = True, outputs: Sequence[OutputConfig] = ()) -> Result:
     """``info --class``: one class of the file's domain models, in full; ``own``: the project's generators
     that describe what they write for it, in place of BESSER's backend unless ``backend``, whose routes are
-    those of ``http_methods`` (None: all)."""
+    those of the ``outputs``."""
     found = [(model, model.model.get_class_by_name(class_name)) for model in loaded.of_kind("domain")]
     found = [(model, cls) for model, cls in found if cls is not None]
     if not found:
@@ -591,7 +590,8 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
                 continue
             if said:
                 described.setdefault(generator.spec.id, {label: list(texts) for label, texts in said.items()})
-        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described, http_methods)})
+        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described,
+                                                              _backend_methods(outputs, loaded, model))})
     for entry in entries:  # and where the class shows: the screens with a table of it
         entry["pages"] = [page for gui in loaded.of_kind("gui") for page in class_pages(gui.model, entry["name"])]
     lines = []
@@ -1073,12 +1073,17 @@ def _is_own(output: OutputConfig) -> bool:
         return False
 
 
-def _backend_methods(outputs: Sequence[OutputConfig], model_path: Path) -> set[str] | None:
-    """The ``http_methods`` of the backends that ``outputs`` generate from the file at ``model_path``; None, for all
-    methods, when one of them has no such option set or there is no backend."""
+def _backend_methods(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> set[str] | None:
+    """The ``http_methods`` of the backends that ``outputs`` generate from ``model`` of the file ``loaded``; None, for
+    all methods, when one of them has no such option set or there is no backend."""
     methods: set[str] = set()
     for output in outputs:
-        if output.generator not in _INIT_TEST_FIXTURES or Path(output.model).resolve() != model_path.resolve():
+        if output.generator not in _INIT_TEST_FIXTURES or Path(output.model).resolve() != loaded.path.resolve():
+            continue
+        try:
+            if _models_for(get_generator(output.generator), loaded, output.use)[0]["domain"] is not model:
+                continue
+        except GeneratorInputError:  # build reports it
             continue
         given = output.options.get("http_methods") if output.generator == "backend" else None
         if not given:

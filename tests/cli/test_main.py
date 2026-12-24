@@ -49,7 +49,8 @@ def test_version_as_json(besser):
 def _says_what_is_executed(help_text):
     text = " ".join(help_text.split())
     return ("is Python code and is EXECUTED" in text and "the project's own generators" in text
-            and "Without a besser.toml, 'besser init' and 'besser model' load the model.py they find" in text)
+            and "'besser model' loads the model.py of the folder unless besser.toml has a top-level 'model', and "
+                "'besser init' does when there is no besser.toml" in text)
 
 
 def test_help_says_that_python_models_and_own_generators_are_executed(besser):

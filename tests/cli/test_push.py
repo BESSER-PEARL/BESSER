@@ -288,8 +288,10 @@ def test_a_new_repository_gets_no_second_readme(project, push):
     (project / "README.rst").write_text("Mine\n====\n", encoding="utf-8")
     sent = push("ana/shop", "--create", "--dry-run").json["would_send"]
     assert "README.rst" in sent and "README.md" not in sent
-    # A folder of that name is no README.
+    # A folder of that name is no README, nor is a picture or a module.
     (project / "README.rst").unlink()
+    (project / "readme.png").write_bytes(b"\x89PNG")
+    (project / "readme.py").write_text("x = 1\n", encoding="utf-8")
     (project / "readme").mkdir()
     (project / "readme" / "notes.txt").write_text("x\n", encoding="utf-8")
     assert "README.md" in push("ana/shop", "--create", "--dry-run").json["would_send"]

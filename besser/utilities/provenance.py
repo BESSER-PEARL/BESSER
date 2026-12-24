@@ -24,6 +24,9 @@ GENERATOR_OUTPUT_FILENAME = ".besser_generator_output.json"
 BESSER_URL = "https://github.com/BESSER-PEARL/BESSER"
 EDITOR_URL = "https://editor.besser-pearl.org"
 README_FILENAME = "README.md"
+# The other formats of a README that GitHub shows on a repository's page, by suffix.
+_README_SUFFIXES = {"", ".adoc", ".asciidoc", ".creole", ".markdown", ".mdown", ".mediawiki", ".mkdn", ".org", ".pod",
+                    ".rdoc", ".rst", ".textile", ".txt", ".wiki"}
 AGENTS_FILENAME = "AGENTS.md"
 BESSER_BLOCK_BEGIN = "<!-- besser:begin -->"
 BESSER_BLOCK_END = "<!-- besser:end -->"
@@ -282,7 +285,7 @@ def add_readme_block(
     """
     path = _root_readme(directory)
     if path is None:
-        if title is None or any(entry.is_file() and os.path.splitext(entry.name)[0].lower() == "readme"
+        if title is None or any(entry.is_file() and entry.name.lower() in {f"readme{end}" for end in _README_SUFFIXES}
                                 for entry in os.scandir(directory)):
             return
         text = f"# {title}\n\n{about}" if about else f"# {title}\n"

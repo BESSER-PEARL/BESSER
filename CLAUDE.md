@@ -69,8 +69,8 @@ What is merged ships to https://editor.besser-pearl.org as is, so every change i
   agent's generator tools are derived from it, and so are the CLI's; never rename an existing `download_filename`,
   users script against it. The backend and the CLI build a generator only through `generators/runner.py`.
 - The `besser` command executes the `.py` model it is given and the files `besser.toml` names. Of those it finds by
-  itself it executes only the `model.py` of the folder (`besser init` and `besser model`, without a `besser.toml`) and,
-  with `--exec-py`, what `besser validate` finds in a directory. Nothing but `besser spec-driven run` and
+  itself it executes only the `model.py` of the folder (`besser init` without a `besser.toml`, `besser model` unless
+  that has a top-level `model`) and, with `--exec-py`, what `besser validate` finds in a directory. Nothing but `besser spec-driven run` and
   `besser convert --from image` calls a language model.
 - The CLI's output is an interface: every `--json` answer matches `besser schema result`, and the guide that
   `besser init` writes to a project's `AGENTS.md` is read in every agent session, so both stay short and stable.

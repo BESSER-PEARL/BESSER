@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import re
-from typing import Any, Callable, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
 from besser.BUML.metamodel.structural import (
@@ -310,9 +311,11 @@ def _plain_routes(http_methods: Collection[str] | None) -> str:
     return ", ".join(compact_routes(_endpoints(DomainModel("Plain", types={x}), http_methods)["X"]))
 
 
-def _password_line(names: list[str]) -> str:
-    """What the generated backend does with the password attributes ``names``."""
-    return f"backend passwords: {', '.join(names)}: set by POST, in no answer, not changed by PUT"
+def _password_line(names: list[str], routes: Iterable[str]) -> str:
+    """What the generated backend, which has ``routes``, does with the password attributes ``names``."""
+    verbs = {route.split(" ", 1)[0] for route in routes if re.fullmatch(r"POST /\w+/|PUT .*", route)}
+    return (f"backend passwords: {', '.join(names)}: {'set by POST, ' if 'POST' in verbs else ''}in no answer"
+            f"{', not changed by PUT' if 'PUT' in verbs else ''}")
 
 
 def compact_routes(routes: list[str]) -> list[str]:
@@ -402,7 +405,7 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
         for cls, routes in entry["backend_endpoints"].items():
             crud = ", ".join(compact_routes([route for route in routes if "/methods/" not in route]))
             if crud != plain.replace("/x/", f"/{cls.lower()}/").replace("{x_id}", f"{{{cls.lower()}_id}}"):
-                lines.append(f"    {cls} routes: {crud}")
+                lines.append(f"    {cls} routes: {crud or 'none'}")
             methods = [route for route in routes if "/methods/" in route]
             if methods:
                 lines.append(f"    {cls} methods: {', '.join(methods)}")
@@ -411,7 +414,7 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
         passwords = [f"{cls['name']}.{attribute['name']}" for cls in entry["classes"] for attribute in cls["attributes"]
                      if is_password_field(attribute["name"], attribute["type"])]
         if passwords:
-            lines.append(f"    {_password_line(passwords)}")
+            lines.append(f"    {_password_line(passwords, itertools.chain(*entry['backend_endpoints'].values()))}")
     return lines
 
 
@@ -512,7 +515,7 @@ def class_lines(entry: dict[str, Any]) -> list[str]:
             lines.append(f"  {label}: {', '.join(values)}")
     lines.extend(f"  backend links: {text}" for text in entry.get("backend_links", []))
     if entry.get("backend_passwords"):
-        lines.append(f"  {_password_line(entry['backend_passwords'])}")
+        lines.append(f"  {_password_line(entry['backend_passwords'], entry['backend_endpoints'])}")
     for generator, labels in entry.get("generators", {}).items():
         for label, texts in labels.items():
             if texts:

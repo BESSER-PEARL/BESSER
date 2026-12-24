@@ -16,12 +16,14 @@
 {%- macro _enum_name(expr, attr) -%}
 {%- if attr.is_optional -%}({{ expr }}.name if {{ expr }} is not None else None){%- else -%}{{ expr }}.name{%- endif -%}
 {%- endmacro -%}
+{#- `type`, that of a key: a whole number is held to what a column stores #}
+{%- macro bounded(type) -%}{{ ('Int64' | own) if type == 'int' else type }}{%- endmacro -%}
 {#- Integer keys match digits only, so /<link>/{id}/<relationship>/ routes of the same
     association class are not captured by the pair route (and answered 422). #}
 {%- macro int_segment(end) -%}{% if pk_types.get(end.type_name, 'int') == 'int' %}:int{% endif %}{%- endmacro -%}
 {#- A path parameter in the route, and as the argument `name` of the handler (see path_parameters) #}
 {%- macro path_segment(param, converter='') -%}{{ '{' }}{{ param }}{{ converter }}{{ '}' }}{%- endmacro -%}
-{%- macro path_argument(name, param, type) -%}{% set type = ('DurationId' | own) if type == 'timedelta' else type %}{{ name }}: {% if param == name %}{{ type }}{% else %}{{ 'typing' | own }}.Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
+{%- macro path_argument(name, param, type) -%}{% set type = ('DurationId' | own) if type == 'timedelta' else bounded(type) %}{{ name }}: {% if param == name %}{{ type }}{% else %}{{ 'typing' | own }}.Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
 {#- The key type of the class a link of `x` (see ns.assoc_links) points to, where text or a number of the
     payload's `target` can also be a key of the other end. #}
 {%- macro target_type(x) -%}{% set type = pk_types.get(x[1], 'int') %}{% if type in ('date', 'datetime', 'time', 'timedelta') and type != pk_types.get(x[0], 'int') %}, {{ type }}{% endif %}{%- endmacro -%}
@@ -42,12 +44,19 @@
    several of them have needs it as the query parameter of that name. #}
 {% set kind = class.name | kind_parameter %}
 {% set kind_variable = kind | free_variable %}
+{# Whether a path, of any class it links, or a filter may take a whole number (see Int64) #}
+{% set numbers = namespace(whole=class.all_attributes() | selectattr('type.name', 'in', ['int', 'integer']) | list) %}
+{% for other in classes if pk_types.get(other.name, 'int') == 'int' %}{% set numbers.whole = true %}{% endfor %}
 import logging
 {% if aliases_paths %}
 import typing
 {% endif %}
-from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members or kind_variable != kind %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
+from typing import Annotated
+from fastapi import APIRouter, Depends, HTTPException, Body, Query{% if aliases_paths %}, Path{% endif %}
 
+{% if numbers.whole %}
+from pydantic import Field
+{% endif %}
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -81,6 +90,15 @@ from pydantic import field_validator
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+{% if numbers.whole %}
+# The database driver fails on a larger number
+Int64 = Annotated[int, Field(ge=-2**63, lt=2**63)]
+{% endif %}
+{% if "GET" in http_methods %}
+# What a page may ask for
+Skip = Annotated[int, Query(ge=0, lt=2**63)]
+Limit = Annotated[int, Query(ge=1, le=1000)]
+{% endif %}
 
 {% set pk = class.name | pk %}
 {% set own_id = class.name | lower ~ '_id' %}
@@ -353,7 +371,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 
 
 @router.get("/{{ class.name | lower}}/paginated/", response_model=None, tags=["{{ class.name }}"])
-def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detailed: bool = False, database: Session = Depends(get_db)) -> dict:
+def get_paginated_{{ class.name | lower}}(skip: Skip = 0, limit: Limit = 100, detailed: bool = False, database: Session = Depends(get_db)) -> dict:
     """Get paginated list of {{ class.name }} entities"""
     total = database.query({{ class.name }}).count()
     {{ class.name | lower}}_list = {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').offset(' ~ ('skip' | own) ~ ').limit(' ~ ('limit' | own) ~ ').all()') }}
@@ -443,7 +461,12 @@ def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detai
 @router.get("/{{ class.name | lower}}/search/", response_model=None, tags=["{{ class.name }}"])
 def search_{{ class.name | lower}}(
     {% for attribute in ns_search.attrs %}
-    {{attribute.name}}: {% if attribute.type.name in ['str', 'string'] %}str{% elif attribute.type.name in ['int', 'integer'] %}int{% elif attribute.type.name == 'float' %}float{% else %}bool{% endif %} = {% if (attribute.name | model_name) != attribute.name %}Query(None, alias="{{ attribute.name | model_name }}"){% else %}None{% endif %},
+    {% if attribute.type.name in ['int', 'integer'] %}
+    {# FastAPI drops the limits of Int64 beside a Query default #}
+    {{attribute.name}}: {% if (attribute.name | model_name) != attribute.name %}Annotated[Int64, Query(alias="{{ attribute.name | model_name }}")]{% else %}Int64{% endif %} = None,
+    {% else %}
+    {{attribute.name}}: {% if attribute.type.name in ['str', 'string'] %}str{% elif attribute.type.name == 'float' %}float{% else %}bool{% endif %} = {% if (attribute.name | model_name) != attribute.name %}Query(None, alias="{{ attribute.name | model_name }}"){% else %}None{% endif %},
+    {% endif %}
     {% endfor %}
     database: Session = Depends(get_db)
 ) -> list:
@@ -904,7 +927,9 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 {% if not class.is_abstract %}
 @router.post("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], database: Session = Depends(get_db)) -> dict:
-    """Create multiple {{ class.name }} entities at once"""
+    """Create multiple {{ class.name }} entities at once, 1000 at most"""
+    if len(items) > 1000:
+        raise HTTPException(status_code=422, detail="A bulk request takes 1000 items at most")
     {# Bulk construction below only persists scalar attributes and owned FKs.
        Never silently discard required or supplied collections/link rows. Run
        this preflight before adding any item so refusal cannot partially write. #}
@@ -1071,8 +1096,10 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 
 
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
-async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
-    """Delete multiple {{ class.name }} entities at once"""
+async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(class.name, 'int')) }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
+    """Delete multiple {{ class.name }} entities at once, 1000 at most"""
+    if len(ids) > 1000:
+        raise HTTPException(status_code=422, detail="A bulk request takes 1000 items at most")
     {% if ns.lower_bound_guards %}
     # Aggregate deletion must account for every related lower bound. Until it
     # shares that validation, use the guarded individual delete endpoint.

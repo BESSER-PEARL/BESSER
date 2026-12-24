@@ -464,6 +464,13 @@ CRUD Operations
      - ``/{entity}/bulk/``
      - Bulk delete by IDs
 
+Limits, refused with ``422`` outside them:
+
+* A page has 1 to 1000 records (``limit``, 100 by default) and starts at ``skip``, 0 or more.
+* A bulk create or delete takes 1000 items at most; send a longer list in parts.
+* A ``float`` attribute takes no infinity or NaN, which JSON cannot hold, and a whole number, also as an id in
+  the address of an endpoint above, has 64 bits at most.
+
 How the model shapes these endpoints:
 
 * An **abstract class** has no endpoint that creates a record (no ``POST

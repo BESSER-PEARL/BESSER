@@ -5,7 +5,8 @@ import sys
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BooleanType, Class, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Property, StringType,
+    BooleanType, Class, DateTimeType, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Property, StringType,
+    TimeType,
 )
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
@@ -62,3 +63,27 @@ def test_an_attribute_named_like_a_helper_of_the_defaults_does_not_hide_it(tmp_p
     exec((tmp_path / "sql_alchemy.py").read_text(encoding="utf-8"), namespace)
 
     assert name in namespace["Book"].__table__.columns
+
+
+@pytest.mark.parametrize("type_, default, wanted", [
+    (TimeType, "23:59:59", "datetime.time(23, 59, 59)"),
+    (DateTimeType, "2024-01-02T03:04:05", "datetime.datetime(2024, 1, 2, 3, 4, 5)"),
+    (DateTimeType, "2024-01-02T03:04:05+02:00", "datetime.datetime(2024, 1, 2, 3, 4, 5)"),
+])
+def test_a_filter_finds_the_row_that_got_its_time_from_the_database(tmp_path, type_, default, wanted):
+    """SQLite compares text, and SQLAlchemy stores a time with its microseconds."""
+    book = Class(name="Book", attributes={Property(name="id", type=IntegerType, is_id=True),
+                                          Property(name="moment", type=type_, default_value=default)})
+    SQLAlchemyGenerator(model=DomainModel(name="Shop", types={book}), output_dir=str(tmp_path)).generate()
+    code = f"""
+import datetime
+import sql_alchemy as m
+from sqlalchemy import create_engine, select, text
+engine = create_engine("sqlite://")
+m.Base.metadata.create_all(engine)
+with engine.begin() as connection:
+    connection.execute(text("INSERT INTO book (id) VALUES (1)"))
+    print(connection.scalars(select(m.Book.id).where(m.Book.moment == {wanted})).all())
+"""
+    run = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert (run.returncode, run.stdout.strip()) == (0, "[1]"), run.stderr

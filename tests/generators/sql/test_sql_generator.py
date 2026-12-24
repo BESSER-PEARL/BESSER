@@ -1,3 +1,4 @@
+import re
 import os
 import pytest
 from besser.generators.sql import SQLGenerator
@@ -769,8 +770,8 @@ _ALL_DIALECTS = ["sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"]
     ("float", "1.5", {}),
     ("str", "Untitled", {}),
     ("date", "2024-01-02", {"oracle": "DATE '2024-01-02'"}),
-    ("datetime", "2024-01-02T03:04:05", {"oracle": "TIMESTAMP '2024-01-02 03:04:05'"}),
-    ("time", "03:04:05", {"oracle": "TIMESTAMP '1970-01-01 03:04:05'"}),
+    ("datetime", "2024-01-02T03:04:05", {"oracle": "TIMESTAMP '2024-01-02 03:04:05'", "sqlite": "'2024-01-02 03:04:05.000000'"}),
+    ("time", "03:04:05", {"oracle": "TIMESTAMP '1970-01-01 03:04:05'", "sqlite": "'03:04:05.000000'"}),
 ])
 def test_a_default_is_written_as_a_default_clause(tmpdir, dialect, type_name, default, literal):
     from besser.BUML.metamodel.structural import PrimitiveDataType
@@ -795,6 +796,20 @@ def test_a_bool_default_is_written_in_the_spelling_of_the_dialect(
     model = _model_with_default(BooleanType, default)
     SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
     assert f"DEFAULT {(true, false)[expected_index]}" in _column_line(_read_sql(tmpdir, dialect))
+
+
+def test_a_text_default_does_not_take_the_oracle_check_of_an_enumeration(tmpdir):
+    """The CHECK was written into the first line that held the name of the column and "VARCHAR"."""
+    default = "first\n\tstatus VARCHAR NOT NULL, x"
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="OPEN"), EnumerationLiteral(name="DONE")})
+    model = _model_with_default(StringType, default, extra=status)
+    book = next(iter(model.get_classes()))
+    book.add_attribute(Property(name="status", type=status))
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="oracle").generate()
+    ddl = _read_sql(tmpdir, "oracle")
+    assert f"DEFAULT ('{default}')" in ddl
+    assert re.findall(r"CHECK \((\w+) IN \('OPEN', 'DONE'\)\)|CHECK \((\w+) IN \('DONE', 'OPEN'\)\)", ddl) in (
+        [("status", "")], [("", "status")])
 
 
 @pytest.mark.parametrize("dialect", _ALL_DIALECTS)

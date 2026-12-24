@@ -200,6 +200,11 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
         text, oracle_type = value.isoformat(), "DATE"
     else:
         text, oracle_type = value.isoformat(), "TIMESTAMP"
+    if dbms == "sqlite" and oracle_type == "TIMESTAMP":
+        # SQLite compares text: a filter only finds what is written as SQLAlchemy stores it.
+        value = value.replace(tzinfo=None)
+        text = (value.isoformat(" ", "microseconds") if isinstance(value, datetime) else
+                value.isoformat("microseconds"))
     if dbms != "oracle":
         return repr(text)
     # Oracle takes no ISO string for a date. It has no time type either, so a time is written on a fixed day.

@@ -53,7 +53,8 @@ def run_bounded(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None,
     """Run ``argv``; return its exit status, ``None`` when it ran past ``timeout`` seconds and was stopped
     with every process it started, and its output (standard output, then standard error).
 
-    Ctrl-C, which the process's own group does not receive from the terminal, stops it too.
+    Ctrl-C, which the process's own group does not receive from the terminal, stops it too, and so does the end of
+    this command by any signal (see ``guarded``).
     """
     # Wide lines: pytest cuts each line of its summary, cause included, at the terminal's width (80 in a pipe).
     # A Python child writes a pipe in the code page of Windows unless told what is decoded below.
@@ -61,7 +62,8 @@ def run_bounded(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None,
     process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env,
                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **OWN_GROUP)
     try:
-        stdout, stderr = process.communicate(timeout=timeout)
+        with guarded(process.pid, cwd):
+            stdout, stderr = process.communicate(timeout=timeout)
         return process.returncode, stdout + stderr
     except subprocess.TimeoutExpired:
         stop_process_tree(process)
@@ -79,7 +81,8 @@ def run_bounded(argv: list[str], cwd: Path, timeout: float) -> tuple[int | None,
 
 
 @contextlib.contextmanager
-def guarded(group: int, cwd: Path, env: Mapping[str, str], cleanup: Sequence[str] | None = None) -> Iterator[None]:
+def guarded(group: int, cwd: Path, env: Mapping[str, str] | None = None,
+            cleanup: Sequence[str] | None = None) -> Iterator[None]:
     """Within it, the process ``group`` does not outlive this command, even when it is killed (SIGKILL) and can stop
     nothing itself: a small process waits on a pipe that only this command holds, and at its end stops the group,
     then runs ``cleanup``. POSIX only."""
@@ -87,7 +90,7 @@ def guarded(group: int, cwd: Path, env: Mapping[str, str], cleanup: Sequence[str
         yield
         return
     guard = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), str(group), json.dumps(cleanup)],
-                             cwd=cwd, env={**os.environ, **env}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             cwd=cwd, env={**os.environ, **(env or {})}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, **OWN_GROUP)
     try:
         yield

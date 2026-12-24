@@ -14,6 +14,9 @@ from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
 
+NO_USER_CLASS = ("No user class in this model (see user_root): signed-in users can read every table, and nobody can "
+                 "write through the API. Add policies to allow it.")
+
 
 class SupabaseGenerator(GeneratorInterface):
     """
@@ -38,6 +41,8 @@ class SupabaseGenerator(GeneratorInterface):
         denormalized ``user_id UUID`` column referencing ``public.<user_root>``,
         and RLS policies keyed on ``auth.uid() = user_id``. Association FKs
         pointing AT the user-root are suppressed to avoid duplicate columns.
+      - Every other table is shared: RLS with one policy, read for signed-in
+        users. Without a user-root that is every table, with a warning.
       - All identifiers are double-quoted in DDL and escaped (``"`` doubled to
         ``""``) before reaching the template, so a malicious model name cannot
         break out of the quoted identifier and inject DDL.
@@ -69,7 +74,8 @@ class SupabaseGenerator(GeneratorInterface):
             output_dir: Where to write the generated ``.sql`` file. Defaults
                 to ``./output``.
             user_root: Name of the class that mirrors ``auth.users``. Pass
-                ``None`` to skip auth integration entirely.
+                ``None`` for a schema without a user table; every table is
+                then readable by signed-in users and writable by nobody.
         """
         super().__init__(model, output_dir)
         self.user_root_name = user_root
@@ -383,6 +389,8 @@ class SupabaseGenerator(GeneratorInterface):
         self._reject_control_chars(self.model.name, "model name")
 
         user_root = self._find_user_root()
+        if user_root is None:
+            logger.warning(NO_USER_CLASS)
         per_user = self._per_user_classes(user_root)
         fkeys = get_foreign_keys(self.model)
 
@@ -416,6 +424,7 @@ class SupabaseGenerator(GeneratorInterface):
             model=self.model,
             tables=tables,
             user_root=user_root,
+            no_user_class=NO_USER_CLASS if user_root is None else None,
             user_root_tbl=self._table_name(user_root) if user_root else None,
             user_root_key=self._key_column(user_root) if user_root else None,
             fk_alters=fk_alters,

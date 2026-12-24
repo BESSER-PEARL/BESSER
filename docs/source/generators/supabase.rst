@@ -66,18 +66,23 @@ Parameters
 - ``model``: The input B-UML structural model.
 - ``output_dir``: Optional output directory (default: ``output/`` in the current directory).
 - ``user_root``: Name of the class that should mirror ``auth.users`` (default:
-  ``"User"``). Pass ``None`` to skip auth integration entirely.
+  ``"User"``). Pass ``None`` for a schema without a user table and sign-up trigger.
+  With ``None``, or when the model has no class of this name, every table is a
+  shared table: the generator logs a warning and writes it at the top of the file.
 
 What gets generated
 -------------------
 
-Two terms used throughout:
+Three terms used throughout:
 
 - **user-root**: the class that mirrors ``auth.users`` (set via the
   ``user_root`` parameter; default name ``"User"``).
 - **per-user table**: any class reachable from the user-root by following
   associations. The generator denormalizes a ``user_id`` column onto each one
   so a single RLS predicate (``user_id = auth.uid()``) covers it.
+- **shared table**: every other table, junction tables included. Signed-in users
+  can read it and nobody can write to it through the API, see
+  :ref:`supabase-shared-tables`.
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes ``VARCHAR(n)``;
 without one it stays ``TEXT``.
@@ -110,11 +115,13 @@ without one it stays ``TEXT``.
 - A denormalized ``user_id UUID NOT NULL REFERENCES public.<user_root>(<key>)
   ON DELETE CASCADE`` column *if* the class is reachable from the user-root via
   associations.
-- An index on ``user_id``.
-- RLS enabled with all four policies, each ``TO authenticated`` and keyed on
+- For a per-user table, an index on ``user_id``.
+- For a per-user table, RLS enabled with all four policies, each ``TO authenticated`` and keyed on
   ``(SELECT auth.uid()) = user_id``. ``UPDATE`` policies include a ``WITH
   CHECK`` clause so authenticated users can't transfer rows to another user by
   rewriting ``user_id``.
+- For a shared table, RLS enabled with one policy, ``<table>_select_shared``:
+  ``SELECT`` for ``authenticated``.
 
 **For each 1:1 / 1:N association:**
 
@@ -229,8 +236,35 @@ A single ``<timestamp>_<slug>.sql`` file with sections in this order:
 5. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
    column
 6. ``GRANT`` block
-7. ``ENABLE ROW LEVEL SECURITY`` + policies (user-root first, then per-user
-   tables)
+7. ``ENABLE ROW LEVEL SECURITY`` + policies for every table (user-root first,
+   then per-user tables, then shared tables)
+
+.. _supabase-shared-tables:
+
+Shared tables
+-------------
+
+A table that belongs to no user, such as a list of countries, can be read by every signed-in user. Nobody can add,
+change or delete its rows through the API. Fill it in the SQL editor, in a migration, or from a server with the
+project's secret key, which bypasses row level security.
+
+To let the app write to it, add a policy in a migration of your own, so that a new generated file does not lose it:
+
+.. code-block:: sql
+
+    -- signed-in users may add countries
+    CREATE POLICY "country_insert" ON public."country" FOR INSERT TO authenticated WITH CHECK (true);
+
+    -- or: signed-in users may read, add, change and delete every row
+    CREATE POLICY "country_all" ON public."country" FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+PostgreSQL allows what any policy of the table allows. That matters when a table changes between the two kinds:
+
+- **From shared to per-user** (the class is now linked to the user class): the new file removes
+  ``<table>_select_shared``. Remove the policies you added yourself.
+- **From per-user to shared** (the link is gone, or the user class was renamed and ``user_root`` was not): the new file
+  makes all rows readable by every signed-in user. Before you run a new file on a database with private rows, check
+  that no table of theirs has a ``<table>_select_shared`` policy in it.
 
 Conventions
 -----------
@@ -275,9 +309,8 @@ Known limitations
      ``IntakeSchedule`` is associated with ``User``, so ``Supplement`` is
      transitively reachable -> also gets ``user_id``.
    - A ``Country`` class with no associations into this graph is **not**
-     reachable -> no ``user_id``, no RLS enabled. Supabase will warn that
-     ``Country`` is exposed without RLS; either accept it (read-only lookup
-     data) or add policies manually.
+     reachable -> no ``user_id``: it is a shared table, which signed-in users
+     can read and nobody can write to through the API.
 
 3. **Auth-owned attributes aren't filtered.** If your user-root class has
    ``email`` / ``password`` / ``phone`` attributes, they are emitted as columns
@@ -285,9 +318,8 @@ Known limitations
    ``auth.users`` only. Remove the auth-owned attributes from your user-root
    class before generating.
 
-4. **Non-per-user tables don't get RLS enabled.** Supabase will warn that the
-   table is exposed without RLS. Either accept this for genuinely public data,
-   move the table out of the per-user graph, or add RLS manually.
+4. **Shared tables are read-only through the API.** The model cannot say who may
+   write to them. Add a policy by hand, see :ref:`supabase-shared-tables`.
 
 5. **Association classes are silently dropped.** A class attached to an
    M:N association (carrying extra attributes on the relationship itself) is
@@ -337,6 +369,19 @@ The ``CASCADE`` on ``handle_new_user`` also removes its trigger on
 
 To keep the data, change the tables by hand and run the new file afterwards.
 
+Upgrading a schema with shared tables from before 9.1.0
+-------------------------------------------------------
+
+Before version 9.1.0 a shared table had no row level security: every signed-in user could read, change and delete its
+rows. Running a new file closes these tables for writing, also the ones that exist. If the app writes to one of them,
+add a policy for it first (see :ref:`supabase-shared-tables`).
+
+To close them without running a new file, use the query of step 1 below and give each table its read policy:
+
+.. code-block:: sql
+
+    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
+
 .. _supabase-upgrade-inheritance:
 
 Upgrading a schema with inheritance from before 9.1.0
@@ -363,16 +408,9 @@ security:
     WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND NOT relrowsecurity
     ORDER BY relname;
 
-Run the printed lines. Leave a table out only when every user may read *and change* all of it, such as a list of
-countries. The app sees no rows of a closed table until step 3 is done.
-
-Not sure about a table? Close it. In the new file (step 2), a table without an ``ENABLE ROW LEVEL SECURITY`` line is
-a shared one: it belongs to no user. Once closed it stays empty for the app, also after step 3, until a policy opens
-it, here for reading only:
-
-.. code-block:: sql
-
-    CREATE POLICY "country_read" ON public."country" FOR SELECT TO authenticated USING (true);
+Run the printed lines. The app sees no rows of a closed table until step 3 is done. A shared table, such as a list of
+countries, is read-only after step 3, also when you leave it out here: if the app writes to it, add a policy (see
+:ref:`supabase-shared-tables`).
 
 **Step 2: give the rows an owner.** Generate the new file and compare the columns of each of its tables, junction
 tables included, with those the database has:
@@ -433,7 +471,7 @@ the first statement of the file, and run it all as one query. Foreign keys follo
 A foreign key called ``user_id`` that references another class than the user (an association end ``user`` to
 ``Admin``) is ``user_admin_id`` now: rename it in step 2, before adding ``user_id``.
 
-At the end run the query of step 1 again: it lists only the tables you left open.
+At the end run the query of step 1 again: it lists only tables that are not in the model.
 
 Trace Links
 -----------

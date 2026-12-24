@@ -20,6 +20,11 @@
 -- Note: pgcrypto (for gen_random_uuid()) is pre-enabled on every Supabase
 -- project. If targeting a non-Supabase Postgres, uncomment the line below:
 -- CREATE EXTENSION IF NOT EXISTS pgcrypto;
+{% if no_user_class %}
+-- =============================================================================
+-- {{ no_user_class }}
+-- =============================================================================
+{% endif %}
 
 {% if enums %}
 -- =============================================================================
@@ -114,6 +119,13 @@ TO authenticated;
 -- Row Level Security
 -- =============================================================================
 {% if user_root %}
+-- these tables have an owner: remove the read policy of an earlier file in which they were shared
+{% for t in tables if t.is_per_user or t.is_user_root %}
+{% trace t.element, "row_level_security" %}
+DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
+{% endtrace %}
+{% endfor %}
+
 {% trace user_root, "row_level_security" %}
 ALTER TABLE public."{{ user_root_tbl }}" ENABLE ROW LEVEL SECURITY;
 
@@ -172,6 +184,19 @@ CREATE POLICY "{{ t.name }}_delete_own" ON public."{{ t.name }}"
     AS PERMISSIVE FOR DELETE
     TO authenticated
     USING ((SELECT auth.uid()) = "user_id");
+
+{% endtrace %}
+{% endfor %}
+{% for t in tables if not t.is_per_user and not t.is_user_root %}
+{% trace t.element, "row_level_security" %}
+-- shared table: signed-in users can read; nobody can write through the API. Add a policy to allow it.
+ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
+CREATE POLICY "{{ t.name }}_select_shared" ON public."{{ t.name }}"
+    AS PERMISSIVE FOR SELECT
+    TO authenticated
+    USING (true);
 
 {% endtrace %}
 {% endfor %}

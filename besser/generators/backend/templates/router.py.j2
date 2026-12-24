@@ -69,6 +69,10 @@ from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
 {% if underscore_types %}
 from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
+{# This module and sql_alchemy.py have a variable of that name #}
+{% for name in class.all_attributes() | map(attribute='type.name') | unique | sort if name in ['engine', 'router'] %}
+from pydantic_classes import {{ name }} as {{ name }}_values
+{% endfor %}
 from database import get_db, integrity_error_detail
 from bal_stdlib import *
 {# The client-supplied password fields of the class (see is_password_field): PUT takes them in
@@ -370,11 +374,106 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
     return {"count": count}
 
 
+{# What the paginated and the search route take, from the attributes of the class and its parents.
+   filters: (variable, name for the client, type, column, operator); a date also as a range, unless an attribute has
+   that name. sorts: name for the client -> column. keys: the same, for what tells any two records apart.
+   A stored secret (is_secret_attribute) is never a filter: matching on part of its value would let a caller recover
+   it one character at a time, and so would the order. Neither is a derived attribute: its column is a stored copy
+   that nothing here keeps up to date. Types are matched by name: a converter makes PrimitiveDataType instances. #}
+{% set lists = namespace(filters=[], page_filters=[], sorts={}, keys={}, names=[], has_search=false) %}
+{% set filter_types = {'str': 'str' | own, 'string': 'str' | own, 'int': 'Int64' | own, 'integer': 'Int64' | own, 'float': 'float' | own, 'bool': 'bool' | own, 'boolean': 'bool' | own} %}
+{% set attribute_names = class.all_attributes() | map(attribute='name') | map('model_name') | list %}
+{% for owner in all_parents + [class] %}
+{% for attribute in owner.attributes | sort(attribute='name') if not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in lists.names %}
+    {% do lists.names.append(attribute.name) %}
+    {% set shown = attribute.name | model_name %}
+    {% set column = class.name ~ '.' ~ (attribute.name | orm) %}
+    {% set type = attribute.type.name %}
+    {% set is_enumeration = attribute.type.__class__.__name__ == 'Enumeration' %}
+    {# No answer holds it (see is_password_field) #}
+    {% set hidden = is_password_field(shown, type) %}
+    {% set found = [] %}
+    {% if type in filter_types and not is_enumeration %}
+        {# Only these make a search route: endpoints.py has the same rule #}
+        {% set lists.has_search = true %}
+        {% do found.append((attribute.name, shown, filter_types[type], column, 'contains' if type in ['str', 'string'] else '==')) %}
+    {% elif (is_enumeration or type in ['date', 'datetime']) and not hidden %}
+        {% do found.append((attribute.name, shown, type ~ ('_values' if type in ['engine', 'router'] else ''), column, 'name' if is_enumeration else '==')) %}
+        {% for bound, operator in [('_from', '>='), ('_to', '<=')] if not is_enumeration and shown ~ bound not in attribute_names %}
+            {% do found.append((attribute.name ~ bound, shown ~ bound, type, column, operator)) %}
+        {% endfor %}
+    {% endif %}
+    {% do lists.filters.extend(found) %}
+    {% if not hidden and (found or type in ['time', 'timedelta']) %}
+        {% do lists.sorts.update({shown: column}) %}
+        {# The page's own parameters keep their names #}
+        {% do lists.page_filters.extend(found | rejectattr(1, 'in', ['skip', 'limit', 'detailed', 'sort'])) %}
+    {% endif %}
+{% endfor %}
+{% endfor %}
+{% if is_assoc_class %}
+    {% for end in assoc_classes[class.name].ends %}
+        {% do lists.keys.update({(end.name ~ '_id') | model_name: class.name ~ '.' ~ end.name ~ '_id'}) %}
+    {% endfor %}
+{% else %}
+    {% set key_column = class.name ~ '.' ~ pk %}
+    {% do lists.keys.update({(lists.sorts.items() | selectattr(1, 'equalto', key_column) | map(attribute=0) | first) | default(pk, true): key_column}) %}
+    {# Several subclasses can have a record with that key #}
+    {% if kind %}{% do lists.keys.update({kind: ('sa_inspect' | own) ~ '(' ~ class.name ~ ').polymorphic_on'}) %}{% endif %}
+{% endif %}
+{# What a parameter of the routes must not hide #}
+{% set search_names = ['database', 'query', 'sa_inspect', 'with_type', class.name] %}
+{% set page_names = search_names + ['HTTPException', 'rows_by_key'] + (classes | map(attribute='name') | list) + (ns.end_name_multiple | map(attribute=4) | list) %}
+{% macro filter_parameters(filters, used) %}
+{% for name, shown, type, column, operator in filters %}
+    {% set variable = name ~ '_filter' if name in used else name %}
+    {{ variable }}: {% if variable != shown %}Annotated[{{ type }}, Query(alias="{{ shown }}")]{% else %}{{ type }}{% endif %} = None,
+{% endfor %}
+{% endmacro %}
+{% macro apply_filters(filters, used) %}
+{% for name, shown, type, column, operator in filters %}
+    {% set variable = name ~ '_filter' if name in used else name %}
+    if {{ variable }} is not None:
+        {% if operator == 'contains' %}
+        query = query.filter({{ column }}.ilike(f"%{{ '{' ~ variable ~ '}' }}%"))
+        {% elif operator == 'name' %}
+        {# The column's enumeration and the request's can be two classes #}
+        query = query.filter({{ column }} == {{ variable }}.name)
+        {% else %}
+        query = query.filter({{ column }} {{ operator }} {{ variable }})
+        {% endif %}
+{% endfor %}
+{% endmacro %}
 @router.get("/{{ class.name | lower}}/paginated/", response_model=None, tags=["{{ class.name }}"])
-def get_paginated_{{ class.name | lower}}(skip: Skip = 0, limit: Limit = 100, detailed: bool = False, database: Session = Depends(get_db)) -> dict:
-    """Get paginated list of {{ class.name }} entities"""
-    total = database.query({{ class.name }}).count()
-    {{ class.name | lower}}_list = {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').offset(' ~ ('skip' | own) ~ ').limit(' ~ ('limit' | own) ~ ').all()') }}
+def get_paginated_{{ class.name | lower}}(
+    skip: Skip = 0,
+    limit: Limit = 100,
+    detailed: bool = False,
+    database: Session = Depends(get_db),
+    {# Something of the model that is called sort renames the argument, not the parameter #}
+    sort: {% if ('sort' | own) == 'sort' %}str{% else %}Annotated[str, Query(alias="sort")]{% endif %} = None,
+{{ filter_parameters(lists.page_filters, page_names) }}) -> dict:
+    """Get paginated list of {{ class.name }} entities, filtered, and sorted by `sort`: name,-other (- for descending)"""
+    query = database.query({{ class.name }})
+{{ apply_filters(lists.page_filters, page_names) }}
+    columns = {
+        {% for shown, column in lists.keys.items() %}
+        "{{ shown }}": {{ column }},
+        {% endfor %}
+        {% for shown, column in lists.sorts.items() if shown not in lists.keys %}
+        "{{ shown }}": {{ column }},
+        {% endfor %}
+    }
+    order = {}
+    # The key comes last: records that are equal otherwise always have the same order
+    for field in [*(sort.split(",") if sort else []), {% for shown in lists.keys %}"{{ shown }}"{{ ", " if not loop.last }}{% endfor %}]:
+        name = field.strip().removeprefix("-")
+        if name not in columns:
+            raise HTTPException(status_code=422, detail=f"Cannot sort by '{name}'. Use one of: " + ", ".join(columns))
+        order.setdefault(name, columns[name].desc() if field.strip().startswith("-") else columns[name])
+
+    total = query.count()
+    {{ class.name | lower}}_list = {{ own_records(('query' | own) ~ '.order_by(*' ~ ('order' | own) ~ '.values()).offset(' ~ ('skip' | own) ~ ').limit(' ~ ('limit' | own) ~ ').all()') }}
     {# uniform_responses: a detailed item is what GET /x/{x_id}/ answers (an association class answers its bare link there). #}
     {% if (uniform_responses and not is_assoc_class) or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # By default, return flat entities (for charts/widgets)
@@ -431,58 +530,18 @@ def get_paginated_{{ class.name | lower}}(skip: Skip = 0, limit: Limit = 100, de
     {% endif %}
 
 
-{#- Search endpoint. Attribute types are matched by NAME, not python
-    class: converter-produced attributes arrive as PrimitiveDataType
-    instances, so the old __class__.__name__ check matched nothing and
-    every search endpoint shipped with ZERO parameters (a facade that
-    returned query.all()). Inherited attributes are searchable too
-    (joined-table inheritance exposes the parent's columns on the
-    subclass), so a subclass without own attributes keeps its /search/
-    route instead of the path falling through to /{id}/ as a 422. When
-    the whole hierarchy has no searchable primitive attribute the
-    endpoint is not generated at all. #}
-{#- A stored secret (is_secret_attribute) is never a filter: matching on part of
-    its value would let a caller recover it one character at a time. Neither is a
-    derived attribute: its column is a stored copy that nothing here keeps up to date. #}
-{%- set ns_search = namespace(attrs=[]) %}
-{%- for parent in all_parents %}
-{%- for attribute in parent.attributes | sort(attribute='name') %}
-{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in ns_search.attrs | map(attribute='name') %}
-{%- do ns_search.attrs.append(attribute) %}
-{%- endif %}
-{%- endfor %}
-{%- endfor %}
-{%- for attribute in class.attributes | sort(attribute='name') %}
-{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in ns_search.attrs | map(attribute='name') %}
-{%- do ns_search.attrs.append(attribute) %}
-{%- endif %}
-{%- endfor %}
-{% if ns_search.attrs %}
+{#- The search route also has the attributes of the parents: without it the path of a subclass with none of its own
+    would fall through to /{id}/ as a 422. A class with no text, number or boolean attribute has no such route. #}
+{% if lists.has_search %}
 @router.get("/{{ class.name | lower}}/search/", response_model=None, tags=["{{ class.name }}"])
 def search_{{ class.name | lower}}(
-    {% for attribute in ns_search.attrs %}
-    {% if attribute.type.name in ['int', 'integer'] %}
-    {# FastAPI drops the limits of Int64 beside a Query default #}
-    {{attribute.name}}: {% if (attribute.name | model_name) != attribute.name %}Annotated[Int64, Query(alias="{{ attribute.name | model_name }}")]{% else %}Int64{% endif %} = None,
-    {% else %}
-    {{attribute.name}}: {% if attribute.type.name in ['str', 'string'] %}str{% elif attribute.type.name == 'float' %}float{% else %}bool{% endif %} = {% if (attribute.name | model_name) != attribute.name %}Query(None, alias="{{ attribute.name | model_name }}"){% else %}None{% endif %},
-    {% endif %}
-    {% endfor %}
-    database: Session = Depends(get_db)
+{{ filter_parameters(lists.filters, search_names) }}    database: Session = Depends(get_db)
 ) -> list:
     """Search {{ class.name }} entities by attributes"""
     query = database.query({{ class.name }})
 
-    {% for attribute in ns_search.attrs %}
-    if {{attribute.name}} is not None:
-        {% if attribute.type.name in ['str', 'string'] %}
-        query = query.filter({{ class.name }}.{{attribute.name | orm}}.ilike(f"%{% raw %}{{% endraw %}{{attribute.name}}{% raw %}}{% endraw %}%"))
-        {% else %}
-        query = query.filter({{ class.name }}.{{attribute.name | orm}} == {{attribute.name}})
-        {% endif %}
-    {% endfor %}
-
-    results = {{ own_records(('query' | own) ~ '.all()') }}
+{{ apply_filters(lists.filters, search_names) }}
+    results = {{ own_records(('query' | own) ~ '.order_by(' ~ (lists.keys.values() | join(', ')) ~ ').all()') }}
     return results
 {% endif %}
 

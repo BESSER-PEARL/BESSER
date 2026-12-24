@@ -54,9 +54,11 @@ API_PORT = 8000
 
 ALL_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
-# Attribute types the /search/ route filters on (router.py.j2, ns_search).
+# Attribute types that make a /search/ route; it and /paginated/ also filter by enumerations and dates (router.py.j2, lists).
 _SEARCH_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
                  "bool": "bool", "boolean": "bool"}
+# Parameters of /paginated/ that keep their name when an attribute has it.
+_PAGE_PARAMETERS = {"skip", "limit", "detailed", "sort"}
 # Method parameter types read as values (router_methods.py.j2); an enumeration is too, any other is a class.
 _PLAIN_PARAM_TYPES = {"str", "int", "float", "bool", "date", "datetime", "time", "timedelta", "any"}
 
@@ -81,6 +83,22 @@ def _field(name: str, type_name: str, *, many: bool = False, nullable: bool = Fa
 
 def _sorted_ends(association) -> list:
     return sorted(association.ends, key=lambda end: end.name)
+
+
+def _is_dated(attribute: Property) -> bool:
+    return attribute.type.name in ("date", "datetime") and not isinstance(attribute.type, Enumeration)
+
+
+def _filter_query(attribute: Property, cls: Class) -> List[dict]:
+    """The query parameters that filter the lists of ``cls`` by ``attribute``: its value, for a date also a range."""
+    type_name = _SEARCH_TYPES.get(attribute.type.name, attribute.type.name)
+    query = [{"name": attribute.name, "type": type_name, "default": None,
+              "match": "contains" if type_name == "str" else "equals"}]
+    if _is_dated(attribute):
+        names = {other.name for other in cls.all_attributes()}
+        query += [{"name": f"{attribute.name}_{bound}", "type": type_name, "default": None, "match": bound}
+                  for bound in ("from", "to") if f"{attribute.name}_{bound}" not in names]
+    return query
 
 
 class _Relations:
@@ -383,16 +401,17 @@ class _ContractBuilder:
                                       "detailed": "records_detailed" if list_query else None},
                 query=list_query)
             add("count", "GET", f"{base}count/", {"kind": "count"})
+            filters = self._filter_attributes(cls)
             add("page", "GET", f"{base}paginated/", {"kind": "page", "entity": name},
                 query=[{"name": "skip", "type": "int", "default": 0},
                        {"name": "limit", "type": "int", "default": 100},
-                       {"name": "detailed", "type": "bool", "default": False}])
-            search = self._search_params(cls)
-            if search:
+                       {"name": "detailed", "type": "bool", "default": False},
+                       {"name": "sort", "type": "str", "default": None, "match": "sort"},
+                       *(query for attribute in filters if not is_password_field(attribute.name, attribute.type.name)
+                         for query in _filter_query(attribute, cls) if query["name"] not in _PAGE_PARAMETERS)])
+            if any(attribute.type.name in _SEARCH_TYPES for attribute in filters):
                 add("search", "GET", f"{base}search/", {"kind": "records", "entity": name},
-                    query=[{"name": attribute.name, "type": _SEARCH_TYPES[attribute.type.name], "default": None,
-                            "match": "contains" if _SEARCH_TYPES[attribute.type.name] == "str" else "equals"}
-                           for attribute in search])
+                    query=[query for attribute in filters for query in _filter_query(attribute, cls)])
             add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params, query=kind)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
@@ -467,11 +486,13 @@ class _ContractBuilder:
             return []
         return [{"name": discriminator_name(cls), "type": "str", "default": None, "match": "class"}]
 
-    def _search_params(self, cls: Class) -> List[Property]:
+    def _filter_attributes(self, cls: Class) -> List[Property]:
         params = []
         for owner in sorted(cls.all_parents(), key=lambda c: c.name) + [cls]:
             for attribute in sorted(owner.attributes, key=lambda a: a.name):
-                if (attribute.type.name in _SEARCH_TYPES and not is_secret_attribute(attribute)
+                dated = (_is_dated(attribute) or isinstance(attribute.type, Enumeration)) and not is_password_field(
+                    attribute.name, attribute.type.name)
+                if ((attribute.type.name in _SEARCH_TYPES or dated) and not is_secret_attribute(attribute)
                         and not attribute.is_derived and not is_shadowed_by_association_end(attribute)):
                     params.append(attribute)
         return params
@@ -760,7 +781,8 @@ def _route_line(route: dict, contract: dict, entities: dict) -> str:
     parts = [f"- `{route['method']} {route['path']}`"]
     query = ", ".join(
         f"`{q['name']}` {q['type']}" + (f" = {_json_literal(q['default'])}" if q.get("default") is not None else "")
-        + {"contains": " (substring match)",
+        + {"contains": " (substring match)", "from": " (or later)", "to": " (or earlier)",
+           "sort": " (attributes, comma-separated, `-` before one for descending)",
            "class": " (the record's class, needed when several have the id: 409)"}.get(q.get("match"), "")
         for q in route["query"]
     )

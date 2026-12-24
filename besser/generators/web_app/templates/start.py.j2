@@ -132,6 +132,25 @@ def check_ports():
                         "started in another window), then start the app again." % port)
 
 
+def only_start():
+    """Refuse a second start beside this one: two installations in one folder break each other. The system frees
+    the lock when this program ends, however it ends."""
+    lock = (LOGS / "start.log").open("a")  # a log by name only, so that git ignores it
+    try:
+        if WINDOWS:
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        raise CannotRun("This app is being started in another window: use that one, or close it and start the app "
+                        "again.")
+    except OSError:
+        pass  # a network drive without locks
+    return lock
+
+
 def install_commands(backend, frontend, npm):
     """The commands that install what is missing or out of date, for each part that needs any."""
     commands = {}
@@ -153,6 +172,8 @@ def install(commands, pause):
     if commands:
         say("Installing what the app needs. The first time, this can take a minute or two ...")
     for part, left in commands.items():
+        if part.installed.is_file():
+            part.installed.unlink()  # until this installation is complete, whatever the manifests say by then
         part.run(left.pop(0))
     while commands:
         for part, left in list(commands.items()):
@@ -243,6 +264,7 @@ def run(parts, pause):
     npm = find_npm()
     check_ports()
     LOGS.mkdir(exist_ok=True)
+    lock = only_start()  # held as long as this function runs
     backend = Part("backend", ".venv/.installed", "requirements.txt")
     frontend = Part("frontend", "node_modules/.installed", "package.json", "package-lock.json")
     parts += [backend, frontend]

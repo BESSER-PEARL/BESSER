@@ -276,6 +276,53 @@ def test_an_environment_that_no_longer_works_is_made_again(app):
 
 
 @posix_only
+def test_an_interrupted_update_is_finished_by_the_next_start(app):
+    """Also when requirements.txt is back to what was installed before: some packages were replaced already."""
+    app.start().opened()
+    app.interrupt()
+    requirements = app.folder / "backend" / "requirements.txt"
+    requirements.write_text("--no-such-option\n", encoding="utf-8")
+    app.start().output()
+    requirements.write_text("", encoding="utf-8")
+
+    app.start().opened()
+    assert "The backend is installed." in app.interrupt()
+
+
+@posix_only
+def test_a_second_start_during_the_installation_touches_nothing(app):
+    """An impatient second double-click: two installations in one folder left packages out, and later starts took
+    them for installed."""
+    waiting = app.tools / "waiting"
+    app.tool("npm", f"""
+import os, pathlib, sys, time
+if sys.argv[1] == "install":
+    pathlib.Path({str(waiting)!r}).touch()
+    while os.path.exists({str(waiting)!r}):
+        time.sleep(0.05)
+""" + (app.tools / "npm").read_text(encoding="utf-8").split("\n", 1)[1])
+    first = app.start().process
+    deadline = time.monotonic() + 30
+    while not waiting.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    second = app.start().process
+    app.process = first  # the one the fixture stops
+    try:
+        printed = second.communicate(timeout=10)[0]
+    except subprocess.TimeoutExpired:
+        second.terminate()
+        pytest.fail(f"the second start goes on: {second.communicate()[0]}")
+    finally:
+        waiting.unlink()
+    app.opened()
+    assert "The frontend is installed." in app.interrupt()
+    assert second.returncode == 1
+    assert printed == "\nThis app is being started in another window: use that one, or close it and start the app again.\n"
+    assert [call[0] for call in app.npm_calls()] == ["install", "run"]
+
+
+@posix_only
 def test_it_says_that_it_starts_no_agent(tmp_path):
     app = App(tmp_path, "Helper")
     app.start().opened()

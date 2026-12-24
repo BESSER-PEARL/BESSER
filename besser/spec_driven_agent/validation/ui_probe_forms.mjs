@@ -88,6 +88,22 @@ const PAGE_JS = String.raw`(() => {
   };
   const otherControls = (f) => Array.from(f.elements).some((el) => el.type === "hidden" && !el.value)
     || Array.from(f.querySelectorAll("*")).some(chooser);
+  // Of these, one that can give a value, whatever its label: no message, no group, no "x" that closes something.
+  const PASSIVE = "[role=alert], [role=status], [role=group], [role=radiogroup], [role=list], [role=listitem], "
+    + "[role=presentation], [role=none], [role=note], [role=heading], [role=region], [role=separator]";
+  const unused = (f) => Array.from(f.querySelectorAll("*")).some((el) => {
+    const button = el.closest("button");
+    return chooser(el) && !(button && /^(x|\u00d7|\u2715|\u2716)$/i.test(label(button)))
+      && (!el.matches(PASSIVE) || getComputedStyle(el).cursor === "pointer");
+  });
+  // The dialog a form is in: marked as one, or a box over the page without the button that opened it.
+  const dialogOf = (f) => {
+    for (let at = f; at; at = at.parentElement) {
+      if (at.matches("dialog, [role=dialog], [role=alertdialog], [aria-modal=true]") || (window.besserOpener
+        && getComputedStyle(at).position === "fixed" && !at.contains(window.besserOpener))) return at;
+    }
+    return null;
+  };
   // Whether some of the form is not on the screen yet: a later step, a closed section.
   const laterParts = (f) => f.querySelector("details:not([open])") !== null
     || Array.from(f.elements).some((el) => (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !seen(el) && !el.value
@@ -147,6 +163,7 @@ const PAGE_JS = String.raw`(() => {
     remember: () => { window.besserTexts = texts(); },
     open: (key) => {
       const opener = openers().find((el) => openerKey(el) === key);
+      window.besserOpener = opener;
       opener?.click();
       return Boolean(opener);
     },
@@ -204,6 +221,7 @@ const PAGE_JS = String.raw`(() => {
           ? document.body.innerText : "",
         // Suggestions that came up while typing count as another control.
         other: otherControls(form) || document.getElementsByTagName("*").length > window.besserSize,
+        unused: unused(form),
         later: laterParts(form),
       };
     },
@@ -217,6 +235,7 @@ const PAGE_JS = String.raw`(() => {
       if (!form || !form.checkValidity() || submitOf(form).disabled) return false;
       window.besserSent = true;
       window.besserButtons = new Set(buttons());
+      window.besserDialog = dialogOf(form);
       submitOf(form).click();
       return true;
     },
@@ -224,11 +243,12 @@ const PAGE_JS = String.raw`(() => {
     // When the last timer the save set has run and had a moment to act.
     due: () => (window.besserDue || 0) + 500,
     // Whether what stood on the page before the save still does, and nothing refreshes it later than is waited here:
-    // a timer, or a button that came with the save ("Saved. [Done]").
+    // a timer, a button that came with the save ("Saved. [Done]"), or closing the form's dialog.
     lasts: () => {
       const now = texts();
       return Boolean(window.besserTexts) && !window.besserTimer && [...window.besserTexts].every((words) => now.has(words))
-        && buttons().every((words) => window.besserButtons.has(words));
+        && buttons().every((words) => window.besserButtons.has(words))
+        && !(window.besserDialog && seen(window.besserDialog));
     },
   };
 })()`;
@@ -356,17 +376,28 @@ function asked(name, form) {
     || words.some((word) => /^(user|owner|creator|created|account|tenant|session|token|login|authentication)$/.test(word));
 }
 
+// Whether code that ends where a key follows, ``return body``, can hold what the request sent: a variable or a part of
+// one, or request.json(). Not an attribute (os.environ, self.rates), settings, or what another call answered.
+function requestData(code) {
+  const of = code.replace(/(\[[^[\]\n]*\])+$/, "");
+  return /\brequest\.(json|form)\(\)\)?$/.test(of)
+    || (/(^|[^\w.])[a-z_]\w*$/.test(of) && !/(environ|env|config|settings)$/.test(of));
+}
+
 // Whether an error the backend printed is one of its code, whatever the form sends: ``text`` does not name a value of
 // the form, a record that was not found (None) or something the check did not use.
 function codeError(name, text, form, log) {
   const said = text.toLowerCase();
-  if (/None/.test(text) || form.values.some((value) => value.length > 2 && said.includes(value.toLowerCase()))) return false;
+  // The check's own database is SQLite; another one takes a text as a date.
+  if (/None|SQLite \w+ type only accepts/.test(text)
+    || form.values.some((value) => value.length > 2 && said.includes(value.toLowerCase()))) return false;
   const column = /NOT NULL constraint failed: \w+\.(\w+)/.exec(text)?.[1];
-  if (column) return !asked(column, { ...form, other: true });
+  if (column) return !form.unused && !asked(column, { ...form, other: true });
   const names = text.replace(/type object '\w+'|'\w+' object/g, "").matchAll(/'(\w+)'/g);
   if (Array.from(names).some(([, word]) => asked(word, form))) return false;
   // A key the code names itself, body["title"], and not one it was sent.
-  if (name === "KeyError") return ['"', "'"].some((quote) => log.includes(`[${text.replaceAll("'", quote)}]`));
+  if (name === "KeyError") return !form.unused && ['"', "'"].some((quote) => log.split(`[${text.replaceAll("'", quote)}]`)
+    .slice(0, -1).some(requestData));
   return /^(Name|UnboundLocal|Attribute|Type|NotImplemented)Error$/.test(name)
     || /\(builtins\.(Attribute|Type)Error\)|no such column|has no column/.test(text);
 }
@@ -408,6 +439,8 @@ function fault(status, body, form, log, path, routes) {
   const wrong = errors.filter(({ type = "", loc = [], input }) => ["body", "query"].includes(loc[0])
     && (/(^|\.)missing$|^json_invalid$|^string_type$/.test(type) || (/_type$/.test(type) && input !== null)
       || (/_parsing$/.test(type) && !typed(String(input))))
+    // A control the check did not use can give what is not there, whatever the form calls it.
+    && !(form.unused && (/(^|\.)missing$/.test(type) || input === null))
     && !asked(String(loc.slice(1).findLast((part) => typeof part === "string") ?? ""), form));
   return wrong.length ? { missing: wrong.filter((e) => /(^|\.)missing$/.test(e.type) && e.loc.length === 2 && e.loc[0] === "body")
     .map((e) => String(e.loc[1])) } : null;
@@ -482,7 +515,7 @@ async function tryForm(tab, opener, key, marker, backend) {
 }
 
 // ``screens``: [{route, url}]. ``backend``: {log(): what it printed, routes: ["POST /book/"]}. Each result goes to
-// ``record`` as it is known; true when some form was left out.
+// ``record`` as it is known; true when some form was left out, "screens" when only screens were not looked at.
 export async function tryForms({ cdp, gate, screens, deadline, record, backend }) {
   const { browserContextId } = await cdp.send("Target.createBrowserContext",
     { proxyServer: gate.address, proxyBypassList: "<-loopback>" }); // loopback too, which a browser leaves out itself
@@ -502,7 +535,7 @@ export async function tryForms({ cdp, gate, screens, deadline, record, backend }
   let number = 0;
   let left = false;
   for (const { route, url, idle } of screens) {
-    if (Date.now() + FORM_MS > deadline) return true;
+    if (Date.now() + FORM_MS > deadline) return left || "screens";
     const look = async (tab) => ({ quiet: tab.quiet, ...await tab.run("look()") });
     const seen = { forms: [], openers: [], other: true, ...await onTab(url, look, idle ? FORM_MS : LOOK_MS) };
     // The same form once per row or card is one form.

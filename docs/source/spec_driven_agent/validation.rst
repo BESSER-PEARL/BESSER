@@ -369,8 +369,9 @@ the scratch folder follow the report.
 Nothing is clicked or typed on those visits. Once they are over, the check fills
 in and submits the create forms of the screens that showed something
 (``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total, shared
-between the frontends. What happens there does not change what was said about
-the screens.
+between the frontends: each gets an equal part of what the ones before it left, and
+at least 15 seconds while that lasts, because no form is started with less than 12.
+What happens there does not change what was said about the screens.
 
 A form is tried when the text, ``title`` or ``aria-label`` of its submit button,
 or the form's ``aria-label``, starts with ``Create``, ``Add``, ``New`` or
@@ -417,21 +418,28 @@ A refusal is a warning only when it cannot come from the values the check used:
 - a 500 whose traceback names an error of the backend's own code: a name, an
   attribute, an argument or a key of the request that does not exist, a database
   column that does not exist, or a required column the form does not have. Not when
-  the error quotes a value of the form or is about a record that was not found
-  (``None``). Without a traceback only an answer that names such a column counts;
+  the error quotes a value of the form, is about a record that was not found
+  (``None``) or is SQLite refusing a text as a date, which another database takes.
+  A key counts when the failing line reads it from a variable (``body["title"]``) or
+  from ``request.json()``, not from ``os.environ``, another attribute, a variable
+  whose name ends in ``config``, ``settings`` or ``env``, or what a call returned. Without a
+  traceback only an answer that names such a column counts;
 - a 404 that says there is no such route when the backend declares none for that
   path, a 405 and a 415;
 - FastAPI's own list of errors (400 or 422) when it says a field is missing or has
   another type. Not when the request has ``null`` or nothing where the page could not
   read a number or a date, or when the page can still supply the missing field:
-  through a control the check does not use (a picker, a suggestion, something the form
-  names without a field for it, a field or a record to choose outside the form), in a
-  part of the form that is not on the screen yet, or from the signed-in user.
+  through a control of the form that the check does not use (a picker, stars), whatever
+  its label says, through a suggestion, something the form names without a field for
+  it, or a field or a record to choose outside the form, in a part of the form that is
+  not on the screen yet, or from the signed-in user.
 
 A saved record that shows only after a reload is a warning only when everything the
 page showed outside its forms and buttons before the save is still there, no
-request is still running, no new button came with the save (``Saved. [Done]``), and
-the page set no timer above 2.5 seconds before it that can be what refreshes it. A
+request is still running, no new button came with the save (``Saved. [Done]``), the
+dialog the form is in is closed (an element marked as a dialog, or one with a fixed
+position that a pressed button opened), and the page set no timer above 2.5 seconds
+before it that can be what refreshes it. A
 timer of up to 30 seconds that the save itself set is waited for, as long as the
 12 seconds of the tab allow.
 
@@ -460,12 +468,15 @@ is given for:
   stopped;
 - a form that was refused on the first try and whose second try could not be judged;
 - a saved record that shows only after a reload while the page is on another view, can
-  refresh itself later, waits for a message to be closed, or has a WebSocket that is
+  refresh itself later, waits for a message or the form's dialog to be closed, or has a WebSocket that is
   not connected: one the web app's server would have to forward, or one of another
   service, is not reached here;
 - the same form on a further row or card;
 - a page with such a form or button that did not go quiet, forms beyond the limits
   above, and forms whose turn did not come.
+
+When the time ran out before every screen was looked at and no form was left out until
+then, the note says ``some screens for create forms`` instead.
 
 Left alone without a note are:
 

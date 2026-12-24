@@ -46,10 +46,11 @@ from besser.BUML.metamodel.gui.events_actions import (
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.structural_utils import (
-    create_schema_accepts_end,
     display_attribute,
+    end_key,
+    form_ends,
     form_parent_ends,
-    get_foreign_keys,
+    get_deferred_ends,
     is_alternate_key,
     is_server_owned_attribute,
     key_attribute,
@@ -711,7 +712,7 @@ class GuiSerializationMixin:
                 }
 
                 is_association_row = isinstance(domain_concept, AssociationClass)
-                for end in self._settable_ends(domain_concept):
+                for end in form_ends(domain_concept, self.model):
                     form_columns.append(
                         self._lookup_form_column(end, configured_lookup_fields.get(end.name), is_association_row)
                     )
@@ -831,27 +832,12 @@ class GuiSerializationMixin:
         entry = self._node_elements.get(id(node))
         return entry[1] if entry and entry[0] is node else None
 
-    def _settable_ends(self, domain_concept) -> List[Any]:
-        """The association ends a create/edit form of the class can set, oldest first."""
-        is_association_row = isinstance(domain_concept, AssociationClass)
-        ends = list(
-            domain_concept.association.ends if is_association_row
-            else domain_concept.all_association_ends()
-        )
-        ends = sort_by_timestamp(ends) if ends else []
-        domain_model = getattr(self, "model", None)
-        fkeys = get_foreign_keys(domain_model) if domain_model is not None else {}
-        link_associations = set(self._association_class_index())
-        settable = []
-        for end in ends:
-            if not is_association_row and hasattr(end, "is_navigable") and not end.is_navigable:
-                continue
-            # An end the backend's Create schema has no field for (the
-            # non-owning side of a 1:1) would be sent and silently dropped.
-            if not is_association_row and not create_schema_accepts_end(end, fkeys, link_associations):
-                continue
-            settable.append(end)
-        return settable
+    def _is_deferred(self, end) -> bool:
+        """Whether a record can be saved without the mandatory ``end``, which breaks a circle (see
+        ``get_deferred_ends``): the link is set once both records exist."""
+        if self._deferred_ends is None:
+            self._deferred_ends = get_deferred_ends(self.model)
+        return end_key(end) in self._deferred_ends
 
     def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
         """The path the backend serves a method on, and whether that route is class-level."""
@@ -907,7 +893,10 @@ class GuiSerializationMixin:
 
         multiplicity = getattr(end, "multiplicity", None)
         if is_association_row or multiplicity and getattr(multiplicity, "min", 0) > 0:
-            column_dict["required"] = True
+            if not is_association_row and self._is_deferred(end):
+                column_dict["deferred"] = True
+            else:
+                column_dict["required"] = True
 
         # List ends whose association is materialized by an association class
         # carry the association class attributes so the create/edit form can
@@ -962,14 +951,14 @@ class GuiSerializationMixin:
         selects = []
         for end in form_parent_ends(domain_class, self.model):
             column = self._lookup_form_column(end, is_association_row=is_association_row)
-            if not column["required"] or end.name in supplied:
+            if not (column["required"] or column.get("deferred")) or end.name in supplied:
                 continue
             selects.append({
                 "id": end.name if end.name not in taken else f"{end.name}_ref",
                 **self._form_lookup_binding(column),
                 "label": end.name[:1].upper() + self._humanize(end.name)[1:],
                 "type": "Dropdown",
-                "required": True,
+                "required": column["required"] or None,
             })
         return selects
 

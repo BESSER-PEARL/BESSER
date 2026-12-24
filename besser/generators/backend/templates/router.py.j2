@@ -164,15 +164,15 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
         {% endif %}
         {% if association.name in assoc_by_association %}
             {# The association is materialized by an association class, not by a foreign key or a secondary table #}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], lns.end2 | least_on_save, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
             {% if class1_name == class2_name and lns.end1.is_navigable %}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], lns.end1 | least_on_save, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
             {% endif %}
         {% elif lns.end1.multiplicity.max > 1 and lns.end2.multiplicity.max > 1 %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, lns.end2 | least_on_save, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
             {# A class linked to itself holds both ends of the association #}
             {% if class1_name == class2_name and lns.end1.is_navigable %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, lns.end1 | least_on_save, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
             {% endif %}
         {% elif lns.end1.multiplicity.max == 1 and lns.end2.multiplicity.max > 1 %}
             {# 1:N relationship - Library has many Books. The last field: a class linked to itself #}
@@ -225,14 +225,14 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
         {% endif %}
         {% if association.name in assoc_by_association %}
             {# The inherited association is materialized by an association class #}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], plns.end2 | least_on_save, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
             {% if class1_name == class2_name and plns.end1.is_navigable %}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], plns.end1 | least_on_save, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
             {% endif %}
         {% elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max > 1 %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, plns.end2 | least_on_save, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
             {% if class1_name == class2_name and plns.end1.is_navigable %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, plns.end1 | least_on_save, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
             {% endif %}
         {% elif plns.end1.multiplicity.max == 1 and plns.end2.multiplicity.max > 1 %}
             {# 1:N inherited relationship #}
@@ -723,7 +723,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     {% if ns.end_name_multiple %}
     {% for x in ns.end_name_multiple %}
-    {# x[5] = min multiplicity, x[3] = relationship name #}
+    {# x[5] = how many the request must name, x[3] = relationship name #}
     {% if x[5] > 0 %}
     if not {{ class.name | lower}}_data.{{x[3]}} or len({{ class.name | lower}}_data.{{x[3]}}) < {{x[5]}}:
         raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")

@@ -88,6 +88,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         self.env.filters["follow_dark_setting"] = follow_dark_setting
         self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
         self._api_context: Dict[str, Any] = {}
+        self._deferred_ends = None  # filled in on first use (_is_deferred)
 
     def generate(self):
         """

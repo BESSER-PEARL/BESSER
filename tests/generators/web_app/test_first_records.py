@@ -1,0 +1,180 @@
+"""Whatever multiplicities a relation has, the generated web app takes the first record of every class.
+
+With ``1`` and ``1..*`` each of the two forms demanded a record of the other class while both lists were empty, and
+the API of a circle of required links refused every record of it: nobody could enter anything. These tests fill in the
+forms of the generated app as somebody does who starts with an empty database, against the generated API.
+"""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
+from besser.BUML.metamodel.gui.dashboard import Table
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
+)
+from besser.generators.backend import BackendGenerator
+from besser.generators.react import ReactGenerator
+
+#: Adds a record of every class through its form until no form can be saved, then opens each record again and fills in
+#: the links it still misses. Prints what a person would be left with.
+_FILL_IN = """
+import json, sys
+from fastapi.testclient import TestClient
+import main_api
+
+forms = json.loads(sys.argv[1])
+client = TestClient(main_api.app, raise_server_exceptions=False)
+report = {"added": [], "refused": [], "unlinked": []}
+
+def rows(entity):
+    return client.get(f"/{entity.lower()}/", params={"detailed": True}).json()
+
+def key(record):
+    return record["id"]
+
+def fill_in(columns, record=None):
+    body, missing = {}, []
+    for column in columns:
+        if column["column_type"] != "lookup":
+            body[column["field"]] = record[column["field"]] if record else "text"
+            continue
+        name, many = column["path"], column["type"] == "list"
+        options = [key(option) for option in rows(column["entity"])]
+        if record:
+            now = [key(row) for row in record[name] or []] if many else record.get(name + "_id")
+            body[name] = now or (options[:1] if many else (options or [None])[0])
+        elif column["required"]:
+            body[name] = options[:1] if many else (options or [None])[0]
+        else:
+            body[name] = [] if many else None
+        if column["required"] and not body[name]:
+            missing.append(name)
+    return body, missing
+
+waiting = list(forms)
+while True:
+    added = []
+    for entity in waiting:
+        body, missing = fill_in(forms[entity])
+        if not missing:
+            answer = client.post(f"/{entity.lower()}/", json=body)
+            if answer.status_code == 200:
+                added.append(entity)
+            else:
+                report["refused"].append([entity, answer.status_code, answer.text])
+    report["added"] += added
+    waiting = [entity for entity in waiting if entity not in added]
+    if not added or not waiting:
+        break
+for entity in report["added"]:
+    record = rows(entity)[0]
+    body, _ = fill_in(forms[entity], record)
+    answer = client.put(f"/{entity.lower()}/{key(record)}/", json=body)
+    if answer.status_code != 200:
+        report["refused"].append([entity, "PUT", answer.status_code, answer.text])
+for entity in report["added"]:
+    record = rows(entity)[0]
+    report["unlinked"] += [f"{entity}.{column['path']}" for column in forms[entity]
+                           if column["column_type"] == "lookup"
+                           and not (record.get(column["path"]) or record.get(column["path"] + "_id"))]
+print(json.dumps(report))
+"""
+
+
+def _classes(*names):
+    return [Class(name, attributes={Property("label", StringType)}) for name in names]
+
+
+def _link(name, near, far):
+    """``near`` and ``far`` are ``(role, class, multiplicity)``, with ``False`` added when it cannot be navigated."""
+    def end(role, cls, multiplicity, navigable=True):
+        low, _, high = multiplicity.rpartition("..")
+        return Property(role, cls, multiplicity=Multiplicity(0 if (low or high) == "*" else int(low or high),
+                                                             high if high == "*" else int(high)),
+                        is_navigable=navigable)
+    return BinaryAssociation(name, ends={end(*near), end(*far)})
+
+
+def _model(classes, links, generalizations=()):
+    return DomainModel("Shop", types=set(classes), associations=set(links), generalizations=set(generalizations))
+
+
+def _forms(model, tmp_path):
+    """The columns of the create form of every class, as its page has them."""
+    classes = sorted((cls for cls in model.get_classes() if not cls.is_abstract), key=lambda cls: cls.name)
+    screens = {Screen(name=cls.name, description=cls.name, is_main_page=cls is classes[0], view_elements={
+        Table(name=f"{cls.name}_table", data_binding=DataBinding(domain_concept=cls), component_id=cls.name.lower())})
+        for cls in classes}
+    gui = GUIModel(name="G", package="", versionCode="1", versionName="1", description="",
+                   modules={Module(name="M", screens=screens)})
+    ReactGenerator(model=model, gui_model=gui, output_dir=str(tmp_path)).generate()
+    forms = {}
+    for cls in classes:
+        with open(os.path.join(str(tmp_path), "src", "pages", f"{cls.name}.tsx"), encoding="utf-8") as file:
+            page = file.read()
+        options = page[page.index("options={") + len("options={"):]
+        forms[cls.name] = json.JSONDecoder().raw_decode(options)[0]["formColumns"]
+    return forms
+
+
+def _fill_in(model, tmp_path):
+    forms = _forms(model, tmp_path / "frontend")
+    BackendGenerator(model, output_dir=str(tmp_path / "backend")).generate()
+    result = subprocess.run([sys.executable, "-c", _FILL_IN, json.dumps(forms)], cwd=str(tmp_path / "backend"),
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    return forms, json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def _customer_and_order(customer="1", orders="1..*", from_customer=True, from_order=True):
+    """A customer has ``orders`` orders, an order ``customer`` customers."""
+    one, many = _classes("Customer", "PurchaseOrder")
+    return _model([one, many], [
+        _link("places", ("customer", one, customer, from_order), ("orders", many, orders, from_customer))])
+
+
+def _circle(near, far, both_ways=True):
+    """Alpha, Beta and Gamma, each linked to the next one and the last to the first."""
+    classes = _classes("Alpha", "Beta", "Gamma")
+    return _model(classes, [
+        _link(f"link{i}", (f"from_{i}", cls, near, both_ways), (f"to_{i}", classes[(i + 1) % 3], far))
+        for i, cls in enumerate(classes)])
+
+
+def _booking_through_a_parent():
+    """Every room needs a manager; a manager is an employee, and every employee needs a room."""
+    room, employee, manager = _classes("Room", "Employee", "Manager")
+    manager.attributes = {Property("rank", StringType)}
+    return _model([room, employee, manager], [
+        _link("sits_in", ("staff", employee, "0..*"), ("room", room, "1")),
+        _link("runs", ("rooms", room, "0..*"), ("manager", manager, "1")),
+    ], [Generalization(general=employee, specific=manager)])
+
+
+SHAPES = {
+    "both need the other": _customer_and_order(),
+    "both need the other, only the customer lists it": _customer_and_order(from_order=False),
+    "both need the other, only the order names it": _customer_and_order(from_customer=False),
+    "one each": _customer_and_order(orders="1"),
+    "one each, one way": _customer_and_order(orders="1", from_order=False),
+    "at least one each": _customer_and_order(customer="1..*"),
+    "an order names no customer but the API asks for one": _customer_and_order(orders="0..*", from_order=False),
+    "circle of one": _circle("0..*", "1"),
+    "circle of one, one way": _circle("0..*", "1", both_ways=False),
+    "circle of at least one": _circle("0..*", "1..*"),
+    "circle of one and at least one": _circle("1", "1..*"),
+    "circle of one and at least one, one way": _circle("1", "1..*", both_ways=False),
+    "circle through a subclass": _booking_through_a_parent(),
+}
+
+
+@pytest.mark.parametrize("model", SHAPES.values(), ids=SHAPES)
+def test_every_class_gets_its_first_record_and_its_links(model, tmp_path):
+    forms, left = _fill_in(model, tmp_path)
+
+    assert left == {"added": left["added"], "refused": [], "unlinked": []}
+    assert sorted(left["added"]) == sorted(forms)

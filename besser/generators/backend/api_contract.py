@@ -28,6 +28,8 @@ from besser.generators.python_names import (
     discriminator_name, python_safe_model, with_own_members_in_links, with_required_ends_navigable,
 )
 from besser.generators.structural_utils import (
+    end_key,
+    get_deferred_ends,
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
@@ -171,6 +173,7 @@ class _ContractBuilder:
         self.classes = sorted(model.get_classes(), key=lambda c: c.name)
         self.fkeys = get_foreign_keys(model)
         self.deferred = get_deferred_fk_associations(model)
+        self.deferred_ends = get_deferred_ends(model)
         self.pk_types = get_pk_py_types(model)
         self.table_keys = get_table_keys(model)
         self.assoc_classes = {cls.name: cls for cls in self.classes if isinstance(cls, AssociationClass)}
@@ -278,6 +281,10 @@ class _ContractBuilder:
                 fields.extend(self._association_write_fields(cls, association))
         return fields
 
+    def _demands(self, end) -> bool:
+        """Whether a request must name a record at ``end``, among those the schema has a field for."""
+        return end.multiplicity.min > 0 and end_key(end) not in self.deferred_ends
+
     def _association_write_fields(self, cls: Class, association) -> List[dict]:
         ends = _sorted_ends(association)
         link_class = self.assoc_by_association.get(association.name)
@@ -289,36 +296,32 @@ class _ContractBuilder:
                 pk = self.pk_type(end.type.name)
                 if end.multiplicity.max > 1:
                     fields.append(_field(end.name, pk, many=True, link=link_class,
-                                         nullable=end.multiplicity.min == 0,
-                                         required=end.multiplicity.min > 0))
+                                         nullable=not self._demands(end), required=self._demands(end)))
                 else:
                     fields.append(_field(end.name, pk, link=link_class, nullable=True, required=False))
             return fields
         has_fk = self.fkeys.get(association.name, [""])[0] == cls.name
-        if ends[0].type.name == ends[1].type.name:
+        to_itself = ends[0].type.name == ends[1].type.name
+        if to_itself:
             pairs = [(ends[(i + 1) % 2], ends[i]) for i in range(2)]
-            deferred_matters = False
         else:
             near = next((end for end in ends if end.type.name == cls.name), None)
             far = next((end for end in ends if end.type.name != cls.name), None)
             if near is None or far is None or not far.is_navigable:
                 return []
             pairs = [(near, far)]
-            deferred_matters = True
         fields = []
         for near, far in pairs:
             pk = self.pk_type(far.type.name)
             to_many, from_many = far.multiplicity.max > 1, near.multiplicity.max > 1
+            required = self._demands(far)
             if from_many and to_many:
-                fields.append(_field(far.name, pk, many=True, nullable=far.multiplicity.min == 0,
-                                     required=far.multiplicity.min > 0))
+                fields.append(_field(far.name, pk, many=True, nullable=not required, required=required))
             elif from_many and has_fk:
-                fields.append(_field(far.name, pk, nullable=far.multiplicity.min == 0,
-                                     required=far.multiplicity.min > 0))
+                fields.append(_field(far.name, pk, nullable=not required, required=required))
             elif to_many:
                 fields.append(_field(far.name, pk, many=True, nullable=True, required=False))
-            elif not from_many and (has_fk or not deferred_matters):
-                required = far.multiplicity.min > 0 and not (deferred_matters and association.name in self.deferred)
+            elif not from_many and (has_fk or to_itself):
                 fields.append(_field(far.name, pk, nullable=not required, required=required))
         return fields
 

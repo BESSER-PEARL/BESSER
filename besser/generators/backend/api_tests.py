@@ -53,7 +53,8 @@ from besser.generators.backend.api_generator import get_association_classes, get
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
 from besser.generators.structural_utils import (
-    get_deferred_fk_associations,
+    end_key,
+    get_deferred_ends,
     get_foreign_keys,
     is_password_field,
     is_server_owned_attribute,
@@ -380,7 +381,7 @@ class _ApiShape:
         self.model = model
         self.http_methods = set(http_methods)
         self.fkeys = get_foreign_keys(model)
-        self.deferred = get_deferred_fk_associations(model)
+        self.deferred = get_deferred_ends(model)
         self.assoc_classes = get_association_classes(model)
         self.link_class = {info["association"]: name for name, info in self.assoc_classes.items()}
         self.pk_names = get_pk_names(model)
@@ -449,7 +450,7 @@ class _ApiShape:
         return [required[name] for name in sorted(required)]
 
     def _required_shape(self, association, near: Property, far: Property, self_association: bool) -> str | None:
-        if far.multiplicity.min == 0:
+        if far.multiplicity.min == 0 or end_key(far) in self.deferred:
             return None
         if association.name in self.link_class:
             return "links" if far.multiplicity.max > 1 else None
@@ -459,8 +460,6 @@ class _ApiShape:
             return "ids" if near.multiplicity.max > 1 else None
         holds_fk = self_association or self.fkeys.get(association.name, [""])[0] == near.type.name
         if not holds_fk:
-            return None
-        if near.multiplicity.max == 1 and association.name in self.deferred and not self_association:
             return None
         return "id"
 

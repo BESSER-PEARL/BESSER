@@ -17,8 +17,9 @@ extra installs it; for a smaller install use:
 {% endif %}
 {% if intents_known_by_name %}
 
-These intents have no training phrase, so the agent recognizes each only by its
-name. Add phrases to them, or choose the LLM-based intent classifier:
+These intents have no training phrase, so the classical intent classifier
+recognizes each only by its name. Add phrases to them, or choose the LLM-based
+intent classifier:
 
 {% for intent in intents_known_by_name %}
 - {{ intent }}

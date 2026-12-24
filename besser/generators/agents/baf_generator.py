@@ -13,7 +13,7 @@ import re
 import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import (
-    Agent, GUIReplyAction, IntentMatcher, SimpleIntentClassifierConfiguration,
+    Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, SimpleIntentClassifierConfiguration,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
 from besser.utilities.template_escaping import register_escaping_filters
@@ -587,10 +587,13 @@ class BAFGenerator(GeneratorInterface):
         technology_chosen = config.get('intentRecognitionTechnology') in ('llm-based', 'classical')
         return not technology_chosen and self.model.default_ic_config is None and not ic_llm_name
 
-    def _uses_classical_ic(self, ic_llm_name: str) -> bool:
-        """True when the generated agent matches intents with BAF's classical classifier, chosen or as fallback."""
-        if self.model.default_ic_config is not None:
-            return isinstance(self.model.default_ic_config, SimpleIntentClassifierConfiguration)
+    def _uses_classical_ic(self, ic_llm_name: str, state: Optional[AgentState] = None) -> bool:
+        """True when BAF's classical classifier matches the intents of ``state``: by the state's own configuration,
+        else by the default of the agent (chosen or as fallback), which is also the answer without a state."""
+        ic_config = state.ic_config if state is not None and state.ic_config is not None \
+            else self.model.default_ic_config
+        if ic_config is not None:
+            return isinstance(ic_config, SimpleIntentClassifierConfiguration)
         config = self.config if isinstance(self.config, dict) else {}
         return (config.get('intentRecognitionTechnology') == 'classical'
                 or self._uses_classical_ic_fallback(ic_llm_name))
@@ -601,25 +604,36 @@ class BAFGenerator(GeneratorInterface):
         variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
         return [self.model, *(variant for variant in variants if variant)]
 
-    def _intents_known_by_name(self) -> list[str]:
-        """The intents a state waits for that have no training phrase, which the classical classifier learns from.
+    def _intents_known_by_name(self, ic_llm_name: str) -> list[str]:
+        """The intents without a training phrase that a state with the classical classifier, which learns from them,
+        waits for.
 
-        BAF does not start when no intent of a state has one, so the template gives such an intent its name as the
+        BAF does not start when no intent of such a state has one, so the template gives such an intent its name as the
         only phrase. An intent that another agent sends (A2A) is left out: BAF never classifies it.
         """
         received = {(edge.get('source_state'), edge.get('target_state'), edge.get('intent'))
                     for edge in (self.a2a_descriptor or {}).get('inbound_edges', [])}
-        names = set()
-        for agent in self._agent_and_variants():
-            awaited = [intent for _, intent in agent.global_initial_states]
-            for transition in (transition for state in agent.states for transition in state.transitions):
+        agents = self._agent_and_variants()
+        global_states = [state for state, _ in self.model.global_initial_states]
+        awaited = []
+        # BAF adds the global intents to every other state that waits for something, also to the one that routes to
+        # the variants, which has the default classifier.
+        reads_global_intents = len(agents) > 1 and self._uses_classical_ic(ic_llm_name)
+        for state in (state for agent in agents for state in agent.states):
+            if not self._uses_classical_ic(ic_llm_name, state):
+                continue
+            for transition in state.transitions:
                 conditions = transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
                 awaited += [
                     condition.intent for condition in conditions if isinstance(condition, IntentMatcher)
-                    and (transition.source.name, transition.dest.name, condition.intent.name) not in received
+                    and (state.name, transition.dest.name, condition.intent.name) not in received
                 ]
-            names.update(intent.name for intent in awaited if not intent.training_sentences)
-        return sorted(names - {'fallback_intent'})
+                auto = transition.is_auto() or any(isinstance(condition, Auto) for condition in conditions)
+                if not auto and state not in global_states:
+                    reads_global_intents = True
+        if reads_global_intents:
+            awaited += [intent for _, intent in self.model.global_initial_states]
+        return sorted({intent.name for intent in awaited if not intent.training_sentences} - {'fallback_intent'})
 
     def generate(self):
         """
@@ -810,11 +824,11 @@ class BAFGenerator(GeneratorInterface):
                 "intent classifier, which needs PyTorch.",
                 self.model.name,
             )
-        intents_known_by_name = self._intents_known_by_name() if self._uses_classical_ic(ic_llm_name) else []
+        intents_known_by_name = self._intents_known_by_name(ic_llm_name)
         if intents_known_by_name:
             logger.warning(
-                "Agent '%s' recognizes these intents only by their name, because they have no training phrase: %s. "
-                "Add phrases to them, or choose the LLM-based intent classifier.",
+                "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "
+                "they have no training phrase: %s. Add phrases to them, or choose the LLM-based intent classifier.",
                 self.model.name, ", ".join(intents_known_by_name),
             )
 

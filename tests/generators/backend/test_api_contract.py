@@ -177,6 +177,7 @@ print(json.dumps({
                                                         "project": project["project"]["id"]}).json()),
     "not_found": client.get("/task/999/").json(),
     "invalid": client.post("/task/", json={"done": "maybe"}).json(),
+    "limits": {n: client.get(f"/task/paginated/?limit={n}").status_code for n in (0, 1, 1000, 1001)},
     "delete": sorted(client.delete(f"/task/{task_id}/").json()),
 }))
 """
@@ -197,6 +198,15 @@ def test_responses_have_the_shapes_the_contract_states(run_generated_backend):
     # The two error shapes the client turns into one ApiError.
     assert served["not_found"] == {"error": "Task not found", "message": "Task not found", "detail": "Task not found"}
     assert {item["loc"][-1] for item in served["invalid"]["detail"]} >= {"title", "project", "done"}
+
+    page = next(route for route in build_api_contract(model)["routes"] if route["path"] == "/task/paginated/")
+    limit = next(query for query in page["query"] if query["name"] == "limit")
+    assert (limit["min"], limit["max"]) == (1, 1000)
+    assert served["limits"] == {"0": 422, "1": 200, "1000": 200, "1001": 422}
+
+
+def test_api_md_states_the_limit_of_a_page():
+    assert "`limit` int = 100 (1 to 1000)" in render_api_markdown(build_api_contract(_task_model()), "Tasks")
 
 
 def test_api_md_lists_every_route(tmp_path):

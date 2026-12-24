@@ -511,20 +511,18 @@ class TestSanitizeText:
     # --- Unicode handling -----------------------------------------------------
 
     def test_unicode_letters_preserved(self):
-        assert sanitize_text("cafe\u0301") is not None  # "cafe" + combining acute
-        result = sanitize_text("cafe\u0301")
-        # NFKD normalization decomposes; the combining character stays as-is
-        assert "cafe" in result
+        """Both ways to write an accented letter give the same text, so names written either way match."""
+        assert sanitize_text("cafe\u0301") == sanitize_text("caf\u00e9") == "caf\u00e9"
+
+    @pytest.mark.parametrize("text", ["12 m\u00b2", "wait\u2026", "\u00bd \u20ac", "\u2460", "\ufb01n", "10\u00a0km", "\uff11\uff12"])
+    def test_text_is_kept_as_the_user_wrote_it(self, text):
+        """An agent answered "12 m2" where its author had written "12 m²"."""
+        assert sanitize_text(text) == text
 
     def test_unicode_emoji_preserved(self):
         # Emoji should survive (not control characters)
         result = sanitize_text("hello \U0001f600")
         assert "hello" in result
-
-    def test_fullwidth_digits_normalized(self):
-        # NFKD normalizes fullwidth digits to ASCII
-        result = sanitize_text("\uff11\uff12\uff13")  # fullwidth 1, 2, 3
-        assert result == "123"
 
     # --- Combined control chars and quotes ------------------------------------
 

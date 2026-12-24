@@ -25,7 +25,7 @@ class JSONObjectGenerator(GeneratorInterface):
             json.dump(payload, outfile, indent=2, ensure_ascii=False)
 
     def _build_document(self) -> Dict[str, Any]:
-        objects = sorted(self.model.objects, key=lambda obj: obj.name_.lower())
+        objects = sorted(self.model.objects, key=lambda obj: (obj.name_.lower(), obj.name_))
         relationships = self._build_relationship_index(objects)
 
         items = []
@@ -68,9 +68,12 @@ class JSONObjectGenerator(GeneratorInterface):
 
     def _build_relationship_index(self, objects) -> Dict[str, Dict[str, List[str]]]:
         rel_index: Dict[str, Dict[str, List[str]]] = {obj.name_: {} for obj in objects}
-        link_set = getattr(self.model, "links", set()) or []
 
-        for link in link_set:
+        def by_names(link):
+            return (getattr(link.association, "name", None) or "",
+                    [(end.name or "", getattr(end.object, "name_", "")) for end in link.connections or []])
+
+        for link in sorted(self.model.links, key=by_names):  # the links are a set
             association_name = getattr(getattr(link, "association", None), "name", None)
             connections = getattr(link, "connections", []) or []
             for idx, end in enumerate(connections):

@@ -2,6 +2,8 @@
 Quantum diagram conversion from BUML to JSON format.
 """
 
+import logging
+import math
 from typing import Dict, Any
 
 from besser.BUML.metamodel.quantum.quantum import (
@@ -19,9 +21,15 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     safe_load_buml,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.quantum_symbols import (
-    EDITOR_GATES, editor_gate_type, editor_symbol,
+    EDITOR_GATES, editor_gate_type, editor_symbol, rotation_symbol,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+
+logger = logging.getLogger(__name__)
+
+# Gates with an angle of their own.
+_ROTATIONS = (RXGate, RYGate, RZGate, PhaseGate, CRXGate, CRYGate, CRZGate, CPhaseGate,
+              RXXGate, RYYGate, RZZGate, RZXGate)
 
 # Gates written as one cell on each of their wires.
 _ONE_CELL_PER_WIRE = (RXXGate, RYYGate, RZZGate, RZXGate, BellGate, iSwapGate, SqrtSwapGate)
@@ -91,6 +99,8 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
     # Get the gate symbol
     symbol = editor_symbol(_get_gate_symbol(op))
     gate_type = editor_gate_type(symbol)
+    if isinstance(op, _ROTATIONS):
+        symbol = rotation_symbol(symbol, _angle(op))
 
     # Place controls
     for i, ctrl_qubit in enumerate(op.control_qubits):
@@ -142,6 +152,15 @@ def _operation_to_column(op: QuantumOperation, num_qubits: int, gate_metadata: d
         gate_metadata[f"{col_index}_{first}"] = metadata
 
     return col
+
+
+def _angle(op: QuantumOperation) -> float:
+    """The angle of a rotation; 0 when it has none, as RZZGate allows."""
+    angle = op.parameter if isinstance(op, PhaseGate) else op.theta
+    if angle is not None and not (isinstance(angle, (int, float)) and math.isfinite(angle)):
+        logger.warning("The angle %r of the gate %s is left out: the quantum editor needs a number.", angle, op.name)
+        return 0.0
+    return angle or 0.0
 
 
 def _get_gate_symbol(op: QuantumOperation) -> str:
@@ -237,7 +256,7 @@ def _get_gate_symbol(op: QuantumOperation) -> str:
             return "SQRT_SQRT_Y"
         if type_name in ('Y^_1_4', 'Y^-1/4', 'SQRT_SQRT_Y_DAG'):
             return "SQRT_SQRT_Y_DAG"
-        # Generic parametric
+        logger.warning("The quantum editor has no gate %s: its angle %s is left out.", type_name, op.parameter)
         return type_name
 
     if isinstance(op, PrimitiveGate):

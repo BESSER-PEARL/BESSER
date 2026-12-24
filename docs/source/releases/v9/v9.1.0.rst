@@ -26,8 +26,8 @@ length. See :doc:`../../buml_language/model_types/structural`.
      hold is left out, with a warning (see :doc:`../../generators/alchemy`).
    * The Django generator writes ``CharField(max_length=n)`` (255 without a
      length); Pydantic and the FastAPI backend ``Field(max_length=n)``, so a
-     longer value gets HTTP 422; Spring ``@Column(length = n)``; JSON Schema
-     ``maxLength``. The React generator is not changed: the generated backend
+     longer value gets HTTP 422; Spring ``@Column(length = n)``, with
+     texts that fit in the project's own tests; JSON Schema ``maxLength``. The React generator is not changed: the generated backend
      already refuses a longer value.
 
 .. admonition:: Editor and tooling
@@ -59,6 +59,13 @@ Backends of models with inheritance
   foreign keys, a ``user_id`` and the four policies. What the user class is linked
   to through its own parent belongs to the user too. The same model always gives
   the same file.
+* **Supabase: shared tables are read-only.** Every signed-in user could change
+  and delete the rows of a table that belongs to no user, such as a list of
+  countries. Every table now has row level security. Running a new file makes
+  these tables read-only for signed-in users and closes them for others, also in
+  a database that exists: an app that writes to one needs a policy first. The file
+  stops instead of opening a table that has rows of users or that you closed by
+  hand. See :ref:`supabase-upgrade-shared`.
 * **An abstract class whose subclasses have the same id.** ``/payment/1/`` read,
   changed or deleted the first of card 1 and cash 1. It now answers 409 until
   ``?type=card`` names one, and its records carry their ``type``. An identifier
@@ -130,7 +137,16 @@ each linked class lists its links
 * **Pydantic, the standalone REST API and JSON Schema**: data of the association class without its two objects is
   refused.
 
-This does not change the code of the FastAPI backend, SQLAlchemy and SQL generators.
+**The FastAPI backend, SQLAlchemy and SQL generators** wrote the two objects already, but not for every model:
+
+* An association class between a class and itself (``Requirement`` between two ``Course``), or between a class and its
+  parent, gave a backend that answered every request with HTTP 500. It works now. Each course has two lists of links,
+  ``requirements_as_prerequisite`` and ``requirements_as_dependent``.
+* The attributes an association class inherits from an abstract class without a table are in its table, its answers and
+  its request body, and the API checks the OCL rules it inherits. They were left out. In an existing database, add these
+  columns.
+* An association class that specializes a class with a table is refused with a message. The backend lost the
+  inherited attributes, and its search and ``PUT`` failed.
 
 Object models
 -------------
@@ -146,3 +162,38 @@ file exported by an earlier version, with links of one association drawn from bo
 import it in the editor, which keeps them all, and export it again. The links of a file written by hand are imported as
 running the file leaves them, or with those an old export would lose; a warning lists links the file sets that the
 diagram does not have (the first five).
+
+The JSON generator writes the links of an object model in the same order every time, so generating the same model again
+gives the same file.
+
+Agents
+------
+
+* The texts of an agent diagram keep the characters their author typed. "12 m²" became "12 m2" in the agent, "…" three
+  dots, and accented letters were split in two characters.
+* A transition on ``vip == true`` also fires when the session holds the text ``"true"``, as a form or a JSON message
+  gives it. Only ``"True"`` counted before.
+
+Quantum circuits
+----------------
+
+The rotation gates (``RXGate``, ``RYGate``, ``RZGate``, ``PhaseGate``, their controlled forms, ``RXXGate``,
+``RYYGate``, ``RZZGate`` and ``RZXGate``) keep their angle when a circuit is opened in the editor and exported again. It
+became 0. The editor shows the angle in the gate, ``Rx(0.5)``. An angle that is no number is left out with a
+warning.
+
+The Qiskit generator refuses a function gate whose own gates use a qubit the function does not have. It wrote a script
+that Qiskit refused.
+
+PlantUML
+--------
+
+A class or an enumeration can have a member on the line of its ``{`` or of its ``}``: ``class Order { status : str`` with
+the other attributes on the next lines. The class was lost, and an attribute became a class.
+
+FastAPI backend
+---------------
+
+``POST /{entity}/bulk/`` answers 422 for a record that gives the end of a one-to-one association from a class to itself
+that has no column (``mentee`` of ``mentor``). It answered 200 and stored no link. ``POST /{entity}/`` stores it.
+A required link to an object with the key 0 is accepted; it was refused as missing.

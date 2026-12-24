@@ -112,6 +112,51 @@ def test_packages_are_flattened_with_a_warning(read):
     assert 'left out, what they hold is in the model: package "Core" (line 2)' in messages
 
 
+@pytest.mark.parametrize("body", [
+    "class Order { status : str\n  total : int\n}",
+    "class Order {\n  status : str\n  total : int }",
+    "class Order { status : str\n  total : int }",
+    "class Order { status : str;\n  total : int; }",
+    "class Order { status : str {id}\n  total : int\n}",
+    "class Order { status : str {id}\n  total : int {readOnly} }",
+])
+def test_members_beside_the_braces_of_a_class(read, body):
+    """The class was lost, and a class ``total`` was made of its second attribute."""
+    model, warnings = read(f"class Before\n{body}\nclass After {{\n  x : str = \"}}\"\n  y : int {{id}}\n}}")
+
+    assert {cls.name for cls in model.get_classes()} == {"Before", "Order", "After"} and not warnings
+    assert {a.name: a.type.name for a in model.get_class_by_name("Order").attributes} == {"status": "str", "total": "int"}
+    assert {a.name for a in model.get_class_by_name("After").attributes} == {"x", "y"}
+
+
+@pytest.mark.parametrize("text", ["'{'", "'}'", "'{}}'", "'it\\'s {'", "'it\\'s }'", "'\"{'",
+                                  '"{"', '"}"', '"a \\"}"', '"it\'s {"'])
+@pytest.mark.parametrize("body", [
+    "class A { x : str = TEXT }",
+    "class A { x : str = TEXT; y : int }",
+    "class A { x : str = TEXT\n  y : int\n}",
+    "class A {\n  x : str = TEXT\n  y : int\n}",
+    "class A {\n  y : int\n  x : str = TEXT }",
+    "class A {\n  y : int\n  x : str = TEXT {id} }",
+])
+def test_a_brace_in_a_quoted_default_is_text(read, body, text):
+    model, warnings = read(f"{body.replace('TEXT', text)}\nclass After")
+
+    assert {cls.name for cls in model.get_classes()} == {"A", "After"} and not warnings
+    attributes = {a.name: a for a in model.get_class_by_name("A").attributes}
+    assert attributes.keys() == ({"x", "y"} if "y" in body else {"x"})
+    assert attributes["x"].default_value == text[1:-1].replace('\\"', '"')
+
+
+@pytest.mark.parametrize("body", ["enum G { A\n  B }", "enum G { A\n  B\n}", "enum G {\n  A, B }",
+                                  "class G { <<enumeration>>\n  A\n  B }"])
+def test_literals_beside_the_braces_of_an_enumeration(read, body):
+    model, _ = read(f"{body}\nclass After")
+
+    assert [cls.name for cls in model.get_classes()] == ["After"]
+    assert {literal.name for literal in model.get_enumerations().pop().literals} == {"A", "B"}
+
+
 @pytest.mark.parametrize("line, expected", [
     ("+ name : String", ("name", "str", "public", (1, 1), None)),
     ("-String name", ("name", "str", "private", (1, 1), None)),

@@ -6,6 +6,7 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import require_database_file_name
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
@@ -173,6 +174,7 @@ class WebAppGenerator(GeneratorInterface):
         Returns:
             None, but store the generated code in the specified output directory.
         """
+        require_database_file_name(self.model)  # the backend refuses it too, but after the frontend is written
         self._generate_frontend(self.env)
         self._generate_backend(self.env)
         if self.agent_models:

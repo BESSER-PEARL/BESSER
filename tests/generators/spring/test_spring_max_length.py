@@ -2,7 +2,11 @@
 
 from pathlib import Path
 
-from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+)
 from besser.generators.spring import SpringBackendGenerator
 
 
@@ -23,3 +27,37 @@ def test_max_length_is_written_on_the_column(tmp_path):
     assert '@Column(name = "name", length = 50, nullable = false)' in code
     assert '@Column(name = "note", nullable = false)' in code
     assert "length" not in code.split('name = "note"')[1].split("\n")[0]
+
+
+def _controller_test(tmp_path, model, class_name) -> str:
+    SpringBackendGenerator(model, output_dir=str(tmp_path)).generate()
+    return next(Path(tmp_path).rglob(f"{class_name}ControllerTests.java")).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("max_length, sample, updated", [
+    (1, "s", "u"), (5, "sampl", "updat"), (6, "sample", "update"), (7, "sample", "updated"),
+    (None, "sample", "updated"),
+])
+def test_the_generated_test_writes_texts_that_fit(tmp_path, max_length, sample, updated):
+    """``room: str(5)`` was set to "sample", so the project's own test failed."""
+    booking = Class("Booking", {Property("id", IntegerType, is_id=True),
+                                Property("room", StringType, max_length=max_length)})
+    java = _controller_test(tmp_path, DomainModel("Hotel", types={booking}), "Booking")
+
+    assert f'entity.setRoom("{sample}");' in java
+    assert f'changed.setRoom("{updated}");' in java
+    assert f'assertEquals("{updated}", read(stored).getRoom());' in java
+
+
+@pytest.mark.parametrize("max_length, cut", [(6, ".substring(0, 6)"), (36, ""), (None, "")])
+def test_the_key_of_a_linked_object_fits(tmp_path, max_length, cut):
+    """A key ``code: str(6)`` got a UUID of 36 characters."""
+    room = Class("Room", {Property("code", StringType, is_id=True, max_length=max_length)})
+    guest = Class("Guest", {Property("id", IntegerType, is_id=True)})
+    ends = {Property("rooms", room, multiplicity=Multiplicity(0, "*")),
+            Property("guests", guest, multiplicity=Multiplicity(0, "*"))}
+    stays = BinaryAssociation("stays", ends)
+    stay = AssociationClass("Stay", {Property("id", IntegerType, is_id=True)}, stays)
+    java = _controller_test(tmp_path, DomainModel("Hotel", types={room, guest, stay}, associations={stays}), "Stay")
+
+    assert f"entity.setCode(java.util.UUID.randomUUID().toString(){cut});" in java

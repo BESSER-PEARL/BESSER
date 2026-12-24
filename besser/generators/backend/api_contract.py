@@ -691,8 +691,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
     return f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not enforce them)'
 
 
-def render_api_markdown(contract: dict) -> str:
-    """``API.md``: the contract as a compact reference for people and coding agents."""
+def render_api_markdown(contract: dict, title: str) -> str:
+    """``API.md``: the contract as a compact reference for people and coding agents, headed ``title`` (Markdown)."""
     enums = contract["enums"]
     entities = {entity["name"]: entity for entity in contract["entities"]}
     base = contract["base_url"]
@@ -705,7 +705,7 @@ def render_api_markdown(contract: dict) -> str:
         base_url = [f"- Base URL: `{base['env']}` (default `{base['default']}`). Paths end with `/` except `/health` and"
                     " `/statistics`."]
     lines = [
-        f"# {contract['model']} API",
+        f"# {title}",
         "",
         "Generated from the domain model, like `api_contract.json` (the same facts, machine-readable) and the",
         "frontend's typed client `src/api/generated/client.ts`. Regenerating the backend rewrites this file.",

@@ -151,7 +151,7 @@ def test_api_metadata_defaults_unchanged(library_book_author_model, tmp_path):
     BackendGenerator(model=library_book_author_model, output_dir=output_dir).generate()
 
     kwargs = _fastapi_kwargs(output_dir)
-    assert kwargs["title"] == f"{library_book_author_model.name} API"
+    assert kwargs["title"] == "Library Model API"
     assert kwargs["description"].startswith("Auto-generated REST API")
     assert kwargs["version"] == "1.0.0"
 

@@ -71,7 +71,7 @@ def test_json_reports_what_happened_to_each_file(besser, model, write, classes):
         "generator": "python", "model": model, "output_dir": "out", "dry_run": False,
         "used": {"domain": "library_model"}, "adopted": False,
         "written": [], "merged": ["out/classes.py"], "conflicted": [], "deleted": [],
-        "kept_removed_from_model": [], "not_restored": [], "not_merged": [], "differs_from_model": [],
+        "kept_removed_from_model": [], "kept_as_yours": [], "not_restored": [], "not_merged": [], "differs_from_model": [],
     }
 
 

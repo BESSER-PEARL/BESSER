@@ -350,3 +350,81 @@ def test_the_check_reads_the_models_the_generator_reads(besser, write, tmp_path)
     assert "the 'pages' generator (output app) cannot generate this: card 'Long': a filter is not drawn" in refused.stderr
     assert besser("model", "add-card", "/home", "Books", "count:Book").returncode == 0
     assert "card 'Books' (count:Book)" in besser("info", "model.py").stdout
+
+
+# What 'besser build NAME' says when it left out the generator that writes out/.
+GUIDE_LEFT = "the guide in AGENTS.md was left as it is and can be out of date: the generator of out was not run"
+BUILD_ALL = ". 'besser build' without a name brings it up to date"
+SCHEMAS = '\n[output.schemas]\ngenerator = "jsonschema"\ndir = "schemas"\n'
+
+
+def test_building_another_output_does_not_run_the_projects_generator(project, besser, write, tmp_path):
+    """Before: its class was imported to write the guide."""
+    write("tools/my_generators/notes.py", "import pathlib\npathlib.Path('ran').touch()\n"
+          + GENERATOR.replace("    regenerable = True\n", "    regenerable = True\n    extension_file = 'own.txt'\n"))
+    write("besser.toml", CONFIG + SCHEMAS)
+    assert besser("init").returncode == 0
+    alone = besser("build", "schemas", output=None)  # as a pipe gets it
+    assert alone.returncode == 0 and f"warning: {GUIDE_LEFT}{BUILD_ALL}\n" in alone.stderr
+    assert (tmp_path / "schemas").exists() and not (tmp_path / "ran").exists()
+
+    # What a build that ran it wrote about its output stays.
+    assert besser("build").returncode == 0 and (tmp_path / "ran").exists()
+    written = [(tmp_path / name).read_text(encoding="utf-8") for name in ("AGENTS.md", ".ignore")]
+    assert "## Notes" in written[0] and "/out/*\n!/out/own.txt\n" in written[1]
+    (tmp_path / "ran").unlink()
+    write("besser.toml", (tmp_path / "besser.toml").read_text(encoding="utf-8").replace('"schemas"', '"dto"'))
+    assert besser("build", "schemas").returncode == 0 and not (tmp_path / "ran").exists()
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == written[0]
+    assert (tmp_path / ".ignore").read_text(encoding="utf-8") == written[1].replace("/schemas/", "/dto/")
+
+
+@pytest.mark.parametrize("built_before", [False, True])
+@pytest.mark.parametrize("other", ["jsonschema", "backend"])
+def test_the_guide_to_the_projects_own_backend_stays(project, besser, write, tmp_path, other, built_before):
+    """Before: all it says of the API was gone, without a warning."""
+    write("tools/my_generators/notes.py", "from besser.generators.backend.backend_generator import BackendGenerator\n"
+          "\n\nclass NotesGenerator(BackendGenerator):\n    pass\n")
+    write("besser.toml", CONFIG.replace("options =", "# options =") + SCHEMAS.replace("jsonschema", other))
+    assert besser("init").returncode == 0
+    if built_before:
+        built = besser("build")
+        assert built.returncode == 0 and "the guide in" not in built.stderr
+    before = (tmp_path / "AGENTS.md").read_bytes()
+    assert b"`besser migrate`" in before
+
+    alone = besser("build", "schemas", "--json")
+    assert alone.returncode == 0 and alone.json["warnings"] == [GUIDE_LEFT + BUILD_ALL]
+    assert (tmp_path / "AGENTS.md").read_bytes() == before
+
+
+def test_a_generator_that_does_not_load_leaves_the_guide(project, besser, write, tmp_path):
+    """Before: it said to run 'besser build', which had just failed."""
+    write("besser.toml", CONFIG + SCHEMAS)
+    assert besser("init").returncode == 0 and besser("build").returncode == 0
+    before = (tmp_path / "AGENTS.md").read_bytes()
+    write("tools/my_generators/notes.py", "import not_installed_here\n")
+    for names in ([], ["notes"]):
+        failed = besser("build", *names, "--json")
+        assert failed.returncode == 2 and failed.json["warnings"] == [GUIDE_LEFT]
+        assert (tmp_path / "AGENTS.md").read_bytes() == before
+
+
+def test_a_build_that_ran_every_generator_of_the_project_writes_the_guide(project, besser, write, tmp_path):
+    """Its other output needs no build of its own for it."""
+    write("besser.toml", CONFIG + SCHEMAS.replace("jsonschema", "notes"))
+    assert besser("init").returncode == 0
+    assert besser("build", "notes", "--json").json["warnings"] == []
+    guide = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "`out/` holds one" in guide and "`schemas/` holds one" in guide
+
+
+def test_building_one_of_bessers_outputs_brings_the_guide_up_to_date(besser, model, write, tmp_path):
+    config = 'model = "library.py"\n[output.api]\ngenerator = "backend"\ndir = "api"\n' + SCHEMAS
+    write("besser.toml", config)
+    assert besser("init").returncode == 0
+    write("besser.toml", config.replace('dir = "api"', 'dir = "service"'))
+    alone = besser("build", "schemas", "--json")
+    assert alone.returncode == 0 and alone.json["warnings"] == []
+    guide = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "`service/extensions.py`" in guide and "`api/" not in guide

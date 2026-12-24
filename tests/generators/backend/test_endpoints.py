@@ -1,6 +1,8 @@
 """The routes ``besser info`` lists for each class are those the backend generator writes."""
 import re
 
+import pytest
+
 from besser.BUML.metamodel.structural import (
     AssociationClass, BinaryAssociation, Class, DomainModel, FloatType, Generalization, IntegerType, Method,
     Multiplicity, Property, StringType,
@@ -11,9 +13,9 @@ from besser.generators.backend.endpoints import class_endpoints
 ROUTE = re.compile(r'@router\.(get|post|put|patch|delete)\("([^"]+)"')
 
 
-def _generated(model, tmp_path):
+def _generated(model, tmp_path, **options):
     """Every route of the generated routers."""
-    BackendGenerator(model=model, output_dir=str(tmp_path)).generate()
+    BackendGenerator(model=model, output_dir=str(tmp_path), **options).generate()
     return {
         f"{verb.upper()} {path}"
         for router in (tmp_path / "routers").glob("*.py")
@@ -115,3 +117,39 @@ def test_relationship_routes_are_listed(tmp_path):
     assert not [route for route in class_endpoints(classes["Genre"], model) if "classified_books" in route]
     # They come after the routes of the class itself and before its methods.
     assert book_routes.index("GET /book/search/") < book_routes.index("GET /book/{book_id}/tags/")
+
+
+def test_an_abstract_class_and_one_with_nothing_to_search_list_only_what_is_generated(tmp_path):
+    """No route creates an object of an abstract class; a search never filters by a stored secret, a derived
+    attribute or one an association end stands for."""
+    shape = Class(name="Shape", is_abstract=True, attributes={Property(name="label", type=StringType)},
+                  methods={Method(name="area", code="def area(self):\n    return 1\n")})
+    circle = Class(name="Circle", attributes={Property(name="radius", type=FloatType)})
+    vault = Class(name="Vault", attributes={Property(name="password", type=StringType)})
+    total = Class(name="Total", attributes={Property(name="amount", type=IntegerType, is_derived=True)})
+    owned = Class(name="Owned", attributes={Property(name="vault", type=StringType)})
+    keeps = BinaryAssociation(name="keeps", ends={
+        Property(name="vault", type=vault, multiplicity=Multiplicity(0, 1)),
+        Property(name="owned", type=owned, multiplicity=Multiplicity(0, "*")),
+    })
+    model = DomainModel(name="Drawing", types={shape, circle, vault, total, owned}, associations={keeps},
+                        generalizations={Generalization(general=shape, specific=circle)})
+
+    listed = {route for cls in model.get_classes() for route in class_endpoints(cls, model)}
+    assert listed == _generated(model, tmp_path)
+    assert class_endpoints(shape, model) == [
+        "GET /shape/", "GET /shape/{shape_id}/", "PUT /shape/{shape_id}/", "DELETE /shape/{shape_id}/",
+        "DELETE /shape/bulk/", "GET /shape/count/", "GET /shape/paginated/", "GET /shape/search/",
+        "POST /shape/{shape_id}/methods/area/",
+    ]
+
+
+@pytest.mark.parametrize("http_methods", [["GET"], ["POST"], ["PUT"], ["DELETE"], ["GET", "POST"]])
+def test_only_the_routes_of_the_http_methods_are_listed(tmp_path, http_methods):
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)}, methods={
+        Method(name="archive", code="def archive(self):\n    return 'ok'\n")})
+    draft = Class(name="Draft", is_abstract=True, attributes={Property(name="title", type=StringType)})
+    shelf = DomainModel(name="Shelf", types={book, draft})
+    for number, model in enumerate((shelf, _shapes_model(), _relationships_model())):
+        listed = {route for cls in model.get_classes() for route in class_endpoints(cls, model, http_methods)}
+        assert listed == _generated(model, tmp_path / str(number), http_methods=http_methods)

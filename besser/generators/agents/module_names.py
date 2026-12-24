@@ -2,10 +2,12 @@
 bodies and BAF's own names are all variables."""
 
 import ast
+import builtins
+import contextlib
 import json
 import operator
 import textwrap
-from typing import Callable, Dict, Iterable, List, Set, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from besser.BUML.metamodel.state_machine.agent import Agent, VariableOperationMatcher
 from besser.BUML.metamodel.state_machine.state_machine import Condition, CustomCodeAction
@@ -26,6 +28,8 @@ _ELEMENT_ATTRIBUTES = _SETUP_ATTRIBUTES | {
     "agent", "name", "initial", "ic_config", "intents", "body", "check_transitions", "run", "description",
     "training_sentences", "processed_training_sentences", "parameters", "process_training_sentences", "to_json",
 }
+# What every object has, ``__class__`` for instance: read of a state, it is the state's.
+_OBJECT_ATTRIBUTES = frozenset(dir(type("State", (), {})()))
 _ELEMENT_CALLS = frozenset({"new_state", "new_reasoning_state", "new_intent"})
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -166,8 +170,11 @@ def _clashes(tree: ast.Module, names: Iterable[str]) -> Dict[str, int]:
     clashes: Dict[str, int] = {}
     rebound: Dict[str, int] = {}
     names = set(names)
+    others = names & set(dir(builtins))  # the names with another meaning in the module
     for position, statement in enumerate(tree.body):
         for name in _scope_names(ast.Module([statement], []))[0] & names:
+            if not _creates_element(statement):
+                others.add(name)
             if _creates_element(statement):
                 defined[name] = statement.lineno
             elif name in defined:
@@ -179,8 +186,7 @@ def _clashes(tree: ast.Module, names: Iterable[str]) -> Dict[str, int]:
             clashes[name] = tree.body[position].lineno
         else:
             del defined[name]  # the module is done with the element: from here on the name is the code's
-    visitor = _Uses(defined, clashes)
-    visitor.visit(tree)
+    _Uses(defined, clashes, others).visit(tree)
     return {name: clashes[name] for name in sorted(clashes)}
 
 
@@ -254,10 +260,17 @@ def _scope_names(scope: ast.AST) -> Tuple[Set[str], Set[str]]:
 
 class _Uses(ast.NodeVisitor):
     """Finds where a name of ``defined`` is called, annotates or gives an attribute no state or intent has, once it
-    is the element's: after its definition, or in a function, which runs later."""
+    is the element's: after its definition, or in a function, which runs later.
 
-    def __init__(self, defined: Dict[str, int], clashes: Dict[str, int]):
-        self.defined, self.clashes = defined, clashes
+    An attribute the code gives the element itself (``error.visits = 1``) is no clash, unless the name is one of
+    ``others``, which mean something else in the module: the code can mean that one's attribute."""
+
+    def __init__(self, defined: Dict[str, int], clashes: Dict[str, int], others: Set[str]):
+        self.defined, self.clashes, self.others = defined, clashes, others
+        # Each use, in the order of the visit: the name, the attribute (None for another use) and the line.
+        self.uses: List[Tuple[str, Optional[str], int]] = []
+        self.stored: Set[Tuple[str, str]] = set()
+        self.not_stored: Set[ast.AST] = set()  # targets that need a value before (+=), or get none
         self.scopes: List[ast.AST] = []
         self.names: Dict[ast.AST, Tuple[Set[str], Set[str]]] = {}
         self.assigned_globals: Set[str] = set()
@@ -270,21 +283,41 @@ class _Uses(ast.NodeVisitor):
                 # A function that assigns a global gives the name its own value while the agent runs.
                 bound, global_names = self.names[child]
                 self.assigned_globals |= bound & global_names
+            if getattr(child, "type_params", None):  # Python 3.12: the T of ``def first[T]``, a scope around it
+                self.names[child.type_params[0]] = {param.name for param in child.type_params}, set()
+            if isinstance(child, ast.AugAssign) or (isinstance(child, ast.AnnAssign) and child.value is None):
+                self.not_stored.add(child.target)
         self.generic_visit(node)
+        for name, attribute, line in self.uses:
+            own = attribute in _OBJECT_ATTRIBUTES or (name, attribute) in self.stored
+            if not own or name in self.others:
+                self.clashes.setdefault(name, line)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
-        for argument in arguments:
-            self._used(argument.annotation, node.lineno, later=False)
-        self._used(node.returns, node.lineno, later=False)
-        self._visit_scope(node, node.body)
+        with self._type_parameters(node):
+            arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            for argument in arguments:
+                self._used(argument.annotation, node.lineno, later=False)
+            self._used(node.returns, node.lineno, later=False)
+            self._visit_scope(node, node.body)
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for outside in (*node.decorator_list, *node.bases, *node.keywords):
+        for outside in node.decorator_list:
             self.visit(outside)
-        self._visit_scope(node, node.body)
+        with self._type_parameters(node):
+            for outside in (*node.bases, *node.keywords):
+                self.visit(outside)
+            self._visit_scope(node, node.body)
+
+    @contextlib.contextmanager
+    def _type_parameters(self, node: ast.AST) -> Iterator[None]:
+        """The scope of the type parameters of a function or class, when it has any."""
+        scopes = getattr(node, "type_params", [])[:1]
+        self.scopes += scopes
+        yield
+        del self.scopes[len(self.scopes) - len(scopes):]
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self.visit(node.args)
@@ -309,25 +342,31 @@ class _Uses(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr not in _ELEMENT_ATTRIBUTES:
-            self._used(node.value, node.lineno)
+        if node.attr not in _ELEMENT_ATTRIBUTES and self._used(node.value, node.lineno, attribute=node.attr) \
+                and isinstance(node.ctx, ast.Store) and node not in self.not_stored:
+            self.stored.add((node.value.id, node.attr))
         self.generic_visit(node)
 
     def _is_local(self, name: str) -> bool:
         """Whether ``name`` is, where the visit is now, a name of the scopes around it and not the module's."""
+        directly = True  # in the scope, or only in type parameters inside it
         for scope in reversed(self.scopes):
             bound, global_names = self.names[scope]
             if name in global_names:
                 return False
-            if name in bound and (scope is self.scopes[-1] or not isinstance(scope, ast.ClassDef)):
+            if name in bound and (directly or not isinstance(scope, ast.ClassDef)):
                 return True  # the functions inside a class do not see its names
+            directly = directly and not isinstance(scope, (*_FUNCTIONS, ast.ClassDef, ast.Lambda, *_COMPREHENSIONS))
         return False
 
-    def _used(self, node, line: int, later: bool = True) -> None:
+    def _used(self, node, line: int, later: bool = True, attribute: Optional[str] = None) -> bool:
+        """Note the use of ``node`` when it is the name of an element there; whether it is."""
         if not isinstance(node, ast.Name) or node.id not in self.defined or self._is_local(node.id):
-            return
+            return False
         in_function = any(isinstance(scope, _FUNCTIONS) for scope in self.scopes)
         if in_function and node.id in self.assigned_globals:
-            return
+            return False
         if line > self.defined[node.id] or (later and in_function):
-            self.clashes.setdefault(node.id, line)
+            self.uses.append((node.id, attribute, line))
+            return True
+        return False

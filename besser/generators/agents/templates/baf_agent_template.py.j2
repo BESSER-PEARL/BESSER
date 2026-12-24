@@ -515,6 +515,10 @@ from baf.library.entity.base_entities import {{ entity.name }}
 {{ intent_name }} = agent.new_intent('{{ intent_name }}', [
     {% for training_sentence in intent.training_sentences %}
     '{{ training_sentence | py_str }}',
+    {% else %}
+    {% if intent.name in intents_known_by_name %}
+    '{{ intent.name | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
+    {% endif %}
     {% endfor %}
     ]{% if intent.description %},
     description='{{ intent.description | py_str }}'

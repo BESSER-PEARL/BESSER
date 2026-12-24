@@ -73,7 +73,7 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "Commit the files of DIR to a GitHub repository, with the model as the web editor keeps it (buml/), so\n"
         "the editor opens the repository too ('Continue from GitHub').\n\n"
         "The token is read from GITHUB_TOKEN or GH_TOKEN, or asked of GitHub's command line ('gh auth token').\n\n"
-        "Never sent: what .gitignore excludes, .env files, files of credentials (.npmrc, .netrc, *.tfvars, ...),\n"
+        "Never sent: what .gitignore excludes, .env files, files of credentials (.npmrc, .my.cnf, *.p12, ...),\n"
         "dependencies, build output, databases and caches.\n\n"
         "A token or private key of a known form stops the push, and so does a value under a name such as\n"
         "password or api_key in a configuration file (YAML, JSON, TOML, INI, .properties, .conf, .tf). In source\n"

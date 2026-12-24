@@ -51,6 +51,19 @@ _RESERVED_COMPONENT_NAMES = frozenset({
 })
 
 
+_HTML_ENTITY = re.compile(r"&#?\w+;")
+
+
+def jsx_attribute(name: str, value: str) -> str:
+    """``name="value"`` as a JSX attribute that holds exactly ``value``.
+
+    JSX reads the text between the quotes as it stands, except that it decodes HTML entities: a value that
+    JSON has to escape (``"``, ``\\``, a line break) or that holds an entity is written as ``name={"value"}``.
+    """
+    text = json.dumps(value, ensure_ascii=False)
+    return f"{name}={{{text}}}" if "\\" in text or _HTML_ENTITY.search(text) else f"{name}={text}"
+
+
 class _PageRenderContext:
     def __init__(self) -> None:
         self.imports: Set[str] = set()
@@ -460,7 +473,7 @@ class PageBuilderMixin:
             props += " onSubmit={" + on_submit_expr + "}"
             submit_expr = f"{{{json.dumps(submit_label, ensure_ascii=False)}}}"
             submit_class = node.get("submit_class")
-            submit_props = f" className={json.dumps(submit_class)}" if submit_class else ""
+            submit_props = " " + jsx_attribute("className", submit_class) if submit_class else ""
             return (
                 f"{indent_str}<form{props}>\n"
                 + inner
@@ -495,10 +508,10 @@ class PageBuilderMixin:
                 label_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
-                    f"<a href={json.dumps(url)}"
+                    f"<a {jsx_attribute('href', url)}"
                     + on_click
-                    + (f" target={json.dumps(target)}" if target else "")
-                    + (f" rel={json.dumps(rel)}" if rel else "")
+                    + (" " + jsx_attribute("target", target) if target else "")
+                    + (" " + jsx_attribute("rel", rel) if rel else "")
                     + f">{label_expr}</a></li>"
                 )
             # The entries src/extensions.tsx adds (menuLinks), styled as the generated ones.
@@ -619,7 +632,7 @@ class PageBuilderMixin:
                 style=style,
                 extra_props={
                     "agent-name": node.get("agent-name") or node.get("agent_name") or "",
-                    "agent-title": node.get("agent-title") or node.get("agent_title") or "BESSER Agent",
+                    "agent-title": node.get("agent-title") or node.get("agent_title"),
                 },
                 style_prop_name="styles",
                 include_class_name=False,
@@ -718,7 +731,7 @@ class PageBuilderMixin:
                 req_span = f'<span {req_sty}>*</span>'
             return (
                 f'{indent_str}<div {wrap_style}>\n'
-                f'{indent_str}  <label htmlFor={json.dumps(component_id)} {lbl_style}>'
+                f'{indent_str}  <label {jsx_attribute("htmlFor", component_id)} {lbl_style}>'
                 f'{{{json.dumps(label)}}}{req_span}</label>\n'
                 + inner_jsx + "\n"
                 + f'{indent_str}</div>'
@@ -837,7 +850,7 @@ class PageBuilderMixin:
             )
             placeholder_opt = f'{indent_str}  <option value="">— Select —</option>\n' if not required else ""
             opt_lines = "\n".join(
-                f'{indent_str}  <option value={json.dumps(o.get("value", ""))}>'
+                f'{indent_str}  <option {jsx_attribute("value", o.get("value", ""))}>'
                 f'{{{json.dumps(o.get("label", ""))}}}</option>'
                 for o in options
             )
@@ -853,12 +866,12 @@ class PageBuilderMixin:
         if input_type == "RadioGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div role="radiogroup" id={json.dumps(component_id)} {grp_style}>']
+            lines = [f'{indent_str}<div role="radiogroup" {jsx_attribute("id", component_id)} {grp_style}>']
             radio_required = " required" if required else ""
             for o in options:
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="radio" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))}'
+                    f'<input type="radio" {jsx_attribute("name", component_id)} {jsx_attribute("value", o.get("value", ""))}'
                     f'{radio_required} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
@@ -870,11 +883,11 @@ class PageBuilderMixin:
         if input_type == "CheckboxGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div id={json.dumps(component_id)} {grp_style}>']
+            lines = [f'{indent_str}<div {jsx_attribute("id", component_id)} {grp_style}>']
             for o in options:
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="checkbox" name={json.dumps(component_id)} value={json.dumps(o.get("value", ""))} />'
+                    f'<input type="checkbox" {jsx_attribute("name", component_id)} {jsx_attribute("value", o.get("value", ""))} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -902,7 +915,7 @@ class PageBuilderMixin:
             )
             return (
                 f'{indent_str}<div>\n'
-                f'{indent_str}  <label htmlFor={json.dumps(component_id)} {lbl_style}>\n'
+                f'{indent_str}  <label {jsx_attribute("htmlFor", component_id)} {lbl_style}>\n'
                 f'{indent_str}    <input type="checkbox"{inner_props} />\n'
                 f'{indent_str}    {lbl_text}\n'
                 f'{indent_str}  </label>\n'
@@ -986,7 +999,7 @@ class PageBuilderMixin:
             base_attrs, None,
             extra_props=extra_kw or None,
         )
-        inner = f'{indent_str}<input type={json.dumps(html_type)}{props} />'
+        inner = f'{indent_str}<input {jsx_attribute("type", html_type)}{props} />'
         return with_label(inner) if label else inner
 
     def _render_form_field(self, field: Dict[str, Any], indent_str: str, context: _PageRenderContext,
@@ -1011,7 +1024,7 @@ class PageBuilderMixin:
             req_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
             label_inner += f"<span {req_style}>*</span>"
 
-        label_jsx = f"{indent_str}<label htmlFor={json.dumps(field_id)} {label_style}>{label_inner}</label>"
+        label_jsx = f"{indent_str}<label {jsx_attribute('htmlFor', field_id)} {label_style}>{label_inner}</label>"
 
         field_node: Dict[str, Any] = {
             "input_type": field_type,
@@ -1179,11 +1192,11 @@ class PageBuilderMixin:
     ) -> str:
         props: List[str] = []
         if component_id:
-            props.append(f" id={json.dumps(component_id)}")
+            props.append(" " + jsx_attribute("id", component_id))
 
         class_names = [cls[1:] if cls.startswith(".") else cls for cls in (class_list or []) if cls]
         if class_names:
-            props.append(f" className={json.dumps(' '.join(class_names))}")
+            props.append(" " + jsx_attribute("className", " ".join(class_names)))
 
         if style:
             props.append(f" {self._format_prop('style', style)}")
@@ -1217,12 +1230,12 @@ class PageBuilderMixin:
     ) -> str:
         props: List[str] = []
         if component_id:
-            props.append(f" id={json.dumps(component_id)}")
+            props.append(" " + jsx_attribute("id", component_id))
 
         if include_class_name:
             class_names = [cls[1:] if cls.startswith(".") else cls for cls in (class_list or []) if cls]
             if class_names:
-                props.append(f" className={json.dumps(' '.join(class_names))}")
+                props.append(" " + jsx_attribute("className", " ".join(class_names)))
 
         if style:
             props.append(f" {self._format_prop(style_prop_name, style)}")
@@ -1254,7 +1267,7 @@ class PageBuilderMixin:
             body = ("\n" + pad).join(
                 json.dumps(value, ensure_ascii=False, indent=2).splitlines())
             return f"{name}={{{body}}}"
-        return f"{name}={json.dumps(value, ensure_ascii=False)}"
+        return jsx_attribute(name, value)
 
     # ------------------------------------------------------------------ #
     # Style helpers for page rendering
@@ -1461,7 +1474,7 @@ class PageBuilderMixin:
             [
                 _TRACED_TEXT.render(
                     element=p.get("element"), label="route",
-                    text=f"            <Route path={json.dumps(p['route_path'])} element={{<{p['component_name']} />}} />",
+                    text=f"            <Route {jsx_attribute('path', p['route_path'])} element={{<{p['component_name']} />}} />",
                 )
                 for p in page_infos
             ]
@@ -1483,8 +1496,8 @@ class PageBuilderMixin:
             + routes
             + "\n"
             "            {extensionRoutes()}\n"
-            f"            <Route path=\"/\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
-            f"            <Route path=\"*\" element={{<Navigate to={json.dumps(default_route)} replace />}} />\n"
+            f"            <Route path=\"/\" element={{<Navigate {jsx_attribute('to', default_route)} replace />}} />\n"
+            f"            <Route path=\"*\" element={{<Navigate {jsx_attribute('to', default_route)} replace />}} />\n"
             "          </Routes>\n"
             "        </main>\n"
             + (_BUILT_WITH_BESSER if self.built_with_besser else "")

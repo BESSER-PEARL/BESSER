@@ -41,6 +41,7 @@ from besser.utilities.buml_code_builder.common import (
     build_data_binding,
 )
 from besser.BUML.metamodel.gui.dashboard import (
+    DEFAULT_AGENT_TITLE,
     AgentComponent,
     BarChart,
     FieldColumn,
@@ -825,7 +826,7 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
 
 def _apply_agent_component_attributes(agent: AgentComponent, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("agent-name", getattr(agent, "agent_name", None) or "")
-    attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or "BESSER Agent")
+    attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or DEFAULT_AGENT_TITLE)
 def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     """Expose Alert traits so parse_alert can rebuild them on re-import.
 

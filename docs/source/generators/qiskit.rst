@@ -82,7 +82,8 @@ The generator produces a Python file (default: ``qiskit_circuit.py``) containing
 1.  **Imports**: Necessary Qiskit modules.
 2.  **Function Definitions**: Helper functions for any ``FunctionGate`` used in the circuit.
 3.  **Circuit Construction**: Code to initialize registers and apply gates.
-4.  **Measurement**: Measurement operations if defined.
+4.  **Measurement**: The measurements of the circuit. Without one, the script draws the circuit as it is, says so, and
+    measures every qubit at the end, because only measured qubits give counts.
 5.  **Execution**: (Optional) Code to execute the circuit on the specified backend.
 
 Trace Links

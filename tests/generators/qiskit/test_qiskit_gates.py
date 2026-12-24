@@ -257,3 +257,23 @@ def test_the_ibm_script_counts_over_the_registers_of_the_circuit(tmp_path):
     namespace["result"] = primitives.StatevectorSampler().run([namespace["qc"]], shots=20).result()
     exec("counts = result[0].join_data().get_counts()", namespace)
     assert set(namespace["counts"]) <= {"00", "11"} and sum(namespace["counts"].values()) == 20
+
+
+@pytest.mark.parametrize("backend_type", ["aer_simulator", "fake_backend"])
+def test_a_circuit_without_a_measurement_runs_to_its_end(backend_type, tmp_path, capsys):
+    """Every example of the editor without one, such as its Bell state, ended in "No counts for experiment"."""
+    if backend_type == "fake_backend":
+        pytest.importorskip("qiskit_ibm_runtime")
+    _, counts = _run(_script(_circuit(HadamardGate(0), CNOT(0, 1), qregs=[("q", 2)], cregs=[]), tmp_path,
+                             backend_type=backend_type))
+    assert sum(counts.values()) == 1024
+    assert counts["00"] + counts["11"] > 900  # all of them without noise
+    drawing, said = capsys.readouterr().out.split("The circuit has no measurement: all its qubits are measured")
+    assert "┤ H ├" in drawing and "┤M├" not in drawing
+    assert "Counts:" in said
+
+
+def test_a_circuit_with_a_measurement_is_measured_only_there(tmp_path):
+    text = _script(_circuit(HadamardGate(0), CNOT(0, 1), Measurement(1, 0), qregs=[("q", 2)], cregs=[("c", 1)]), tmp_path)
+    assert "measure_all" not in text and "has no measurement" not in text
+    assert set(_run(text)[1]) == {"0", "1"}

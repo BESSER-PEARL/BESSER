@@ -71,7 +71,7 @@ from besser.generators.structural_utils import (
     path_parameters,
 )
 from besser.generators.template_names import TemplateNames
-from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name
+from besser.utilities.app_name import resolve_app_name
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -295,6 +295,11 @@ def _make_env() -> Environment:
 WriteTraced = Callable[..., str]
 
 
+def default_api_title(model: DomainModel) -> str:
+    """The API's title unless one is given, in its docs and its README."""
+    return f"{resolve_app_name(None, model.name)[0]} API"
+
+
 def generate_modular_api(
     model: DomainModel,
     http_methods: List[str],
@@ -479,7 +484,7 @@ def generate_modular_api(
         port=port,
         fkeys=fkeys,
         # User-supplied strings: emit Python literals (repr), never raw text.
-        api_title=repr(api_title or f"{NEUTRAL_APP_NAME if is_default_name(model.name) else model.name} API"),
+        api_title=repr(api_title or default_api_title(model)),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
         # Answers carry the model's names: {mapped name: model name}.

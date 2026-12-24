@@ -93,6 +93,11 @@ classical classifier, ``SimpleIntentClassifierConfiguration()``, which needs PyT
 in the generated script and ``readme.txt``; the Docker Compose and Render deployments install
 PyTorch for it.
 
+A state with its own ``ic_config`` uses that classifier instead of the default one.
+
+The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
+intent; the generator logs a warning with these intents and lists them in ``readme.txt``.
+
 
 A2A and authored behavior
 -------------------------

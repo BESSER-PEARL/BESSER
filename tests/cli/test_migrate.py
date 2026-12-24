@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,7 @@ from besser.generators.sql_alchemy import SQLAlchemyGenerator
 pytest.importorskip("alembic")
 
 DATABASE = "backend/data/Shop.db"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def book(*attributes, name="Book"):
@@ -186,6 +188,22 @@ def test_a_dry_run_leaves_the_file_alone(shop):
 
     assert shop.migrate("--dry-run", "--set", "Book.pages=3")["changes"] == ["added Book.pages = 3 in 1 row"]
     shop.assert_untouched(before)
+
+
+def test_a_dry_run_says_what_would_happen(shop, capsys):
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')", "CREATE INDEX by_title ON book (title)", "CREATE TABLE audit (at TEXT)")
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+    assert main(["migrate", "backend", "--dry-run"]) == 0
+    out, err = capsys.readouterr()
+
+    assert out == ("Dry run, nothing was changed. Migrating backend/data/Shop.db would make 1 change:\n"
+                   "  added Book.note\n")
+    assert "audit (0 rows) is not a table of the model, and would be left as it is: --drop Audit deletes it" in err
+    assert ("the index by_title of Book is not in the model, and would be dropped: create it again if you need it"
+            in err)
+    done = " ".join(shop.migrate()["warnings"])
+    assert "was left as it is" in done and "was dropped" in done and "would" not in done
 
 
 def test_the_backup_is_the_database_of_before_and_is_never_replaced(shop):
@@ -505,6 +523,121 @@ def test_an_index_the_model_does_not_have_is_named_when_it_is_dropped(shop):
     assert shop.sql("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL") == [
         ("ix_volume_author_id",)]
     assert shop.migrate()["warnings"] == []
+
+
+@pytest.mark.parametrize("renamed", [False, True])
+def test_the_index_besser_made_is_not_reported_as_yours(shop, renamed):
+    """To one order from many: the column has a unique rule now, and needs no index of its own."""
+    def generate(name, to_many):
+        party, order = Class("Party"), book(text("title"), name=name)
+        shop.generate(party, order, associations=[link("places", ("party", party), ("orders", order), to_many=to_many)])
+
+    generate("Order", (0, "*"))
+    shop.fill("INSERT INTO party VALUES (1)", 'INSERT INTO "order" (id, title, party_id) VALUES (1, \'Emma\', 1)',
+              'CREATE INDEX my_party ON "order" (party_id)')
+    assert ("ix_order_party_id",) in shop.sql("SELECT name FROM sqlite_master WHERE type = 'index'")
+    generate("Purchase" if renamed else "Order", (0, 1))
+
+    result = shop.migrate(*(["--rename", "Order=Purchase"] if renamed else []))
+    assert result["exit_code"] == 0, result
+    assert [warning.partition(" of ")[0] for warning in result["warnings"]] == ["the index my_party"]
+
+
+def test_an_index_of_yours_is_dropped_also_when_the_model_did_not_change(shop):
+    """As docs/source/cli/migrate.rst says."""
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')", "CREATE INDEX by_title ON book (title)")
+
+    result = shop.migrate()
+    assert result["changes"] == ["updated the constraints and indexes of Book"]
+    assert len(result["warnings"]) == 1 and "the index by_title of Book" in result["warnings"][0]
+    page = " ".join((REPO_ROOT / "docs/source/cli/migrate.rst").read_text(encoding="utf-8").split())
+    assert "also when the model did not change" in page
+
+
+def test_an_index_of_yours_can_stay_or_go_without_a_warning(shop):
+    """So docs/source/cli/migrate.rst promises neither that each one goes nor that a warning names each."""
+    def generate(*attributes):
+        author, novel = Class("Author"), book(text("title"), *attributes)
+        shop.generate(author, novel, associations=[link("writes", ("author", author), ("books", novel))])
+
+    def indexes():
+        return [name for name, in shop.sql("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")]
+
+    generate(text("note", is_optional=True))
+    shop.fill("INSERT INTO author VALUES (1)", "INSERT INTO book (id, title, author_id) VALUES (1, 'Emma', 1)",
+              "CREATE INDEX by_lower ON book (lower(title))")
+    assert shop.migrate()["changes"] == [] and "by_lower" in indexes()
+
+    shop.sql("DROP INDEX by_lower")
+    shop.sql("CREATE INDEX by_author ON book (author_id)", "CREATE INDEX by_note ON book (note)")
+    generate()
+    result = shop.migrate()
+    assert result["warnings"] == [] and indexes() == ["ix_book_author_id"]
+
+    shop.sql("CREATE UNIQUE INDEX one_each ON book (author_id)", "CREATE INDEX later ON book (author_id) WHERE author_id > 1")
+    result = shop.migrate()
+    assert [warning.partition(" of ")[0] for warning in result["warnings"]] == ["the index later", "the index one_each"]
+    assert indexes() == ["ix_book_author_id"]
+    page = " ".join((REPO_ROOT / "docs/source/cli/migrate.rst").read_text(encoding="utf-8").split())
+    assert ("but not one on a removed column alone, nor a plain one (not unique, without a ``WHERE``) on the same "
+            "columns as an index of BESSER's own") in page
+
+
+def _tags(shop, *attributes, parent=None):
+    tag = book(text("name"), *attributes, name="Tag")
+    ends = [link("nesting", (parent, tag), ("children", tag), to_one=(0, 1))] if parent else []
+    shop.generate(tag, associations=ends)
+
+
+@pytest.mark.parametrize("path", ["Tag.parent", "tag.PARENT", "Tag.parent_id"])
+def test_an_association_end_is_dropped_by_its_name(shop, path):
+    _tags(shop, parent="parent")
+    shop.fill("INSERT INTO tag (id, name, parent_id) VALUES (1, 'art', NULL), (2, 'film', 1)")
+    _tags(shop, number("rank"))
+
+    asked = shop.migrate("--drop", path)
+    assert asked["errors"][-1].endswith(f"besser migrate backend --drop {path} --set Tag.rank=VALUE"), asked
+    result = shop.migrate("--drop", path, "--set", "Tag.rank=1")
+    assert result["exit_code"] == 0 and "dropped Tag.parent_id (1 value)" in result["changes"], result
+
+
+def test_the_command_to_run_leaves_out_answers_that_match_nothing(shop):
+    _tags(shop, parent="parent")
+    shop.fill("INSERT INTO tag (id, name, parent_id) VALUES (1, 'art', NULL), (2, 'film', 1)")
+    _tags(shop)
+
+    asked = shop.migrate("--drop", "Tag.parnt", "--set", "Tag.nme=x")
+    assert asked["errors"][-1] == ("with these answers, after you checked them (left out, as nothing matches: "
+                                   "--drop Tag.parnt, --set Tag.nme): besser migrate backend --drop Tag.parent_id")
+    assert "left out" not in shop.migrate()["errors"][-1]
+
+
+def test_a_literal_no_row_has_is_left_out_of_the_command_too(shop):
+    """Before: the command had --rename Genre.SCIENCE=HISTORY, and running it was refused, as it matches nothing."""
+    def generate(*literals, attributes=()):
+        genre = Enumeration("Genre", {EnumerationLiteral(name) for name in literals})
+        shop.generate(book(Property("genre", genre), *attributes), enumerations=[genre])
+
+    generate("FICTION", "SCIENCE")
+    shop.fill("INSERT INTO book VALUES (1, 'FICTION')")
+    generate("FICTION", "HISTORY", attributes=[number("pages")])
+
+    asked = shop.migrate("--rename", "Genre.SCIENCE=HISTORY")["errors"][-1]
+    assert "(left out, as nothing matches: --rename Genre.SCIENCE=HISTORY)" in asked
+    assert asked.endswith(": besser migrate backend --set Book.pages=VALUE")
+    assert shop.migrate("--set", "Book.pages=1")["ok"]
+
+
+def test_the_name_of_an_attribute_drops_no_association_end(shop):
+    """A column of that name is the attribute's: the link next to it is still asked for."""
+    _tags(shop, parent="parent")
+    shop.fill("ALTER TABLE tag ADD COLUMN parent TEXT",
+              "INSERT INTO tag (id, name, parent, parent_id) VALUES (1, 'art', 'none', 1)")
+    _tags(shop)
+
+    asked = shop.migrate("--drop", "Tag.parent")
+    assert asked["exit_code"] == 2 and "--drop Tag.parent_id deletes them" in asked["errors"][0]
 
 
 @pytest.mark.parametrize("arguments, said", [

@@ -715,10 +715,11 @@ def is_env_file(name: str) -> bool:
     return (lowered.startswith(".env") or lowered.endswith(".env")) and not lowered.endswith(_ENV_SAFE_SUFFIXES)
 
 
-# Files and folders that tools keep credentials in.
+# Files and folders that tools keep credentials in; docs/source/cli/push.rst names each.
 _CREDENTIAL_FILES = (".netrc", "_netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".aws", ".kube",
                      ".dockercfg", ".docker/config.json",
-                     "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "secrets.toml")
+                     "kubeconfig", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfvars.json", "secrets.toml",
+                     ".my.cnf", ".mylogin.cnf", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk")
 
 
 def is_credential_file(path: str) -> bool:

@@ -109,6 +109,18 @@ def test_validation_warnings_are_reported_and_do_not_stop_it(besser, write):
     assert run.json["files"] == ["out/classes.py"] and "Shelf" in run.json["warnings"][0]
 
 
+@pytest.mark.parametrize("dry_run", [[], ["--dry-run"]])
+def test_the_readme_of_the_user_that_is_kept_is_a_warning(besser, model, write, tmp_path, dry_run):
+    """Before: only a line on standard error, which a --json caller does not read."""
+    write("out/README.md", "Mine.\n")
+    kept = f"{os.path.join('out', 'README.md')} was not written by BESSER and is kept as it is."
+
+    run = besser("generate", "backend", model, "-o", "out", "--force", "--json", *dry_run)
+    assert run.returncode == 0 and run.json["warnings"] == [kept] and kept not in run.stderr
+    assert besser("generate", "backend", model, "-o", "out", "--force", *dry_run).stderr.count(kept) == 1
+    assert (tmp_path / "out" / "README.md").read_text(encoding="utf-8") == "Mine.\n"
+
+
 def test_an_unknown_generator_is_a_usage_error_naming_the_generators(besser, model):
     run = besser("generate", "cobol", model, "-o", "out")
 

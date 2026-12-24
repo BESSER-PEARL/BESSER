@@ -15,6 +15,16 @@ extra installs it; for a smaller install use:
 
     pip install besser-agentic-framework[extras,llms,torch]=={{ baf_version }}
 {% endif %}
+{% if intents_known_by_name %}
+
+These intents have no training phrase, so the classical intent classifier
+recognizes each only by its name. Add phrases to them, or choose the LLM-based
+intent classifier:
+
+{% for intent in intents_known_by_name %}
+- {{ intent }}
+{% endfor %}
+{% endif %}
 
 {% set quote = '' if agent.name.isidentifier() else '"' %}
 To start the agent, run:

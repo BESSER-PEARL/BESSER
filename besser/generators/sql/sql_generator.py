@@ -134,6 +134,9 @@ _ddl_dialect = _create_mock_engine("DIALECT_URL_PLACEHOLDER", lambda *args, **kw
 # _double_percents is private SQLAlchemy API: test_a_quote_and_a_percent_sign_in_a_default_are_escaped says whether
 # it still works after an upgrade.
 _ddl_dialect.identifier_preparer._double_percents = False
+if 'DIALECT_PLACEHOLDER' == 'postgresql':
+    # Without a connection, SQLAlchemy 2.0.29 doubles a backslash, which PostgreSQL then stores twice.
+    _ddl_dialect._backslash_escapes = False
 if 'DIALECT_PLACEHOLDER' == 'mssql':
     # Without a connection the server version is unknown and SQL Server is assumed to
     # predate 2008 (DATE/TIME rendered as DATETIME). Target a current SQL Server.

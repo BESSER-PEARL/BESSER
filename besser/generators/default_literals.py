@@ -166,8 +166,9 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
 
     where = f" for {owner}" if owner else ""
     name = (type_name or "").lower()
-    if multi_valued or name in ("timedelta", "any") or (
-            members is None and name not in _SERVER_DEFAULT_TYPES):
+    # An enumeration may be called Any or TimeDelta. No database takes a NUL character in a script.
+    if multi_valued or members is None and (
+            name not in _SERVER_DEFAULT_TYPES or "\0" in str(raw)):
         logger.warning("The default %r%s is not written as a DEFAULT clause in the DDL: SQL has no portable "
                        "default for a %s.", raw, where,
                        "multi-valued attribute" if multi_valued else f"{type_name} attribute")

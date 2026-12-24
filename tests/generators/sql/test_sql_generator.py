@@ -798,6 +798,20 @@ def test_a_bool_default_is_written_in_the_spelling_of_the_dialect(
     assert f"DEFAULT {(true, false)[expected_index]}" in _column_line(_read_sql(tmpdir, dialect))
 
 
+@pytest.mark.parametrize("name", ["Any", "TimeDelta"])
+def test_an_enumeration_named_like_a_type_without_a_default_keeps_its_own(tmpdir, name):
+    kind = Enumeration(name=name, literals={EnumerationLiteral(name="OPEN"), EnumerationLiteral(name="DONE")})
+    SQLGenerator(model=_model_with_default(kind, "OPEN", extra=kind), output_dir=str(tmpdir)).generate()
+    assert "DEFAULT 'OPEN'" in _column_line(_read_sql(tmpdir, "sqlite"))
+
+
+def test_a_default_with_a_nul_character_stays_out_of_the_script(tmpdir):
+    """SQLite refused the whole script: embedded null character."""
+    SQLGenerator(model=_model_with_default(StringType, "a\0b"), output_dir=str(tmpdir)).generate()
+    ddl = _read_sql(tmpdir, "sqlite")
+    assert "\0" not in ddl and "DEFAULT" not in ddl
+
+
 def test_a_text_default_does_not_take_the_oracle_check_of_an_enumeration(tmpdir):
     """The CHECK was written into the first line that held the name of the column and "VARCHAR"."""
     default = "first\n\tstatus VARCHAR NOT NULL, x"

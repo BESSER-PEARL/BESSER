@@ -38,7 +38,7 @@ from besser.spec_driven_agent.validation.frontend_resolution import import_speci
 # no longer exists (a hard build blocker the weak model then can't self-repair).
 # Restore it deterministically instead of relying on the LLM fix loop.
 _DEFAULT_BACKEND_REQUIREMENTS = (
-    "fastapi>=0.103.0\n"
+    "fastapi>=0.110.0\n"
     "uvicorn>=0.15.0\n"
     "pydantic>=2.0.0\n"
     "typing-extensions>=4.6.0\n"

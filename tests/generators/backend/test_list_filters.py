@@ -15,6 +15,7 @@ from besser.BUML.metamodel.structural import (
     TimeType,
 )
 from besser.generators.backend import BackendGenerator
+from besser.generators.backend.endpoints import class_endpoints
 from tests.generators.backend.generated_app import booted, route_failures
 
 pytest.importorskip("fastapi")
@@ -329,10 +330,21 @@ def test_secret_password_and_derived_attributes_neither_filter_nor_sort(tmp_path
         paths = client.get("/openapi.json").json()["paths"]
         assert [p["name"] for p in paths["/account/paginated/"]["get"]["parameters"]] == [
             "skip", "limit", "detailed", "sort", "email", "state"]
+        assert [p["name"] for p in paths["/account/search/"]["get"]["parameters"]] == ["email", "state"]
         for name in ("passwordHash", "password_digest", "resetToken", "closed", "notes"):
             answer = client.get(f"/account/paginated/?sort={name}")
             assert answer.status_code == 422
             assert answer.json()["detail"].partition(": ")[2] == "id, email, state"
+
+
+def test_a_class_with_only_a_password_to_search_has_no_search_route(tmp_path):
+    """No answer holds ``passwordOld``, so a search by a part of it would tell its value character by character."""
+    account = Class("Account", attributes={Property("passwordOld", StringType), Property("since", DateType)})
+    model = DomainModel("Portal", types={account})
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        assert "/account/search/" not in client.get("/openapi.json").json()["paths"]
+    assert "GET /account/search/" not in class_endpoints(account, model)
 
 
 def test_times_and_durations_sort(tmp_path):

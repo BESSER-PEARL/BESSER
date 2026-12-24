@@ -404,7 +404,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
     {# No answer holds it (see is_password_field) #}
     {% set hidden = is_password_field(shown, type) %}
     {% set found = [] %}
-    {% if type in filter_types and not is_enumeration %}
+    {% if type in filter_types and not is_enumeration and not hidden %}
         {# Only these make a search route: endpoints.py has the same rule #}
         {% set lists.has_search = true %}
         {% do found.append((attribute.name, shown, filter_types[type], column, 'contains' if type in ['str', 'string'] else '==')) %}

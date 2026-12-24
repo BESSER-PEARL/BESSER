@@ -407,8 +407,8 @@ class _ContractBuilder:
                        {"name": "limit", "type": "int", "default": 100},
                        {"name": "detailed", "type": "bool", "default": False},
                        {"name": "sort", "type": "str", "default": None, "match": "sort"},
-                       *(query for attribute in filters if not is_password_field(attribute.name, attribute.type.name)
-                         for query in _filter_query(attribute, cls) if query["name"] not in _PAGE_PARAMETERS)])
+                       *(query for attribute in filters for query in _filter_query(attribute, cls)
+                         if query["name"] not in _PAGE_PARAMETERS)])
             if any(attribute.type.name in _SEARCH_TYPES for attribute in filters):
                 add("search", "GET", f"{base}search/", {"kind": "records", "entity": name},
                     query=[query for attribute in filters for query in _filter_query(attribute, cls)])
@@ -490,9 +490,10 @@ class _ContractBuilder:
         params = []
         for owner in sorted(cls.all_parents(), key=lambda c: c.name) + [cls]:
             for attribute in sorted(owner.attributes, key=lambda a: a.name):
-                dated = (_is_dated(attribute) or isinstance(attribute.type, Enumeration)) and not is_password_field(
-                    attribute.name, attribute.type.name)
-                if ((attribute.type.name in _SEARCH_TYPES or dated) and not is_secret_attribute(attribute)
+                if ((attribute.type.name in _SEARCH_TYPES or _is_dated(attribute)
+                     or isinstance(attribute.type, Enumeration))
+                        and not is_secret_attribute(attribute)
+                        and not is_password_field(attribute.name, attribute.type.name)
                         and not attribute.is_derived and not is_shadowed_by_association_end(attribute)):
                     params.append(attribute)
         return params

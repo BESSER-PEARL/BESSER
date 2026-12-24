@@ -436,6 +436,7 @@ def get_deferred_ends(model: DomainModel) -> frozenset:
             key = end_key(end)
             cost[key] = 0 if not demanded else 1 if end.multiplicity.max > 1 else 2
             needs[cls.name].append((_concrete_classes(end.type), key))
+    chosen: List[tuple] = []
     while True:
         stuck = _classes_without_a_first_record(needs, deferred)
         circle = _find_cycle({
@@ -443,9 +444,15 @@ def get_deferred_ends(model: DomainModel) -> frozenset:
             for name in stuck
         }, deferred)
         if not circle:
-            return frozenset(deferred)
+            break
         cheapest = min(cost[key] for key in circle)
-        deferred.add(max(key for key in circle if cost[key] == cheapest))
+        chosen.append(max(key for key in circle if cost[key] == cheapest))
+        deferred.add(chosen[-1])
+    # An end that gave for one circle is asked for again when an end chosen later breaks that circle too.
+    for key in chosen:
+        if not _classes_without_a_first_record(needs, deferred - {key}):
+            deferred.discard(key)
+    return frozenset(deferred)
 
 
 def _concrete_classes(cls: Class) -> List[str]:

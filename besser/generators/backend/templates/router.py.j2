@@ -1319,7 +1319,8 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     if {{ class.name | lower}}_data.{{x[1]}} is not None:
         if not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[1]}}).first():
             raise HTTPException(status_code=400, detail="{{x[0]}} not found")
-    setattr(db_{{ class.name | lower }}, '{{x[1]}}_id', {{ class.name | lower }}_data.{{x[1]}})
+    {# A required link that a new record could wait for (get_deferred_ends) is not emptied by leaving it out #}
+    {{ '    ' if x[3] > 0 }}setattr(db_{{ class.name | lower }}, '{{x[1]}}_id', {{ class.name | lower }}_data.{{x[1]}})
     {% endfor %}
     {# Update one-to-many relationships -#}
     {% if ns.one_to_many %}

@@ -1255,7 +1255,9 @@ class GuiSerializationMixin:
             "hidden_label": (not input_field.label and not is_block and bool(placeholder)) or None,
             "type": self._enum_value(input_field.field_type),
             "placeholder": placeholder,
-            "required": (input_field.required or binding.get("required")) if not binding.get("fixed") else None,
+            # A link that can wait is not demanded, whatever the design says
+            "required": (input_field.required or binding.get("required"))
+            if not (binding.get("fixed") or binding.get("later")) else None,
             "default_value": default_value,
             "options": options,
             "min_value": min_value,
@@ -1319,6 +1321,8 @@ class GuiSerializationMixin:
             "field_type": column["target_type"],
             "label": readable_name(column.get("label") or column["path"]),
             "nullable": not column["required"] or None,
+            # A mandatory link that can wait (get_deferred_ends), and what to call the record it leads to
+            "later": readable_name(column["entity"]).lower() if column.get("deferred") else None,
             "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],

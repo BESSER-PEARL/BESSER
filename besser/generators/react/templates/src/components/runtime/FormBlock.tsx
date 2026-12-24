@@ -43,6 +43,13 @@ const RECORD_TEXTS = {
   error: "The record could not be loaded. Please try again.",
 };
 
+// What a new record was saved without although it needs it (`later` of a field)
+const stillToAdd = (fields: FormBlockField[], payload: Record<string, any>): string => {
+  const missing = fields.filter(({ field, later }) => later && [payload[field] ?? ""].flat().every((value) => value === ""))
+    .map(({ later }) => later);
+  return missing.length > 0 ? ` Still to add: ${Array.from(new Set(missing)).join(", ")}.` : "";
+};
+
 const SubmitContext = createContext<Partial<FormBlockProps> & { saving: boolean }>({ saving: false });
 
 /** The submit button of the FormBlock around it. */
@@ -122,7 +129,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
         setAdded((count) => count + 1);
       }
       notifyDataChanged();
-      setStatus({ ok: true, text: successMessage || `${entity ? humanize(entity) : "Record"} saved.` });
+      setStatus({ ok: true, text: successMessage || `${entity ? humanize(entity) : "Record"} saved.${stillToAdd(fields, payload)}` });
       if (successPath) {
         const record = successRecord === "saved" ? `/${recordPath(saved, keyFields)}`
           : successRecord === "open" ? `/${page.id}${page.query ?? ""}` : "";

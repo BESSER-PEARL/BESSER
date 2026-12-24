@@ -17,6 +17,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
+from besser.generators.structural_utils import get_deferred_ends, get_demanded_ends
 
 #: Adds a record of every class through its form until no form can be saved, then opens each record again and fills in
 #: the links it still misses. Prints what a person would be left with.
@@ -181,6 +182,14 @@ def _graded_enrollment():
     return _model([*model.get_classes(), teacher], [*model.associations, grades])
 
 
+def _two_links():
+    """At least one each, and every customer also has one order it prefers."""
+    model = _customer_and_order(customer="1..*")
+    customer, order = model.get_class_by_name("Customer"), model.get_class_by_name("PurchaseOrder")
+    return _model([customer, order], [*model.associations,
+                                      _link("prefers", ("fans", customer, "0..*"), ("favourite", order, "1"))])
+
+
 NODE, = _classes("Node")
 SHAPES = {
     "both need the other": _customer_and_order(),
@@ -196,6 +205,7 @@ SHAPES = {
     "circle of one and at least one": _circle("1", "1..*"),
     "circle of one and at least one, one way": _circle("1", "1..*", both_ways=False),
     "circle through a subclass": _booking_through_a_parent(),
+    "two links to the same class": _two_links(),
     "of itself": _model([NODE], [_link("tree", ("parent", NODE, "1"), ("children", NODE, "0..*"))]),
     "one, through a class with a value to fill in": _enrollment("1", "0..*"),
     "at least one, through a class, listed by one side": _enrollment("0..*", "1..*", from_student=False),
@@ -279,3 +289,29 @@ print(json.dumps([answer.status_code for answer in (
 """], cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout.strip().splitlines()[-1]) == [422, 400, 200, 200, 200, 200, 400, 400]
+
+
+def test_a_link_waits_only_if_no_record_could_be_entered_otherwise():
+    """An order has to come first, without a customer. The customer then names its orders as the model demands:
+    letting that link wait too would store customers without an order for no reason."""
+    assert get_deferred_ends(_two_links()) == {("places", "Customer", "customer")}
+    assert ("places", "PurchaseOrder", "orders") in get_demanded_ends(_two_links())
+
+
+def test_an_update_that_leaves_out_the_required_link_to_the_own_class_keeps_it(tmp_path):
+    employee, = _classes("Employee")
+    leads = _link("Leads", ("boss", employee, "1"), ("reports", employee, "*"))
+    BackendGenerator(_model([employee], [leads]), output_dir=str(tmp_path)).generate()
+    result = subprocess.run([sys.executable, "-c", """
+import json
+from fastapi.testclient import TestClient
+import main_api
+
+client = TestClient(main_api.app, raise_server_exceptions=False)
+client.post("/employee/", json={"label": "Ada"})
+client.put("/employee/1/", json={"label": "Ada", "boss": 1})
+client.put("/employee/1/", json={"label": "Ada Lovelace"})
+print(json.dumps(client.get("/employee/").json()))
+"""], cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == [{"id": 1, "label": "Ada Lovelace", "boss_id": 1}]

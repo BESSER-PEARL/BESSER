@@ -130,8 +130,9 @@ without one it stays ``TEXT``.
   ``PRIMARY KEY`` over them. Both FKs use ``ON DELETE CASCADE``. If either
   endpoint is per-user, the junction itself becomes per-user: it gets a
   denormalized ``user_id`` column, an index, and the full RLS policy set
-  (unless one of the FK columns is already named ``user_id``, in which case
-  it does double duty).
+  (unless one end is called ``user`` and is the user-root: its FK column
+  ``user_id`` does double duty). An end ``user`` to another class, here or in
+  a 1:N association, gives ``user_<class>_id``.
 
 **For each enumeration:**
 
@@ -259,7 +260,9 @@ Known limitations
    UUIDs anyway.
 
 2. **Reachable means per-user.** Any class reachable from the user-root via
-   associations gets a ``user_id`` and per-user RLS. This catches genuinely
+   associations, its own or inherited, gets a ``user_id`` and per-user RLS, and
+   so does every subclass of such a class or of the user-root. An attribute
+   ``user_id`` of such a class is that column. This catches genuinely
    per-user data but also incorrectly tags shared catalog data (e.g., a global
    ``Ingredient`` table linked into the graph) as per-user.
 
@@ -292,7 +295,13 @@ Known limitations
    logged. Plain binary 1:1, 1:N, and M:N associations are all supported.
 
 6. **Inheritance is flattened.** No polymorphic discriminator column;
-   parent and child classes become independent tables.
+   parent and child classes become independent tables. The table of a subclass
+   has the columns, the key and the foreign keys it inherits. A record is in the
+   table of its own class only, so a foreign key or junction table of the parent
+   class cannot refer to a record of a subclass: associate the subclass itself
+   when you need that. The table of a subclass of the user-root (``admin``) is a
+   per-user table like any other: every signed-in user can insert a row of their
+   own, so a row there does not make its owner an administrator.
 
 7. **No ``created_at`` / ``updated_at`` columns.** Add them as attributes on
    your model if you want them; the generator doesn't inject audit columns
@@ -325,6 +334,106 @@ the new columns. The cleanest re-run is to drop the schema first:
 
 The ``CASCADE`` on ``handle_new_user`` also removes its trigger on
 ``auth.users``, releasing the lock that can make full-script re-runs slow.
+
+To keep the data, change the tables by hand and run the new file afterwards.
+
+.. _supabase-upgrade-inheritance:
+
+Upgrading a schema with inheritance from before 9.1.0
+-----------------------------------------------------
+
+Before version 9.1.0 only the classes *associated* with the user class got an owner and policies. When the model
+has a generalization, these tables had none, and every signed-in user could read, change and delete their rows. In a
+project with Supabase's older default privileges, so could anyone with the app's public key, without signing in:
+
+- the table of a subclass (``employee``, below ``person``);
+- every table reached only through a subclass (``project``, led by an employee), and its junction tables;
+- the table of the parent of the user class, and what is associated with that parent.
+
+The new file cannot repair a table that exists. Send each step below as a query of its own: Supabase runs a query
+as one transaction, so one failing line undoes all the others.
+
+**Step 1: close the tables, now.** This changes nothing. It prints one line for every table without row level
+security:
+
+.. code-block:: sql
+
+    SELECT format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', relname)
+    FROM pg_class
+    WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND NOT relrowsecurity
+    ORDER BY relname;
+
+Run the printed lines. Leave a table out only when every user may read *and change* all of it, such as a list of
+countries. The app sees no rows of a closed table until step 3 is done.
+
+Not sure about a table? Close it. In the new file (step 2), a table without an ``ENABLE ROW LEVEL SECURITY`` line is
+a shared one: it belongs to no user. Once closed it stays empty for the app, also after step 3, until a policy opens
+it, here for reading only:
+
+.. code-block:: sql
+
+    CREATE POLICY "country_read" ON public."country" FOR SELECT TO authenticated USING (true);
+
+**Step 2: give the rows an owner.** Generate the new file and compare the columns of each of its tables, junction
+tables included, with those the database has:
+
+.. code-block:: sql
+
+    SELECT table_name, string_agg(column_name, ', ' ORDER BY ordinal_position)
+    FROM information_schema.columns WHERE table_schema = 'public' GROUP BY table_name;
+
+Add what is missing, without ``NOT NULL``: ``user_id``, and on a subclass the columns and foreign keys it inherits
+(the ``ADD COLUMN`` lines further down in the file count too). ``user_id`` references the key the user table has
+*now*, also when the new file has another name for it (step 3):
+
+.. code-block:: sql
+
+    ALTER TABLE public."employee"
+        ADD COLUMN "name" TEXT,
+        ADD COLUMN "city_id" UUID REFERENCES public."city"("id") ON DELETE CASCADE,
+        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
+    ALTER TABLE public."project"
+        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
+    ALTER TABLE public."knows_skill"
+        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
+
+Fill them. Nothing in the old tables says who owns an employee, so that is for you to know; what is linked to an
+employee takes the owner from it:
+
+.. code-block:: sql
+
+    UPDATE public."employee" SET "name" = '...', "city_id" = '...', "user_id" = '...' WHERE "id" = '...';
+    UPDATE public."project" p SET "user_id" = e."user_id"
+        FROM public."employee" e WHERE e."id" = p."lead_id";
+    UPDATE public."knows_skill" k SET "user_id" = e."user_id"
+        FROM public."employee" e WHERE e."id" = k."employees_id";
+
+A row without an owner stays hidden from everyone. Once a table has none left, make its columns mandatory as in the
+new file, for example ``ALTER TABLE public."employee" ALTER COLUMN "user_id" SET NOT NULL;``.
+
+**Step 3: rename inherited keys, and run the new file.** A subclass that inherits its identifier has it under the
+name the parent gives it, where the table has ``id``. Do not rely on an error to notice it. On the user table a
+missing rename stops the new file, or breaks every sign-up when the file is run statement by statement; on another
+table the file can run without an error and leave the old name, which the app does not find. This lists the keys the
+database has:
+
+.. code-block:: sql
+
+    SELECT conrelid::regclass AS "table", pg_get_constraintdef(oid) AS "key"
+    FROM pg_constraint WHERE contype = 'p' AND connamespace = 'public'::regnamespace ORDER BY 1;
+
+Compare it with the ``PRIMARY KEY`` of each subclass in the new file, write a line for each name that differs above
+the first statement of the file, and run it all as one query. Foreign keys follow the rename:
+
+.. code-block:: sql
+
+    ALTER TABLE public."user" RENAME COLUMN "id" TO "party_id";
+    -- the whole new file
+
+A foreign key called ``user_id`` that references another class than the user (an association end ``user`` to
+``Admin``) is ``user_admin_id`` now: rename it in step 2, before adding ``user_id``.
+
+At the end run the query of step 1 again: it lists only the tables you left open.
 
 Trace Links
 -----------

@@ -39,7 +39,12 @@ export const CrudButton: React.FC<CrudButtonProps> = ({
 
   const handleClick = () => {
     setMessage(null);
-    const confirmed = () => !confirmMessage || window.confirm(confirmMessage);
+    // The model's own question; for a delete, with the record it is about: Customer "Ada Lovelace"
+    const confirmed = (record = "") => {
+      if (!confirmMessage) return true;
+      const about = action === "delete" && record ? `\n\n${record.charAt(0).toUpperCase()}${record.slice(1)}` : "";
+      return window.confirm(confirmMessage + about);
+    };
     if (targetPath) {
       if (!confirmed()) {
         return;
@@ -61,7 +66,7 @@ export const CrudButton: React.FC<CrudButtonProps> = ({
         {label || `${action.charAt(0).toUpperCase()}${action.slice(1)}${entity ? ` ${entity}` : ""}`}
       </button>
       {message && (
-        <span role="alert" style={{ marginLeft: "8px", color: "#b91c1c", fontSize: "13px" }}>
+        <span role="alert" style={{ marginLeft: "8px", color: "var(--bsr-danger, #b91c1c)", fontSize: "13px" }}>
           {message}
         </span>
       )}

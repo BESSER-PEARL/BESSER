@@ -34,6 +34,133 @@
   background-color: transparent;
 }
 
+.table-columns-toggle {
+  display: none;
+}
+
+/* The captions of the buttons an extension adds to a row have no frame: only the space keeps them apart. */
+.table-row-actions > div {
+  display: flex;
+  gap: 12px;
+}
+
+/* On a touch screen a row's Edit and Delete stay in view when the table is wider than its card, over the end of the row
+   but not of the header: its filters stay in reach. With a mouse nothing covers the table. */
+@media (pointer: coarse) and (width > 640px) {
+  .table-scroll .table-row-buttons {
+    width: 96px !important;
+    min-width: 96px !important;
+    max-width: 96px !important;
+  }
+
+  .table-scroll td.table-row-buttons {
+    position: sticky;
+    right: 0;
+    /* The line at its edge is a background: a cell of a table with collapsed borders has no shadow. */
+    background: linear-gradient(var(--bsr-border, #cbd5e1) 0 0) left / 1px 100% no-repeat;
+    background-color: inherit;
+  }
+}
+
+/* On a phone every row is a card: a label and a value per line, Edit and Delete on a line of their own below them, and
+   the header, with the sorting and the filters, opens from a button. The layout for wider screens is in inline styles,
+   which only !important overrides. */
+@media (max-width: 640px) {
+  .table-columns-toggle {
+    display: block;
+  }
+
+  .table-toolbar > button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .table-scroll table,
+  .table-scroll tbody,
+  .table-scroll tr,
+  .table-scroll td {
+    display: block;
+  }
+
+  .table-scroll thead,
+  .table-scroll thead .table-row-buttons {
+    display: none;
+  }
+
+  .table-scroll.table-columns-open thead {
+    display: block;
+  }
+
+  .table-scroll th {
+    display: block;
+    padding: 0 0 0 12px !important;
+  }
+
+  .table-scroll th span {
+    flex: 1;
+  }
+
+  .table-scroll tbody tr {
+    padding: 6px 0;
+  }
+
+  .table-scroll td {
+    white-space: normal !important;
+  }
+
+  /* With or without a label: a table without its header has none. */
+  .table-scroll .table-value {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 12px;
+    max-width: none !important;
+    padding: 4px min(12px, 4%) !important; /* a narrow card needs its width for the values */
+    overflow-wrap: anywhere;
+  }
+
+  /* The value goes below its label where less than this is left beside it. */
+  .table-scroll .table-value > * {
+    flex: 1 1 80px;
+    min-width: 0;
+  }
+
+  /* The label is level with the first line of a long link, as it is with that of a text. */
+  .table-scroll .table-value a {
+    baseline-source: first;
+  }
+
+  .table-scroll td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 1 116px;
+    color: var(--bsr-muted, #475569);
+  }
+
+  /* In the flow of the card and from its left edge: the buttons are in reach however narrow the card is, one below the
+     other where they do not fit side by side. */
+  .table-scroll td.table-row-buttons {
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .table-row-actions > div {
+    flex-wrap: wrap;
+  }
+
+  .table-row-buttons > div {
+    flex-wrap: wrap;
+    justify-content: flex-start !important;
+  }
+
+  .table-row-buttons svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
 /* ── Add/Edit modal ─────────────────────────────────────────────── */
 
 .bsr-modal input:focus,
@@ -45,11 +172,18 @@
 }
 
 .bsr-modal [aria-invalid="true"] {
-  border-color: #dc2626 !important;
+  border-color: var(--bsr-danger, #dc2626) !important;
 }
 
 .bsr-modal input[type="checkbox"]:focus {
   outline-offset: 2px;
+}
+
+/* There the 20 px box shows the focus, not the 44 px around it (src/index.css). */
+@media (max-width: 640px), (pointer: coarse) {
+  .bsr-modal input[type="checkbox"]:focus {
+    outline: none;
+  }
 }
 
 .bsr-modal button[type="submit"]:hover {
@@ -57,7 +191,7 @@
 }
 
 .bsr-modal button:hover[aria-label="Close"] {
-  background: #e2e8f0;
+  background: var(--bsr-selected, #e2e8f0);
 }
 
 .bsr-modal ::-webkit-scrollbar {

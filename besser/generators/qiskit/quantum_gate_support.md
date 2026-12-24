@@ -8,7 +8,7 @@ This document provides a comprehensive overview of all gates available in the BE
 |--------|---------|
 | ✅ | **Native Support** - Maps directly to Qiskit gates |
 | 🔧 | **Custom Implementation** - Implemented via helper class |
-| ⚠️ | **Placeholder** - Generates runnable code but no actual operation |
+| ⚠️ | **Placeholder** - Generates runnable code but no actual operation, with a warning |
 | 📝 | **Comment/Special** - Generates a comment or handled specially |
 
 ---
@@ -141,6 +141,8 @@ leaves out a phase, which only matters there.
 | Mod Inverse Multiply | ×A⁻¹ mod | ⚠️ | Placeholder |
 | Mod Multiply B | ×B mod | ⚠️ | Placeholder |
 | Mod Multiply B Inverse | ×B⁻¹ mod | ⚠️ | Placeholder |
+
+A modulo of 2ⁿ, for n target qubits, is the arithmetic gate above.
 
 ---
 

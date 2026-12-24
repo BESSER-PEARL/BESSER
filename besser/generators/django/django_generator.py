@@ -9,11 +9,13 @@ import shutil
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
-from besser.BUML.metamodel.structural import DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.generators.association_classes import (
+    class_links, linked_rows, unused_name, with_association_class_links,
+)
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
-from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
@@ -110,11 +112,14 @@ class DjangoGenerator(GeneratorInterface):
         self.one_to_one = {}
         self.fkeys = {}
         self.many_to_many = {}
+        # Many-to-many association held by an association class -> the class with its field
+        self.through = {}
         # Jinja environment configuration
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
-        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp)
+        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
+                                linked_rows=linked_rows, unused_name=unused_name)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
                                 signature_types=_signature_types)
@@ -126,6 +131,11 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
         self.env.tests['has_field_default'] = _has_field_default
+
+    def _linked_model(self) -> DomainModel:
+        """The model with the foreign keys of its association classes. The GUI model keeps referring to the classes of
+        ``self.model``: the templates find a class by its name."""
+        return with_association_class_links(self.model, keep_direct=True, key_fields=True)
 
     @property
     def gui_model(self) -> GUIModel:
@@ -252,6 +262,20 @@ class DjangoGenerator(GeneratorInterface):
             keys[cls.name] = (fields, name)
         return keys
 
+    @staticmethod
+    def get_link_keys(model: DomainModel, external_id_keys: dict) -> dict:
+        """Class name -> the ``(fields, UniqueConstraint name)`` that allow one link between two objects.
+
+        A foreign key of an object that has one link at most is unique by itself, which covers the pair.
+        """
+        keys, used_names = {}, {name for _, name in external_id_keys.values() if name}
+        for cls in sorted(model.get_classes(), key=lambda c: c.name):
+            links = class_links(cls)
+            fields = [[link.role.name] for link in links if link.is_unique] or [[link.role.name for link in links]]
+            keys[cls.name] = [(key, constraint_name(cls.name, "_".join(key), used_names, prefix="uq"))
+                              for key in fields if links]
+        return keys
+
     def generate_models(self):
 
         """
@@ -264,8 +288,15 @@ class DjangoGenerator(GeneratorInterface):
         Returns:
             None, but stores the generated code as a file named models.py.
         """
-        for association in self.model.associations:
+        model = self._linked_model()
+        link_classes = {cls.association: cls for cls in model.get_classes() if isinstance(cls, AssociationClass)}
+        for association in model.associations:
             ends = sorted(association.ends, key=lambda e: e.name)  # stable side choice
+            many_to_many = self.many_to_many
+            if association in link_classes:  # the foreign keys of the association class hold these links
+                if any(end.multiplicity.max == 1 for end in ends):
+                    continue
+                many_to_many = self.through
 
             # One-to-one
             if ends[0].multiplicity.max == 1 and ends[1].multiplicity.max == 1:
@@ -288,15 +319,15 @@ class DjangoGenerator(GeneratorInterface):
             # Many to many
             elif ends[0].multiplicity.max > 1 and ends[1].multiplicity.max > 1:
                 if ends[1].is_navigable and not ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[0].type.name
+                    many_to_many[association.name] = ends[0].type.name
                 elif not ends[1].is_navigable and ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[1].type.name
+                    many_to_many[association.name] = ends[1].type.name
                 elif ends[0].multiplicity.min >= 1:
-                    self.many_to_many[association.name] = ends[1].type.name
+                    many_to_many[association.name] = ends[1].type.name
                 else:
-                    self.many_to_many[association.name] = ends[0].type.name
+                    many_to_many[association.name] = ends[0].type.name
 
-        for cls in self.model.classes_sorted_by_inheritance():
+        for cls in model.classes_sorted_by_inheritance():
             for attribute in sort_by_timestamp(cls.attributes):
                 if has_default(attribute) and not _has_field_default(attribute):
                     logger.warning("%s.%s holds several values and its Django field one: its default is left out.",
@@ -307,21 +338,23 @@ class DjangoGenerator(GeneratorInterface):
 
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
-        constraints_map = build_constraints_map(self.model)
+        constraints_map = build_constraints_map(model)
         # Every class has a table of its own (multi-table inheritance).
         unique_fields = {}
-        for _, attribute in get_unique_invariants(self.model, list(self.model.get_classes())):
+        for _, attribute in get_unique_invariants(model, list(model.get_classes())):
             unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
 
-        generated_code = template.render(model=self.model,
+        external_id_keys = self.get_external_id_keys(model, self.fkeys, self.one_to_one)
+        generated_code = template.render(model=model,
+                                         through=self.through,
+                                         link_keys=self.get_link_keys(model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,
                                          one_to_one = self.one_to_one,
                                          many_to_many = self.many_to_many,
                                          fkeys = self.fkeys,
                                          constraints_map = constraints_map,
                                          unique_fields=unique_fields,
-                                         external_id_keys=self.get_external_id_keys(
-                                             self.model, self.fkeys, self.one_to_one))
+                                         external_id_keys=external_id_keys)
         self._write_rendered(file_path, generated_code)
 
     ## DjangoGeneratorURLsFile:
@@ -404,13 +437,14 @@ class DjangoGenerator(GeneratorInterface):
             logger.warning("No main page found.")
             screens = list(screens)  # Convert set to list
 
+        model = self._linked_model()
         generated_code = template.render(
             app=self.gui_model,
             sort_by_timestamp=sort_by_timestamp,
             screens=screens,
             screen=main_page,
-            model=self.model,
-            associations=self.model.associations,
+            model=model,
+            associations=model.associations,
             one_to_one = one_to_one,
             many_to_many = many_to_many,
             fkeys = fkeys
@@ -563,6 +597,7 @@ class DjangoGenerator(GeneratorInterface):
             self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
+        model = self._linked_model()
 
         # Generate HTML files for each screen in screens
         for module in sort_by_timestamp(self.gui_model.modules):
@@ -581,7 +616,7 @@ class DjangoGenerator(GeneratorInterface):
                                 rendered_html = template.render(
                                     app=self.gui_model,
                                     sort_by_timestamp=sort_by_timestamp,
-                                    model=self.model,
+                                    model=model,
                                     screens=screens,
                                     screen=screen,
                                     source_name=source_name,
@@ -612,6 +647,7 @@ class DjangoGenerator(GeneratorInterface):
             self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
+        model = self._linked_model()
 
         # Generate HTML files for each screen in screens
         for module in sort_by_timestamp(self.gui_model.modules):
@@ -630,7 +666,7 @@ class DjangoGenerator(GeneratorInterface):
                                 rendered_html = template.render(
                                     app=self.gui_model,
                                     sort_by_timestamp=sort_by_timestamp,
-                                    model=self.model,
+                                    model=model,
                                     screens=screens,
                                     screen=screen,
                                     source_name=source_name,
@@ -826,6 +862,8 @@ JAZZMIN_SETTINGS = {{
                 raise RuntimeError(
                     'The Django generator needs Django: pip install "besser[django]"'
                 )
+            from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
+
             subprocess.run([sys.executable, '-P', '-m', 'django', 'startproject', self.project_name],
                            cwd=base_dir, check=True, env=subprocess_env,
                            timeout=subprocess_timeout())

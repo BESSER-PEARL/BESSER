@@ -263,8 +263,9 @@ def test_node_without_iri_synthesizes_uri():
 
     out = serialize_knowledge_graph(kg, fmt="turtle")
     g_round = rdflib.Graph().parse(data=out, format="turtle")
-    assert len(g_round) == 1
-    s, p, o = next(iter(g_round))
+    # The edge, and the declaration of each class
+    assert len(g_round) == 3
+    (s, p, o), = [triple for triple in g_round if triple[1] != rdflib.RDF.type]
     assert str(s).startswith(DEFAULT_NAMESPACE)
     assert str(p).startswith(DEFAULT_NAMESPACE)
     assert str(o).startswith(DEFAULT_NAMESPACE)

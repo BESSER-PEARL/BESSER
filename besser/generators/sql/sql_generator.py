@@ -6,7 +6,6 @@ import tempfile
 import shutil
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
-from besser.generators.settings import subprocess_timeout
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.utilities.generation_trace import FileTrace, TraceRegion, element_ref
@@ -80,6 +79,7 @@ class SQLGenerator(GeneratorInterface):
 
         Raises:
             ValueError: If the dialect is not supported.
+            UnusableModelError: If the table of a class cannot extend that of its parents.
             RuntimeError: If the DDL could not be produced.
         """
         require_valid_identifiers(self.model)
@@ -222,6 +222,8 @@ with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
             # Write back modified file
             with open(temp_py_path, "w", encoding="utf-8") as f:
                 f.write(content)
+
+            from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
 
             # Run the temporary Python file (in the temp dir, so it leaves nothing behind). It is
             # generated from the model, so it gets no server secret (the agent's worker holds keys).

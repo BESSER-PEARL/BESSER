@@ -1,0 +1,440 @@
+"""A generated agent says in the chat which API key is missing or refused, and shows no part of a key.
+
+The functions that do it are run from the generated file, so most tests need no BAF; the last ones run whole agents.
+"""
+
+import ast
+import builtins
+import keyword
+import os
+import re
+import runpy
+import symtable
+import threading
+import time
+import traceback
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from besser.BUML.metamodel.state_machine.agent import (
+    Agent, AgentReply, LLMReply, RAGReply, RAGTextSplitter, RAGVectorStore, ReceiveTextEvent,
+)
+from besser.BUML.metamodel.state_machine.state_machine import Body
+from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
+
+MISSING = "The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent."
+REFUSED = "OpenAI refused the API key: correct api_key under openai in config.yaml and restart the agent."
+REFUSED_ELSEWHERE = "OpenAI refused the API key: correct {} and restart the agent."
+KEY = "sk-invented-0123456789-tail"
+OPENAI_CLIENT = ("deepseek", "google", "groq", "meta", "mistral", "openai", "openrouter", "qwen", "together", "xai")
+BUILTINS = [name for name in dir(builtins) if not name.startswith("_") and not keyword.iskeyword(name)]
+
+
+@pytest.fixture(autouse=True)
+def no_key_in_the_environment(monkeypatch):
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "REPLICATE_API_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _generate(agent, folder, **options):
+    BAFGenerator(agent, output_dir=str(folder), generation_mode=GenerationMode.CODE_ONLY, **options).generate()
+    return (folder / f"{agent.name}.py").read_text(encoding="utf-8")
+
+
+def _agent(*providers, name="Helper"):
+    """An agent that answers each message with its first LLM."""
+    agent = Agent(name)
+    for provider in providers:
+        agent.new_llm(f"{provider}-model", provider=provider, parameters={})
+    waiting, answering = agent.new_state("waiting", initial=True), agent.new_state("answering")
+    answering.set_body(Body("answer", actions=[LLMReply() if providers else AgentReply("Hi")]))
+    waiting.when_event(ReceiveTextEvent()).go_to(answering)
+    answering.go_to(waiting)
+    return agent
+
+
+class ProviderError(Exception):
+    """What the client of a provider raises: the text repeats a part of the key."""
+
+    def __init__(self, status_code, text=f"Incorrect API key provided: {KEY[:8]}****{KEY[-4:]}"):
+        super().__init__(f"Error code: {status_code} - {text}")
+        self.status_code = status_code
+
+
+@pytest.fixture
+def helper(tmp_path):
+    """Run the key functions of a generated agent whose config.yaml holds ``key``, around an LLM that ``does``. The
+    agent has a state with the name of each builtin."""
+    code = _generate(_agent("openai"), tmp_path)
+    parts = [node for node in ast.parse(code).body
+             if getattr(node, "name", "") in ("_KeyProblem", "_tell_key_problems")
+             or "_place" in ast.unparse(node)]
+    assert len(parts) == 3
+
+    def run(key, does, parameters=None):
+        said = []
+        session = SimpleNamespace(event="first message", reply=said.append, _event_thread=threading.current_thread())
+        agent = SimpleNamespace(config={"nlp.openai.api_key": key}, _sessions={"1": session})
+        module = {"agent": agent, "os": os}
+        exec(compile(ast.Module(parts, []), "generated", "exec"), module)
+        module.update(dict.fromkeys(BUILTINS, "a state"))
+
+        class Model:
+            name = "gpt-4o-mini"
+
+            def __init__(self):
+                self.parameters = parameters or {}
+
+            def predict(self, message, session=None):
+                return does(message)
+
+            def intent_classification(self, message):
+                return does(message)
+
+        model = Model()
+        module["_tell_key_problems"](model, "OpenAI", "openai", "api_key")
+        return SimpleNamespace(model=model, said=said, session=session, agent=agent, problem=module["_KeyProblem"])
+    return run
+
+
+def _raises(error):
+    def does(message):
+        raise error
+    return does
+
+
+@pytest.mark.parametrize("key", ["YOUR-API-KEY", "", None])
+@pytest.mark.parametrize("error", [ProviderError(401), ConnectionError("no internet")])
+def test_a_missing_key_is_named_in_the_chat(helper, key, error):
+    run = helper(key, _raises(error))
+    with pytest.raises(run.problem, match="missing"):
+        run.model.predict("Hello")
+    assert run.said == [MISSING]
+
+
+@pytest.mark.parametrize("error", [
+    ProviderError(401), ProviderError(400, "API key not valid. Please pass a valid API key."),  # Google answers 400
+    Exception("You did not pass a valid authentication token"),  # Replicate 0.23.1, which BAF installs: no status
+])
+def test_a_refused_key_is_named_without_a_part_of_it(helper, error):
+    """The provider's text went to the log, and a reasoning state put it in the chat."""
+    run = helper(KEY, _raises(error))
+    with pytest.raises(run.problem) as caught:
+        run.model.predict("Hello")
+    log = "".join(traceback.format_exception(caught.value))
+    assert run.said == [REFUSED]
+    assert REFUSED in log and "Error code" not in log
+    assert not any(part in log for part in (KEY[:8], KEY[-4:]))
+
+
+@pytest.mark.parametrize("key, parameters, error", [
+    (KEY, {}, ProviderError(429, "Rate limit reached")),
+    (KEY, {}, ProviderError(400, "Unknown model")),
+    (KEY, {}, ConnectionError("no internet")),
+    ("YOUR-API-KEY", {"base_url": "http://localhost:1234/v1"}, ConnectionError("not started")),
+    ("YOUR-API-KEY", {"api_key": KEY}, ProviderError(429, "Rate limit reached")),
+])
+def test_any_other_error_stays_as_it_is(helper, key, parameters, error):
+    run = helper(key, _raises(error), parameters)
+    with pytest.raises(type(error)) as caught:
+        run.model.predict("Hello")
+    assert caught.value is error
+    assert run.said == []
+
+
+def test_an_llm_that_answers_is_left_alone(helper):
+    run = helper(KEY, lambda message: f"You said {message}")
+    assert run.model.predict("Hello", session=run.session) == "You said Hello"
+    # A server on this computer needs no key.
+    local = helper("YOUR-API-KEY", lambda message: "Hi", {"base_url": "http://localhost:1234/v1"})
+    assert local.model.predict("Hello") == "Hi"
+    assert run.said == local.said == []
+
+
+def test_the_problem_is_told_once_per_message(helper):
+    """The LLM reads the intent of a message, and then the reply of the state asks it again."""
+    run = helper("YOUR-API-KEY", _raises(ProviderError(401)))
+    for message, times in (("first message", 1), ("second message", 2)):
+        run.session.event = message
+        for ask in (run.model.intent_classification, run.model.predict):
+            with pytest.raises(run.problem):
+                ask(message)
+        assert run.said == [MISSING] * times
+
+
+def test_only_the_session_that_asks_is_told(helper):
+    run = helper("YOUR-API-KEY", _raises(ProviderError(401)))
+    other = []
+    run.agent._sessions["2"] = SimpleNamespace(event="x", reply=other.append, _event_thread=threading.Thread())
+    with pytest.raises(run.problem):
+        run.model.predict("Hello")
+    assert (run.said, other) == ([MISSING], [])
+
+
+@pytest.mark.parametrize("key, variable, parameters, place", [
+    (None, "OPENAI_API_KEY", {}, "it in the environment variables"),
+    (KEY, "OPENAI_API_KEY", {}, "api_key under openai in config.yaml"),  # BAF takes config.yaml first
+    ("YOUR-API-KEY", "ANTHROPIC_API_KEY", {"api_key": KEY}, "api_key in the parameters of gpt-4o-mini"),
+])
+def test_a_refused_key_is_named_where_it_comes_from(helper, monkeypatch, key, variable, parameters, place):
+    monkeypatch.setenv(variable, KEY)
+    run = helper(key, _raises(ProviderError(401)), parameters)
+    with pytest.raises(run.problem):
+        run.model.predict("Hello")
+    assert run.said == [REFUSED_ELSEWHERE.format(place)]
+
+
+def test_a_key_with_a_space_at_its_end_is_not_shown(helper):
+    """OpenAI's client puts the whole key in the cause of its error, and the log shows that."""
+    assert helper(f"{KEY} ", _raises(None)).agent.config["nlp.openai.api_key"] == KEY
+
+    def send(message):
+        raise ConnectionError("Connection error.") from ValueError(f"Illegal header value b'Bearer {KEY} '")
+
+    run = helper("YOUR-API-KEY", send, {"api_key": f"{KEY} "})
+    with pytest.raises(run.problem) as caught:
+        run.model.predict("Hello")
+    assert run.said == [REFUSED_ELSEWHERE.format("api_key in the parameters of gpt-4o-mini")]
+    assert KEY not in "".join(traceback.format_exception(caught.value))
+
+
+def test_the_key_of_another_provider_is_not_the_missing_one(helper, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    run = helper(None, _raises(ProviderError(401)))
+    assert run.agent.config["nlp.openai.api_key"] == "YOUR-API-KEY"
+    with pytest.raises(run.problem):
+        run.model.predict("Hello")
+    assert run.said == [MISSING]
+
+
+def test_replicate_takes_the_variable_before_config_yaml(tmp_path, monkeypatch):
+    """So the YOUR-API-KEY that config.yaml still has does not say that the key is missing."""
+    code = _generate(_agent("replicate"), tmp_path)
+    loop = next(node for node in ast.parse(code).body if isinstance(node, ast.For))
+    monkeypatch.setenv("REPLICATE_API_TOKEN", KEY)
+    agent = SimpleNamespace(config={"nlp.replicate.api_key": "YOUR-API-KEY"})
+    exec(compile(ast.Module([loop], []), "generated", "exec"), {"agent": agent, "os": os})
+    assert agent.config == {"nlp.replicate.api_key": None}
+
+
+def test_a_key_in_the_environment_is_still_used(helper, monkeypatch):
+    """OpenAI's client reads OPENAI_API_KEY only when config.yaml has no key at all."""
+    assert helper(None, _raises(ProviderError(401))).agent.config["nlp.openai.api_key"] == "YOUR-API-KEY"
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    run = helper(None, _raises(ConnectionError("no internet")))
+    assert run.agent.config["nlp.openai.api_key"] is None
+    with pytest.raises(ConnectionError):
+        run.model.predict("Hello")
+
+
+@pytest.mark.parametrize("provider, variable, value, used", [
+    *((provider, "OPENAI_API_KEY", None, None) for provider in OPENAI_CLIENT),
+    ("deepseek", "OPENAI_API_KEY", "", "YOUR-API-KEY"),  # OpenAI's client takes "" for a key, and not the variable
+    ("deepseek", "OPENAI_API_KEY", KEY, KEY),
+    ("deepseek", "ANTHROPIC_API_KEY", None, "YOUR-API-KEY"),
+    ("anthropic", "OPENAI_API_KEY", None, "YOUR-API-KEY"),
+    ("huggingface_api", "OPENAI_API_KEY", None, "YOUR-API-KEY"),
+])
+def test_a_variable_serves_the_providers_whose_client_reads_it(tmp_path, monkeypatch, provider, variable, value, used):
+    """Without a value BAF passes no key, and the client of the provider looks for one itself."""
+    monkeypatch.setenv(variable, KEY)
+    loop = next(node for node in ast.parse(_generate(_agent(provider), tmp_path)).body if isinstance(node, ast.For))
+    place = next(iter(ast.literal_eval(loop.iter.func.value)))
+    agent = SimpleNamespace(config={place: value})
+    exec(compile(ast.Module([loop], []), "generated", "exec"), {"agent": agent, "os": os})
+    assert agent.config == {place: used}
+
+
+LOCAL = {"ollama", "huggingface"}
+
+
+@pytest.mark.parametrize("provider", sorted(Agent._LLM_PROVIDERS))
+def test_each_provider_names_a_key_that_config_yaml_has(tmp_path, provider):
+    code = _generate(_agent(provider), tmp_path)
+    calls = [node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Call)
+             and getattr(node.func, "id", "") == "_tell_key_problems"]
+    assert len(calls) == (0 if provider in LOCAL else 1)
+    assert ("_KeyProblem" in code) == (provider not in LOCAL)
+    for call in calls:
+        _name, section, field = (argument.value for argument in call.args[1:])
+        config = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
+        assert config["nlp"][section][field].startswith("YOUR-")
+        assert f"for _place, _variable in {{'nlp.{section}.{field}': " in code
+
+
+def test_an_agent_without_an_llm_has_none_of_it(tmp_path):
+    code = _generate(_agent(), tmp_path)
+    assert "_KeyProblem" not in code and "_tell_key_problems" not in code
+
+
+def _reader(embeddings):
+    agent = Agent("reader")
+    agent.new_llm("local", provider="ollama", parameters={})
+    # Chroma keeps one client per folder name in a process: no other test may start a RAG of this name.
+    agent.new_rag(name="handbook", vector_store=RAGVectorStore(embedding_provider=embeddings),
+                  splitter=RAGTextSplitter(splitter_type="recursive_character", chunk_size=1000, chunk_overlap=100),
+                  llm_name="local")
+    waiting, answering = agent.new_state("waiting", initial=True), agent.new_state("answering")
+    answering.set_body(Body("answer", actions=[RAGReply("handbook")]))
+    waiting.when_event(ReceiveTextEvent()).go_to(answering)
+    answering.go_to(waiting)
+    return agent
+
+
+def test_a_rag_names_the_key_only_when_it_embeds_with_openai(tmp_path):
+    assert "_tell_key_problems(handbook, 'OpenAI', 'openai', 'api_key')" in _generate(_reader("openai"), tmp_path / "a")
+    assert "_KeyProblem" not in _generate(_reader("ollama"), tmp_path / "b")
+
+
+def _key_functions(code):
+    """The names the key functions of the agent read from its module, and all that is written in them."""
+    pending = [table for table in symtable.symtable(code, "generated", "exec").get_children()
+               if table.get_name() in ("_KeyProblem", "_tell_key_problems")]
+    assert len(pending) == 2
+    from_module, written = set(), set()
+    while pending:
+        table = pending.pop()
+        pending += table.get_children()
+        written |= set(table.get_identifiers())
+        from_module |= {symbol.get_name() for symbol in table.get_symbols() if symbol.is_global()}
+    return from_module, written
+
+
+def test_the_functions_read_no_name_a_state_may_have(tmp_path):
+    """The states and intents are variables of the same file: with a state ``next``, ``next()`` there calls the state.
+    A builtin the functions use has to be in their import from ``builtins``."""
+    assert _key_functions(_generate(_agent("openai"), tmp_path))[0] <= {"agent", "_KeyProblem", "__name__"}
+
+
+@pytest.mark.parametrize("new", [Agent.new_state, Agent.new_intent])
+@pytest.mark.parametrize("make", [_agent, _reader])
+def test_the_functions_take_no_name_from_the_states_and_intents(tmp_path, make, new):
+    """An agent that needs a key may have every name that the same agent on a local model may have."""
+    written = _key_functions(_generate(make("openai"), tmp_path / "plain"))[1]
+    names = sorted({*BUILTINS, *(name for name in written if not name.startswith("_"))})
+    refused = {}
+    for provider in ("openai", "ollama"):
+        agent = make(provider)
+        for name in names:
+            new(agent, name)
+        try:
+            _generate(agent, tmp_path / provider)
+            refused[provider] = []
+        except ValueError as error:
+            refused[provider] = re.findall(r"the (?:state|intent) '(\w+)' has the name", str(error))
+    assert refused["openai"] == refused["ollama"]
+    assert not {"next", "list", "set", "str"} & set(refused["openai"])
+
+
+# --- With BAF ---------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    """Send a message to a generated agent, without a network: the answers it gives, up to ``count``."""
+    pytest.importorskip("baf.core.agent")
+    openai = pytest.importorskip("openai")
+    from baf.library.transition.events.base_events import ReceiveTextEvent as Received
+    from openai.resources.chat.completions import Completions
+
+    def refuse(self, **given):
+        raise openai.AuthenticationError(f"Incorrect API key provided: {KEY[:8]}****{KEY[-4:]}", body=None,
+                                         response=SimpleNamespace(request=None, status_code=401, headers={}))
+
+    monkeypatch.setattr(Completions, "create", refuse)
+    started = []
+
+    def say(model, count, key="YOUR-API-KEY"):
+        _generate(model, tmp_path)
+        config = tmp_path / "config.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace("api_key: YOUR-API-KEY", f"api_key: {key}"),
+                          encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        agent = runpy.run_path(str(tmp_path / f"{model.name}.py"))["agent"]
+        platform, answers = agent._platforms[0], []
+        platform.running = True
+        platform.reply = lambda session, message: answers.append(message)
+        agent.train()
+        agent.get_or_create_session("1", platform)
+        started.append(agent)
+        agent.receive_event(Received("Hello", "1", human=True))
+        end = time.time() + 20
+        while len(answers) < count and time.time() < end:
+            time.sleep(0.05)
+        time.sleep(0.3)  # for one too many
+        return answers
+
+    yield say
+    for agent in started:
+        session = agent._sessions["1"]
+        session._event_loop.call_soon_threadsafe(session._event_loop.stop)
+        session._event_thread.join(5)
+
+
+@pytest.mark.parametrize("key, sentence", [("YOUR-API-KEY", MISSING), ("", MISSING), (KEY, REFUSED)])
+def test_the_chat_of_an_agent_that_answers_with_an_llm(chat, capfd, caplog, key, sentence):
+    assert chat(_agent("openai"), 1, key) == [sentence]
+    log = "".join(capfd.readouterr()) + caplog.text
+    assert sentence in log
+    assert not any(part in log for part in (KEY[:8], KEY[-4:]))
+
+
+def test_the_key_of_another_provider_does_not_stop_the_agent_at_its_start(chat, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    assert chat(_agent("openai"), 1, "") == [MISSING]
+
+
+@pytest.mark.parametrize("new", [Agent.new_state, Agent.new_intent])
+def test_the_sentence_comes_in_an_agent_with_the_names_of_builtins(chat, new):
+    agent = _agent("openai")
+    for name in ("next", "list", "set", "str", "getattr", "setattr", "hasattr", "any", "map", "Exception"):
+        new(agent, name)
+    assert chat(agent, 1, KEY) == [REFUSED]
+
+
+def test_an_agent_that_reads_intents_with_an_llm_keeps_its_own_fallback(chat):
+    agent = Agent("Helper")
+    agent.new_llm("gpt-4o-mini", provider="openai", parameters={})
+    waiting, greeting = agent.new_state("waiting", initial=True), agent.new_state("greeting")
+    waiting.set_fallback_body(Body("lost", actions=[AgentReply("I did not get that")]))
+    waiting.when_intent_matched(agent.new_intent("hello", ["hi"])).go_to(greeting)
+    assert chat(agent, 2) == [MISSING, "I did not get that"]
+
+
+@pytest.mark.parametrize("reads_intents", [False, True])
+def test_a_reasoning_state_answers_with_the_sentence_or_its_fallback(chat, reads_intents):
+    """BAF put the provider's error, a part of the key included, in the chat."""
+    agent = Agent("Helper")
+    agent.new_llm("gpt-4o-mini", provider="openai", parameters={})
+    waiting = agent.new_state("waiting", initial=True)
+    thinking = agent.new_reasoning_state("thinking", llm="gpt-4o-mini", fallback_message="I could not finish")
+    if reads_intents:
+        waiting.when_intent_matched(agent.new_intent("hello", ["hi"])).go_to(waiting)
+        waiting.when_no_intent_matched().go_to(thinking)
+    else:
+        waiting.when_event(ReceiveTextEvent()).go_to(thinking)
+    thinking.go_to(waiting)
+    answers = chat(agent, 1 + reads_intents, KEY)
+    assert answers == ([REFUSED, "I could not finish"] if reads_intents else [REFUSED])
+
+
+def test_a_rag_without_a_key_starts_and_says_so(chat, tmp_path, monkeypatch, caplog):
+    """With a document in its folder the agent stopped at its start, before the chat page opened."""
+    pytest.importorskip("chromadb")
+    openai = pytest.importorskip("openai")
+    rag = pytest.importorskip("baf.nlp.rag.rag")
+    from langchain_core.documents.base import Document
+    from openai.resources.embeddings import Embeddings
+
+    def refuse(self, **given):
+        raise openai.AuthenticationError("Incorrect API key provided", body=None,
+                                         response=SimpleNamespace(request=None, status_code=401, headers={}))
+
+    monkeypatch.setattr(Embeddings, "create", refuse)
+    monkeypatch.setattr(rag, "PyPDFLoader", lambda path: SimpleNamespace(
+        load=lambda: [Document(page_content="Ten cents a day.")]))
+    (tmp_path / "handbook").mkdir()
+    (tmp_path / "handbook" / "fines.pdf").write_bytes(b"%PDF-1.4")
+    assert chat(_reader("openai"), 1) == [MISSING]
+    assert f"The documents of handbook are not indexed. {MISSING}" in caplog.text

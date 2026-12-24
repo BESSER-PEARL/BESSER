@@ -48,10 +48,12 @@ from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.python_names import (
-    generated_names, is_reserved_word, parameter_variables, python_safe_model, register_table_names, router_modules,
+    discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
+    register_table_names, router_modules,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
+    create_schema_accepts_end,
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
@@ -64,11 +66,12 @@ from besser.generators.structural_utils import (
     is_secret_attribute,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
+    is_tableless,
     normalize_method_code,
     path_parameters,
 )
 from besser.generators.template_names import TemplateNames
-from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name
+from besser.utilities.app_name import resolve_app_name
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -271,6 +274,7 @@ def _make_env() -> Environment:
                        # how they drift: when the schema learned to exclude
                        # derived attributes, a stale copy here would have read
                        # them off the payload and returned 500 on every create.
+                       create_schema_accepts_end=create_schema_accepts_end,
                        is_server_owned_attribute=is_server_owned_attribute,
                        is_secret_attribute=is_secret_attribute,
                        is_shadowed_by_association_end=is_shadowed_by_association_end,
@@ -289,6 +293,11 @@ def _make_env() -> Environment:
 #: Writes a render to a path relative to the output folder and records what it was rendered from:
 #: ``GeneratorInterface._write_traced`` bound to the calling generator and its output folder.
 WriteTraced = Callable[..., str]
+
+
+def default_api_title(model: DomainModel) -> str:
+    """The API's title unless one is given, in its docs and its README."""
+    return f"{resolve_app_name(None, model.name)[0]} API"
 
 
 def generate_modular_api(
@@ -374,9 +383,23 @@ def generate_modular_api(
     # `pk` returns the primary-key attribute name of a class, so routers query
     # and join by the real PK (e.g. Seat.code) instead of a hardcoded `.id`.
     env.filters['pk'] = lambda class_name: pk_names.get(str(class_name), "id")
+    # An abstract class whose records are in the tables of its direct subclasses: the name their class is answered and
+    # asked under ("" for any other class), and those subclasses.
+    spread = {cls.name: cls for cls in classes if is_tableless(cls) and cls.specializations()}
+    env.filters['kind_parameter'] = lambda class_name: (
+        discriminator_name(spread[class_name]) if class_name in spread else "")
+    # An association class is no member of the union: its records have the keys of the two objects they link.
+    env.filters['tables_of_records'] = lambda class_name: ", ".join(sorted(
+        child.name for child in spread[class_name].specializations() if not isinstance(child, AssociationClass)))
+    # The abstract class whose own identifier a class is created with, when others are created with it too.
+    env.filters['shares_key_of'] = lambda class_name: next(
+        (root.name for root in spread.values() if len(root.specializations()) > 1 and class_name in {
+            cls.name for cls in root.all_specializations()}
+         and any(attribute.is_id for attribute in root.attributes)), "")
     # NEURAL_NETWORK methods get a generated body calling nn_runtime.run_network.
     nn_modules = collect_nn_modules(model)
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
+    env.filters['free_variable'] = lambda name: free_name(name, type_names) if name in type_names else name
     env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
     env.filters['method_body'] = method_body
     env.filters['sent_parameters'] = sent_parameters
@@ -403,7 +426,8 @@ def generate_modular_api(
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(link_routes=bool(assoc_classes))))
+    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")
@@ -460,7 +484,7 @@ def generate_modular_api(
         port=port,
         fkeys=fkeys,
         # User-supplied strings: emit Python literals (repr), never raw text.
-        api_title=repr(api_title or f"{NEUTRAL_APP_NAME if is_default_name(model.name) else model.name} API"),
+        api_title=repr(api_title or default_api_title(model)),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
         # Answers carry the model's names: {mapped name: model name}.

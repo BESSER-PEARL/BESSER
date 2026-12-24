@@ -22,6 +22,7 @@ from besser.BUML.metamodel.gui import (
     ViewContainer,
 )
 from besser.BUML.metamodel.gui.dashboard import (
+    DEFAULT_AGENT_TITLE,
     AgentComponent,
     BarChart,
     FieldColumn,
@@ -59,6 +60,7 @@ from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
 from .api_client import api_client_context
+from .editor_colors import follow_dark_setting_inline
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -219,7 +221,7 @@ class GuiSerializationMixin:
         }
 
         layout = getattr(element, "layout", None)
-        self._register_component_style(component_id, element.styling, layout)
+        self._register_component_style(component_id, element.styling, layout, element)
 
         if isinstance(element, ViewContainer):
             # Sort children by display_order to preserve JSON ordering
@@ -598,6 +600,9 @@ class GuiSerializationMixin:
                     "showPagination": element.show_pagination,
                     "rowsPerPage": element.rows_per_page,
                     "actionButtons": getattr(element, "action_buttons", False),
+                    # The backend has no route that creates an object of an abstract class.
+                    "canCreate": False if getattr(
+                        getattr(element.data_binding, "domain_concept", None), "is_abstract", False) else None,
                 }
             )
             chart_colors = self._extract_chart_colors(element)
@@ -780,9 +785,9 @@ class GuiSerializationMixin:
 
         if isinstance(element, AgentComponent):
             node["agent-name"] = element.agent_name or ""
-            node["agent-title"] = element.agent_title or "BESSER Agent"
+            node["agent-title"] = self._agent_title(element)
             node["agent_name"] = element.agent_name or ""
-            node["agent_title"] = element.agent_title or "BESSER Agent"
+            node["agent_title"] = node["agent-title"]
 
         # Clean up raw GrapesJS series from attributes for chart components
         # We use the processed series array instead of the raw JSON string
@@ -799,6 +804,19 @@ class GuiSerializationMixin:
             node["data_binding"] = binding_data
 
         return self._remember_element(self._clean_dict(node), element)
+
+    def _agent_title(self, chat: AgentComponent) -> str:
+        """The title a chat shows: its own, else its agent's name when the app has other chats to tell it from."""
+        title = chat.agent_title or DEFAULT_AGENT_TITLE
+        if title != DEFAULT_AGENT_TITLE or not chat.agent_name:
+            return title
+
+        def chats(element) -> int:
+            children = getattr(element, "view_elements", None) or []
+            return isinstance(element, AgentComponent) + sum(chats(child) for child in children)
+
+        total = sum(chats(screen) for module in self.gui_model.modules for screen in module.screens)
+        return chat.agent_name if total > 1 else title
 
     def _remember_element(self, node: Dict[str, Any], element: ViewComponent) -> Dict[str, Any]:
         """Note which GUI element a serialized node came from, so that the page built from it can be traced.
@@ -1241,8 +1259,11 @@ class GuiSerializationMixin:
     # --------------------------------------------------------------------- #
     # Styling helpers
     # --------------------------------------------------------------------- #
-    def _register_component_style(self, selector_id: str, styling, layout=None):
+    def _register_component_style(self, selector_id: str, styling, layout=None,
+                                  element: Optional[ViewComponent] = None):
         style = self._style_from_styling(styling, layout)
+        if element is not None:
+            style = follow_dark_setting_inline(element, style)
         # Only register if there are meaningful styles (not just defaults)
         if style and self._has_meaningful_styles(style):
             self._add_style_entry((f"#{selector_id}",), style)

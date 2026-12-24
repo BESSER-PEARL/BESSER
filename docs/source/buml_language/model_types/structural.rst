@@ -105,7 +105,8 @@ multiplicity above 1 keeps its bounds but has no invariant (``value_range_constr
 the text of one, as the editor stores it) is reported by ``DomainModel.validate()`` as a warning.
 When the editor backend validates an object diagram, a slot outside its attribute's range is
 reported like a broken invariant. The values are compared as numbers and nothing is evaluated, so
-this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``.
+this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``; ``besser validate --ocl`` does the same
+(see :ref:`OCL constraints <cli-ocl>`).
 
 In the web modeling editor's class diagram JSON, the bounds are the optional ``minValue`` and
 ``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
@@ -317,7 +318,12 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Mandatory creation cycle
      - warning
      - Mandatory creation cycle: Brand -> BrandURL -> Brand. … Relax one of the association
-       ends in the cycle to an optional multiplicity (0..1 or 0..*).
+       ends in the cycle to an optional multiplicity (0..1 or 0..*). Reported when no class of the
+       cycle can be created first with every link it requires: two ``1..*`` ends of one many-to-many, a
+       class that requires another object of its own, or several associations that close a circle (where
+       one of them is a one-to-one, the generated API may store an object without that link). A
+       one-to-many or a one-to-one required on both ends is no cycle by itself: one object is created
+       first, the other names it.
    * - Attribute and association end with one name
      - warning
      - Attribute and association end share a name: class 'Book' has an attribute and an

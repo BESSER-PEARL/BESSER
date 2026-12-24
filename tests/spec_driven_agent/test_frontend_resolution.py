@@ -243,6 +243,15 @@ def test_an_undeclared_package_is_reported_but_does_not_drive_the_loop(tmp_path)
     assert "axios" in issue
 
 
+@pytest.mark.parametrize("module", ["fs", "node:fs", "node:fs/promises", "node:test"])
+def test_a_module_built_into_node_is_no_missing_package(tmp_path, module):
+    """``node:fs`` was reported as undeclared. ``npm install`` refuses that name in package.json."""
+    _frontend(tmp_path, manifest={"devDependencies": {"vite": "^6.4.6"}}, files={},
+              vite_config=f"import * as builtin from '{module}';\nexport default {{ define: {{ x: typeof builtin }} }};\n")
+
+    assert collect_frontend_resolution_issues(str(tmp_path)) == []
+
+
 @pytest.mark.parametrize("case", ["missing_module", "jsx_without_react"])
 def test_phase_3_validation_reports_a_dead_frontend_as_a_blocker(tmp_path, case):
     """The wiring, which is the whole point: the module existed and nothing

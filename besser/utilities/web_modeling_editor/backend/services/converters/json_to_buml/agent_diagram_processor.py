@@ -22,8 +22,6 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
     rename_condition_function,
 )
 
-from deep_translator import GoogleTranslator
-
 from besser.BUML.metamodel.state_machine.state_machine import (
     Body,
     Condition,
@@ -638,7 +636,37 @@ _FILE_MIME_MAP = {
 }
 
 
-def process_agent_diagram(json_data, warnings: Optional[list] = None):
+def _agent_config(json_data: dict) -> dict:
+    """The agent's configuration: the diagram's config envelope is canonical (the editor writes it); a
+    ``model.config`` from agent_buml_to_json is read underneath it."""
+    model_config = (json_data.get('model') or {}).get('config')
+    envelope_config = json_data.get('config')
+    return {
+        **(model_config if isinstance(model_config, dict) else {}),
+        **(envelope_config if isinstance(envelope_config, dict) else {}),
+    }
+
+
+def translation_language(json_data: dict) -> Optional[str]:
+    """The language the configuration of the agent diagram ``json_data`` asks its texts to be translated to, or
+    ``None``."""
+    language = _agent_config(json_data).get('language')
+    language = language.lower() if isinstance(language, str) else None
+    return language if language in PERSONALIZATION_LANGUAGE_CODES else None
+
+
+def _has_translator(language: str) -> bool:
+    """Whether deep-translator is installed; when not, that the texts stay as written is logged."""
+    try:
+        import deep_translator  # noqa: F401  # pylint: disable=import-outside-toplevel,unused-import
+    except ModuleNotFoundError:
+        logger.warning("the agent's texts are not translated to %s: deep-translator is not installed; "
+                       'install it with: pip install "besser[agents]"', language)
+        return False
+    return True
+
+
+def process_agent_diagram(json_data, warnings: Optional[list] = None, translate: bool = True):
     """Process an Agent Diagram in the v4 wire shape and return an Agent, validated.
 
     Canvas: ``model.nodes`` (``AgentState`` with inline ``data.bodies`` /
@@ -652,20 +680,17 @@ def process_agent_diagram(json_data, warnings: Optional[list] = None):
     instead of raising. A ``when_intent_matched`` transition naming no intent is
     dropped, and an ``auto`` transition beside another transition of its state is
     kept. Agent generation and the simulator pass none, so both raise.
+
+    When the configuration names a language, the texts are sent to Google Translate;
+    with ``translate`` false they stay as written.
     """
     first_warning = len(warnings) if warnings is not None else 0
-    # The diagram's config envelope is canonical (the editor writes it); a
-    # ``model.config`` from agent_buml_to_json is read underneath it.
     reject_unreadable_model(json_data, "AgentDiagram")
-    model_config = (json_data.get('model') or {}).get('config')
-    envelope_config = json_data.get('config')
-    config = {
-        **(model_config if isinstance(model_config, dict) else {}),
-        **(envelope_config if isinstance(envelope_config, dict) else {}),
-    }
-    lang_value = config.get('language', '')
-    language = lang_value.lower() if isinstance(lang_value, str) and lang_value else None
+    config = _agent_config(json_data)
+    language = translation_language(json_data) if translate else None
     source_language = config.get('source_language')
+    if language and not _has_translator(language):
+        language = None
 
     def translate_text(text, lang, src_lang=None):
         # Use deep-translator's GoogleTranslator for free translation
@@ -676,6 +701,8 @@ def process_agent_diagram(json_data, warnings: Optional[list] = None):
         if not target_lang:
             return text
         src_code = lang_map.get(src_lang.lower()) if src_lang and isinstance(src_lang, str) else 'auto'
+        from deep_translator import GoogleTranslator  # pylint: disable=import-outside-toplevel
+
         try:
             return GoogleTranslator(source=src_code, target=target_lang).translate(text)
         except Exception as e:

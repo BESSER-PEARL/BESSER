@@ -75,6 +75,11 @@ OWL / RDF import, export and projection
    :undoc-members:
    :show-inheritance:
 
+.. automodule:: besser.BUML.notations.kg_rdf.losses
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 .. automodule:: besser.BUML.notations.kg_rdf.projection
    :members:
    :undoc-members:

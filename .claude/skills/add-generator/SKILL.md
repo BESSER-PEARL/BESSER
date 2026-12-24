@@ -24,10 +24,13 @@ Copy the shape of a small existing generator (for example `besser/generators/pyd
    - Any user-controlled string written into generated Python goes through `_escape_python_string` /
      `safe_var_name` (`besser/utilities/buml_code_builder/common.py`); otherwise a class name can inject code.
 2. **Register** one `GeneratorSpec` in `GENERATORS` in `besser/generators/registry.py`. The editor's
-   `SUPPORTED_GENERATORS` and the agent's generator tools are derived from it; there is no second list to edit.
+   `SUPPORTED_GENERATORS`, the agent's generator tools and the `besser` command's list are derived from it; there is
+   no second list to edit.
    Fields: `class_path` (`"module:Class"`), `output_type` (`"file"` or `"zip"`), `requires_class_diagram`,
    `required_diagram_type`, `download_filename`, `keep_generated_filename`, `needs_beyond_one_diagram`,
-   `agent_tool`. Never rename an existing `download_filename`: users script against it.
+   `agent_tool`, and for `besser generate`: `models` (the constructor's model arguments, in order), `extra_options`
+   (constructor keyword arguments that are options, as JSON Schema properties) and `label` (what it generates, when
+   it has no agent tool); `tests/generators/test_runner.py` checks them against the constructor. Never rename an existing `download_filename`: users script against it.
 3. **Snapshots**: `tests/generators/test_generator_registry.py` pins the derived lists, with snapshots in
    `tests/generators/snapshots/`. Update the pinned lists for the new entry; do not loosen the test.
 4. **Tests** in `tests/generators/<name>/`, reusing the fixtures of `tests/conftest.py` and
@@ -47,7 +50,7 @@ Copy the shape of a small existing generator (for example `besser/generators/pyd
 ## Done when
 
 ```bash
-python -m pytest tests/generators/<name> tests/generators/test_generator_registry.py -q
+python -m pytest tests/generators/<name> tests/generators/test_generator_registry.py tests/generators/test_runner.py -q
 python -m pytest tests/spec_driven_agent/test_added_generator_tools.py tests/spec_driven_agent/test_generic_generator_runner.py -q   # step 6 only
 ruff check besser/ && lint-imports
 python docs/check_docs.py --offline

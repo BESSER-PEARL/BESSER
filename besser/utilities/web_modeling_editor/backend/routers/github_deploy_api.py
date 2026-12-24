@@ -23,6 +23,13 @@ from besser.utilities.path_utils import is_repo_json_path, safe_join
 from besser.utilities.secret_redaction import redact_credentials, sanitize_config
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_blueprint import (
+    CHATBOT_NAME_RE,
+    OPENAI_API_KEY_ENV,
+    add_chatbot_deployment_configs,
+    agent_needs_torch,
+    fit_chatbot_service_name,
+)
 from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import attribution_records
 from besser.utilities.web_modeling_editor.backend.services.deployment.deploy_push import (
     find_deploy_base,
@@ -31,6 +38,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.deploy_pus
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
     create_github_service,
+    github_error_message,
 )
 from besser.utilities.web_modeling_editor.backend.routers.github_oauth import (
     get_user_token
@@ -49,7 +57,6 @@ from besser.utilities.buml_code_builder import (
     agent_model_to_code,
 )
 from besser.generators.agents.baf_version import BAF_VERSION
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
 from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
@@ -84,8 +91,6 @@ logger = logging.getLogger(__name__)
 
 # Module-level constants for repeated literals used in render.yaml emission.
 PYTHON_VERSION = render_blueprint.PYTHON_VERSION
-OPENAI_API_KEY_ENV = "OPENAI_API_KEY"
-STREAMLIT_DB_HOST_ENV = "STREAMLIT_DB_HOST"
 CHATBOT_DEPLOY_TARGETS = frozenset({
     "agent",
     "chatbot",
@@ -272,7 +277,7 @@ async def deploy_webapp_to_github(
                 await asyncio.to_thread(generator.generate)
 
                 _write_personalization_user_profiles(temp_dir, agent_config)
-                _add_chatbot_deployment_configs(
+                add_chatbot_deployment_configs(
                     temp_dir,
                     app_name,
                     agent_model=agent_model,
@@ -340,7 +345,7 @@ async def deploy_webapp_to_github(
 
                 deployment_urls = github.get_deployment_urls(username, repo_name)
                 is_first_deploy = existing_suffix is None
-                chatbot_service_name = _fit_chatbot_service_name(app_name, service_suffix)
+                chatbot_service_name = fit_chatbot_service_name(app_name, service_suffix)
                 deployment_urls["live_chatbot"] = f"https://{chatbot_service_name}.onrender.com"
                 if existing_suffix:
                     deployment_urls["render_dashboard"] = "https://dashboard.render.com/blueprints"
@@ -640,49 +645,13 @@ async def _write_deploy_model(
     return project_export
 
 
-def _extract_github_error_message(error: httpx.HTTPStatusError) -> str:
-    """Pull the most user-actionable message out of a GitHub API error response.
-
-    GitHub returns a JSON body shaped like:
-        {"message": "Validation Failed",
-         "errors": [{"resource": "Repository", "field": "name",
-                     "message": "name already exists on this account"}]}
-
-    The nested ``errors[*].message`` is what the user actually needs to see;
-    fall back to the top-level ``message`` and finally to the HTTP reason.
-    """
-    response = error.response
-    if response is None:
-        return str(error)
-    try:
-        payload = response.json()
-    except ValueError:
-        return response.text or f"GitHub returned HTTP {response.status_code}"
-
-    if isinstance(payload, dict):
-        errors = payload.get("errors")
-        if isinstance(errors, list) and errors:
-            messages = [
-                item.get("message")
-                for item in errors
-                if isinstance(item, dict) and item.get("message")
-            ]
-            if messages:
-                return "; ".join(messages)
-        top_level = payload.get("message")
-        if isinstance(top_level, str) and top_level:
-            return top_level
-
-    return f"GitHub returned HTTP {response.status_code}"
-
-
 def _github_status_error(
     exc: httpx.HTTPStatusError, endpoint: str, repo_missing_on_404: bool = False,
 ) -> HTTPException:
     """The HTTP error for a failed GitHub API call: 401/403 kept, 422 as 409, other 4xx kept, 5xx as 502."""
     logger.warning("GitHub API error in %s", endpoint, exc_info=True)
     upstream_status = exc.response.status_code if exc.response is not None else 502
-    detail = _extract_github_error_message(exc)
+    detail = github_error_message(exc)
     if upstream_status in (401, 403):
         return HTTPException(status_code=upstream_status, detail=detail)
     if repo_missing_on_404 and upstream_status == 404:
@@ -748,46 +717,6 @@ def _normalize_deploy_target(raw_target: object) -> str:
     return "webapp"
 
 
-def _resolve_intent_recognition_technology(agent_config: object) -> str:
-    """Read the intent-recognition technology from flat or structured config."""
-    if not isinstance(agent_config, dict):
-        return ""
-
-    value = agent_config.get("intentRecognitionTechnology")
-    if isinstance(value, str) and value.strip():
-        return value.strip().lower()
-
-    system_section = agent_config.get("system")
-    if isinstance(system_section, dict):
-        nested_value = system_section.get("intentRecognitionTechnology")
-        if isinstance(nested_value, str) and nested_value.strip():
-            return nested_value.strip().lower()
-
-    return ""
-
-
-def _agent_needs_torch(base_dir: str, agent_file: str, ic_tech: str) -> bool:
-    """Whether the generated agent at ``agent_file`` (relative to ``base_dir``) builds a PyTorch component.
-
-    The BAF generator also emits the classical (PyTorch) intent classifier for an
-    agent with no intent classifier set and no LLM, so the config alone is not enough.
-    ``agent_file`` is derived from the user's agent name, so a path that resolves
-    outside ``base_dir`` is never opened.
-    """
-    root = os.path.realpath(base_dir)
-    agent_path = os.path.realpath(os.path.join(root, agent_file))
-    if not agent_path.startswith(root + os.sep):
-        logger.warning("Agent file %r is outside the generation directory; installing PyTorch only for classical IC",
-                       agent_file)
-        return ic_tech == "classical"
-    try:
-        with open(agent_path, encoding="utf-8") as agent_source:
-            return "torch" in baf_dependency_extras(agent_source.read())
-    except OSError:
-        logger.warning("Generated agent %s not found; installing PyTorch only for classical IC", agent_file)
-        return ic_tech == "classical"
-
-
 def _write_personalization_user_profiles(directory: str, agent_config: object) -> None:
     """Emit user_profiles.json when personalization mappings are present."""
     if not isinstance(agent_config, dict):
@@ -819,180 +748,12 @@ def _write_personalization_user_profiles(directory: str, agent_config: object) -
         json.dump(user_profiles, profiles_file, indent=2)
 
 
-def _has_personalization(agent_config: object) -> bool:
-    """Return True if the agent config carries a non-empty personalization mapping.
-
-    Mirrors the condition the BAF generator uses to emit ``authenticate_users=True``
-    on ``use_websocket_platform``, so the generated chatbot will try to connect to
-    a Streamlit user DB whenever personalization is configured.
-    """
-    if not isinstance(agent_config, dict):
-        return False
-    mapping = agent_config.get("personalizationMapping")
-    if not isinstance(mapping, list):
-        return False
-    return any(isinstance(entry, dict) for entry in mapping)
-
-
-def _fit_chatbot_service_name(app_name: str, service_suffix: str) -> str:
-    """Build a Render-safe service name for standalone chatbot deployments."""
-    app_host = app_name.replace("_", "-")
-    return _fit_service_name(
-        f"{app_host}-chatbot-{service_suffix}",
-        stable_key=f"{app_name}:chatbot",
-    )
-
-
-def _fit_chatbot_db_name(app_name: str, service_suffix: str) -> str:
-    """Build a Render-safe database name for the chatbot's user/profile DB."""
-    app_host = app_name.replace("_", "-")
-    return _fit_service_name(
-        f"{app_host}-userdb-{service_suffix}",
-        stable_key=f"{app_name}:userdb",
-    )
-
-
-def _add_chatbot_deployment_configs(
-    directory: str,
-    app_name: str,
-    agent_model,
-    agent_config: object = None,
-    service_suffix: str | None = None,
-) -> None:
-    """Add a Render blueprint for deploying one standalone chatbot service.
-
-    When the agent is configured with a ``personalizationMapping``, the BAF
-    generator emits ``authenticate_users=True`` on the websocket platform, which
-    requires a PostgreSQL instance at runtime for login + profile persistence.
-    In that case we also provision a Render-managed Postgres in the blueprint
-    and wire its credentials into ``STREAMLIT_DB_*`` env vars on the web service
-    so the deployed agent can connect without any manual setup.
-    """
-    if not service_suffix:
-        service_suffix = uuid.uuid4().hex[:6]
-
-    chatbot_service_name = _fit_chatbot_service_name(app_name, service_suffix)
-    ic_tech = _resolve_intent_recognition_technology(agent_config)
-    needs_user_db = _has_personalization(agent_config)
-    db_name = _fit_chatbot_db_name(app_name, service_suffix) if needs_user_db else None
-
-    # The BAFGenerator writes the agent file as f"{model.name}.py" with the
-    # name normalized through safe_var_name(name, lowercase=False) (case
-    # preserved, spaces and special chars → underscores). agent_slug() lowercases,
-    # which mismatches the actual file on disk: e.g. "Greeting Agent" → file
-    # "Greeting_Agent.py" but agent_slug → "greeting_agent" — Render then fails
-    # to find the script. Mirror the BAFGenerator's transformation here.
-    raw_agent_name = getattr(agent_model, "name", "agent")
-    agent_script = f"{safe_var_name(raw_agent_name, lowercase=False)}.py"
-
-    if _agent_needs_torch(directory, agent_script, ic_tech):
-        build_cmd = (
-            f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} "
-            "--extra-index-url https://download.pytorch.org/whl/cpu "
-            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-        )
-    else:
-        build_cmd = (
-            f"pip install besser-agentic-framework[llms]=={BAF_VERSION} "
-            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-        )
-
-    # Bind Streamlit to Render's $PORT and populate db.streamlit.* from the
-    # STREAMLIT_DB_* env vars Render injects from the managed Postgres. When no
-    # DB env vars are present (e.g. no personalization), keep the DB disabled.
-    yaml_patch = (
-        "import yaml, os; "
-        "c = yaml.safe_load(open('config.yaml')); "
-        "c['platforms']['websocket']['host'] = '0.0.0.0'; "
-        "c['platforms']['websocket']['port'] = 8765; "
-        "ws = c['platforms']['websocket']; "
-        "streamlit_cfg = ws.setdefault('streamlit', {}); "
-        "streamlit_cfg['host'] = '0.0.0.0'; "
-        "streamlit_cfg['port'] = int(os.environ['PORT']); "
-        "c['db']['monitoring']['enabled'] = False; "
-        "sdb = c['db'].setdefault('streamlit', {}); "
-        f"db_host = os.environ.get('{STREAMLIT_DB_HOST_ENV}'); "
-        "sdb['enabled'] = bool(db_host); "
-        "sdb['dialect'] = os.environ.get('STREAMLIT_DB_DIALECT', 'postgresql'); "
-        "sdb['host'] = db_host or 'localhost'; "
-        "sdb['port'] = int(os.environ.get('STREAMLIT_DB_PORT') or 5432); "
-        "sdb['database'] = os.environ.get('STREAMLIT_DB_NAME', ''); "
-        "sdb['username'] = os.environ.get('STREAMLIT_DB_USER', ''); "
-        "sdb['password'] = os.environ.get('STREAMLIT_DB_PASSWORD', ''); "
-        "nlp_cfg = c.setdefault('nlp', {}); "
-        "openai_cfg = nlp_cfg.setdefault('openai', {}); "
-        f"api_key = os.environ.get('{OPENAI_API_KEY_ENV}'); "
-        "openai_cfg['api_key'] = api_key if api_key else openai_cfg.get('api_key', ''); "
-        "yaml.safe_dump(c, open('config.yaml','w'))"
-    )
-    start_cmd = f'python -c "{yaml_patch}" && python -u "{agent_script}"'
-
-    env_var_lines: list[str] = [
-        "      - key: PYTHON_VERSION",
-        f"        value: {PYTHON_VERSION}",
-    ]
-    if ic_tech != "classical":
-        env_var_lines += [
-            f"      - key: {OPENAI_API_KEY_ENV}",
-            "        sync: false",
-        ]
-    if needs_user_db:
-        for env_key, prop in (
-            ("STREAMLIT_DB_HOST", "host"),
-            ("STREAMLIT_DB_PORT", "port"),
-            ("STREAMLIT_DB_NAME", "database"),
-            ("STREAMLIT_DB_USER", "user"),
-            ("STREAMLIT_DB_PASSWORD", "password"),
-        ):
-            env_var_lines += [
-                f"      - key: {env_key}",
-                "        fromDatabase:",
-                f"          name: {db_name}",
-                f"          property: {prop}",
-            ]
-
-    env_vars_block = "\n".join(env_var_lines)
-
-    databases_block = ""
-    if needs_user_db:
-        databases_block = (
-            "databases:\n"
-            "  # Managed Postgres for Streamlit user auth + personalization profiles.\n"
-            f"  - name: {db_name}\n"
-            "    plan: free\n"
-            "    postgresMajorVersion: \"16\"\n"
-        )
-
-    render_config = (
-        f"{databases_block}"
-        "services:\n"
-        "  # Standalone chatbot service (WebSocket + Streamlit UI)\n"
-        "  - type: web\n"
-        f"    name: {chatbot_service_name}\n"
-        "    runtime: python\n"
-        "    plan: free\n"
-        f"    buildCommand: {build_cmd}\n"
-        f"    startCommand: {start_cmd}\n"
-        "    envVars:\n"
-        f"{env_vars_block}\n"
-    )
-
-    render_path = os.path.join(directory, "render.yaml")
-    with open(render_path, "w", encoding="utf-8") as f:
-        f.write(render_config)
-
-
 # Matches the ``name: <app>-backend-<suffix>`` line emitted by
 # ``_add_deployment_configs`` so redeploys can recover the prior suffix and
 # avoid minting a fresh set of Render services on every push. Also matches the
 # ``besser-<hash>`` fallback form so overflow repos still reuse stable names.
 _RENDER_BACKEND_NAME_RE = re.compile(
     r"^\s*name:\s*\S+-backend-([a-f0-9]{4,16})\s*$",
-    re.MULTILINE,
-)
-
-_RENDER_CHATBOT_NAME_RE = re.compile(
-    r"^\s*name:\s*\S+-chatbot-([a-f0-9]{4,16})\s*$",
     re.MULTILINE,
 )
 
@@ -1058,7 +819,7 @@ async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: s
             continue
         if not result or not result.get("content"):
             continue
-        match = _RENDER_CHATBOT_NAME_RE.search(result["content"])
+        match = CHATBOT_NAME_RE.search(result["content"])
         if match:
             suffix = match.group(1)
             logger.info(
@@ -1070,6 +831,15 @@ async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: s
             )
             return suffix
     return None
+
+
+# ``frontend/.env``, read by ``npm run dev``. It sets no address: the app finds its backend and agents on the host
+# it was opened on, and a ``localhost`` here would send a phone to itself. Still written, because a push to a repo
+# keeps the files it does not replace, and an earlier deploy put localhost addresses in this one.
+_LOCAL_ENV = """# Local development needs no address here. The app calls port 8000 of the host it was opened on, and each
+# chat its agent's port there, from docker-compose.yml. To use another backend with `npm run dev`:
+# VITE_API_URL=https://api.example.com
+"""
 
 
 def _add_deployment_configs(
@@ -1142,7 +912,7 @@ def _add_deployment_configs(
         cfg = agent_configs.get(agent.name) or {}
         ic_tech = cfg.get("intentRecognitionTechnology") if isinstance(cfg, dict) else None
 
-        if _agent_needs_torch(directory, os.path.join("agents", slug, agent_script), ic_tech):
+        if agent_needs_torch(directory, os.path.join("agents", slug, agent_script), ic_tech):
             # Classical IC needs PyTorch CPU + scikit-learn, plus [llms] for unconditional imports in generated code
             # Single pip call with --extra-index-url so PyTorch CPU resolves from the wheel index while the rest comes from PyPI.
             # BAFGenerator does NOT emit a requirements.txt, so everything has to be pinned inline here.
@@ -1206,10 +976,8 @@ def _add_deployment_configs(
     # before lookup, so one canonical key per agent is enough.
     # ``VITE_AGENT_URL`` stays as a back-compat pointer at the first agent.
     prod_agent_urls: dict[str, str] = {}
-    local_agent_urls: dict[str, str] = {}
-    for i, (agent, svc_name) in enumerate(zip(agent_models, agent_service_names)):
+    for agent, svc_name in zip(agent_models, agent_service_names):
         prod_agent_urls[agent.name] = f"wss://{svc_name}.onrender.com"
-        local_agent_urls[agent.name] = f"ws://localhost:{8765 + i}"
 
     env_production = f"""# Production environment variables
 # Backend API URL - Update this with your deployed backend URL
@@ -1225,28 +993,13 @@ VITE_AGENT_URL={prod_agent_urls[first_agent]}
 VITE_AGENT_URLS='{json.dumps(prod_agent_urls)}'
 """
 
-    env_production += """
-# For local development, use: http://localhost:8000 (backend) and ws://localhost:8765+ (agents)
-"""
-
     env_prod_path = os.path.join(directory, "frontend", ".env.production")
     with open(env_prod_path, "w") as f:
         f.write(env_production)
 
-    # Create .env for local development
-    env_local = """# Local development environment variables
-VITE_API_URL=http://localhost:8000
-"""
-
-    if has_agent:
-        first_agent = agent_models[0].name
-        env_local += f"""VITE_AGENT_URL={local_agent_urls[first_agent]}
-VITE_AGENT_URLS='{json.dumps(local_agent_urls)}'
-"""
-
     env_local_path = os.path.join(directory, "frontend", ".env")
     with open(env_local_path, "w") as f:
-        f.write(env_local)
+        f.write(_LOCAL_ENV)
 
 
 # ============================================================================

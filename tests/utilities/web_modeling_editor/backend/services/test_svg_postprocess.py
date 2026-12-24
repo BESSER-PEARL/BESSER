@@ -60,6 +60,16 @@ def test_malformed_input_returned_unchanged():
     assert isinstance(fit_svg_viewbox_to_content(broken), str)
 
 
+def test_xml_declaration_and_own_viewbox_are_kept():
+    """The React Flow renderer writes an XML declaration and a viewBox whose origin is not 0,0."""
+    svg = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+           '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-300 -500 200 600" width="200" height="600">'
+           '<text x="-290" y="{y}">Library</text></svg>')
+    fitting = svg.format(y=-400)
+    assert fit_svg_viewbox_to_content(fitting) == fitting
+    overflowing = fit_svg_viewbox_to_content(svg.format(y=300))
+    assert overflowing.startswith('<?xml version="1.0" encoding="UTF-8"?>\n<svg ')
+    assert _viewbox(overflowing) == [-308.0, -508.0, 216.0, 832.0]
 _OVERFLOWING_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50" width="50" height="50">'
     '<text x="10" y="10">a long label that overflows</text></svg>'

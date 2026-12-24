@@ -1,3 +1,4 @@
+import logging
 import os
 from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.gui import GUIModel
@@ -5,10 +6,12 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
+from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 
+logger = logging.getLogger(__name__)
 
 WEBAPP_DB_MOUNT = "/app/webapp_data"
 """Where each agent container mounts the backend's ``sqlite_data`` volume.
@@ -42,9 +45,8 @@ def agent_slug(name) -> str:
 def resolve_intent_recognition_technology(agent_config) -> str:
     """Read the intent-recognition technology from flat or structured agent config.
 
-    Mirrors ``_resolve_intent_recognition_technology`` in the GitHub/Render deploy
-    pipeline (``github_deploy_api.py``) so local Docker builds agree with Render
-    builds on when the classical (PyTorch-based) intent classifier is in play.
+    The chatbot's Render blueprint reads it too, so local Docker builds agree with
+    Render builds on when the classical (PyTorch-based) intent classifier is in play.
     """
     if not isinstance(agent_config, dict):
         return ""
@@ -82,7 +84,9 @@ class WebAppGenerator(GeneratorInterface):
         agent_model: **Deprecated.** Single-agent back-compat shim. Prefer ``agent_models``.
         agent_config: **Deprecated.** Single-agent back-compat shim. Prefer ``agent_configs``.
         agent_config_yamls (dict, optional): Mapping of ``agent.name`` -> user-authored
-            ``config.yaml`` text, written instead of the default agent config.
+            ``config.yaml`` text, written instead of the default agent config. The port of its
+            Streamlit UI is set when it names none, or 5000 as another agent's does, so that
+            the agents of an app can run at the same time.
         link_agent_database (bool, optional): Connect every agent to the web app's
             database (default ``True``). The agent's ``db1`` -- the database a
             ``DBReply`` with ``db_selection_type='default'`` queries -- becomes the
@@ -205,7 +209,7 @@ class WebAppGenerator(GeneratorInterface):
         # Without a project name the backend keeps its default title, "<model name> API".
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
-                                       uniform_responses=self.uniform_responses, tests=self.tests)
+                                       uniform_responses=self.uniform_responses, tests=self.tests, readme=False)
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 
@@ -224,9 +228,10 @@ class WebAppGenerator(GeneratorInterface):
         agents_root = os.path.join(self.output_dir, "agents") if self.output_dir else "agents"
         os.makedirs(agents_root, exist_ok=True)
         default_db = self.agent_default_db()
+        config_yamls = [self.agent_config_yamls.get(getattr(agent, "name", None)) for agent in self.agent_models]
 
         seen_slugs = set()
-        for agent in self.agent_models:
+        for agent, cfg_yaml, port in zip(self.agent_models, config_yamls, assign_ports(config_yamls)):
             slug = agent_slug(agent)
             # Defensive dedupe in case the upstream uniqueness guards fail.
             base = slug
@@ -239,11 +244,25 @@ class WebAppGenerator(GeneratorInterface):
             agent_dir = os.path.join(agents_root, slug)
             os.makedirs(agent_dir, exist_ok=True)
             cfg = self.agent_configs.get(getattr(agent, "name", None))
-            cfg_yaml = self.agent_config_yamls.get(getattr(agent, "name", None))
             agent_gen = BAFGenerator(agent, output_dir=agent_dir, config=cfg, config_yaml=cfg_yaml,
                                      default_db=default_db)
             agent_gen.generate()
+            if configured_port(cfg_yaml) not in (None, port):
+                logger.warning("Agent '%s': another agent of the app has port %s for its Streamlit UI too, so this "
+                               "one's config.yaml gets port %s.", agent.name, configured_port(cfg_yaml), port)
+            self._set_streamlit_port(os.path.join(agent_dir, "config.yaml"), port)
             self._merge_traced_files(agent_gen, f"agents/{slug}")
+
+    @staticmethod
+    def _set_streamlit_port(config_path: str, port: int) -> None:
+        """Put the Streamlit UI of a generated agent on ``port``, unless its ``config.yaml`` does already."""
+        if not os.path.isfile(config_path):
+            return
+        with open(config_path, encoding="utf-8", newline="") as f:
+            config_yaml = f.read()
+        if (configured_port(config_yaml) or DEFAULT_PORT) != port:
+            with open(config_path, "w", encoding="utf-8", newline="") as f:
+                f.write(with_port(config_yaml, port))
 
     def agent_default_db(self):
         """The ``db1`` entry pointing the agents at the web app's SQLite database.
@@ -281,7 +300,7 @@ class WebAppGenerator(GeneratorInterface):
         # Generate docker-compose.yml
         docker_compose_template = env.get_template('docker-compose.yml.j2')
         docker_compose_path = os.path.join(self.output_dir, 'docker-compose.yml')
-        with open(docker_compose_path, 'w') as f:
+        with open(docker_compose_path, 'w', encoding='utf-8') as f:
             f.write(docker_compose_template.render(
                 agent_models=self.agent_models,
                 # Back-compat: keep the scalar variable populated so any out-of-tree
@@ -311,7 +330,9 @@ class WebAppGenerator(GeneratorInterface):
                 cfg = self.agent_configs.get(getattr(agent, "name", None))
                 needs_torch = resolve_intent_recognition_technology(cfg) == "classical"
                 with open(agent_dockerfile_path, 'w') as f:
-                    f.write(agent_dockerfile_template.render(agent_model=agent, needs_torch=needs_torch, baf_version=BAF_VERSION))
+                    f.write(agent_dockerfile_template.render(
+                        agent_model=agent, needs_torch=needs_torch, baf_version=BAF_VERSION,
+                        pyarrow_requirement=PYARROW_REQUIREMENT))
 
         self._generate_ignore_files(env)
 

@@ -99,6 +99,19 @@ def _agent():
     return agent
 
 
+def _baf(out):
+    from besser.generators.agents.baf_generator import BAFGenerator
+
+    agent = _agent()
+    agent.new_llm("gpt-4o-mini", parameters={"temperature": 0.2, "top_p": 0.9})
+    agent.new_tool("find_book", "Find a book.", "def find_book(title: str):\n    return title\n")
+    agent.new_tool("find_author", "Find an author.", "def find_author(name: str):\n    return name\n")
+    agent.new_skill("polite", "Say please.")
+    agent.new_workspace("docs", "./docs", "The manuals")
+    agent.new_reasoning_state("helper", llm="gpt-4o-mini")
+    return BAFGenerator(agent, output_dir=out)
+
+
 def _web_app(out):
     from besser.generators.web_app import WebAppGenerator
 
@@ -191,6 +204,7 @@ BUILDERS = {
     "rdf": _on_library("besser.generators.rdf", "RDFGenerator"),
     "rest_api": _on_library("besser.generators.rest_api", "RESTAPIGenerator"),
     "web_app": _web_app,
+    "agent": _baf,
     "react": _react,
     "jsonobject": _jsonobject,
     "qiskit": _qiskit,

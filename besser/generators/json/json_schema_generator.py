@@ -6,6 +6,7 @@ import re
 from datetime import timedelta
 from besser.BUML.metamodel.structural import DomainModel, Class, Enumeration
 from besser.generators import GeneratorInterface
+from besser.generators.association_classes import LinkAssociation, with_association_class_links
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, has_default, temporal_default
 from besser.generators.default_literals import InvalidDefaultValueError, enum_default, python_default
 from besser.generators.generator_interface import path_inside
@@ -298,8 +299,10 @@ class JSONSchemaGenerator(GeneratorInterface):
                         {"type": "array", "items": end_def} if end.multiplicity.max > 1 else end_def
                     )
                     claim(properties_path + (end.name,), (end.owner, "association"), (end, "association_end"))
-                    # An end holds the whole other object, which may hold this one: it is never required.
+                    # An end holds the whole other object, which may hold this one: it is not required.
                     required = [name for name in required if name != end.name]
+                    if isinstance(end.owner, LinkAssociation) and end is end.owner.role:
+                        required.append(end.name)  # nothing requires a link, so the objects it needs end there
             for child in sorted(class_def.specializations(), key=lambda c: c.name):
                 properties[child.name] = ref(child.name)
                 claim(properties_path + (child.name,))
@@ -349,7 +352,15 @@ class JSONSchemaGenerator(GeneratorInterface):
         env = traced_environment(templates_path)
 
         env.filters['tojson_ordered'] = self.tojson_ordered
+        model = self.model
+        self.model = with_association_class_links(model, keep_direct=True)
+        try:
+            self._render(env)
+        finally:
+            self.model = model
 
+    def _render(self, env):
+        """Write the schema, or the schemas and examples of the smart data mode."""
         if self.mode == 'smart_data':
             # Smart Data mode - generate a schema for each class
             template = env.get_template('smart_data_schema.json.j2')

@@ -1,6 +1,8 @@
-"""Select BAF dependency groups from the agent code rendered for deployment."""
+"""Select BAF dependency groups from the rendered agent code."""
 
 import ast
+
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 
 def baf_dependency_extras(agent_code: str) -> tuple[str, ...]:
@@ -34,3 +36,8 @@ def baf_dependency_extras(agent_code: str) -> tuple[str, ...]:
             else:
                 extras.update(('torch', 'tensorflow'))
     return tuple(extra for extra in ('extras', 'llms', 'torch', 'tensorflow') if extra in extras)
+
+
+def baf_requirements(agent_code: str) -> tuple[str, ...]:
+    """What pip installs to run ``agent_code``: in the agent images, with ``besser run`` and in the ``readme.txt``."""
+    return f"besser-agentic-framework[{','.join(baf_dependency_extras(agent_code))}]=={BAF_VERSION}", PYARROW_REQUIREMENT

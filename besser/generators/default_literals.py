@@ -22,7 +22,7 @@ import keyword
 import logging
 import math
 from collections.abc import Iterable
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any
 
 from jinja2 import Environment
@@ -91,6 +91,23 @@ def python_default(raw: Any, type_name: str, *, owner: str = "") -> str:
     return repr(text)
 
 
+_TEMPORAL = {"date": date, "datetime": datetime, "time": time}
+
+
+def temporal_default(raw: Any, type_name: str) -> date | datetime | time | None:
+    """The moment an ISO text (``2024-01-31``, ``10:30``) names, for a ``date``, ``datetime`` or ``time``
+    attribute; ``None`` for another type or text.
+
+    A database column takes the object, not its text.
+    """
+    if type_name not in _TEMPORAL:
+        return None
+    try:
+        return _TEMPORAL[type_name].fromisoformat(str(raw).strip())
+    except ValueError:
+        return None
+
+
 def _enum_member(raw: Any, enum_name: str, *, members: Any = None, owner: str = "") -> str:
     """Return the member named by an enum default, after checking it is a bare identifier and a known member."""
     where = f" for {owner}" if owner else ""
@@ -145,7 +162,7 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
     Raises:
         InvalidDefaultValueError: when the value is not expressible as a literal of that type.
     """
-    from besser.generators.attribute_defaults import temporal_default
+    from besser.generators.attribute_defaults import temporal_default as read_temporal
 
     where = f" for {owner}" if owner else ""
     name = (type_name or "").lower()
@@ -175,7 +192,7 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
             f"default value {raw!r}{where} is not a valid {type_name}: {exc}"
         ) from None
 
-    value = temporal_default(raw, name, owner=owner)
+    value = read_temporal(raw, name, owner=owner)
     if isinstance(value, datetime):
         text, oracle_type = value.isoformat(sep=" "), "TIMESTAMP"
     elif isinstance(value, date):
@@ -219,7 +236,7 @@ def docstring_default(raw: Any, type_name: str, *, owner: str = "") -> str:
 
 
 def register_default_literals(env: Environment) -> None:
-    """Expose ``python_default`` / ``enum_default`` to a Jinja environment.
+    """Expose ``python_default``, ``temporal_default`` and ``enum_default`` to a Jinja environment.
 
     Every template that renders a modelled default must go through these.
     Registering from one place keeps a new generator from quietly reopening
@@ -230,4 +247,4 @@ def register_default_literals(env: Environment) -> None:
     env.filters["locals_last"] = locals_last
     env.tests["python_keyword"] = keyword.iskeyword
     env.globals.update(python_default=python_default, enum_default=enum_default,
-                       docstring_default=docstring_default)
+                       docstring_default=docstring_default, temporal_default=temporal_default)

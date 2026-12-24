@@ -71,6 +71,7 @@
     "blob:": {"not_a_finding": "a URL scheme endpoint_coherence.py skips"},
     "data:": {"not_a_finding": "a URL scheme endpoint_coherence.py skips"},
     "file:": {"not_a_finding": "a SQLite URI api_probe.py reads"},
+    "node:": {"not_a_finding": "the import scheme of Node.js built-in modules, which frontend_resolution.py skips"},
     "sqlite:": {"not_a_finding": "a DATABASE_URL the probes set"},
     "tag:": {"not_a_finding": "a YAML tag write_diagnostics.py registers"},
     "error:": {"not_a_finding": "a compiler output line toolchain.py matches"},

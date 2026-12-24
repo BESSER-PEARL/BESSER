@@ -25,7 +25,6 @@ class TerraformGenerator(GeneratorInterface):
     def __init__(self, deployment_model: DeploymentModel, output_dir: str = None):
         super().__init__(deployment_model, output_dir)
         self.deployment_model = deployment_model
-        os.makedirs(self.output_dir, exist_ok=True)
         self.env = self.setup_environment()
 
     def setup_environment(self):
@@ -80,20 +79,20 @@ class TerraformGenerator(GeneratorInterface):
         output_base_dir = self.build_generation_dir()
 
         for public_cluster in self.deployment_model.clusters:
-            try:
-                # Read the configuration file .conf line by line
-                with open(public_cluster.config_file, 'r') as file:
-                    config_lines = file.readlines()
-            except OSError as e:
-                logger.error("Error reading configuration file %s: %s", public_cluster.config_file, e)
-                continue
-
             # Dictionary mapping template file names to output file names
             template_to_file_map = self.get_template_to_file_map(public_cluster.provider.value)
 
             if not template_to_file_map:
                 logger.warning("Unsupported provider '%s' for cluster '%s'; skipping it.",
                                public_cluster.provider.value, public_cluster.name)
+                continue
+
+            try:
+                # Read the configuration file .conf line by line
+                with open(public_cluster.config_file, 'r', encoding='utf-8-sig') as file:
+                    config_lines = file.readlines()
+            except OSError as e:
+                logger.error("Error reading configuration file %s: %s", public_cluster.config_file, e)
                 continue
 
             # Create a directory path with the provider and cluster name

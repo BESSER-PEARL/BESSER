@@ -17,6 +17,7 @@ in ``template_names.py``.
 
 from __future__ import annotations
 
+import builtins
 import copy
 import keyword
 import logging
@@ -26,7 +27,10 @@ from collections.abc import Iterable
 from jinja2 import Environment
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
-from besser.generators.structural_utils import get_foreign_keys, get_pk_py_types
+from besser.generators.structural_utils import (
+    get_deferred_fk_associations, get_foreign_keys, get_pk_py_types, get_table_keys,
+)
+from besser.utilities import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +167,27 @@ def without_repetitions(model: DomainModel) -> DomainModel:
     return reduced
 
 
+def with_required_ends_navigable(model: DomainModel) -> DomainModel:
+    """``model`` with the ends a new record must name made navigable. Returns ``model`` itself when there is none.
+
+    A class that holds the foreign key of a mandatory end cannot be created without it, whatever the direction
+    the model gives the association, so the backend reads and writes that end like a navigable one. The key left
+    nullable to break a cycle is not demanded: neither class could then be stored first.
+    """
+    fkeys, deferred = get_foreign_keys(model), get_deferred_fk_associations(model)
+    required = {(association.name, end.name) for association in model.associations for end in association.ends
+                if not end.is_navigable and end.multiplicity.min > 0 and association.name not in deferred
+                and fkeys.get(association.name, ["", ""])[1] == end.name}
+    if not required:
+        return model
+    served = copy.deepcopy(model)
+    for association in served.associations:
+        for end in association.ends:
+            if (association.name, end.name) in required:
+                end.is_navigable = True
+    return served
+
+
 def _foreign_key_attributes(model: DomainModel) -> list[tuple[Class, Property, str]]:
     """Each attribute named like a foreign-key column its class has or inherits, with that class and the
     association end."""
@@ -230,7 +255,7 @@ def _hiding_a_type(cls: Class, key_types: Iterable[str]) -> set[str]:
     """
     found = set()
     for attribute in cls.attributes:
-        typed = [other for other in cls.attributes if other.type.name == attribute.name]
+        typed = [other for other in cls.attributes if getattr(other.type, "name", None) == attribute.name]
         others = [other for other in typed if other is not attribute]
         if any(isinstance(other.type, Enumeration) for other in typed):
             hides = others or has_schema_default(attribute)
@@ -253,7 +278,7 @@ def _breaks_its_schema_or_route(attribute: Property) -> bool:
     it, and a ``/search/`` parameter what the route uses."""
     if attribute.name == "self" or (attribute.name in _SCHEMA_NAMES and has_schema_default(attribute)):
         return True
-    if attribute.type.name not in _SEARCHABLE_TYPES:
+    if getattr(attribute.type, "name", None) not in _SEARCHABLE_TYPES:
         return False
     searched = {attribute.owner.name} | {cls.name for cls in attribute.owner.all_specializations()}
     return attribute.name in _SEARCH_VARIABLES | searched
@@ -306,8 +331,9 @@ _LOCAL_SUFFIXES = ("data", "id", "ids", "list", "obj", "dict", "payload", "targe
 def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
     """``(variable, table)`` of each association's join table, by association name.
 
-    Both are the association's lower-case name. The variable gives way to Python's keywords and to what
-    the generated modules define; the table to a class's table and to another join table.
+    Both are the association's lower-case name. The variable gives way to Python's keywords and builtins (a
+    method body sees it) and to what the generated modules define; the table to a class's table and to another
+    join table.
     """
     lowered = {cls.name.lower() for cls in model.get_classes()}
     ends = {end.name for association in model.associations for end in association.ends}
@@ -320,8 +346,8 @@ def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
         lower = association.name.lower()
         table = free_name(lower, taken) if lower in taken else lower
         variable = table
-        if (is_reserved_word(variable) or variable.startswith("_") or variable in _TABLE_VARIABLES_TAKEN
-                or local.fullmatch(variable)):
+        if (is_reserved_word(variable) or hasattr(builtins, variable) or variable.startswith("_")
+                or variable in _TABLE_VARIABLES_TAKEN or local.fullmatch(variable)):
             variable = free_name(variable.lstrip("_") or "table", taken | _TABLE_VARIABLES_TAKEN)
         names[association.name] = (variable, table)
         if all(end.multiplicity.max > 1 for end in association.ends):
@@ -405,6 +431,20 @@ def require_usable_model(model: DomainModel) -> None:
                               *_unusable_inheritance(model)])
     if problems:
         raise UnusableModelError("Cannot generate a backend that starts from this model:\n" + "\n".join(problems))
+
+
+def require_mappable_inheritance(model: DomainModel, tables_only: bool = False) -> None:
+    """Refuse to generate tables for a class whose table cannot extend that of its parents.
+
+    With ``tables_only`` the classes are not mapped to the tables, and one with several abstract parents is accepted:
+    its table has the columns of them all.
+
+    Raises:
+        UnusableModelError: With every such class and what to change, one per line.
+    """
+    problems = _unusable_inheritance(model, tables_only)
+    if problems:
+        raise UnusableModelError("Cannot generate tables for this model:\n" + "\n".join(problems))
 
 
 def _unusable_type_names(model: DomainModel) -> list[str]:
@@ -491,18 +531,30 @@ def _unusable_members(model: DomainModel) -> list[str]:
     return problems
 
 
-def _unusable_inheritance(model: DomainModel) -> list[str]:
+def _unusable_inheritance(model: DomainModel, tables_only: bool = False) -> list[str]:
     """Classes whose table cannot extend that of their parents."""
     model = without_repetitions(model)
     tableless = _tableless_classes(model)
+    table_keys, key_types = get_table_keys(model), get_pk_py_types(model)
     problems = []
     for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
         parents = sorted(parent.name for parent in cls.parents())
         with_table = [name for name in parents if name not in tableless]
-        if len(with_table) > 1 or len(parents) - len(with_table) > 1:
+        if len(with_table) > 1 or len(parents) - len(with_table) > 1 and not tables_only:
             problems.append(f"Class '{cls.name}' specializes {' and '.join(repr(name) for name in parents)}, and its "
                             "table can only extend one of them. Keep one generalization and make the others "
                             "associations.")
+        column, key_type = table_keys[with_table[0]] if with_table else ("", "")
+        # An ``id`` of the same type is not a second key: it is the one the parent with a table gives.
+        keyed = [(parent.name, attribute.name) for parent in sorted(cls.parents(), key=lambda parent: parent.name)
+                 for attribute in sort_by_timestamp(parent.attributes)
+                 if parent.name in tableless and (attribute.is_id or attribute.name == "id")
+                 and (attribute.name, key_types.get(parent.name, "int") if attribute.is_id else key_type)
+                 != (column, key_type)]
+        if with_table and keyed:
+            problems.append(f"Class '{cls.name}' specializes '{keyed[0][0]}', which declares the identifier "
+                            f"'{keyed[0][1]}', and '{with_table[0]}', whose table already gives it a key. Keep one "
+                            "generalization, or remove that identifier.")
         links = sorted(parent.name for parent in cls.parents() if isinstance(parent, AssociationClass))
         if links:
             problems.append(f"Class '{cls.name}' specializes the association class '{links[0]}', whose records belong "

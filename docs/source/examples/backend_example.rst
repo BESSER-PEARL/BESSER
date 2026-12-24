@@ -11,7 +11,7 @@ validation models. Here's a snippet from the generated files:
 
 .. code-block:: python
 
-   app = FastAPI(title="Library_model API", ...)
+   app = FastAPI(title="Library model API", ...)
 
    ############################################
    #   Routers

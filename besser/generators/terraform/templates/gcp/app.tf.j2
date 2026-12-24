@@ -30,11 +30,9 @@ provider "kubernetes" {
 }
 
 
-{% set default_dep = 1 %}
 {% for dep in public_cluster.deployments%}
 {% trace dep, "deployment" %}
-resource "kubernetes_deployment_v1" "default-{{default_net}}" {
-  {% set default_dep = default_dep + 1 %}
+resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
   metadata {
     name = "{{dep.name}}" 
     labels = {
@@ -67,7 +65,7 @@ resource "kubernetes_deployment_v1" "default-{{default_net}}" {
 
           resources {
             limits = {
-              cpu    = "{{container.resources_limit.cpu}}"
+              cpu    = "{{container.resources_limit.cpu}}m"
               memory = "{{container.resources_limit.memory}}Mi"
             }
             requests = {
@@ -86,11 +84,9 @@ depends_on = [google_project_service.compute]
 {% endtrace %}
 {%endfor%}
 
-{% set default_service = 1 %}
 {% for service in public_cluster.services%}
 {% trace service, "service" %}
-resource "kubernetes_service_v1" "default-{{default_service}}" {
-  {% set default_service = default_service + 1 %}
+resource "kubernetes_service_v1" "default-{{loop.index}}" {
   metadata {
     name = "{{service.name}}"
   }

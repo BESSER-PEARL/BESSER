@@ -779,11 +779,13 @@ async def get_json_model_from_image(
             raise HTTPException(status_code=400, detail="No valid image file found.")
         image_path = os.path.join(image_folder, image_files[0])
 
+        messages: list[str] = []
         domain_model = await asyncio.to_thread(
             image_to_buml,
             image_path=image_path,
             openai_token=api_key,
             existing_model=existing_domain_model,
+            messages=messages,
         )
         if existing_domain_model is not None:
             # The merge rebuilds the model; keep the ids of the elements that were there.
@@ -798,6 +800,7 @@ async def get_json_model_from_image(
             "diagramType": diagram_type,
             "exportedAt": datetime.now(timezone.utc).isoformat(),
             "version": API_VERSION,
+            "warnings": [{"code": "image-import", "message": message} for message in messages] or None,
         }
 
 @router.post("/transform-agent-model-json")

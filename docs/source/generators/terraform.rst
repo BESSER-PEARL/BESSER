@@ -54,6 +54,8 @@ Your configuration file should have the following format:
 .. note::
 
     The location of your configuration file must be specified in the input deployment model as a parameter of each public cluster defined.
+    The ``besser`` command looks for a relative path beside the model file; the generator class, called from Python,
+    starts at the current directory.
 
 .. note::
 

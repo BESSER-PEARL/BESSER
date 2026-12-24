@@ -32,6 +32,15 @@ The filename embeds the generation type, so a ``TFGenerator`` invoked with
 ``generation_type="subclassing"`` produces ``tf_nn_subclassing.py``, and
 ``generation_type="sequential"`` produces ``tf_nn_sequential.py``.
 
+A network with adaptive pooling, such as AlexNet, uses the layer of Keras, which has it since 3.13. When it is not there,
+the script takes the one of ``tensorflow_addons``, which works with TensorFlow 2.15 or older. With neither, it stops and
+says what to install.
+
+A script that trains also needs ``scikit-learn`` for its metrics, ``pandas`` when the dataset is a CSV file, and
+``besser`` and ``pillow`` when the images are normalized (they compute the mean and standard deviation of the training
+images). When one is missing, the script stops and prints the ``pip install`` command. Without normalization, images are
+only scaled from 0..255 to 0..1, which needs neither ``besser`` nor ``pillow``.
+
 Web Modeling Editor Support
 ---------------------------
 

@@ -22,6 +22,11 @@ LINKS = [_link("one"), _link("two"), _link("three")]
 ITEMS = [_box("li", f"item-{link['id']}", link) for link in LINKS]
 TITLE = {"type": "text", "tag": "h2", "id": "title"}
 
+
+def _loose(text):
+    return {"type": "text", "tag": "#text", "content": text}
+
+
 MENUS = {
     "a panel with a title": (_box("nav", "nav", TITLE, _box("div", "links", *LINKS)), "links"),
     "a bar of links": (_box("nav", "nav", _link("home", "ds-brand"), *LINKS), "one"),
@@ -40,6 +45,14 @@ MENUS = {
     "a menu between a name and a button": (
         _box("header", "header", TITLE, _box("nav", "nav", *LINKS), _box("div", "right", {"type": "button", "id": "start"})),
         "nav"),
+    "a menu before a text with a link": (
+        _box("header", "header", _box("nav", "nav", *LINKS), _box("p", "text", _loose("Welcome, "), _link("more"))), "one"),
+    "a menu before a box of links with spaces": (
+        _box("header", "header", _box("nav", "nav", *LINKS), _box("div", "right", _loose(" "), _link("start"))), "nav"),
+    "a menu in a box with a text of its own": (
+        _box("header", "header", _box("div", "row", _box("nav", "nav", *LINKS), _loose("Welcome"))), "one"),
+    "a menu that begins with a loose name": (
+        _box("header", "header", _box("nav", "nav", _loose("Shop"), *LINKS)), "one"),
     "two links": (_box("nav", "nav", TITLE, _box("div", "links", *LINKS[:2])), None),
     "links in the content": (_box("main", "main", _box("nav", "nav", *LINKS)), None),
     "links in a footer": (_box("div", "end", _box("nav", "nav", *LINKS), classes=["ds-footer"]), None),
@@ -77,6 +90,18 @@ def test_the_app_shows_the_button_and_keeps_the_entries_of_extensions(build_app)
     assert 'import { MenuButton } from "../components/runtime/MenuButton";' in page
     assert page.index("<MenuButton />") < page.index('"/books"') < page.index("<MenuExtras")
     assert "MenuButton" not in app.page("Empty")
+
+
+def test_a_header_text_with_a_link_stays_beside_the_folded_menu(build_app):
+    """The button folded the text along with the menu: on a phone the header was empty."""
+    welcome = {"tagName": "p", "type": "text", "components": [
+        {"type": "textnode", "content": "Welcome to the shop, "},
+        {"tagName": "a", "type": "link", "attributes": {"href": "https://example.org"},
+         "components": [{"type": "textnode", "content": "read more"}]}]}
+    header = {"tagName": "header", "components": [_menu(), welcome]}
+    page = build_app({"Book": [("title", "str")]}, {"Books": [header]}).page("Books")
+
+    assert page.index("<nav") < page.index("<MenuButton />") < page.index("</nav>") < page.index("Welcome to the shop")
 
 
 def test_the_button_says_whether_the_menu_is_open_and_closes_it(build_app):

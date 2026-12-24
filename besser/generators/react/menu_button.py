@@ -33,6 +33,12 @@ def _parts(node: _Node) -> List[_Node]:
     return [child for child in node.get("children") or [] if _tag(child) != LOOSE_TEXT_TAG]
 
 
+def _content(node: _Node) -> List[_Node]:
+    """The parts of a box and the text that stands between them."""
+    return [child for child in node.get("children") or []
+            if _tag(child) != LOOSE_TEXT_TAG or (child.get("content") or "").strip()]
+
+
 def _is_entry(node: _Node) -> bool:
     """A link of a menu, alone or in a list item."""
     is_brand = any(word in name for word in _BRAND for name in _classes(node))
@@ -47,7 +53,7 @@ def _path_to_links(node: _Node) -> List[_Node]:
 
 def _folds(node: _Node) -> bool:
     """Whether a menu may take this along: a link, a button ("Sign in") or a box of them, no title or text."""
-    return _is_link(node) or node.get("type") == "button" or (bool(_parts(node)) and all(map(_folds, _parts(node))))
+    return _is_link(node) or node.get("type") == "button" or (bool(_content(node)) and all(map(_folds, _content(node))))
 
 
 def _add_button(menu: _Node, around: List[_Node]) -> None:
@@ -58,8 +64,8 @@ def _add_button(menu: _Node, around: List[_Node]) -> None:
     path = [*around, *path, entries[0]]
     # The button folds all that follows it. It stands before the box that begins with the links, but it leaves the menu
     # only where nothing else follows that
-    while len(path) > 2 and _parts(path[-2])[0] is path[-1]:
-        beside = _parts(path[-3])
+    while len(path) > 2 and _content(path[-2])[0] is path[-1]:
+        beside = _content(path[-3])
         if len(path) - 2 <= len(around) and not all(map(_folds, beside[beside.index(path[-2]) + 1:])):
             break
         path.pop()

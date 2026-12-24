@@ -53,6 +53,13 @@ _RESERVED_COMPONENT_NAMES = frozenset({
 
 _HTML_ENTITY = re.compile(r"&#?\w+;")
 
+# The star of a required field: a red mixed with the text of its label, so it reads on a light and on a dark design
+_REQUIRED_STAR = "color-mix(in srgb, #ef4444 75%, currentColor)"
+
+# The minimum widths (px) of a part that is to fit a phone, but not with the padding around it. A smaller one fits
+# anyway; a larger one belongs to a part that scrolls sideways in its own box.
+_PHONE_MIN_WIDTHS = range(200, 391)
+
 
 def jsx_attribute(name: str, value: str) -> str:
     """``name="value"`` as a JSX attribute that holds exactly ``value``.
@@ -727,7 +734,7 @@ class PageBuilderMixin:
             wrap_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "4px"})
             req_span = ""
             if required:
-                req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
+                req_sty = self._format_prop("style", {"color": _REQUIRED_STAR, "marginLeft": 2})
                 req_span = f'<span {req_sty}>*</span>'
             return (
                 f'{indent_str}<div {wrap_style}>\n'
@@ -900,7 +907,7 @@ class PageBuilderMixin:
             lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "#374151"})
             req_span = ""
             if required:
-                req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
+                req_sty = self._format_prop("style", {"color": _REQUIRED_STAR, "marginLeft": 2})
                 req_span = f'<span {req_sty}>*</span>'
             lbl_text = f"{{{json.dumps(label)}}}{req_span}" if label else ""
             # One `name` only: a second one from the attributes spread is TS2783
@@ -1021,7 +1028,7 @@ class PageBuilderMixin:
 
         label_inner = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         if required:
-            req_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
+            req_style = self._format_prop("style", {"color": _REQUIRED_STAR, "marginLeft": "2px"})
             label_inner += f"<span {req_style}>*</span>"
 
         label_jsx = f"{indent_str}<label {jsx_attribute('htmlFor', field_id)} {label_style}>{label_inner}</label>"
@@ -1324,6 +1331,11 @@ class PageBuilderMixin:
                 style.pop("width", None)
             style.setdefault("flex", "1 1 calc(33.333% - 20px)")
             style.setdefault("minWidth", "250px")
+
+        # On a phone src/index.css sets --bsr-min-width to 100%, so the part is never wider than its container.
+        min_width = str(style.get("minWidth", "")).strip()
+        if re.fullmatch(r"\d+px", min_width) and int(min_width[:-2]) in _PHONE_MIN_WIDTHS:
+            style["minWidth"] = f"min({min_width}, var(--bsr-min-width, {min_width}))"
 
         return style
 

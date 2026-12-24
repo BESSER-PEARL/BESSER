@@ -227,3 +227,42 @@ def test_a_chat_scrolls_its_messages_not_the_page(build_app):
     assert "scrollIntoView(" not in chat
     assert "messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight" in chat
     assert "<div ref={messagesRef} style={messagesStyle}>" in chat
+
+
+def test_a_part_with_a_minimum_width_is_no_wider_than_a_phone(build_app, jsx, lay_out):
+    """A block of the bundled Museum project is at least 340 px wide, inside a padding of 66 px: the page was 406 px
+    wide on a screen of 390."""
+    part = {"tagName": "div", "components": [{"type": "textnode", "content": "Find your way"}]}
+    app = build_app(CLASSES, {"Visit": [{**part, "attributes": {"id": f"w{width}", "style": f"min-width: {width}px"}}
+                                        for width in (120, 340, 800)]})
+    page = app.page("Visit")
+
+    assert "120px" in jsx(page, "div", 'id="w120"') and "min(" not in jsx(page, "div", 'id="w120"')
+    assert "min(" not in jsx(page, "div", 'id="w800"')  # made to scroll in its own box
+    width = re.search(r'"minWidth": "([^"]*)"', jsx(page, "div", 'id="w340"')).group(1)
+    body = f'<div style="padding: 0 66px"><div id="part" style="min-width: {width}">Find your way</div></div>'
+    measure = '[document.getElementById("part").offsetWidth, document.documentElement.scrollWidth]'
+    assert lay_out(app.file("index.css"), body, measure) == [390 - 2 * 66, 390]
+    # On a wider screen it keeps its width, also in a box that is narrower.
+    beside = f'<div style="width: 200px"><div id="part" style="min-width: {width}">Find your way</div></div>'
+    assert lay_out(app.file("index.css"), beside, measure, width=1000)[0] == 340
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_the_buttons_an_extension_adds_to_a_row_do_not_touch(build_app, jsx, lay_out, width):
+    app = build_app(CLASSES, PAGES)
+    table = app.file("components", "table", "TableComponent.tsx")
+    cell = jsx(table, "td", 'className="table-row-actions"')
+    inside = table[table.index(cell) + len(cell):]
+    assert re.match(r"\s*<div>\s*\{resolvedOptions\.rowActions\.map\(", inside)
+    buttons = "".join(f"<button>{label}</button>" for label in ("Archive", "Send reminder to the customer", "Copy", "Print"))
+    css = app.file("index.css") + app.file("components", "table", "TableComponent.css")
+
+    boxes = lay_out(css, f'<div class="table-scroll"><table><tbody><tr><td class="table-row-actions" '
+                         f'style="{_inline(cell)}"><div>{buttons}</div></td></tr></tbody></table></div>', """
+[...document.querySelectorAll("button")].map((e) => { const { left, right, top, bottom } = e.getBoundingClientRect(); return [left, right, top, bottom]; })
+""", width=width)
+
+    assert all(0 <= left and right <= width for left, right, _, _ in boxes)
+    for before, after in zip(boxes, boxes[1:]):
+        assert after[0] - before[1] >= 8 or after[2] - before[3] >= 8, (before, after)

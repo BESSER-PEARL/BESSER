@@ -101,7 +101,22 @@ code {
     --bsr-option-padding: 0 12px;
     --bsr-dialog-padding: 16px;
     --bsr-table-padding: min(12px, 4%);
+    --bsr-min-width: 100%;
   }
+}
+
+/* Two texts nobody coloured, too faint in the light: a placeholder (half the colour of its field) and the axes of a
+   radar chart (greys of the chart library). They follow the text around them, so they read on a dark part of the
+   design, too. Safari below 17 crashes on such a placeholder, so there it keeps its grey. */
+@layer base {
+  @supports (not (-webkit-appearance: -apple-pay-button)) or (contain-intrinsic-size: 1px) {
+    ::placeholder {
+      color: color-mix(in srgb, currentColor 70%, transparent);
+    }
+  }
+}
+:is(.recharts-polar-angle-axis, .recharts-polar-radius-axis) .recharts-text {
+  fill: var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent));
 }
 
 /* Dark follows the device's setting. A component writes a colour as var(--bsr-<role>, <its light colour>): only the
@@ -164,6 +179,9 @@ code {
   }
   .recharts-cartesian-grid [stroke="#e0e0e0"], .recharts-polar-grid [stroke="#ccc"] {
     stroke: var(--bsr-border, #ccc);
+  }
+  .recharts-tooltip-cursor[fill="#ccc"] {
+    fill: var(--bsr-selected, #ccc);
   }
   .recharts-default-tooltip {
     background-color: var(--bsr-surface, #fff) !important;

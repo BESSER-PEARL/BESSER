@@ -116,10 +116,11 @@ def _forms(model, tmp_path):
     gui = GUIModel(name="G", package="", versionCode="1", versionName="1", description="",
                    modules={Module(name="M", screens=screens)})
     ReactGenerator(model=model, gui_model=gui, output_dir=str(tmp_path)).generate()
+    # The page of PurchaseOrder is Purchaseorder.tsx: only a disk that ignores case finds it by the name of the class.
+    pages = {file.stem.lower(): file for file in (tmp_path / "src" / "pages").iterdir()}
     forms = {}
     for cls in classes:
-        with open(os.path.join(str(tmp_path), "src", "pages", f"{cls.name}.tsx"), encoding="utf-8") as file:
-            page = file.read()
+        page = pages[cls.name.lower()].read_text(encoding="utf-8")
         options = page[page.index("options={") + len("options={"):]
         forms[cls.name] = json.JSONDecoder().raw_decode(options)[0]["formColumns"]
     return forms

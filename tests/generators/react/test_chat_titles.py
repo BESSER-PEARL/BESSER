@@ -2,6 +2,7 @@
 
 Both chats of an app with two agents were headed "BESSER Agent", the title the web editor gives every chat.
 """
+import json
 import re
 
 import pytest
@@ -47,3 +48,29 @@ def test_the_only_chat_of_an_app_keeps_what_it_shows(build_app):
     app = build_app(CLASSES, {"Home": [_chat("Welcome", title=DEFAULT_AGENT_TITLE)]})
 
     assert _titles(app, "Home") == {"Welcome": "BESSER Agent"}
+
+
+@pytest.mark.parametrize("name", ["Welcome", "customer_support_assistant_for_the_library"])
+def test_the_name_of_an_agent_fits_a_phone(build_app, lay_out, name):
+    """A name is one long word, and the heading of the chat reached out of a screen 390 px wide."""
+    chat = build_app(CLASSES, {"Home": [_chat(name), _chat("Research")]}).file("components", "AgentComponent.tsx")
+    header, status = (re.search(rf"const {part}Style: CSSProperties = (\{{.*?\n  \}});", chat, re.DOTALL).group(1)
+                      for part in ("header", "status"))
+    inner, icon, title = re.search(r"<div style=\{headerStyle\}>\s*<div style=\{(\{.*?\})\}>\s*<img.*?style=\{(\{.*?\})\}"
+                                   r"\s*/>\s*<h3 style=\{(\{.*?\})\}>", chat, re.DOTALL).groups()
+    body = f"""<main></main><script>
+      const isConnected = false, isConnecting = true;
+      const element = (tag, style, ...children) => {{
+        const made = Object.assign(document.createElement(tag), {{ textContent: "" }});
+        Object.assign(made.style, style);
+        made.append(...children);
+        return made;
+      }};
+      document.querySelector("main").append(element("div", {header},
+        element("div", {inner}, element("img", {icon}), element("h3", {title}, {json.dumps(name)})),
+        element("div", {status}, "Connecting...")));
+    </script>"""
+
+    width, icon_width = lay_out("body { margin: 0; font-family: sans-serif }", body,
+                                "[document.documentElement.scrollWidth, document.querySelector('img').offsetWidth]")
+    assert (width, icon_width) == (390, 32)

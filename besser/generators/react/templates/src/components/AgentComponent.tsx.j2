@@ -310,12 +310,13 @@ export const AgentComponent: React.FC<Props> = ({
             style={{ 
               width: "32px", 
               height: "32px", 
+              flexShrink: 0,
               borderRadius: "50%",
               objectFit: "contain",
               filter: "var(--bsr-icon-filter, none)",
             }} 
           />
-          <h3 style={{ margin: 0, fontSize: "18px" }}>{agentTitle}</h3>
+          <h3 style={{ margin: 0, fontSize: "18px", overflowWrap: "anywhere" }}>{agentTitle}</h3>
         </div>
         <div style={statusStyle}>
           <span>{isConnected ? "●" : "○"}</span>

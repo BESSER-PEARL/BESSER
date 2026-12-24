@@ -13,6 +13,7 @@ import httpx
 import pytest
 from httpx._transports.asgi import ASGITransport
 
+from besser.BUML.metamodel.gui import GUIModel
 from besser.BUML.metamodel.structural import (
     AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, Generalization, Method,
     Multiplicity, Property, StringType,
@@ -24,6 +25,7 @@ from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.python_classes import PythonGenerator
 from besser.generators.sql import SQLGenerator
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
+from besser.generators.web_app import WebAppGenerator
 
 #: ``self`` is no keyword, but the first parameter of every generated method.
 PYTHON_NAMES = [*keyword.kwlist, "__debug__", "self"]
@@ -93,6 +95,21 @@ def test_python_association_ends_stay_consistent(name, tmp_path):
     trip, stop = classes["Trip"](title="Alps"), classes["Stop"]()
     setattr(trip, name + "_", {stop})
     assert getattr(stop, other + "_") is trip
+
+
+@pytest.mark.parametrize("name, written", [("from", "from__"), ("stops__", "stops__")])
+@pytest.mark.parametrize("many", [True, False], ids=["one-to-many", "one-to-one"])
+def test_python_end_with_two_underscores_releases_the_old_object(name, written, many, tmp_path):
+    model = _linked(name, "trip")
+    classes = {cls.name: cls for cls in model.get_classes()}
+    classes["Trip"].attributes = {Property("from_", StringType)}
+    if not many:
+        next(end for end in classes["Trip"].association_ends() if end.name == name).multiplicity = Multiplicity(0, 1)
+    classes = _python(model, tmp_path)
+    trip, old, new = classes["Trip"](from_="Lux"), classes["Stop"](), classes["Stop"]()
+    for stop in (old, new):
+        setattr(trip, written, {stop} if many else stop)
+    assert (old.trip, new.trip) == (None, trip)
 
 
 def test_python_association_class(tmp_path):
@@ -191,9 +208,11 @@ def test_java_taken_name(tmp_path):
     (_trip("Class"), "Attribute 'Class' of 'Trip' cannot be used in Java. Rename it, for example 'category'."),
     (_linked("class", "trip"),
      "Association end 'class' of 'route' cannot be used in Java. Rename it, for example 'linked_class'."),
-    (_linked("class", "trip", navigable=False, association_class=True),
+    (_linked("class", "trip", association_class=True),
      "Association end 'class' of 'route' cannot be used in Java. Rename it, for example 'linked_class'."),
-], ids=["class", "Class", "end", "association-class"])
+    (_linked("Class", "trip", navigable=False, association_class=True),
+     "Association end 'Class' of 'route' cannot be used in Java. Rename it, for example 'linked_class'."),
+], ids=["class", "Class", "end", "association-class", "Class-of-association-class"])
 def test_java_refuses_what_would_be_get_class(model, sentence, tmp_path):
     model.types = model.types | {Enumeration("Status", {EnumerationLiteral("OPEN")})}
     with pytest.raises(InvalidIdentifierError) as refused:
@@ -206,10 +225,17 @@ def test_java_accepts_class_on_an_end_it_does_not_write(tmp_path):
     assert "class" not in _java_names("".join(_java(_linked("class", "trip", navigable=False), tmp_path).values()))
 
 
+def test_java_association_class_reads_an_end_class_as_linked_class(tmp_path):
+    files = _java(_linked("class", "trip", navigable=False, association_class=True), tmp_path)
+    assert "public Stop getLinked_class() {" in files["Visit.java"]
+    assert not {"class", "getClass"} & _java_names("".join(files.values()))
+
+
 def test_java_output_compiles(tmp_path, javac):
     names = [name for name in JAVA_NAMES if name != "class"]
     folders = {"attributes": _trip(*names), "subclass": _with_subclass("new"), "parameter": _lawyer_with_cases(),
-               "self_association": _self_linked("new", "default")}
+               "self_association": _self_linked("new", "default"),
+               "link_to_class": _linked("class", "trip", navigable=False, association_class=True)}
     for name in names:
         folders[f"end_{name}"] = _linked(name, "default" if name != "default" else "new")
         folders[f"link_{name}"] = _linked(name, "default" if name != "default" else "new", association_class=True)
@@ -242,6 +268,29 @@ def test_a_path_in_the_name_of_the_database_file_is_refused(generator, name, tmp
     assert not list(tmp_path.rglob("*.*"))
 
 
+@pytest.mark.parametrize("generate", [WebAppGenerator.generate, WebAppGenerator.generate_model_output])
+def test_the_web_app_refuses_a_slash_before_it_writes_a_file(generate, tmp_path):
+    gui_model = GUIModel("Gui", package="", versionCode="1", versionName="1", modules=set(), description="")
+    with pytest.raises(InvalidIdentifierError, match="The model's name 'A/B' holds a slash"):
+        generate(WebAppGenerator(DomainModel("A/B", types=_trip("name").types), gui_model, output_dir=str(tmp_path)))
+    assert not [path for path in tmp_path.rglob("*") if path.is_file()]
+
+
+@pytest.mark.parametrize("dbms", sorted(SQLAlchemyGenerator.VALID_DBMS))
+def test_sqlalchemy_refuses_a_slash_only_for_the_database_with_a_file(dbms, tmp_path):
+    model = DomainModel("Orders/Invoices", types=_trip("name").types)
+    generator = SQLAlchemyGenerator(model, output_dir=str(tmp_path), dbms=dbms)
+    if dbms == "sqlite":
+        with pytest.raises(InvalidIdentifierError, match="holds a slash: the SQLite database file is named after it"):
+            generator.generate()
+        assert not list(tmp_path.iterdir())
+    else:
+        generator.generate()
+        source = (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")
+        compile(source, "sql_alchemy.py", "exec")
+        assert "Invoices" not in source
+
+
 @pytest.mark.parametrize("generator", [PythonGenerator, JavaGenerator, PydanticGenerator, SQLGenerator])
 def test_generators_without_a_database_file_take_a_slash(generator, tmp_path):
     """The title of a diagram in the editor, such as Orders/Invoices, becomes the name of the model."""
@@ -249,10 +298,10 @@ def test_generators_without_a_database_file_take_a_slash(generator, tmp_path):
     assert [path for path in tmp_path.rglob("*") if path.is_file()]
 
 
-def _generate_in_the_editor(title, generator, *names):
+def _generate_in_the_editor(title, generator, *names, config=None):
     from besser.utilities.web_modeling_editor.backend.backend import app
 
-    payload = {"title": title, "generator": generator, "model": {
+    payload = {"title": title, "generator": generator, "config": config, "model": {
         "version": "4.0.0", "type": "ClassDiagram", "edges": [], "nodes": [{
             "id": "trip", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
             "data": {"name": "Trip", "methods": [], "attributes": [
@@ -270,10 +319,12 @@ def test_editor_generation(tmp_path, monkeypatch):
     response = _generate_in_the_editor("Trips", "python", *TRIP_NAMES)
     assert response.status_code == 200
     compile(response.content, "classes.py", "exec")
-    for title, generator, names, message in [
-        ("A/B", "backend", ["name"], "The model's name 'A/B' holds a slash"),
-        ("Trips", "java", ["class"], "Attribute 'class' of 'Trip' cannot be used in Java."),
+    assert _generate_in_the_editor("A/B", "sqlalchemy", "name", config={"dbms": "postgresql"}).status_code == 200
+    for title, generator, names, config, message in [
+        ("A/B", "backend", ["name"], None, "The model's name 'A/B' holds a slash"),
+        ("A/B", "sqlalchemy", ["name"], {"dbms": "sqlite"}, "The model's name 'A/B' holds a slash"),
+        ("Trips", "java", ["class"], None, "Attribute 'class' of 'Trip' cannot be used in Java."),
     ]:
-        response = _generate_in_the_editor(title, generator, *names)
+        response = _generate_in_the_editor(title, generator, *names, config=config)
         assert response.status_code == 400
         assert message in response.json()["detail"]

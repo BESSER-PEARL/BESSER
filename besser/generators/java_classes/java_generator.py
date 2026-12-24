@@ -40,13 +40,14 @@ def _require_usable_getters(model: DomainModel) -> None:
                 "Rename it, for example 'category'."
                 for cls in sorted(model.get_classes(), key=lambda cls: cls.name)
                 for attribute in sort_by_timestamp(cls.attributes) if attribute.name in ("class", "Class")]
-    # The class of an association class reads both ends, navigable or not.
+    # An association class has a getter for both ends, navigable or not: getLinked_class() for ``class``.
     linked = {cls.association for cls in model.get_classes() if isinstance(cls, AssociationClass)}
     problems += [f"Association end '{end.name}' of '{association.name}' cannot be used in Java. "
                  "Rename it, for example 'linked_class'."
                  for association in sorted(model.associations, key=lambda association: association.name)
                  for end in sort_by_timestamp(association.ends)
-                 if end.name in ("class", "Class") and (end.is_navigable or association in linked)]
+                 if (end.name in ("class", "Class") and end.is_navigable)
+                 or (end.name == "Class" and association in linked)]
     if problems:
         raise InvalidIdentifierError("\n".join(problems))
 
@@ -96,7 +97,9 @@ class JavaGenerator(GeneratorInterface):
     def generate(self):
         require_valid_identifiers(self.model)
         _require_usable_getters(self.model)
-        model, model_names = with_usable_members(self.model, _is_reserved_word)
+        # An end ``class`` that is left has no getter of that name, and gets its own from association_classes.py.
+        model, model_names = with_usable_members(
+            self.model, lambda name: _is_reserved_word(name) and name != "class")
         env = _template_environment()
         package_name = self.package_name
 

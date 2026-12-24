@@ -139,6 +139,7 @@ The database differs from the model in three cases:
 
 The generator refuses:
 
+- a model whose name holds a slash (``Orders/Invoices``), since the SQLite database file is named after the model;
 - classes whose names differ only in case, and such attributes of one class;
 - a class or enumeration named like a Python keyword (``class``; ``Class`` is fine), like a primitive type the
   model uses, or like one of the few names the generated modules cannot give up, such as ``Base``, ``app`` or

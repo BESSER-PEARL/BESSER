@@ -42,9 +42,10 @@ and ``bool`` are ``int``, ``float`` and ``boolean``, ``date``, ``datetime`` and 
 ``LocalDateTime`` and ``LocalTime``, ``timedelta`` is ``Duration`` and ``any`` is ``Object``. The constructor of a
 subclass takes its own attributes and then those of all its ancestors, which it passes to ``super(...)``.
 
-A field or parameter named like a Java keyword gets a trailing underscore and its accessors keep the name of the model
-(``new`` is the field ``new_``, read with ``getNew()``); an attribute or association end named ``class`` is refused,
-because its getter would be the ``getClass()`` every Java object already has.
+An attribute or association end named like a Java keyword gets a trailing underscore, and its accessors keep the name of
+the model (``new`` is the field ``new_``, read with ``getNew()``). One named ``class`` is refused when its getter would
+be the ``getClass()`` every Java object already has. Every other name is written as it is, also that of a parameter of
+the model's methods or of an enumeration literal: rename one that is a Java keyword, or the code does not compile.
 
 To emit a ``package`` declaration, pass the ``package_name`` parameter. It is independent of ``output_dir``:
 the output directory decides *where* the files are written, ``package_name`` decides what the classes declare.

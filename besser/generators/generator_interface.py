@@ -60,8 +60,8 @@ def require_database_file_name(model: DomainModel) -> None:
     """
     if "/" in (model.name or ""):
         raise InvalidIdentifierError(f"Cannot generate code from this model:\nThe model's name {model.name!r} holds a "
-                                     "slash: the database file is named after it, and would be in another folder. "
-                                     "Remove that character.")
+                                     "slash: the SQLite database file is named after it, and would be in another "
+                                     "folder. Remove that character.")
 
 
 def _one_run(generate: Callable) -> Callable:

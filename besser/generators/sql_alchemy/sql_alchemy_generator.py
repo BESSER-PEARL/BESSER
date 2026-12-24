@@ -401,14 +401,14 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 that both have a table, or both have none.
         """
         require_valid_identifiers(self.model)
-        if methods:  # else only its tables are read
-            require_database_file_name(self.model)
         dbms = self.dbms if dbms is None else dbms
         if ocl_check_constraints is None:
             ocl_check_constraints = self.ocl_check_constraints
         if dbms not in self.VALID_DBMS:
             raise ValueError(f"Invalid DBMS. Valid options are {', '.join(self.VALID_DBMS)}.")
-        
+        if dbms == "sqlite" and methods:  # without methods only its tables are read
+            require_database_file_name(self.model)
+
         # Validate the model for reserved name conflicts
         self.validate_model()
 

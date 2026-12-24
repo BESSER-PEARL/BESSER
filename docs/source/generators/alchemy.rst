@@ -19,6 +19,8 @@ the ``generate`` method as follows:
 
 The ``dbms`` parameter specifies the target database management system. 
 In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, or ``oracle``.
+With ``sqlite`` the generator refuses a model whose name holds a slash (``Orders/Invoices``), since the database file is
+named after the model. The other databases take such a name.
 
 A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
 PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on

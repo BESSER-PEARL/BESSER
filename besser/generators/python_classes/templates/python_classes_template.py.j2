@@ -61,7 +61,9 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
     @{{ end.name }}.setter
     def {{ end.name }}(self, value):
         # Bidirectional consistency
-        old_value = getattr(self, f"_{{class.name}}__{{ end.name }}", None)
+        {#- Python does not put the class before a name that ends in two underscores: ``self.__from__``. #}
+        {%- set field = "__" ~ end.name %}
+        old_value = getattr(self, f"{{ "" if field.endswith("__") else "_" ~ class.name }}{{ field }}", None)
         self.__{{ end.name }} = value{% if end.multiplicity.max > 1 %} if value is not None else set(){% endif %}
 
         {%- set opp = end.opposite_end() %}

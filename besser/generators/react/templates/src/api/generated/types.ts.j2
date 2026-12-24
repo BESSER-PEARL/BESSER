@@ -56,7 +56,7 @@ export interface [[ names.detailed ]] extends [[ names.record ]] {
 {% set search = api_routes[entity.name].crud.get("search") %}
 {% if search %}
 
-/** Filters of GET [[ search.path ]]: text matches a substring, any other value exactly. */
+/** Filters of GET [[ search.path ]]: text matches a substring, <name>_from and <name>_to are bounds (both included), any other value exactly. */
 export interface [[ names.search ]] {
 {% for param in search.query %}
   [[ param.name ]]?: [[ param.type | ts_type ]];

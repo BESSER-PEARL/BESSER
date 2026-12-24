@@ -349,6 +349,8 @@ async function launchBrowser() {
     "--disable-web-security",
     // Same result with or without a network: nothing outside this machine is reached.
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1",
+    // WebRTC sends UDP past the forms' proxy: the headless shell knows the first name, a full browser the second.
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--window-size=1280,800", ...cfg.browser_args, "about:blank",
   ];
   const child = spawn(cfg.browser, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -666,7 +668,7 @@ async function main() {
     report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
       cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
       screens: report.screens.filter((screen) => screen.rendered),
-      record: (form) => { report.forms.push(form); emit(); },
+      record: (form) => { report.forms.push(form); emit(); }, log: () => backendLog,
     })).catch(() => true);
   }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});

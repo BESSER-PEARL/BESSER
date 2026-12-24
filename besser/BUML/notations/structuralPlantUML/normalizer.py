@@ -118,6 +118,8 @@ _RESERVED = frozenset(
 _STAND_IN = "besser_name_"
 # Quoted text, or blanks: a long run of blanks makes the patterns take seconds, so each is read as one.
 _BLANKS = re.compile(r'("[^"]*")|\s+')
+# The text of a default value; the apostrophe of ``user's`` begins none.
+_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|(?<!\w)'(?:\\.|[^'\\])*'""")
 _COLLECTIONS = frozenset(("list", "set", "collection", "sequence", "array"))
 
 
@@ -285,7 +287,10 @@ class _Normalizer:
             if self._body and not self._pass_unknown_on and self._begins_next(line):
                 self._report("not closed, ends where the next statement begins", self._body_name)
                 self._read_body("}")
-            if self._body:
+            if self._body and _closes_the_body(line):
+                self._read_body(line[:-1].rstrip(" ;"))
+                self._read_body("}")
+            elif self._body:
                 self._read_body(line)
             else:
                 self._read_statement(line, numbered)
@@ -379,12 +384,18 @@ class _Normalizer:
             return
         head = _HEAD.match(compact)[0]
         generic = {match["name"]: match["parameters"] for match in _TYPE_PARAMETERS.finditer(head) if match["name"]}
-        compact = _TYPE_PARAMETERS.sub(self._leave_type_parameters_out, head) + compact[len(head):]
+        body = compact[len(head):]
+        head = _TYPE_PARAMETERS.sub(self._leave_type_parameters_out, head)
+        compact = head + body
         # A relationship comes first: a class can be named like a keyword (``page -- book``).
         if match := _RELATIONSHIP.fullmatch(compact):
             self._read_relationship(match)
-        elif match := _CLASSIFIER.fullmatch(compact):
+        elif (match := _CLASSIFIER.fullmatch(compact)) and not _is_open(match["body"] or ""):
             self._read_classifier(match, generic.get(match["name"], ""))
+        elif body.startswith("{") and (match := _CLASSIFIER.fullmatch(head + "{")):
+            # ``class A { x : int``, with the other members on the next lines
+            self._read_classifier(match, generic.get(match["name"], ""), body[1:].strip())
+            self._read_body(body[1:].strip())
         elif match := _NOTE.fullmatch(compact):
             self._read_note(match["rest"], numbered)
         elif match := _CONTAINER.fullmatch(compact):
@@ -443,9 +454,9 @@ class _Normalizer:
             raise self._error(f"PlantUML's preprocessor is not supported ('{line}'): write what it produces")
         self._report("not read, what these files declare is not in the model", f"'{line}'")
 
-    def _read_classifier(self, match: re.Match, type_parameters: str) -> None:
+    def _read_classifier(self, match: re.Match, type_parameters: str, first_members: str = "") -> None:
         kind, stereotypes = " ".join(match["kind"].split()), match["stereotypes"] or ""
-        next_line = next((line for line in map(str.strip, self._source[self._line:])
+        next_line = first_members or next((line for line in map(str.strip, self._source[self._line:])
                           if line and not line.startswith("'")), "")
         # ``<<enumeration>>`` stands after the name, or on the first line of the body.
         if kind == "class" and (_ENUMERATION.search(stereotypes) or _ENUMERATION.fullmatch(next_line)):
@@ -874,6 +885,18 @@ def _is_one_end(label: re.Match | None) -> bool:
 def _compact(line: str) -> str:
     """``line`` with one space for each run of blanks outside quotes."""
     return _BLANKS.sub(lambda match: match[1] or " ", line)
+
+
+def _is_open(body: str) -> bool:
+    """Whether the ``}`` at the end of ``{ x : int {id}`` ends a mark, and the class goes on."""
+    unquoted = _QUOTED.sub("", body)
+    return unquoted.endswith("}") and unquoted.count("{") > unquoted.count("}")
+
+
+def _closes_the_body(line: str) -> bool:
+    """Whether the ``}`` that ends a class stands after its last member: ``x : int }``, not ``x : int {id}``."""
+    unquoted = _QUOTED.sub("", line)
+    return line != "}" and unquoted.endswith("}") and unquoted.count("}") > unquoted.count("{")
 
 
 def _first_match(patterns: Iterable[re.Pattern], text: str) -> re.Match | None:

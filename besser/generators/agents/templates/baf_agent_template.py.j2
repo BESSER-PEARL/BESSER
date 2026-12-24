@@ -598,13 +598,13 @@ def _variable_matches(var_name, operation, target):
 {% set helpers.variable_equals = true %}
 def _variable_equals(var_name, operation, target):
     """The condition that a session variable is, or is not, ``target``: a number or True/False, which the variable may
-    hold as text ('3' is 3, '03' is not). A variable that is not set equals nothing."""
-    text = str(target)
-    literal = json.loads(text.lower())
+    hold as text ('3' is 3, '03' is not; 'true' and 'True' are True). A variable that is not set equals nothing."""
+    text = str(target).lower()
+    literal = json.loads(text)
 
     def condition(session: Session):
         value = session.get(var_name)
-        return operation(value, text if isinstance(value, str) else literal)
+        return operation(value.lower(), text) if isinstance(value, str) else operation(value, literal)
     condition.__name__ = f"{var_name} {operation.__name__} {target}"  # what BAF logs
     return condition
 

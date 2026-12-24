@@ -257,6 +257,17 @@ def test_streamlit_platform_use_ui_follows_test_mode(tmp_path, test_mode, expect
 
 
 
+@pytest.mark.parametrize("platform, asks_nothing", [("websocket", True), ("streamlit", True), (None, True), ("telegram", False)])
+def test_the_chat_page_does_not_wait_for_an_email_address(tmp_path, platform, asks_nothing):
+    """Streamlit asks for one in the terminal, once per computer; a value the user gave the variable stays."""
+    agent = _agent_with_body([AgentReply("hi")])
+    code = _generate(agent, tmp_path / "agent", config={"agentPlatform": platform} if platform else None)
+    setting = "os.environ.setdefault('STREAMLIT_SERVER_SHOW_EMAIL_PROMPT', 'false')\n"
+    assert code.count(setting) == int(asks_nothing)
+    assert not asks_nothing or code.index(setting) < code.index("platform = agent.use_websocket_platform(")
+    assert setting not in _generate(agent, tmp_path / "test_mode", test_mode=True), "a test session has no chat page"
+
+
 @pytest.mark.parametrize("config", [None, {"agentPlatform": "websocket"}, {"agentPlatform": "streamlit"}])
 def test_platform_is_created_once(tmp_path, config):
     agent = _agent_with_body([AgentReply("hi")])

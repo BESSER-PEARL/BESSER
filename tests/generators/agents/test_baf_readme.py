@@ -139,15 +139,15 @@ def test_an_agent_of_docker_compose_names_the_published_port(tmp_path):
     assert "the address has the port that docker-compose.yml\npublishes for it" in readme
 
 
-def test_the_download_of_the_editor_knows_the_other_agents():
-    """The tags are in the diagram; the converter alone leaves them out."""
+def _diagram():
+    """The coder as the editor sends it. The tags are in the diagram; the converter alone leaves them out."""
     def node(name, kind="AgentState"):
         return {"id": name, "type": kind, "position": {"x": 0, "y": 0}, "data": {"name": name}}
 
     def edge(source, target, kind="AgentStateTransition", **data):
         return {"id": f"{source}-{target}", "type": kind, "source": source, "target": target, "data": data}
 
-    model = {
+    return {
         "version": "4.0.0", "type": "AgentDiagram", "nodes": [node("start", "StateInitialNode"), node("greet"), node("fix")],
         "edges": [
             edge("start", "greet", "AgentStateTransitionInit"),
@@ -156,6 +156,22 @@ def test_the_download_of_the_editor_knows_the_other_agents():
         ],
         "components": {"i": {"id": "i", "type": "AgentIntent", "name": "recv_Reviewer_fix", "bodies": []}},
     }
-    output = asyncio.run(generate_agent_output({"title": "Coder", "model": model, "config": WITHOUT_PAGE}))
+
+
+PROFILE = {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}
+
+
+@pytest.mark.parametrize("config, folders", [
+    ({}, [""]),
+    ({"baseModel": _diagram(), "variations": [{"name": "Short", "model": _diagram(), "config": WITHOUT_PAGE}]},
+     ["", "Short/"]),
+    ({"languages": {"source": "english", "target": ["french"]}}, ["default/", "french/"]),
+    ({"configurations": [{"name": "Short", "configuration": WITHOUT_PAGE}]}, ["Short/"]),  # the first has a chat page
+    ({"personalizationMapping": [{"name": "Teen", "user_profile": PROFILE, "agent_model": _diagram()}]}, [""]),
+])
+def test_each_download_of_the_editor_knows_the_other_agents(config, folders):
+    output = asyncio.run(generate_agent_output(
+        {"title": "Coder", "model": _diagram(), "config": {**WITHOUT_PAGE, **config}}))
     with zipfile.ZipFile(output.content) as archive:
-        assert f"{ONLY_AGENTS} (Reviewer)" in archive.read("readme.txt").decode("utf-8")
+        for folder in folders:
+            assert f"{ONLY_AGENTS} (Reviewer)" in archive.read(f"{folder}readme.txt").decode("utf-8")

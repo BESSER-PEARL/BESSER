@@ -25,8 +25,19 @@ intent classifier:
 {% endif %}
 
 {% set file = agent.name ~ '.py' %}
+{% set word = file | shell_word %}
+{% set command = 'python ' ~ (file if agent.name.isidentifier() else word) %}
+{% if web_app_port %}
+To start the agent for the web app, run this in the folder of this file:
+    {{ web_app_start_command(agent.name, web_app_port) }}
+{% else %}
 To start the agent, run:
-    python {{ file if agent.name.isidentifier() else file | shell_word }}
+    {{ command }}
+{% endif %}
+{# No file has a double quote in its name on Windows. #}
+{% if word.startswith("'") and '"' not in file %}
+In the Windows Command Prompt, write the name of the file as "{{ file }}".
+{% endif %}
 
 {# The platform is chosen in baf_agent_template.py.j2. #}
 {% if a2a and not a2a.human_facing %}
@@ -40,13 +51,12 @@ under platforms, a2a).
 {% if web_app_port %}
 {% set address = 'ws://localhost:' ~ web_app_port %}
 {{ 'The web app shows the chat of this agent.' if web_app_chat else 'This agent has no chat page.' }}
-Started with its command in the README.md of the web app, it answers over a WebSocket at this
-address:
+It answers over a WebSocket, at this address:
 
     {{ address }}
 
 {% if address != websocket_address %}
-The command above starts it at the address in its config.yaml instead: {{ websocket_address }}
+{{ command }} starts it at the address in its config.yaml instead: {{ websocket_address }}
 
 {% endif %}
 {% else %}
@@ -82,6 +92,10 @@ publishes for it (the first number under ports). A chat page needs its own port 
 {% endif %}
 
 {% endif %}
+{% elif web_app_port %}
+To start it without the web app, run:
+    {{ command }}
+
 {% endif %}
 In case your agent uses an LLM, you will need to configure the LLM credentials in the config.yaml file.
 

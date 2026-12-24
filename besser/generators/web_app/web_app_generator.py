@@ -9,11 +9,11 @@ from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_database_file_name
+from besser.generators.agents.baf_generator import web_app_start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
-from besser.utilities.template_escaping import shell_word
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ class WebAppGenerator(GeneratorInterface):
         self.env = Environment(loader=FileSystemLoader(templates_path), trim_blocks=True,
                                lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
-        self.env.filters['shell_word'] = shell_word
+        self.env.globals['web_app_start_command'] = web_app_start_command
 
     def _regeneration_refusal(self) -> "str | None":
         from besser.generators.agents.baf_generator import _config_has_personalization_content

@@ -168,7 +168,7 @@ def normalize_personalization_mapping(
             mapping_payload = dict(json_data)
             mapping_payload['model'] = deepcopy(agent_model_json)
             try:
-                agent_model_buml = process_agent_diagram(mapping_payload)
+                agent_model_buml = _agent_with_peers(mapping_payload)
             except Exception as conversion_error:
                 logger.exception("Failed to convert personalizationMapping agent_model at index %d", index)
                 raise HTTPException(

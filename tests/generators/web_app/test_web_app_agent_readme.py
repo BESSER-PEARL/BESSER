@@ -1,5 +1,5 @@
-"""The readme.txt of an agent without a chat page of its own, in a web app: the web app starts it on another port than
-its config.yaml has, and may show its chat."""
+"""The readme.txt of an agent in a web app: the web app looks for it on another port than its config.yaml has, and may
+show its chat."""
 import re
 
 import pytest
@@ -41,6 +41,18 @@ def test_each_readme_gives_the_port_the_web_app_starts_the_agent_on(tmp_path):
     # The readme's own command starts the second agent where its config.yaml says.
     assert "config.yaml" not in readmes[0].split("To start the agent")[1].split("In case your agent")[0]
     assert "at the address in its config.yaml instead: ws://localhost:8765\n" in readmes[1]
+
+
+@pytest.mark.parametrize("platform", ["websocket", "streamlit"])
+def test_each_readme_has_the_command_that_starts_the_agent_for_the_web_app(tmp_path, platform):
+    """In full: it sent people to the README.md of the app, which the editor replaces when it pushes to GitHub."""
+    readmes = _generate(tmp_path, NAMES, config={"agentPlatform": platform})
+    readme_of_the_app = (tmp_path / "README.md").read_text(encoding="utf-8")
+    for name, readme, port in zip(NAMES, readmes, (8765, 8766)):
+        first = re.findall(r"\n    (python .+)\n", readme)[0]
+        assert f"agent.set_property(ws.WEBSOCKET_PORT, {port}); agent.run()" in first and first.endswith(f' "{name}.py"')
+        assert f"\n{first}\n" in readme_of_the_app
+        assert "README.md" not in readme
 
 
 def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):

@@ -78,6 +78,19 @@ def test_the_start_command_names_the_file_of_the_agent(tmp_path, name):
                               check=True).stdout == f"{name}.py\n"
 
 
+@pytest.mark.parametrize("options", [{}, {"web_app_port": 8766}])
+@pytest.mark.parametrize("name, on_windows", [("Coder", False), ("it's_ok", False), ("Help_me!", True), ("a$b", True),
+                                              ('a_"b"_!', False)])  # no file has such a name there
+def test_the_windows_command_prompt_gets_double_quotes(tmp_path, name, on_windows, options):
+    """It reads the single quotes that ! and $ need elsewhere as a part of the name."""
+    agent = _agent()
+    agent.name = name
+    readme = _readme(agent, tmp_path, WITHOUT_PAGE, **options)
+    hint = f'\nIn the Windows Command Prompt, write the name of the file as "{name}.py".\n'
+    assert (hint in readme) == ("Windows" in readme) == on_windows
+    assert (f"'{name}.py'\n" in readme) == ("!" in name or "$" in name)
+
+
 @pytest.mark.parametrize("config, platform", [
     (None, None), (None, WebSocketPlatform), (None, TelegramPlatform), ({"agentPlatform": "telegram"}, None),
     ({"agentPlatform": "streamlit"}, None), ({**WITHOUT_PAGE, "agentPlatformUseStreamlit": True}, None),
@@ -117,6 +130,15 @@ def test_an_agent_that_people_write_to_does_not(tmp_path, change):
     assert "This agent has no chat page." in readme and ONLY_AGENTS not in readme
 
 
+@pytest.mark.parametrize("change", [None, _with_a_person, _with_a_message_of_anybody, lambda agent: delattr(agent, "_a2a")])
+def test_a_personalized_variant_can_talk_to_people(tmp_path, change):
+    variant = _agent()
+    if change:
+        change(variant)
+    config = {**WITHOUT_PAGE, "personalizationMapping": [{"name": "Teen", "user_profile": {}, "agent_model": variant}]}
+    assert (f"{ONLY_AGENTS} (Reviewer)" in _readme(_agent(), tmp_path, config)) == (change is None)
+
+
 @pytest.mark.parametrize("a2a_server", [True, False])
 def test_a_worker_of_docker_compose_only_talks_to_other_agents(tmp_path, a2a_server):
     """It has no WebSocket either: ``platform = None``."""
@@ -139,7 +161,7 @@ def test_an_agent_of_docker_compose_names_the_published_port(tmp_path):
     assert "the address has the port that docker-compose.yml\npublishes for it" in readme
 
 
-def _diagram():
+def _diagram(tag="a2a:in;peer=Reviewer;ref=id-of-the-reviewer;flow=f1"):
     """The coder as the editor sends it. The tags are in the diagram; the converter alone leaves them out."""
     def node(name, kind="AgentState"):
         return {"id": name, "type": kind, "position": {"x": 0, "y": 0}, "data": {"name": name}}
@@ -151,7 +173,7 @@ def _diagram():
         "version": "4.0.0", "type": "AgentDiagram", "nodes": [node("start", "StateInitialNode"), node("greet"), node("fix")],
         "edges": [
             edge("start", "greet", "AgentStateTransitionInit"),
-            edge("greet", "fix", name="a2a:in;peer=Reviewer;ref=id-of-the-reviewer;flow=f1", transitionType="predefined",
+            edge("greet", "fix", name=tag, transitionType="predefined",
                  predefined={"predefinedType": "when_intent_matched", "intentName": "recv_Reviewer_fix"}),
         ],
         "components": {"i": {"id": "i", "type": "AgentIntent", "name": "recv_Reviewer_fix", "bodies": []}},
@@ -175,3 +197,11 @@ def test_each_download_of_the_editor_knows_the_other_agents(config, folders):
     with zipfile.ZipFile(output.content) as archive:
         for folder in folders:
             assert f"{ONLY_AGENTS} (Reviewer)" in archive.read(f"{folder}readme.txt").decode("utf-8")
+
+
+def test_a_personalized_download_whose_variant_talks_to_people_does_not_say_so():
+    mapping = [{"name": "Teen", "user_profile": PROFILE, "agent_model": _diagram(tag="")}]
+    output = asyncio.run(generate_agent_output(
+        {"title": "Coder", "model": _diagram(), "config": {**WITHOUT_PAGE, "personalizationMapping": mapping}}))
+    with zipfile.ZipFile(output.content) as archive:
+        assert ONLY_AGENTS not in archive.read("readme.txt").decode("utf-8")

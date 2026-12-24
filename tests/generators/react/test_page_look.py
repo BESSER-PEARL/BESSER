@@ -67,8 +67,28 @@ def test_embedded_content_without_an_address_leaves_no_empty_frame(page, caplog)
 
     with caplog.at_level(logging.WARNING):
         assert "<iframe" not in embed()
-    assert "has no address" in caplog.text
+    assert "no address of a web page" in caplog.text
     assert "<iframe" in embed(src="https://example.org")
+
+
+@pytest.mark.parametrize("address, shown", [
+    ("https://example.org/a?b=1", True), ("//example.org/a", True), ("/files/a.html", True),
+    ("javascript:alert(1)", False), (" java\nscript:alert(1)", False), ("data:text/html,<b>x</b>", False),
+])
+def test_embedded_content_shows_a_page_of_the_web_or_the_app_only(page, caplog, address, shown):
+    with caplog.at_level(logging.WARNING):
+        source = page({"tagName": "iframe", "type": "embedded-content", "attributes": {"id": "i1", "src": address}})
+    assert ("<iframe" in source) is shown
+    assert ("no address of a web page" in caplog.text) is not shown
+
+
+def test_embedded_content_has_one_title_and_no_document_of_its_own(page):
+    """A title of its own was a second ``title`` prop, which stops the build; ``srcdoc`` wins over the address."""
+    source = page({"tagName": "iframe", "type": "embedded-content", "attributes": {
+        "id": "i1", "src": "https://example.org", "title": "Our film", "srcdoc": "<script>alert(1)</script>", "loading": "lazy"}})
+    frame = jsx_tag(source, "iframe")
+    assert frame.count("title") == 1 and 'title="Our film"' in frame.replace("{", "").replace("}", "")
+    assert "srcdoc" not in frame.lower() and "lazy" in frame
 
 
 @pytest.mark.parametrize("height, kept", [("400px", False), ("500px", True)])

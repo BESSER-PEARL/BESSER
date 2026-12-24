@@ -69,6 +69,14 @@ def jsx_attribute(name: str, value: str) -> str:
     return f"{name}={{{text}}}" if "\\" in text or _HTML_ENTITY.search(text) else f"{name}={text}"
 
 
+def _is_page_address(address: Optional[str]) -> bool:
+    """Whether *address* opens a page of the web or of the app, not code (``javascript:``) or a document it holds
+    (``data:``). A browser skips the control characters and spaces that a scheme is written with."""
+    text = "".join(char for char in str(address or "") if char > " ")
+    scheme = re.match(r"([a-z][a-z0-9+.-]*):", text, re.IGNORECASE)
+    return bool(text) and (scheme is None or scheme[1].lower() in ("http", "https"))
+
+
 class _PageRenderContext:
     def __init__(self, record_class: Optional[str] = None) -> None:
         self.imports: Set[str] = set()
@@ -522,11 +530,12 @@ class PageBuilderMixin:
 
         # Embedded content (iframe)
         if comp_type == "embedded-content":
-            if not node.get("src"):
-                logger.warning("Embedded content %r has no address: the app leaves it out.", component_id)
+            if not _is_page_address(node.get("src")):
+                logger.warning("Embedded content %r has no address of a web page: the app leaves it out.", component_id)
                 return ""
-            iframe_attrs = dict(attributes)
-            iframe_attrs.pop("src", None)
+            # A document of its own (srcdoc) would run as part of the app
+            iframe_attrs = {key: value for key, value in attributes.items()
+                            if key.lower() not in {"src", "srcdoc", "title", "allowfullscreen"}}
             props = self._build_element_props(
                 component_id,
                 class_list,

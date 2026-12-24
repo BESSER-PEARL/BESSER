@@ -215,9 +215,13 @@ def _with_a_login(helper, does, client=SimpleNamespace(api_key=None)):
     (ProviderError(403, "OAuth token has been revoked. Please obtain a new token."), True),
     (ProviderError(403, "OAuth authentication is currently not allowed for this organization."), True),
     (ProviderError(400, "This credential is only authorized for use with Claude Code"), True),
+    (ProviderError(403, "Account is no longer a member of the organization associated with this token"), True),
+    (ProviderError(403, "Request not allowed"), True),
     (ProviderError(400, "prompt is too long: 250000 tokens > 200000 maximum"), False),
     (ProviderError(403, "Your API key does not have permission to use the specified resource."), False),
     (ProviderError(403, "Your organization does not have access to the model"), False),
+    (ProviderError(429, "This request would exceed the rate limit"), False),
+    (ProviderError(500, "Internal server error"), False),
     (ConnectionError("no internet"), False), (IndexError("list index out of range"), False),
 ])
 def test_a_refused_login_is_not_called_a_key(helper, error, told):

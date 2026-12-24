@@ -399,6 +399,8 @@ Agents
 
 * The texts of an agent diagram keep the characters their author typed. "12 m²" became "12 m2" in the agent, "…" three
   dots, and accented letters were split in two characters.
+* A personalized agent opens its chat page without a database for logins. With one in ``config.yaml``
+  (``db.streamlit``, ``enabled: True``) it asks for a login, as before.
 * A transition on ``vip == true`` also fires when the session holds the text ``"true"``, as a form or a JSON message
   gives it. Only ``"True"`` counted before.
 * **The databases of a new agent are off.** ``db.monitoring`` and ``db.streamlit`` in ``config.yaml`` were on, with a

@@ -83,7 +83,12 @@
             {{ mapped_type(attribute.type.name) }}.fromisoformat({{ temporal_default(attribute.default_value, attribute.type.name).isoformat() | python_default('str') }})
         {%- else -%}
             {{ attribute.default_value | python_default(attribute.type.name, owner=class.name ~ '.' ~ attribute.name) }}
-        {%- endif %}{% endif %}){% endtrace %}
+        {%- endif %}
+        {#- default= is applied by the ORM; server_default= is what puts DEFAULT into the DDL. -#}
+        {%- set server_literal = (attribute.default_value | server_default(attribute.type.name, owner=class.name ~ '.' ~ attribute.name,
+            members=(attribute.type.literals if attribute.type.__class__.__name__ == 'Enumeration' else none),
+            multi_valued=attribute.multiplicity.max > 1)) %}
+        {%- if server_literal %}, server_default={{ server_literal }}{% endif %}{% endif %}){% endtrace %}
     {%- endfor %}
 {%- endmacro %}
 

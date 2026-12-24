@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
-        part: [quick, cli, agent-1, agent-2, agent-3, other]
+        part: [quick, cli, agent-1, agent-2, agent-3, backend, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
@@ -48,7 +48,7 @@ jobs:
       # shell tests fall back to unconfined, so CI would not exercise the
       # path production actually takes.
       - name: Install bubblewrap (shell sandbox)
-        if: matrix.part != 'quick' && matrix.part != 'cli'
+        if: matrix.part != 'quick'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       # zsh and fish check the syntax of the 'besser completion' scripts; without them those tests skip.
       - name: Install zsh and fish (completion scripts)
